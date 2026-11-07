@@ -79,6 +79,8 @@ class PlaybackController extends ChangeNotifier {
   bool _previewRequested = false;
   bool _seekable = false;
   bool _endedHandled = false;
+  bool _completedArmed = false;
+  bool _requested = false;
   bool _restoringSession = false;
   bool _disposed = false;
   int _generation = 0;
@@ -90,6 +92,7 @@ class PlaybackController extends ChangeNotifier {
   String _status = '';
   String _actualQuality = '';
   PlaybackResolution? _lastResolution;
+  String? _historyRecordedKey;
   Timer? _recoveryTimer;
 
   MusicProvider get provider => queue.provider;
@@ -131,10 +134,36 @@ class PlaybackController extends ChangeNotifier {
     if (queue.provider == value) {
       return;
     }
+    final previous = queue.provider;
+    if (previous != value) {
+      _generation++;
+    }
     queue.provider = value;
     final options = qualityOptions(value);
-    if (!options.any((option) => option.quality == _quality)) {
-      _quality = options.isEmpty ? AudioQuality.defaultQuality : options.first.quality;
+    final mapped = effectiveQuality(value, _quality);
+    _quality = options.any((option) => option.quality == mapped)
+        ? mapped
+        : (options.isEmpty ? AudioQuality.defaultQuality : options.first.quality);
+    unawaited(_preferences.setString('quality', _quality.wire));
+    final track = _current;
+    if (track != null && track.provider != value.wire) {
+      _loading = false;
+      _failed = false;
+      _playing = false;
+      _seekable = false;
+      _trial = false;
+      _previewRequested = false;
+      _resumePosition = null;
+      _resumePaused = false;
+      _actualQuality = '';
+      _lastResolution = null;
+      _historyRecordedKey = null;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      _status = '';
+      _current = null;
+      onCurrentTrackChanged?.call(null);
+      unawaited(_safeStop());
     }
     _notify();
   }
@@ -163,7 +192,8 @@ class PlaybackController extends ChangeNotifier {
       queue.select(queueIndex);
     }
     _cancelRecovery();
-    _generation++;
+    final provider = queue.provider;
+    final generation = ++_generation;
     _resumePosition = resumePosition;
     _resumePaused = resumePosition != null && resumePaused;
     _restoringSession = restoringSession;
@@ -172,45 +202,61 @@ class PlaybackController extends ChangeNotifier {
     _trial = false;
     _failed = false;
     _loading = true;
+    _playing = false;
+    _seekable = false;
     _endedHandled = false;
+    _completedArmed = false;
+    _requested = !resumePaused;
     _current = track;
     _actualQuality = '';
     _lastResolution = null;
+    _historyRecordedKey = null;
     _position = resumePosition ?? Duration.zero;
     _duration = track.duration;
     _status = '正在准备：' + track.title;
     _notify();
     onCurrentTrackChanged?.call(track);
     await _safeStop();
-    await _prepare(track);
+    if (generation != _generation || queue.provider != provider) {
+      return;
+    }
+    await _prepare(
+      track,
+      provider: provider,
+      generation: generation,
+    );
   }
 
-  Future<void> _prepare(Track track) async {
-    final generation = _generation;
+  Future<void> _prepare(
+    Track track, {
+    required MusicProvider provider,
+    required int generation,
+  }) async {
+    bool stale() => generation != _generation || queue.provider != provider;
     PlaybackResolution? resolution;
     try {
       resolution = await _resolutionPolicy.resolve(
         _resolver,
         track,
-        provider: queue.provider,
+        provider: provider,
         quality: _quality,
         alternative: _alternative,
         preview: _previewRequested,
       );
     } on MusicFailure catch (failure) {
-      if (generation != _generation) {
+      if (stale()) {
         return;
       }
       _fail(failure.message);
       return;
     } catch (_) {
-      if (generation != _generation) {
+      if (stale()) {
         return;
       }
       _fail('音频地址不可用');
       return;
     }
-    if (generation != _generation) {
+    if (stale()) {
       return;
     }
     if (resolution == null || resolution.source.url.isEmpty) {
@@ -224,14 +270,14 @@ class PlaybackController extends ChangeNotifier {
       try {
         headers = await hook(track);
       } catch (_) {
-        if (generation != _generation) {
+        if (stale()) {
           return;
         }
         _fail('音频地址不可用');
         return;
       }
     }
-    if (generation != _generation) {
+    if (stale()) {
       return;
     }
     final startAt = _resumePosition;
@@ -246,13 +292,13 @@ class PlaybackController extends ChangeNotifier {
         ),
       );
     } catch (_) {
-      if (generation != _generation) {
+      if (stale()) {
         return;
       }
       _fail('音频地址不可用');
       return;
     }
-    if (generation != _generation) {
+    if (stale()) {
       return;
     }
     if (startAt != null) {
@@ -263,15 +309,28 @@ class PlaybackController extends ChangeNotifier {
     _loading = false;
     _failed = false;
     _lastResolution = resolution;
-    _actualQuality = _describeQuality(audio);
-    _trial = _previewRequested || _hasFreeTrial(audio);
-    _status = _trial
-        ? '当前音源为试听片段'
-        : '正在播放：' +
-            track.title +
-            _playingSuffix(audio, trial: _trial, resolution: resolution);
+    _completedArmed = false;
+    final trial =
+        (_previewRequested && !resolution.previewFallback) ||
+            _hasFreeTrial(audio);
+    _trial = trial;
+    _actualQuality = trial ? '' : _describeQuality(audio, provider);
+    if (trial) {
+      _status = '当前音源为试听片段';
+    } else if (_previewRequested && resolution.previewFallback) {
+      _status = '试听不可用，已切换为正式音源';
+    } else {
+      _status = '正在播放：' +
+          track.title +
+          _playingSuffix(
+            audio,
+            provider: provider,
+            trial: trial,
+            resolution: resolution,
+          );
+    }
     _notify();
-    unawaited(_recordHistory(track));
+    _recordHistoryOnce(track);
   }
 
   void _handleStatus(AudioEngineStatus status) {
@@ -284,14 +343,28 @@ class PlaybackController extends ChangeNotifier {
     }
     _seekable = status.seekable;
     _playing = status.playing;
+    if (!status.completed) {
+      _completedArmed = true;
+    }
     onPositionChanged?.call(status.position);
-    if (!_loading && status.completed && !_endedHandled) {
+    if (!_loading && status.completed && !_endedHandled && _completedArmed) {
       _endedHandled = true;
+      if (_trial) {
+        _playing = false;
+        _status = '试听结束，请打开官方客户端播放完整版';
+        unawaited(_safeStop());
+        _notify();
+        return;
+      }
       unawaited(next());
       return;
     }
     if (!_loading && status.error != null) {
       final error = status.error!;
+      final message = _errorMessage(error);
+      if (_failed && _status == message) {
+        return;
+      }
       final plan = _failed
           ? null
           : planPlaybackRecovery(
@@ -306,7 +379,7 @@ class PlaybackController extends ChangeNotifier {
         _scheduleRecovery(plan);
         return;
       }
-      _fail(_errorMessage(error));
+      _fail(message);
       return;
     }
     _notify();
@@ -344,7 +417,8 @@ class PlaybackController extends ChangeNotifier {
     }
     _cancelRecovery();
     _recoveryAttempts++;
-    _generation++;
+    final provider = queue.provider;
+    final generation = ++_generation;
     _resumePosition = _position;
     _resumePaused = !_playing;
     _loading = true;
@@ -357,13 +431,25 @@ class PlaybackController extends ChangeNotifier {
         '）…';
     _notify();
     await _safeStop();
-    await _prepare(track);
+    if (generation != _generation || queue.provider != provider) {
+      return;
+    }
+    await _prepare(
+      track,
+      provider: provider,
+      generation: generation,
+    );
   }
 
   Future<void> toggle() async {
     final track = _current;
     if (track != null && _failed) {
-      await play(track, queueIndex: queue.index, preview: _previewRequested);
+      await play(
+        track,
+        queueIndex: queue.index,
+        preview: _previewRequested,
+        resumePosition: _position > Duration.zero ? _position : null,
+      );
       return;
     }
     if (_resumePosition != null) {
@@ -379,6 +465,7 @@ class PlaybackController extends ChangeNotifier {
     if (_resumePosition != null) {
       _resumePaused = paused;
       _playing = !paused;
+      _requested = !paused;
       _notify();
       return;
     }
@@ -392,6 +479,7 @@ class PlaybackController extends ChangeNotifier {
       debugPrint('AudioEngine 播放/暂停失败: ' + error.toString());
     }
     _playing = !paused;
+    _requested = !paused;
     _notify();
   }
 
@@ -414,6 +502,7 @@ class PlaybackController extends ChangeNotifier {
       await _engine.seek(target);
     } catch (error) {
       debugPrint('AudioEngine.seek 失败: ' + error.toString());
+      return;
     }
     _position = target;
     _notify();
@@ -455,23 +544,30 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> setQuality(AudioQuality value) async {
-    final options = qualityOptions(queue.provider);
+    final provider = queue.provider;
+    final options = qualityOptions(provider);
     if (!options.any((option) => option.quality == value) || value == _quality) {
       return;
     }
     _quality = value;
     _cancelRecovery();
+    _recoveryAttempts = 0;
     await _preferences.setString('quality', value.wire);
-    final track = _current;
-    if (track == null || (_loading && _resumePosition == null)) {
+    if (queue.provider != provider) {
       _notify();
       return;
     }
+    final track = _current;
+    if (track == null) {
+      _notify();
+      return;
+    }
+    // 正在解析/加载时切换音质也要重新准备，否则会沿用旧档位的结果。
     if (_resumePosition == null) {
       _resumePosition = _position;
       _resumePaused = !_playing;
     }
-    _generation++;
+    final generation = ++_generation;
     _actualQuality = '';
     _lastResolution = null;
     _failed = false;
@@ -480,7 +576,14 @@ class PlaybackController extends ChangeNotifier {
     _status = '正在切换音质…';
     _notify();
     await _safeStop();
-    await _prepare(track);
+    if (generation != _generation || queue.provider != provider) {
+      return;
+    }
+    await _prepare(
+      track,
+      provider: provider,
+      generation: generation,
+    );
   }
 
   Future<void> setAlternative(bool enabled) async {
@@ -503,11 +606,15 @@ class PlaybackController extends ChangeNotifier {
     _previewRequested = false;
     _seekable = false;
     _endedHandled = false;
+    _completedArmed = false;
+    _requested = false;
+    _restoringSession = false;
     _position = Duration.zero;
     _duration = Duration.zero;
     _status = '';
     _actualQuality = '';
     _lastResolution = null;
+    _historyRecordedKey = null;
     queue.clear();
     await _safeStop();
     onCurrentTrackChanged?.call(null);
@@ -524,7 +631,7 @@ class PlaybackController extends ChangeNotifier {
       index: queue.index < 0 ? 0 : queue.index,
       mode: queue.mode,
       position: resuming ? _resumePosition! : _position,
-      requested: resuming ? !_resumePaused : (_loading || _playing),
+      requested: resuming ? !_resumePaused : _requested,
       preview: _previewRequested,
     );
   }
@@ -535,7 +642,7 @@ class PlaybackController extends ChangeNotifier {
     if (rawPosition < 0 || rawPosition > SessionSnapshot.maxPositionMs) {
       return;
     }
-    queue.provider = saved.provider;
+    setProvider(saved.provider);
     if (queue.mode != saved.mode) {
       queue.setMode(saved.mode);
     }
@@ -578,10 +685,19 @@ class PlaybackController extends ChangeNotifier {
     _failed = true;
     _loading = false;
     _playing = false;
+    _requested = false;
     _seekable = false;
     _actualQuality = '';
     _status = message;
     _notify();
+  }
+
+  void _recordHistoryOnce(Track track) {
+    if (_historyRecordedKey == track.key) {
+      return;
+    }
+    _historyRecordedKey = track.key;
+    unawaited(_recordHistory(track));
   }
 
   Future<void> _recordHistory(Track track) async {
@@ -615,6 +731,13 @@ class PlaybackController extends ChangeNotifier {
       error is MusicFailure ? error.message : '音频地址不可用';
 
   static bool _hasFreeTrial(PlaybackSource source) {
+    final preview = source.raw['preview'];
+    if (preview is bool && preview) {
+      return true;
+    }
+    if (preview is num && preview != 0) {
+      return true;
+    }
     final info = source.raw['freeTrialInfo'];
     if (info == null) {
       return false;
@@ -631,35 +754,81 @@ class PlaybackController extends ChangeNotifier {
     return true;
   }
 
-  static String _describeQuality(PlaybackSource source) {
+  static String _describeQuality(PlaybackSource source, MusicProvider provider) {
     final extension = source.extension.toLowerCase();
-    if (extension == 'flac' ||
-        extension == 'ape' ||
-        extension == 'alac' ||
-        extension == 'wav') {
+    final lossy = extension == 'mp3' ||
+        extension == 'm4a' ||
+        extension == 'aac';
+    if (provider == MusicProvider.siren) {
+      if (extension == 'wav' || extension == 'flac' || extension == 'ape') {
+        return '无损';
+      }
+      if (lossy) {
+        return '高品质';
+      }
+      return '';
+    }
+    if (provider == MusicProvider.qq) {
+      final segments = Uri.tryParse(source.url)?.pathSegments;
+      final name = (segments == null || segments.isEmpty)
+          ? ''
+          : segments.last.toUpperCase();
+      if (name.startsWith('F000') || name.startsWith('A000')) {
+        return '无损';
+      }
+      if (name.startsWith('M800')) {
+        return '高品质';
+      }
+      if (name.startsWith('M500') || name.startsWith('C400')) {
+        return '标准';
+      }
+    }
+    final level = source.raw['level']?.toString();
+    if (provider == MusicProvider.netease && level != null) {
+      const labels = <String, String>{
+        'standard': '标准',
+        'higher': '高品质',
+        'exhigh': '高品质',
+        'lossless': '无损',
+        'hires': 'Hi-Res',
+        'jymaster': '母带',
+        'jyeffect': '高品质',
+        'sky': '高品质',
+      };
+      final resolved = labels[level];
+      if (resolved != null &&
+          (!lossy || resolved == '标准' || resolved == '高品质')) {
+        return resolved;
+      }
+    }
+    if (extension == 'flac' || extension == 'ape' || extension == 'alac') {
       return source.sampleRate > 48000 && source.bitDepth > 16 ? 'Hi-Res' : '无损';
     }
-    if (source.bitRate >= 192000) {
-      return '高品质';
+    if (lossy && source.bitRate > 0) {
+      return source.bitRate >= 192000 ? '高品质' : '标准';
     }
-    return '标准';
+    return '';
   }
 
   static String _playingSuffix(
     PlaybackSource source, {
+    required MusicProvider provider,
     required bool trial,
     PlaybackResolution? resolution,
   }) {
     if (trial) {
       return '';
     }
-    var suffix = '（' + _describeQuality(source) + '）';
+    final quality = _describeQuality(source, provider);
+    var suffix = quality.isEmpty ? '' : '（' + quality + '）';
     if (source.qualityFallback.isNotEmpty) {
+      // 上游已给出回退说明时不再追加本地档位说明，避免三重括号与口径冲突。
       suffix += '（已切换为' + source.qualityFallback + '音质）';
-    }
-    final note = resolution?.qualityNote;
-    if (note != null) {
-      suffix += '（' + note + '）';
+    } else {
+      final note = resolution?.qualityNote;
+      if (note != null) {
+        suffix += '（' + note + '）';
+      }
     }
     return suffix;
   }
@@ -669,6 +838,7 @@ class PlaybackController extends ChangeNotifier {
     _disposed = true;
     _cancelRecovery();
     unawaited(_statusSubscription.cancel());
+    unawaited(_engine.dispose());
     super.dispose();
   }
 }
