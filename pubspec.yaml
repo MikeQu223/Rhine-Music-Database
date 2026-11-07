@@ -35,6 +35,24 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
 
+  # M0 §3.3 / §3.8: playback stack (just_audio + audio_service + audio_session).
+  # M0 §3.4 / §3.8: credentials (flutter_secure_storage), preferences
+  # (shared_preferences) and cache paths (path_provider).
+  # M0 §3.8: cached cover images (cached_network_image).
+  #
+  # BLOCKING: none of these packages exists in pubspec.lock, so there is no
+  # version+sha256 evidence to copy. `any` below is a registration placeholder,
+  # not an approved constraint; exact versions and lock regeneration require
+  # owner approval. Do not run pub get against this manifest until then.
+  # See docs/superpowers/reports/2026-11-08-flutter-config-assets.md.
+  just_audio: any # BLOCKED: version pending approval + lock regeneration
+  audio_service: any # BLOCKED: version pending approval + lock regeneration
+  audio_session: any # BLOCKED: version pending approval + lock regeneration
+  flutter_secure_storage: any # BLOCKED: version pending approval + lock regeneration
+  shared_preferences: any # BLOCKED: version pending approval + lock regeneration
+  path_provider: any # BLOCKED: version pending approval + lock regeneration
+  cached_network_image: any # BLOCKED: version pending approval + lock regeneration
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -57,8 +75,12 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # M0 §3.6: fixed 3D scene inputs. Runtime paths are referenced by
-  # lib/scene/scene_fixture.dart (M0.5 seam); no fallback 2D assets.
+  # M0 §3.6: fixed 3D scene inputs. Runtime paths are resolved by the M0.5
+  # scene seam (flutter-m05-scene worktree); no fallback 2D assets.
+  #
+  # BLOCKED: no 3D renderer dependency is declared. The M0.5 engine A/B
+  # (flutter_scene vs just_graphics_engine/glint_engine/flutter3d) is untested
+  # on device and no engine is selected; see the config-assets audit.
   assets:
     - Assets/android-3d/archive-assembly.glb
     - Assets/android-3d/archive-cassette.glb
