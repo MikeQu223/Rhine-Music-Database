@@ -75,30 +75,50 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     }
 
     private var applicationContext: Context? = null
+    private var messenger: BinaryMessenger? = null
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
     private var eventSink: EventChannel.EventSink? = null
     private var state = State.NOT_PREPARED
     private var prepared: PreparedRuntime? = null
     private var lastExitCode: Int? = null
-    private var nativeLoaded = false
+    private var lastPort: Int? = null
+    @Volatile private var nativeLoaded = false
     private var lastProgressAt = 0L
     private var lastProgressBytes = 0L
 
-    /** 幂等；MainActivity.configureFlutterEngine 调用一次。 */
+    /**
+     * 每次 configureFlutterEngine 都重新绑定通道：Activity 重建（旋转、分屏）会带来新的
+     * BinaryMessenger，若沿用旧通道，Dart 侧会向已销毁的 engine 发消息。运行时状态
+     * （prepared/state/native）仍保留在这个 object 里，不随 Activity 重建。
+     */
     fun attach(context: Context, messenger: BinaryMessenger) {
-        if (methodChannel != null) return
         applicationContext = context.applicationContext
+        // 缓存 engine 复用时 messenger 不变；此时保留现有 EventChannel 订阅，避免重复 setStreamHandler
+        // 触发 onCancel 后 Dart 侧不再发送 listen、事件静默丢失。
+        if (this.messenger === messenger && methodChannel != null) {
+            return
+        }
+        methodChannel?.setMethodCallHandler(null)
+        eventChannel?.setStreamHandler(null)
+        eventSink = null
         methodChannel = MethodChannel(messenger, METHOD_CHANNEL).also {
             it.setMethodCallHandler(this)
         }
         eventChannel = EventChannel(messenger, EVENT_CHANNEL).also {
             it.setStreamHandler(this)
         }
-        loadNativeLibraries()
+        this.messenger = messenger
+        // loadLibrary 会映射 60MB 的 libnode.so，不放在主线程；prepare 在同一个单线程
+        // executor 上会等这次加载完成，因此 READY 时原生库一定已就绪。
+        if (!nativeLoaded) {
+            ioExecutor.execute { loadNativeLibraries() }
+        }
     }
 
+    @Synchronized
     private fun loadNativeLibraries() {
+        if (nativeLoaded) return
         try {
             // libnode 必须先加载，nodehost 的 DT_NEEDED 才有确定来源；顺序反了报错信息会很含糊。
             System.loadLibrary("node")
@@ -139,7 +159,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
                 result.error("busy", "资源解压进行中", null)
                 return
             }
-            State.RUNNING, State.EXITED -> {
+            State.READY, State.RUNNING, State.EXITED -> {
                 val runtime = prepared
                 if (runtime == null) {
                     result.error("not_prepared", "运行时状态异常", null)
@@ -184,12 +204,13 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     }
 
     private fun prepareBlocking(context: Context): PreparedRuntime {
+        loadNativeLibraries()
         val manifest = context.assets.open("$ASSET_ROOT/bundle.json").use { stream ->
             BundleManifest.parse(stream.readBytes().toString(Charsets.UTF_8))
         }
         val versionCode = packageVersionCode(context)
         val root = File(context.filesDir, ASSET_ROOT)
-        cleanStaleDirectories(context.filesDir)
+        cleanStaleDirectories(context.filesDir, root)
         if (NodeBundle.isCurrent(root, manifest, versionCode)) {
             Log.i(TAG, "bundle 已是最新: ${manifest.bundleVersion} / $versionCode")
         } else {
@@ -237,7 +258,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
         }
     }
 
-    /** staging 与旧目录做 rename 切换；失败时尽量把旧目录放回原位。 */
+    /** staging 与旧目录做 rename 切换；失败时把旧目录放回原位，放不回也保留它供下次恢复。 */
     private fun promote(staging: File, root: File) {
         if (!root.exists()) {
             if (!staging.renameTo(root)) {
@@ -250,27 +271,58 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             throw BundleFormatException("无法移走旧资源目录 ${root.path}")
         }
         if (staging.renameTo(root)) {
-            previous.deleteRecursively()
+            if (!previous.deleteRecursively()) {
+                Log.w(TAG, "新资源已启用，但旧目录清理失败：${previous.path}")
+            }
             return
         }
-        if (!previous.renameTo(root)) {
-            Log.e(TAG, "回滚失败，旧资源保留在 ${previous.path}")
+        if (previous.renameTo(root)) {
+            throw BundleFormatException("无法启用新资源目录 ${root.path}")
         }
-        throw BundleFormatException("无法启用新资源目录 ${root.path}")
+        // 不能删 previous：root 已不存在，它是唯一可恢复的旧 bundle；下次 prepare 会把它 rename 回 root。
+        Log.e(TAG, "回滚失败，旧资源保留在 ${previous.path}，下次 prepare 会尝试恢复")
+        throw BundleFormatException("无法启用新资源目录，旧资源暂存于 ${previous.path}")
     }
 
-    private fun cleanStaleDirectories(filesDir: File) {
+    /**
+     * 清理崩溃残留。staging 永远是不完整产物，直接删；previous 只在 root 存在时删。
+     * root 缺失说明上一次 promote 回滚失败，先把最新的 previous 恢复成 root，再清其余。
+     */
+    private fun cleanStaleDirectories(filesDir: File, root: File) {
+        val previousDirs = ArrayList<File>()
         filesDir.listFiles()?.forEach { candidate ->
             if (!candidate.isDirectory) return@forEach
-            if (!candidate.name.startsWith(STAGING_PREFIX) &&
-                !candidate.name.startsWith(PREVIOUS_PREFIX)
-            ) {
-                return@forEach
+            when {
+                candidate.name.startsWith(STAGING_PREFIX) -> {
+                    if (candidate.deleteRecursively()) {
+                        Log.i(TAG, "清理残留 staging：${candidate.name}")
+                    } else {
+                        Log.w(TAG, "无法清理残留 staging：${candidate.name}")
+                    }
+                }
+                candidate.name.startsWith(PREVIOUS_PREFIX) -> previousDirs += candidate
             }
-            if (candidate.deleteRecursively()) {
-                Log.i(TAG, "清理残留目录 ${candidate.name}")
+        }
+        var preserved: File? = null
+        if (!root.exists()) {
+            val newest = previousDirs.maxByOrNull { it.lastModified() }
+            if (newest != null) {
+                if (newest.renameTo(root)) {
+                    Log.w(TAG, "恢复上次未启用的旧资源：${newest.name}")
+                    previousDirs.remove(newest)
+                } else {
+                    // rename 失败时绝不能把它当普通残留删掉：root 不存在，它是唯一可恢复副本。
+                    preserved = newest
+                    Log.e(TAG, "无法恢复旧资源，保留：${newest.path}")
+                }
+            }
+        }
+        for (directory in previousDirs) {
+            if (directory == preserved || !directory.exists()) continue
+            if (directory.deleteRecursively()) {
+                Log.i(TAG, "清理残留 previous：${directory.name}")
             } else {
-                Log.w(TAG, "无法清理残留目录 ${candidate.name}")
+                Log.w(TAG, "无法清理残留 previous：${directory.name}")
             }
         }
     }
@@ -283,15 +335,13 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
         if (copiedBytes == lastProgressBytes) return
         lastProgressAt = now
         lastProgressBytes = copiedBytes
-        mainHandler.post {
-            emit(
-                mapOf(
-                    "type" to "extract-progress",
-                    "bytes" to copiedBytes,
-                    "total" to totalBytes,
-                ),
-            )
-        }
+        emit(
+            mapOf(
+                "type" to "extract-progress",
+                "bytes" to copiedBytes,
+                "total" to totalBytes,
+            ),
+        )
     }
 
     private fun start(call: MethodCall, result: MethodChannel.Result) {
@@ -335,10 +385,13 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             return
         }
         if (!started) {
-            state = State.FAILED
+            // nativeStart 的所有失败路径都会在创建线程前回滚 g_runtime_claimed；
+            // 资源仍处于已准备状态，因此回到 READY 允许修正后重试，而不是强制重新解压。
+            state = State.READY
             result.error("start_failed", "nativeStart 拒绝启动（详见 logcat RhineNodeHost）", null)
             return
         }
+        lastPort = request.port
         emit(mapOf("type" to "runtime-started", "port" to request.port))
         result.success(true)
     }
@@ -350,6 +403,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             "nativeLoaded" to nativeLoaded,
             "nativeRunning" to runCatching { nativeLoaded && nativeIsRunning() }.getOrDefault(false),
             "lastExitCode" to lastExitCode,
+            "port" to lastPort,
             "bundleVersion" to runtime?.bundleVersion,
             "versionCode" to runtime?.versionCode,
             "root" to runtime?.root?.path,
@@ -359,7 +413,15 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     private fun emit(event: Map<String, Any?>) {
         val sink = eventSink ?: return
-        mainHandler.post { sink.success(event) }
+        // 主线程直接发，避免“已在主线程又 post 一次”导致事件与 result 乱序；
+        // 后台线程 post 后还要确认 sink 没被 onCancel 换掉，避免向已取消的订阅发消息。
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (eventSink === sink) sink.success(event)
+        } else {
+            mainHandler.post {
+                if (eventSink === sink) sink.success(event)
+            }
+        }
     }
 
     private fun packageVersionCode(context: Context): Long {
@@ -378,12 +440,18 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     fun onRuntimeExited(exitCode: Int) {
         mainHandler.post {
             if (state != State.RUNNING) {
-                Log.w(TAG, "忽略非预期退出回调: state=$state exitCode=$exitCode")
+                Log.w(TAG, "非 RUNNING 状态收到退出回调: state=$state exitCode=$exitCode")
+                // 仍然记录退出码：start 失败/重复回调时 status() 不能丢这个诊断信息。
+                lastExitCode = exitCode
                 return@post
             }
             state = State.EXITED
             lastExitCode = exitCode
-            Log.e(TAG, "Node 运行时退出，exitCode=$exitCode")
+            if (exitCode == 0) {
+                Log.i(TAG, "Node 运行时退出，exitCode=0")
+            } else {
+                Log.e(TAG, "Node 运行时异常退出，exitCode=$exitCode")
+            }
             emit(mapOf("type" to "runtime-exited", "code" to exitCode))
         }
     }
