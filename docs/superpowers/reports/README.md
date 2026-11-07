@@ -90,7 +90,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | 5 | 杀进程重启恢复平台、账号、播放会话与偏好 | V-02、V-16 | 未验证 |
 | 6 | 3D 六状态与 iOS/macOS 并排达到 §3.6 阈值，效果以 Qt 版为准未削减，且无 2D 替代；仅 Vulkan，无 Vulkan 设备明确显示「3D 不可用」，OpenGL 仅接口预留 | V-23、`2026-11-08-m6-diff-determination.md` §4 | 未验证（M0.5 A/B 未定） |
 | 7 | 方向/设备矩阵全部通过 | `2026-11-08-m6-device-orientation-font-matrix.md` | 未验证 |
-| 8 | 异常场景 11 条全部有明确 UI | `2026-11-08-m6-exception-matrix.md` | 未验证 |
+| 8 | 异常场景 11 条全部有明确 UI；且无静默失败（§5.1） | `2026-11-08-m6-exception-matrix.md` | 未验证 |
 | 9 | 无遥测（静态依赖扫描 + 抓包） | `2026-11-08-m6-static-no-telemetry-check.md` | 未验证 |
 | 10 | 与 iOS/macOS 并排走查 60 分钟，除 §1.5 已声明差异外无功能差异 | V-22、`2026-11-08-m6-diff-determination.md`、README §5.6 `NEG-01…NEG-06` | 未验证 |
 | 11 | 0 个 P0 缺陷、0 个 P1 缺陷 | 功能矩阵「缺陷台账」 | 未验证（尚未执行，无法判定） |
