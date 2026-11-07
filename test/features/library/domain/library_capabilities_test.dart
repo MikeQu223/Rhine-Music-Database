@@ -58,8 +58,8 @@ void main() {
 
       expect(capabilities.canLike, isFalse);
       expect(capabilities.canViewPlaylists, isTrue);
-      expect(capabilities.canViewCollectedAlbums, isTrue);
-      expect(capabilities.canViewCollectedArtists, isTrue);
+      expect(capabilities.canViewCollectedAlbums, isFalse);
+      expect(capabilities.canViewCollectedArtists, isFalse);
       expect(capabilities.canCreatePlaylist, isFalse);
       expect(capabilities.canRenamePlaylist, isFalse);
       expect(capabilities.canDeletePlaylist, isFalse);
