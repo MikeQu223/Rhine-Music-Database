@@ -143,6 +143,17 @@ void main() {
     });
   });
 
+  test('跨平台曲目不能入队或选中', () {
+    final queue = PlaybackQueue()
+      ..replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));
+    final foreign = makeTrack('q1', provider: MusicProvider.qq);
+
+    expect(queue.enqueue(foreign), isFalse);
+    expect(queue.selectTrack(foreign), isFalse);
+    expect(queue.items, hasLength(1));
+    expect(queue.currentTrack?.id, 'a');
+  });
+
   group('remove / clearUpcoming / clear', () {
     test('当前曲与越界行不可移除，移除前面的行会修正索引', () {
       final queue = PlaybackQueue();
@@ -190,6 +201,27 @@ void main() {
       queue.clear();
       expect(queue.items, isEmpty);
       expect(queue.mode, PlaybackMode.shuffle);
+    });
+  });
+
+  group('hasNext', () {
+    test('反映队列边界与 off 模式末尾', () {
+      final queue = PlaybackQueue();
+      expect(queue.hasNext, isFalse);
+      expect(queue.hasPrevious, isFalse);
+
+      queue.replace(
+        <Object?>[makeTrack('a'), makeTrack('b')],
+        selected: makeTrack('b'),
+      );
+      expect(queue.hasNext, isTrue);
+      expect(queue.hasPrevious, isTrue);
+
+      queue.setMode(PlaybackMode.off);
+      expect(queue.hasNext, isFalse);
+
+      queue.select(0);
+      expect(queue.hasNext, isTrue);
     });
   });
 
@@ -307,5 +339,10 @@ void main() {
       expect(snapshots.last.index, 1);
       expect(snapshots.last.items.length, 2);
     });
+  });
+
+  test('batchSize 必须大于 0', () {
+    expect(() => PlaybackQueue(batchSize: 0), throwsArgumentError);
+    expect(() => PlaybackQueue(batchSize: -5), throwsArgumentError);
   });
 }

@@ -93,6 +93,34 @@ void main() {
     expect(idsOf(result), <String>['1']);
   });
 
+  test('并发记录串行写入且都不丢失', () async {
+    await Future.wait(<Future<List<Track>>>[
+      history.record(makeTrack('a')),
+      history.record(makeTrack('b')),
+    ]);
+
+    expect(idsOf(history.read()), <String>['b', 'a']);
+  });
+
+  test('write 清洗非法、重复与超限条目', () async {
+    await history.write(<Track>[
+      makeTrack('b'),
+      makeTrack('a'),
+      makeTrack('b'),
+      makeTrack(''),
+      makeTrack('bad id!'),
+    ]);
+
+    expect(idsOf(history.read()), <String>['b', 'a']);
+
+    await history.write(
+      List<Track>.generate(205, (row) => makeTrack('w' + row.toString())),
+    );
+    final stored = history.read();
+    expect(stored.length, JsonPlaybackHistoryStore.limit);
+    expect(stored.first.id, 'w0');
+  });
+
   test('clear 写入空数组', () async {
     await history.record(makeTrack('1'));
 
