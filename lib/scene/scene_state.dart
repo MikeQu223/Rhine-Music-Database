@@ -19,6 +19,10 @@ enum SceneMoment {
 }
 
 /// 场景视口；相机响应式构图依赖宽高与朝向，不把 1920 当固定宽度。
+///
+/// [width]/[height] 使用 Flutter 逻辑像素（logical pixels），不是设备物理像素。
+/// Qt `NativeSceneCamera.cpp` 的 `m_width` 是物理像素；设备阶段若直接对比
+/// 1100 阈值，必须先按 `devicePixelRatio` 换算并记录，不能把两者混用。
 final class SceneViewport {
   const SceneViewport({required this.width, required this.height})
       : assert(width > 0),
@@ -37,7 +41,8 @@ final class SceneViewport {
   /// 与 Qt `NativeSceneCamera.cpp` 的 portrait 判定一致。
   bool get isPortrait => aspect < 1.05;
 
-  /// 与 Qt `NativeSceneCamera.cpp` 的 compact 判定一致。
+  /// 与 Qt `NativeSceneCamera.cpp` 的 compact 分支逻辑一致；阈值单位是
+  /// Flutter 逻辑像素，物理像素换算见类文档。
   bool get isCompactLandscape => !isPortrait && width < 1100.0;
 
   bool get isExpandedLandscape => !isPortrait && width >= 1100.0;
