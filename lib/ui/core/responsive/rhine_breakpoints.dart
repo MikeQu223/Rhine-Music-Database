@@ -33,6 +33,12 @@ abstract final class RhineBreakpoints {
   /// Landscape phone/tablet split.
   static const double landscapeSplit = 0.40;
 
+  /// Smallest supported landscape window: the 800x360 acceptance surface.
+  ///
+  /// The three-row keyboard guarantee is derived from it, so the number lives
+  /// here once instead of being repeated inside the shell or its tests.
+  static const double minLandscapeHeight = 360;
+
   static RhineWindowClass classify(double shortestSide) {
     if (shortestSide < compactMax) {
       return RhineWindowClass.compact;
@@ -274,6 +280,18 @@ class RhineMetrics {
   }
 
   int get visibleRows => (resultViewportHeight / listRowHeight).floor();
+
+  /// Tallest IME inset that still leaves three full result rows visible on the
+  /// 800x360 landscape floor: 360 - 3 * [RhineSizes.listRowLandscape] = 216 dp.
+  ///
+  /// Product decision A: the three-row condition is guaranteed for common IMEs
+  /// up to this value only. A taller IME — many Android keyboards report 240 dp
+  /// — leaves 120 dp, i.e. two full rows plus a scrollable remainder. Rows are
+  /// never compressed below [RhineSizes.minTouchTarget] and the interaction
+  /// stays a scrolling list, so the limitation is documented and tested rather
+  /// than simulated with a compressed-row or sheet variant.
+  static const double landscapeThreeRowKeyboardInset =
+      RhineBreakpoints.minLandscapeHeight - 3 * RhineSizes.listRowLandscape;
 
   @override
   bool operator ==(Object other) {

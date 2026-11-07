@@ -41,6 +41,8 @@ class RhineIconButton extends StatelessWidget {
       button: true,
       enabled: onPressed != null,
       selected: selected,
+      onTap: onPressed,
+      excludeSemantics: true,
       label: semanticLabel,
       child: Tooltip(
         message: semanticLabel,

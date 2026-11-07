@@ -70,18 +70,68 @@ Future<bool> showRhineConfirm(
   bool destructive = false,
 }) async {
   final RhineColors colors = context.rhineColors;
+  final layout = context.rhineLayout;
+  if (layout.isPortrait && !layout.isTablet) {
+    final bool? sheetResult = await showRhineSheet<bool>(
+      context,
+      title: title,
+      builder: (BuildContext sheetContext) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              message,
+              style: context.rhineType.body.copyWith(color: colors.inkSecondary),
+            ),
+            const SizedBox(height: RhineSpacing.xxl),
+            Wrap(
+              spacing: RhineSpacing.md,
+              runSpacing: RhineSpacing.md,
+              alignment: WrapAlignment.end,
+              children: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(false),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(88, RhineSizes.minTouchTarget),
+                    foregroundColor: colors.inkSecondary,
+                  ),
+                  child: Text(cancelLabel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(true),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(88, RhineSizes.minTouchTarget),
+                    backgroundColor: destructive ? colors.danger : colors.accent,
+                    foregroundColor: destructive ? colors.canvas : colors.onAccent,
+                  ),
+                  child: Text(confirmLabel),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+    return sheetResult ?? false;
+  }
   final bool? result = await showDialog<bool>(
     context: context,
     barrierColor: colors.scrim.withValues(alpha: 0.52),
     builder: (BuildContext dialogContext) {
-      return RhineConfirmDialog(
-        title: title,
-        message: message,
-        confirmLabel: confirmLabel,
-        cancelLabel: cancelLabel,
-        destructive: destructive,
-        onConfirm: () => Navigator.of(dialogContext).pop(true),
-        onCancel: () => Navigator.of(dialogContext).pop(false),
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(RhineSpacing.xxl),
+          child: RhineConfirmDialog(
+            title: title,
+            message: message,
+            confirmLabel: confirmLabel,
+            cancelLabel: cancelLabel,
+            destructive: destructive,
+            onConfirm: () => Navigator.of(dialogContext).pop(true),
+            onCancel: () => Navigator.of(dialogContext).pop(false),
+          ),
+        ),
       );
     },
   );
