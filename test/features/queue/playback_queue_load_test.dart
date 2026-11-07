@@ -248,4 +248,47 @@ void main() {
     expect(queue.currentTrack?.id, '2');
     expect(queue.index, 2);
   });
+
+  test('补全返回平台不一致的曲目时丢弃并报告 provider 错误', () async {
+    final fetcher = FakeQueueTrackFetcher(
+      onFetch: (ids, provider) => ids
+          .map((id) => makeTrack(id, provider: MusicProvider.qq))
+          .toList(growable: false),
+    );
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    await queue.loadQueue(<String>['1']);
+
+    expect(queue.items, isEmpty);
+    expect(queue.loading, isFalse);
+    final error = queue.loadError;
+    expect(error, isA<MusicFailure>());
+    expect((error! as MusicFailure).kind, MusicFailureKind.provider);
+  });
+
+  test('补全返回未请求的曲目时不入队也不报错', () async {
+    final fetcher = FakeQueueTrackFetcher(
+      onFetch: (ids, provider) => <Track>[makeTrack('1'), makeTrack('extra')],
+    );
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    await queue.loadQueue(<String>['1']);
+
+    expect(idsOf(queue), <String>['1']);
+    expect(queue.loadError, isNull);
+  });
+
+  test('请求的 ID 全部非法时报告 provider 错误且不发请求', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    await queue.loadQueue(<String>['', 'bad id', 'a/b']);
+
+    expect(fetcher.calls, isEmpty);
+    expect(queue.items, isEmpty);
+    expect(queue.loading, isFalse);
+    final error = queue.loadError;
+    expect(error, isA<MusicFailure>());
+    expect((error! as MusicFailure).kind, MusicFailureKind.provider);
+  });
 }

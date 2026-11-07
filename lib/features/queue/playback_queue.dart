@@ -348,13 +348,26 @@ class PlaybackQueue {
     _resolved.clear();
     _selectedKey = selectedKey;
     final seenIds = <String>{};
+    var validIds = 0;
+    var invalidIds = 0;
     for (final id in ids) {
       if (id.isEmpty) {
         continue;
       }
+      if (!_isValidSongId(id)) {
+        invalidIds++;
+        continue;
+      }
+      validIds++;
       if (seenIds.add(_keyForId(target, id))) {
         _ids.add(id);
       }
+    }
+    if (invalidIds > 0 && validIds == 0 && _loadError == null) {
+      _loadError = const MusicFailure(
+        kind: MusicFailureKind.provider,
+        message: '队列请求的歌曲 ID 无效',
+      );
     }
     // 当前曲与已知项必须保留：补全只按 ID 重建，不能把它们挤掉。
     _absorbKnown(<Track>[
@@ -391,6 +404,22 @@ class PlaybackQueue {
   static String _keyForId(MusicProvider provider, String id) =>
       '${provider.wire}:${MediaKind.song.wire}:$id';
 
+  /// 只接受可直接用于请求的歌曲 ID：非空、长度受限、无空白/控制字符与路径分隔符。
+  static bool _isValidSongId(String id) {
+    if (id.isEmpty || id.length > 128) {
+      return false;
+    }
+    for (final unit in id.codeUnits) {
+      if (unit <= 0x20 || unit == 0x7f) {
+        return false;
+      }
+      if (unit == 0x2f || unit == 0x5c || unit == 0x3f || unit == 0x23) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void _absorbKnown(Iterable<Track> tracks) {
     for (final track in tracks) {
       if (!track.isSong || track.id.isEmpty) {
@@ -407,6 +436,7 @@ class PlaybackQueue {
     }
   }
 
+  /// 吸收一条补全结果；未请求过的曲目一律丢弃。
   void _absorbFetched(Track track, Set<String> requestedKeys) {
     if (!track.isSong || track.id.isEmpty) {
       return;
@@ -474,8 +504,23 @@ class PlaybackQueue {
       if (generation != _generation) {
         return;
       }
+      var mismatched = 0;
       for (final track in fetched) {
+        if (!track.isSong || track.id.isEmpty) {
+          continue;
+        }
+        if (track.provider != provider.wire) {
+          mismatched++;
+          continue;
+        }
         _absorbFetched(track, requestedKeys);
+      }
+      if (mismatched > 0) {
+        _loadError ??= MusicFailure(
+          kind: MusicFailureKind.provider,
+          message: '队列补全返回了不匹配的曲目，已忽略',
+          details: <String, Object?>{'rejected': mismatched},
+        );
       }
       _publishResolved();
     }
