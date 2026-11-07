@@ -37,8 +37,9 @@ class QueueItem {
 
   String get artist => track.artistsLabel;
 
-  /// 对齐 Qt PlaybackQueue::identity（provider:id），不含 kind。
-  String get identity => track.provider + ':' + track.id;
+  /// 与队列查找、洗牌历史、会话恢复共用 MediaItem.key（provider:kind:id）。
+  /// 队列只收歌曲，故与 Qt PlaybackQueue::identity（provider:id）在歌曲域一一对应。
+  String get identity => track.key;
 
   Duration get duration => track.duration;
 
