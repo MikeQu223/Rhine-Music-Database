@@ -6,7 +6,7 @@
 - 基线提交：`89493eb`（build: 初始化 Flutter 项目结构并配置 Android 平台）
 - stage1 提交：`aaab398`（build: 注册 Rhine 字体与 Android 3D 场景资源）
 - stage2 提交：`3ab2189`（build: 登记播放与存储依赖占位并补齐资源审计）
-- stage3 提交：本文件所在提交（docs: 校正资产体积、补插件原生集成风险与发布阻塞）
+- stage3 提交：`029c4f0` → `7fdca2f` → `ac2e8bf`（文档修订链；后续同类修订可能追加，最终内容以分支 `flutter-config-assets` 的 HEAD 为准）
 - 审查方式：**纯静态**。未运行 `flutter` / `dart` / `pub` / `build` / `test` / `analyze` / `gradle` / `adb` / 真机。
 
 计划依据（行号均指 `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`）：
@@ -253,6 +253,6 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | --- | --- | --- |
 | stage1 | `aaab398` | 注册 4 个 RhineMiSans 字重、NotoSansSymbols2、4 个 Android 3D 固定输入 |
 | stage2 | `3ab2189` | 登记 7 个插件为 blocked 占位；新增本审计文档；lock 未改 |
-| stage3 | 本文件所在提交 | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）与阻塞 B5 |
+| stage3 | `029c4f0` → `7fdca2f` → `ac2e8bf`（追加以 HEAD 为准） | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）、阻塞 B5、M2 过时注释记录；订正 §5 gate 行号 |
 
 基线：`89493eb`。
