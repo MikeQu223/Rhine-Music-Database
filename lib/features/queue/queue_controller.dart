@@ -18,14 +18,18 @@ class PlaybackQueueController extends ChangeNotifier {
     QueueTrackFetcher? fetcher,
     PlaybackHistoryStore? history,
   })  : _queue = queue ?? PlaybackQueue(),
+        _ownsQueue = queue == null,
         _history = history {
     _queue.fetcher = fetcher ?? _queue.fetcher;
+    _previousOnChanged = _queue.onChanged;
     _queue.onChanged = _handleQueueChanged;
     _state = _queue.state;
   }
 
   final PlaybackQueue _queue;
+  final bool _ownsQueue;
   final PlaybackHistoryStore? _history;
+  void Function(QueueState state)? _previousOnChanged;
   late QueueState _state;
   MusicFailure? _loadFailure;
   bool _disposed = false;
@@ -97,6 +101,9 @@ class PlaybackQueueController extends ChangeNotifier {
     MusicProvider? provider,
   }) async {
     await _queue.loadQueue(ids, known: known, provider: provider);
+    if (_disposed) {
+      return;
+    }
     _syncLoadFailure();
   }
 
@@ -141,8 +148,19 @@ class PlaybackQueueController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _queue.onChanged = null;
+    if (_disposed) {
+      return;
+    }
     _disposed = true;
+    // 只有仍挂在队列上时才解除/恢复；共享队列可能已被另一个控制器接管。
+    if (_queue.onChanged == _handleQueueChanged) {
+      if (_ownsQueue) {
+        _queue.cancelLoad();
+        _queue.onChanged = null;
+      } else {
+        _queue.onChanged = _previousOnChanged;
+      }
+    }
     super.dispose();
   }
 }
