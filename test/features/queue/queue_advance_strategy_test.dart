@@ -113,6 +113,36 @@ void main() {
     expect(plan.rows, <int>[0, 1]);
   });
 
+  test('没有选中行时环形预取覆盖整圈', () {
+    final plan = strategy.plan(
+      stateOf(tracks),
+      lookahead: 10,
+    );
+
+    expect(plan.rows, <int>[0, 1, 2, 3]);
+  });
+
+  test('两首歌没有选中行时两行都可预取', () {
+    final plan = strategy.plan(stateOf(makeTracks(<String>['a', 'b'])));
+
+    expect(plan.rows, <int>[0, 1]);
+  });
+
+  test('单曲顺序播放：未选中可预取，选中即播完', () {
+    final unselected = strategy.plan(
+      stateOf(makeTracks(<String>['a']), mode: PlaybackMode.off),
+    );
+    expect(unselected.rows, <int>[0]);
+    expect(unselected.stopsAfterCurrent, isFalse);
+
+    final selected = strategy.plan(
+      stateOf(makeTracks(<String>['a']),
+          selectedIndex: 0, mode: PlaybackMode.off),
+    );
+    expect(selected.rows, isEmpty);
+    expect(selected.stopsAfterCurrent, isTrue);
+  });
+
   test('QueueAdvancePlan 值相等', () {
     const a = QueueAdvancePlan(rows: <int>[1, 2]);
     const b = QueueAdvancePlan(rows: <int>[1, 2]);
