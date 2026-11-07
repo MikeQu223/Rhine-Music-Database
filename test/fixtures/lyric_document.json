@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "source": "netease",
+  "timing": "word",
+  "offsetMs": 120,
+  "lines": [
+    {
+      "startMs": 1000,
+      "endMs": 4200,
+      "text": "故事的小黄花",
+      "translation": "The little yellow flower",
+      "words": [
+        {
+          "startMs": 1000,
+          "endMs": 1800,
+          "text": "故事"
+        },
+        {
+          "startMs": 1800,
+          "endMs": 3000,
+          "text": "的小黄花"
+        }
+      ]
+    },
+    {
+      "startMs": 4300,
+      "endMs": 7000,
+      "text": "从出生那年就飘着",
+      "translation": "",
+      "words": []
+    }
+  ],
+  "plainText": ""
+}

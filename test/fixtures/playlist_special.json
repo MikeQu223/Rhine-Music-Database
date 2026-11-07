@@ -1,0 +1,19 @@
+{
+  "provider": "netease",
+  "kind": "playlist",
+  "id": "501234567",
+  "key": "netease:playlist:501234567",
+  "title": "我喜欢的音乐",
+  "artist": "网易云用户",
+  "artists": [],
+  "creatorID": "778899",
+  "albumID": "",
+  "album": "",
+  "cover": "https://p1.music.126.net/like.jpg",
+  "description": "",
+  "wiki": "",
+  "date": "",
+  "duration": 0,
+  "trackCount": 42,
+  "special": true
+}

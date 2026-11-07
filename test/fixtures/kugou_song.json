@@ -1,0 +1,27 @@
+{
+  "provider": "kugou",
+  "kind": "song",
+  "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "key": "kugou:song:a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "title": "夜曲",
+  "artist": "周杰伦",
+  "artists": [
+    {
+      "id": "3520",
+      "name": "周杰伦"
+    }
+  ],
+  "creatorID": "",
+  "albumID": "123456",
+  "album": "十一月的萧邦",
+  "cover": "https://imge.kugou.com/stdmusic/480/cover.jpg",
+  "description": "",
+  "wiki": "",
+  "date": "2005-11-01",
+  "duration": 226000,
+  "trackCount": 0,
+  "albumAudioID": "987654321",
+  "listid": "",
+  "listType": 0,
+  "chart": false
+}

@@ -1,0 +1,23 @@
+{
+  "provider": "netease",
+  "kind": "song",
+  "id": "1901371647",
+  "key": "netease:song:1901371647",
+  "title": "晴天",
+  "artist": "周杰伦",
+  "artists": [
+    {
+      "id": "6452",
+      "name": "周杰伦"
+    }
+  ],
+  "creatorID": "",
+  "albumID": "1899363",
+  "album": "叶惠美",
+  "cover": "https://p1.music.126.net/cover.jpg",
+  "description": "",
+  "wiki": "",
+  "date": "2003-07-31",
+  "duration": 269000,
+  "trackCount": 0
+}
