@@ -240,6 +240,22 @@ void main() {
       expect(controller.status, '清除缓存失败');
       expect(controller.clearingCache, isFalse);
     });
+
+    test('再次清除失败时移除上次成功消息', () async {
+      final store = MockPreferenceStore();
+      final effects = MockSettingsEffects();
+      final controller = buildSettingsController(store: store, effects: effects);
+      await controller.load();
+
+      await controller.clearCache();
+      expect(controller.cacheMessage, '已清除');
+
+      effects.cacheError = StateError('io');
+      await controller.clearCache();
+
+      expect(controller.cacheMessage, '');
+      expect(controller.status, '清除缓存失败');
+    });
   });
 
   group('恢复默认', () {
