@@ -1,8 +1,28 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- M0 §3.7：联网与播放所需的运行时权限。通知权限在 Android 13+ 首次播放前由 Dart 侧请求。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <application
         android:label="RHINE MUSIC DATABASE"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
+        <!-- M0 §3.7：Flutter GPU 必须显式开启；Impeller 后端写为 Vulkan（小写，引擎按
+             flutter_main.cc 的 == "vulkan" 比较）。注意 release 构建中 FlutterLoader 会忽略
+             ImpellerBackend（FlutterEngineFlags 中该 Flag 默认 allowedInRelease=false），
+             实际后端由引擎自动选择；Vulkan 可用性需由 Dart SceneBackend 在运行时检测。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableFlutterGPU"
+            android:value="true" />
+        <meta-data
+            android:name="io.flutter.embedding.android.ImpellerBackend"
+            android:value="vulkan" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
