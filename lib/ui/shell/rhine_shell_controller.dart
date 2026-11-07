@@ -165,7 +165,11 @@ class RhineShellController extends ChangeNotifier {
         if (controller.positions.length != 1) {
           return;
         }
-        _scrollOffsets[index] = controller.position.pixels;
+        final ScrollPosition position = controller.position;
+        if (!position.hasPixels) {
+          return;
+        }
+        _scrollOffsets[index] = position.pixels;
       });
       return controller;
     });
@@ -183,9 +187,14 @@ class RhineShellController extends ChangeNotifier {
     }
     for (final MapEntry<int, ScrollController> entry in _scrollControllers.entries) {
       final ScrollController controller = entry.value;
-      if (controller.positions.length == 1) {
-        _scrollOffsets[entry.key] = controller.position.pixels;
+      if (controller.positions.length != 1) {
+        continue;
       }
+      final ScrollPosition position = controller.position;
+      if (!position.hasPixels) {
+        continue;
+      }
+      _scrollOffsets[entry.key] = position.pixels;
     }
     _restorePending = true;
   }
@@ -214,6 +223,10 @@ class RhineShellController extends ChangeNotifier {
           continue;
         }
         final ScrollPosition position = controller.position;
+        if (!position.hasPixels || !position.hasContentDimensions) {
+          pending = true;
+          continue;
+        }
         if (position.maxScrollExtent + 0.5 < saved) {
           pending = true;
           continue;
@@ -239,7 +252,7 @@ class RhineShellController extends ChangeNotifier {
       return;
     }
     final ScrollPosition position = controller.position;
-    if (position.pixels <= 0.0) {
+    if (!position.hasPixels || position.pixels <= 0.0) {
       return;
     }
     if (!animate) {
