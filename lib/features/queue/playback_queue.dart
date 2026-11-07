@@ -639,6 +639,10 @@ class PlaybackQueue {
     if (!track.isSong || track.id.isEmpty) {
       return false;
     }
+    // 跨平台曲目不能进入当前队列，否则补全出版时会静默消失。
+    if (track.provider != _provider.wire) {
+      return false;
+    }
     if (_index >= 0 && _items[_index].identity == track.key) {
       return true;
     }
@@ -662,6 +666,10 @@ class PlaybackQueue {
   /// 本地与非本地互相隔离（移动端没有本地音乐，守卫保持与 Qt 一致）。
   bool enqueue(Track track, {bool next = false}) {
     if (!track.isSong || track.id.isEmpty) {
+      return false;
+    }
+    // 与 selectTrack 一致：拒绝不匹配平台的曲目，而不是返回成功再丢 id。
+    if (track.provider != _provider.wire) {
       return false;
     }
     final isLocalQueue = _provider.isLocal;

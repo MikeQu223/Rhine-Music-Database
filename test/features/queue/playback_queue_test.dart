@@ -143,6 +143,17 @@ void main() {
     });
   });
 
+  test('跨平台曲目不能入队或选中', () {
+    final queue = PlaybackQueue()
+      ..replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));
+    final foreign = makeTrack('q1', provider: MusicProvider.qq);
+
+    expect(queue.enqueue(foreign), isFalse);
+    expect(queue.selectTrack(foreign), isFalse);
+    expect(queue.items, hasLength(1));
+    expect(queue.currentTrack?.id, 'a');
+  });
+
   group('remove / clearUpcoming / clear', () {
     test('当前曲与越界行不可移除，移除前面的行会修正索引', () {
       final queue = PlaybackQueue();

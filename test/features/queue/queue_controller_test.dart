@@ -153,6 +153,27 @@ void main() {
     await pending;
   });
 
+  test('销毁共享队列的拥有者不影响其他控制器', () {
+    final owner = PlaybackQueueController();
+    final queue = owner.queue;
+    final shared = PlaybackQueueController(queue: queue);
+
+    owner.dispose();
+    queue.replace(<Object?>[makeTrack('a')]);
+
+    expect(shared.items, hasLength(1));
+  });
+
+  test('销毁自有队列解除回调且可重复调用', () {
+    final controller = PlaybackQueueController();
+    final queue = controller.queue;
+
+    controller.dispose();
+    expect(queue.onChanged, isNull);
+
+    controller.dispose();
+  });
+
   test('dispose 后队列变化不再通知', () {
     final controller = PlaybackQueueController();
     var notifications = 0;
