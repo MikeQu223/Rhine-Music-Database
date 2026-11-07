@@ -1,7 +1,10 @@
 package rhine.music.database
 
 import android.content.Context
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -10,11 +13,26 @@ import rhine.music.database.node.NodeHost
 
 class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 必须在 super.onCreate 之前：FlutterActivity 会在 super 里安装 content view，
-        // 之后设置 decorFitsSystemWindows 需要额外一次 relayout 才生效。
-        // 计划 §3.7：edge-to-edge，横屏不预留黑边；不写 screenOrientation，方向完全交给系统。
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
+        // 必须放在 super.onCreate 之后：FlutterActivity 会在 super 末尾重设
+        // systemUiVisibility（API 24-29 上会清掉 LAYOUT_HIDE_NAVIGATION），
+        // 提前调用会让三键导航栏不进入 edge-to-edge。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            // API 35+ 已强制 edge-to-edge；低版本要把系统栏画透明，否则内容会压在默认
+            // 不透明导航栏下面。对比度遮罩交给系统默认策略。
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // API 28-34 默认 DEFAULT，刘海屏横屏会 letterbox；shortEdges 允许内容进入刘海区。
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
     }
 
     /**
