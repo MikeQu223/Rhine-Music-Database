@@ -48,7 +48,7 @@ class _CountingProbe implements LocalFileProbe {
 }
 
 Track track(String id, {MusicProvider provider = MusicProvider.kugou}) => Track(
-      provider: provider,
+      provider: provider.wire,
       id: id,
       title: '歌曲' + id,
       artist: '歌手',
