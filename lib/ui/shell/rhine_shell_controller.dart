@@ -139,6 +139,14 @@ class RhineShellController extends ChangeNotifier {
   /// Back presses the shell can still consume: one per open modal.
   bool get canHandleBack => _modals.isNotEmpty;
 
+  /// True while [restoreScrollOffsets] still has offsets it could not apply.
+  ///
+  /// The shell retries the restore for a bounded number of frames after a
+  /// rotation: the first frame can still report a zero
+  /// [ScrollPosition.maxScrollExtent] for a list that has not been laid out
+  /// yet, and dropping that frame would silently lose the user's position.
+  bool get pendingScrollRestore => _restorePending;
+
   /// Scroll controller scoped to one section, created on first use.
   ///
   /// The instance is stable for the whole lifetime of the controller: an
