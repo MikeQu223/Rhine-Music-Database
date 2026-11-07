@@ -15,12 +15,20 @@ if [[ ! -f "$lib" ]]; then
     exit 1
 fi
 
+sdk_dir=""
+local_properties="$repo_root/android/local.properties"
+if [[ -f "$local_properties" ]]; then
+    # local.properties 是 Java properties；这里只取未转义的 sdk.dir 单行值。
+    sdk_dir="$(sed -n 's/^sdk\.dir=//p' "$local_properties" | tail -n 1)"
+fi
+
 find_readelf() {
     local candidate
     for candidate in \
         "${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/"*/bin/llvm-readelf \
         "${ANDROID_NDK_ROOT:-}/toolchains/llvm/prebuilt/"*/bin/llvm-readelf \
-        "${ANDROID_HOME:-}/ndk/"*/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
+        "${ANDROID_HOME:-}/ndk/"*/toolchains/llvm/prebuilt/*/bin/llvm-readelf \
+        "${sdk_dir:-}/ndk/"*/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
         if [[ -x "$candidate" ]]; then
             printf "%s\n" "$candidate"
             return 0
@@ -35,7 +43,8 @@ if [[ -z "$readelf_bin" ]]; then
 fi
 if [[ -z "$readelf_bin" ]]; then
     echo "[M0] 找不到 llvm-readelf/readelf；设置 ANDROID_NDK_HOME 或安装 binutils" >&2
-    exit 1
+    # 2 表示“工具缺失”，与 1“产物不合格”区分，便于 CI 判断。
+    exit 2
 fi
 
 echo "[M0] readelf: $readelf_bin"
@@ -66,8 +75,8 @@ for align in "${aligns[@]}"; do
         continue
     fi
     value=$((16#$hex))
-    if (( value < 16384 )); then
-        echo "[M0] LOAD 段对齐 $align < 0x4000（16 KB）" >&2
+    if (( value < 16384 || value % 16384 != 0 )); then
+        echo "[M0] LOAD 段对齐 $align 不是 0x4000（16 KB）的整数倍" >&2
         failed=1
     else
         echo "[M0] LOAD 段对齐 $align >= 0x4000"
