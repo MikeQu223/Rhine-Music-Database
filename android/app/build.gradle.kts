@@ -94,7 +94,11 @@ fun verifyNodeBundleManifest(assetsRoot: File, manifestFile: File, problems: Mut
             problems.add("${manifestFile.path} 含不安全路径: $path")
             return@forEachIndexed
         }
-        if (normalized == "bundle.json" || normalized == ".bundle-stamp.json") {
+        if (
+            normalized == "bundle.json" ||
+            normalized == ".bundle-stamp.json" ||
+            normalized.startsWith(".bundle-stamp.json.")
+        ) {
             problems.add("${manifestFile.path} 不能声明保留文件: $path")
             return@forEachIndexed
         }
