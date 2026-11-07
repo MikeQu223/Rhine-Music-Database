@@ -3,4 +3,5 @@ library;
 
 export 'loopback_bridge_server.dart';
 export 'node_host.dart';
+export 'node_host_bridge_channel.dart';
 export 'rhine_environment.dart';

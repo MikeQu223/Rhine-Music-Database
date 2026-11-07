@@ -48,7 +48,13 @@ class LoopbackBridgePeer {
     if (_closed) {
       return;
     }
-    _socket.add(utf8.encode('${jsonEncode(message)}\n'));
+    try {
+      _socket.add(utf8.encode('${jsonEncode(message)}\n'));
+    } on StateError {
+      _closed = true;
+    } on IOException {
+      _closed = true;
+    }
   }
 
   Future<void> close() async {
@@ -58,7 +64,14 @@ class LoopbackBridgePeer {
     _closed = true;
     await _subscription.cancel();
     await _controller.close();
-    _socket.destroy();
+    try {
+      await _socket.flush();
+      await _socket.close();
+    } on IOException {
+      _socket.destroy();
+    } on StateError {
+      _socket.destroy();
+    }
   }
 }
 
@@ -178,6 +191,7 @@ class LoopbackBridgeServer {
     } catch (_) {
       await subscription.cancel();
       socket.destroy();
+      await controller.close();
       rethrow;
     }
 
