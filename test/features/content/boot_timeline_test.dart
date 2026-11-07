@@ -109,18 +109,24 @@ void main() {
   });
 
   group('scan 与 welcome 段', () {
-    test('故障帧放大扫描环，reducedMotion 由视图层处理', () {
+    test('扫描环按 boot-tracks 曲线渐显，故障帧放大', () {
+      expect(timeline.sample(487 / 25 - 5).ringOpacity, closeTo(0, 1e-9));
+      expect(timeline.sample(490 / 25 - 5).ringOpacity, closeTo(0.6, 1e-9));
+      expect(timeline.sample(493 / 25 - 5).ringOpacity, closeTo(1, 1e-9));
       expect(timeline.sample(525 / 25 - 5).ringScale, 1.94);
       expect(timeline.sample(525 / 25 - 5).ringOpacity, 0.32);
       expect(timeline.sample(527 / 25 - 5).ringScale, 1);
-      expect(timeline.sample(527 / 25 - 5).ringOpacity, 0);
+      expect(timeline.sample(527 / 25 - 5).ringOpacity, closeTo(1, 1e-9));
       expect(timeline.sample(528 / 25 - 5).ringBlur, 2.2);
     });
 
-    test('权限文案渐入，21.84 秒后出现装饰线', () {
+    test('权限文案渐入后按轨迹淡出，21.84 秒后出现装饰线', () {
       expect(timeline.sample(19.48 - 5).permissionOpacity, closeTo(0, 1e-9));
       expect(timeline.sample(19.68 - 5).permissionOpacity, closeTo(0.5, 0.01));
-      expect(timeline.sample(21.8 - 5).permissionOpacity, 1);
+      expect(timeline.sample(21.8 - 5).permissionOpacity, closeTo(1, 1e-9));
+      expect(timeline.sample(546 / 25 - 5).permissionOpacity, closeTo(0.4, 1e-9));
+      expect(timeline.sample(549 / 25 - 5).permissionOpacity, closeTo(0.1, 1e-9));
+      expect(timeline.sample(551 / 25 - 5).permissionOpacity, closeTo(0, 1e-9));
       expect(timeline.sample(21.83 - 5).ornament, isFalse);
       expect(timeline.sample(21.84 - 5).ornament, isTrue);
     });
@@ -158,8 +164,19 @@ void main() {
       expect(done.exitBlur, 8);
       expect(timeline.sample(26.16 - 5).white, closeTo(0, 1e-9));
       expect(timeline.sample(26.88 - 5).white, 1);
-      expect(timeline.sample(23.4 - 5).highlight, closeTo(0, 1e-9));
-      expect(timeline.sample(25.1 - 5).highlight, 1);
+      expect(
+        timeline.sample(588 / 25 - 5).highlight,
+        closeTo(4 / 410, 1e-9),
+      );
+      expect(
+        timeline.sample(589 / 25 - 5).highlight,
+        closeTo(39 / 410, 1e-9),
+      );
+      expect(
+        timeline.sample(592 / 25 - 5).highlight,
+        closeTo(225 / 410, 1e-9),
+      );
+      expect(timeline.sample(611 / 25 - 5).highlight, closeTo(1, 1e-9));
     });
   });
 }
