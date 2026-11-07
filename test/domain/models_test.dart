@@ -110,6 +110,15 @@ void main() {
       expect(restored.edition, 'standard');
     });
 
+    test('旧档数字车道归一为字符串键', () {
+      expect(BrowseSnapshot.fromJson(<String, Object?>{'selectedLane': 2}).selectedLane, '2');
+      expect(BrowseSnapshot.fromJson(<String, Object?>{'selectedLane': 0}).selectedLane, '');
+      expect(
+        BrowseSnapshot.fromJson(<String, Object?>{'selectedLane': double.infinity}).selectedLane,
+        '',
+      );
+    });
+
     test('非法 position 归零、index 越界由 safeIndex 钳制', () {
       final snapshot = SessionSnapshot.fromJson({
         'provider': 'qq',

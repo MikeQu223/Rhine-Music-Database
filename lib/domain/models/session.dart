@@ -80,8 +80,8 @@ class BrowseSnapshot {
   final String tab;
   final String keyword;
   final String searchKind;
-  /// 选中车道键，须与 [laneOffsets] 的键一致；空串表示未选择。
-  /// 旧档把车道写成数字序号，读入时按十进制字符串归一。
+  /// 选中车道键；若该车道有记录偏移，键须与 [laneOffsets] 中的键一致。
+  /// 空串表示未选择；旧档把车道写成数字序号（0 表示未选择），读入时归一。
   final String selectedLane;
   final Map<String, int> laneOffsets;
   final String discoverTab;
@@ -127,13 +127,15 @@ class BrowseSnapshot {
   }
 
   /// 兼容旧档的数字车道序号：统一成 laneOffsets 的字符串键。
-  /// 非有限数字（1e401 解码成 Infinity）拒收，避免 toInt 抛错拖垮整档恢复。
+  /// 旧模型默认 0 且从未赋其它值，故 0 按未选择读回；非有限数字
+  /// （1e401 解码成 Infinity）也拒收，避免 toInt 抛错拖垮整档恢复。
   static String _laneKey(Object? value) {
     if (value is String) {
       return value;
     }
     if (value is num && value.isFinite) {
-      return value.toInt().toString();
+      final int index = value.toInt();
+      return index <= 0 ? '' : index.toString();
     }
     return '';
   }
