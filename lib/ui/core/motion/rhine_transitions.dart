@@ -1,10 +1,28 @@
 import 'package:flutter/material.dart';
 
+/// Forward drift curve for the shell page transition.
+const Curve _rhineEnterCurve = Curves.easeOutCubic;
+
+/// Reverse drift curve. Selected instead of [CurvedAnimation.reverseCurve]
+/// because [CurveAnimation] attaches a status listener to its parent and is
+/// never disposed when built from [PageTransitionsBuilder.buildTransitions],
+/// which runs on every animation tick.
+const Curve _rhineExitCurve = Curves.easeInCubic;
+
+/// Fade window: the page is fully opaque once the push is 85 percent done.
+const Interval _rhineFadeInterval = Interval(0.0, 0.85, curve: Curves.easeOut);
+
 /// Shared page transition for the shell.
 ///
 /// The desktop build used a short fade with a 1-2% horizontal drift; there is
 /// no platform-specific zoom or Cupertino slide. When the platform asks for
-/// reduced motion the child is rendered without any transition.
+/// reduced motion the child is rendered without any transition, so the frame
+/// is complete on the first build and no implicit animation runs.
+///
+/// Everything here is built with [CurveTween] + [Animation.drive] rather than
+/// [CurvedAnimation]: the builder runs for every frame of the route animation,
+/// and a [CurvedAnimation] would add a status listener to the parent animation
+/// on each call without ever removing it.
 Widget rhinePageTransition(
   BuildContext context,
   Animation<double> animation,
@@ -15,19 +33,12 @@ Widget rhinePageTransition(
   if (reduceMotion) {
     return child;
   }
-  final Animation<double> enter = CurvedAnimation(
-    parent: animation,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
-  );
-  final Animation<double> fade = CurvedAnimation(
-    parent: animation,
-    curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
-  );
-  final Animation<double> depth = CurvedAnimation(
-    parent: secondaryAnimation,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+  final Curve driftCurve =
+      animation.status == AnimationStatus.reverse ? _rhineExitCurve : _rhineEnterCurve;
+  final Animation<double> enter = animation.drive(CurveTween(curve: driftCurve));
+  final Animation<double> fade = animation.drive(CurveTween(curve: _rhineFadeInterval));
+  final Animation<double> depth = secondaryAnimation.drive(
+    CurveTween(curve: _rhineEnterCurve),
   );
   return SlideTransition(
     position: Tween<Offset>(
@@ -132,11 +143,10 @@ class RhineSheetRoute<T> extends PageRouteBuilder<T> {
            if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
              return child;
            }
-           final Animation<double> curved = CurvedAnimation(
-             parent: animation,
-             curve: Curves.easeOutCubic,
-             reverseCurve: Curves.easeInCubic,
-           );
+           final Curve curve = animation.status == AnimationStatus.reverse
+               ? _rhineExitCurve
+               : _rhineEnterCurve;
+           final Animation<double> curved = animation.drive(CurveTween(curve: curve));
            return SlideTransition(
              position: Tween<Offset>(
                begin: const Offset(0.0, 0.08),
