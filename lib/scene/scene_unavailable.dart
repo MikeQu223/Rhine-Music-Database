@@ -7,6 +7,9 @@ enum SceneUnavailableReason {
   deviceWithoutVulkan('设备或驱动不提供可用的 Vulkan'),
 
   /// Flutter GPU 未启用，或没有强制到 Vulkan 后端。
+  ///
+  /// 预留：当前 [SceneVulkanProbe] 只有布尔结果，静态阶段没有产出路径；
+  /// 设备探针接入后可区分该原因，不能把“未接线”误报成设备不支持。
   flutterGpuDisabled('Flutter GPU 未启用或未强制 Vulkan'),
 
   /// flutter_scene / Flutter GPU 的渲染入口尚未接线。

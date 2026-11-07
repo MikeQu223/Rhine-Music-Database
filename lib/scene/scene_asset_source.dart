@@ -43,6 +43,6 @@ final class MemorySceneAssetSource implements SceneAssetSource {
     if (bytes == null) {
       throw StateError('Missing scene asset: $assetPath');
     }
-    return bytes;
+    return Uint8List.fromList(bytes);
   }
 }

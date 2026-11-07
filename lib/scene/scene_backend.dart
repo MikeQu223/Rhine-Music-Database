@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'scene_fixture.dart';
@@ -21,6 +22,7 @@ abstract interface class SceneBackend {
 
   Future<bool> isAvailable();
 
+  /// 加载固定 fixture；实现会先检查可用性（也可显式先调用 [isAvailable]）。
   Future<void> load(SceneFixture fixture);
 
   Widget build(SceneState state);
@@ -29,6 +31,10 @@ abstract interface class SceneBackend {
 }
 
 /// Vulkan 可用性探测；设备阶段注入真实探测，静态阶段保持未接线。
+///
+/// 当前布尔结果无法区分“设备无 Vulkan”与“Flutter GPU 未启用”，因此
+/// [SceneUnavailableReason.flutterGpuDisabled] 仅作为设备探针的预留原因；
+/// 静态阶段统一返回 false 时归为 [SceneUnavailableReason.deviceWithoutVulkan]。
 abstract interface class SceneVulkanProbe {
   Future<bool> supportsVulkan();
 }
@@ -96,7 +102,17 @@ final class VulkanSceneBackend implements SceneBackend {
       _unavailable = const SceneUnavailable(SceneUnavailableReason.rendererNotWired);
       return false;
     }
-    final supportsVulkan = await _probe.supportsVulkan();
+    bool supportsVulkan;
+    try {
+      supportsVulkan = await _probe.supportsVulkan();
+    } catch (error) {
+      _available = false;
+      _unavailable = SceneUnavailable(
+        SceneUnavailableReason.deviceWithoutVulkan,
+        detail: 'Vulkan 探测失败: ' + error.toString(),
+      );
+      return false;
+    }
     if (!supportsVulkan) {
       _available = false;
       _unavailable = const SceneUnavailable(SceneUnavailableReason.deviceWithoutVulkan);
@@ -113,8 +129,11 @@ final class VulkanSceneBackend implements SceneBackend {
       throw const SceneUnavailable(SceneUnavailableReason.backendDisposed);
     }
     if (!_available) {
-      throw _unavailable ??
-          const SceneUnavailable(SceneUnavailableReason.rendererNotWired);
+      final available = await isAvailable();
+      if (!available) {
+        throw _unavailable ??
+            const SceneUnavailable(SceneUnavailableReason.rendererNotWired);
+      }
     }
     final entry = _entry;
     if (entry == null) {
@@ -239,7 +258,7 @@ final class _SceneBackendErrorSurface extends StatelessWidget {
 }
 
 /// “3D 不可用”占位；不包含任何 GLES、2D 或 Qt 回退入口。
-class SceneUnavailableView extends StatelessWidget {
+final class SceneUnavailableView extends StatelessWidget {
   const SceneUnavailableView({
     super.key,
     required this.reason,
@@ -255,6 +274,7 @@ class SceneUnavailableView extends StatelessWidget {
     return Semantics(
       container: true,
       label: SceneUnavailable.userMessage,
+      excludeSemantics: true,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -268,12 +288,14 @@ class SceneUnavailableView extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleMedium,
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 8),
-              Text(
-                diagnostic,
-                style: Theme.of(context).textTheme.bodySmall,
-                textAlign: TextAlign.center,
-              ),
+              if (kDebugMode) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  diagnostic,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ],
           ),
         ),

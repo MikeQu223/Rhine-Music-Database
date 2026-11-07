@@ -7,6 +7,7 @@ library;
 export 'scene_asset_source.dart';
 export 'scene_backend.dart';
 export 'scene_fixture.dart';
+export 'scene_input.dart';
 export 'scene_state.dart';
 export 'scene_unavailable.dart';
 export 'widgets/scene_surface.dart';
