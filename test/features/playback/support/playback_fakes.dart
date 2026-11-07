@@ -141,3 +141,32 @@ class FakePlaybackResolver implements PlaybackResolver {
     return source ?? defaultPlaybackSource;
   }
 }
+
+/// 按档位/替代源/试听标记编排返回值的解析器；handler 抛错即模拟失败。
+class ScriptedPlaybackResolver implements PlaybackResolver {
+  ScriptedPlaybackResolver(this.handler);
+
+  final FutureOr<PlaybackSource?> Function(
+    Track track,
+    AudioQuality quality,
+    bool alternative,
+    bool preview,
+  ) handler;
+
+  final List<AudioQuality> qualities = <AudioQuality>[];
+  final List<bool> alternatives = <bool>[];
+  final List<bool> previews = <bool>[];
+
+  @override
+  Future<PlaybackSource?> resolve(
+    Track track, {
+    required AudioQuality quality,
+    bool alternative = false,
+    bool preview = false,
+  }) async {
+    qualities.add(quality);
+    alternatives.add(alternative);
+    previews.add(preview);
+    return handler(track, quality, alternative, preview);
+  }
+}

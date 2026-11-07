@@ -15,6 +15,7 @@ import '../../domain/domain.dart';
 import '../queue/playback_history.dart';
 import '../queue/playback_queue.dart';
 import 'audio_engine.dart';
+import 'playback_fallback.dart';
 import 'playback_quality.dart';
 import 'playback_resolver.dart';
 import 'preferences_store.dart';
@@ -26,9 +27,12 @@ class PlaybackController extends ChangeNotifier {
     PlaybackQueue? queue,
     PreferencesStore? preferences,
     PlaybackHistoryStore? history,
+    PlaybackResolutionPolicy? resolutionPolicy,
     this.headersProvider,
   })  : _engine = engine,
         _resolver = resolver,
+        _resolutionPolicy =
+            resolutionPolicy ?? const QualityFallbackPlaybackPolicy(),
         queue = queue ?? PlaybackQueue(),
         _preferences = preferences ?? MemoryPreferencesStore(),
         _history = history {
@@ -43,6 +47,7 @@ class PlaybackController extends ChangeNotifier {
 
   final AudioEngine _engine;
   final PlaybackResolver _resolver;
+  final PlaybackResolutionPolicy _resolutionPolicy;
   final PreferencesStore _preferences;
   final PlaybackHistoryStore? _history;
   final PlaybackQueue queue;
@@ -79,6 +84,7 @@ class PlaybackController extends ChangeNotifier {
   bool _resumePaused = false;
   String _status = '';
   String _actualQuality = '';
+  PlaybackResolution? _lastResolution;
 
   MusicProvider get provider => queue.provider;
 
@@ -103,6 +109,9 @@ class PlaybackController extends ChangeNotifier {
   bool get alternative => _alternative;
 
   String get status => _status;
+
+  /// 最近一次成功解析的详情（尝试档位、是否降级、是否回退正式音源）。
+  PlaybackResolution? get lastResolution => _lastResolution;
 
   Duration get position => _position;
 
@@ -159,6 +168,7 @@ class PlaybackController extends ChangeNotifier {
     _endedHandled = false;
     _current = track;
     _actualQuality = '';
+    _lastResolution = null;
     _position = resumePosition ?? Duration.zero;
     _duration = track.duration;
     _status = '正在准备：' + track.title;
@@ -170,12 +180,13 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> _prepare(Track track) async {
     final generation = _generation;
-    final requestedQuality = effectiveQuality(queue.provider, _quality);
-    PlaybackSource? audio;
+    PlaybackResolution? resolution;
     try {
-      audio = await _resolver.resolve(
+      resolution = await _resolutionPolicy.resolve(
+        _resolver,
         track,
-        quality: requestedQuality,
+        provider: queue.provider,
+        quality: _quality,
         alternative: _alternative,
         preview: _previewRequested,
       );
@@ -195,10 +206,11 @@ class PlaybackController extends ChangeNotifier {
     if (generation != _generation) {
       return;
     }
-    if (audio == null || audio.url.isEmpty) {
+    if (resolution == null || resolution.source.url.isEmpty) {
       _fail('此歌曲暂无可用音源，请检查登录和歌曲权限');
       return;
     }
+    final audio = resolution.source;
     Map<String, String> headers = const <String, String>{};
     final hook = headersProvider;
     if (hook != null) {
@@ -243,11 +255,14 @@ class PlaybackController extends ChangeNotifier {
     _resumePaused = false;
     _loading = false;
     _failed = false;
+    _lastResolution = resolution;
     _actualQuality = _describeQuality(audio);
     _trial = _previewRequested || _hasFreeTrial(audio);
     _status = _trial
         ? '当前音源为试听片段'
-        : '正在播放：' + track.title + _playingSuffix(audio, trial: _trial);
+        : '正在播放：' +
+            track.title +
+            _playingSuffix(audio, trial: _trial, resolution: resolution);
     _notify();
     unawaited(_recordHistory(track));
   }
@@ -413,6 +428,7 @@ class PlaybackController extends ChangeNotifier {
     }
     _generation++;
     _actualQuality = '';
+    _lastResolution = null;
     _failed = false;
     _trial = false;
     _loading = true;
@@ -445,6 +461,7 @@ class PlaybackController extends ChangeNotifier {
     _duration = Duration.zero;
     _status = '';
     _actualQuality = '';
+    _lastResolution = null;
     queue.clear();
     await _safeStop();
     onCurrentTrackChanged?.call(null);
@@ -568,13 +585,21 @@ class PlaybackController extends ChangeNotifier {
     return '标准';
   }
 
-  static String _playingSuffix(PlaybackSource source, {required bool trial}) {
+  static String _playingSuffix(
+    PlaybackSource source, {
+    required bool trial,
+    PlaybackResolution? resolution,
+  }) {
     if (trial) {
       return '';
     }
     var suffix = '（' + _describeQuality(source) + '）';
     if (source.qualityFallback.isNotEmpty) {
       suffix += '（已切换为' + source.qualityFallback + '音质）';
+    }
+    final note = resolution?.qualityNote;
+    if (note != null) {
+      suffix += '（' + note + '）';
     }
     return suffix;
   }
