@@ -168,7 +168,8 @@ class NodeHostRuntimeEvent {
       bundleVersion: _string(value, 'bundleVersion'),
       message: _string(value, 'message'),
       port: value['port'] is int ? value['port']! as int : null,
-      exitCode: value['exitCode'] is int ? value['exitCode']! as int : null,
+      // Kotlin 的 runtime-exited 使用 'code'，不是 'exitCode'。
+      exitCode: value['code'] is int ? value['code']! as int : null,
     );
   }
 
@@ -209,7 +210,8 @@ abstract interface class NodeHostChannel {
   Stream<NodeHostRuntimeEvent> get events;
 }
 
-/// Android MethodChannel 实现；其他平台会以 `not_attached` 失败。
+/// Android MethodChannel 实现；prepare/start/status 在其他平台会以
+/// `not_attached` 失败，[events] 仅返回空事件流。
 class MethodChannelNodeHost implements NodeHostChannel {
   MethodChannelNodeHost({
     MethodChannel? methodChannel,
@@ -222,6 +224,12 @@ class MethodChannelNodeHost implements NodeHostChannel {
 
   final MethodChannel _method;
   final EventChannel _event;
+
+  /// EventChannel 每次 receiveBroadcastStream 都会新建订阅并覆盖 native sink；
+  /// 这里只创建一次，保证多个消费者共享同一条流。
+  late final Stream<NodeHostRuntimeEvent> _events = _event
+      .receiveBroadcastStream()
+      .map<NodeHostRuntimeEvent>(NodeHostRuntimeEvent.fromEvent);
 
   @override
   Future<NodeHostPrepared> prepare() async {
@@ -259,9 +267,7 @@ class MethodChannelNodeHost implements NodeHostChannel {
   }
 
   @override
-  Stream<NodeHostRuntimeEvent> get events => _event
-      .receiveBroadcastStream()
-      .map<NodeHostRuntimeEvent>(NodeHostRuntimeEvent.fromEvent);
+  Stream<NodeHostRuntimeEvent> get events => _events;
 
   Future<T> _guard<T>(Future<T> Function() action) async {
     try {

@@ -39,6 +39,7 @@ class LoopbackBridgePeer {
   final StreamController<Map<String, Object?>> _controller;
   bool _closed = false;
 
+  /// 单订阅流：消息在首个 listen 之前会被缓冲。
   Stream<Map<String, Object?>> get messages => _messages;
 
   bool get isClosed => _closed;
@@ -141,8 +142,10 @@ class LoopbackBridgeServer {
       onTimeout: () => throw TimeoutException('等待 Node 运行时连接超时', timeout),
     );
 
+    // 单订阅 controller 会缓冲 listen 之前的消息；Node 可能在 accept 返回前
+    // 就写入回包，broadcast 会把它们静默丢弃。桥接通道只允许一个消费者。
     final StreamController<Map<String, Object?>> controller =
-        StreamController<Map<String, Object?>>.broadcast();
+        StreamController<Map<String, Object?>>();
     final Completer<void> handshake = Completer<void>();
     late final StreamSubscription<String> subscription;
 
