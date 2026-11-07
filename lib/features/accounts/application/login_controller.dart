@@ -404,8 +404,16 @@ class LoginController extends ChangeNotifier {
     LoginMethod method,
     Account account,
   ) async {
+    if (_disposed || token != _generation) {
+      return;
+    }
     if (account.provider != method.provider) {
       _fail('登录返回的平台与预期不一致');
+      return;
+    }
+    if (!account.isSignedIn) {
+      // 缺少 uid/authenticated 的账号不能进入登录成功态，更不能写回缓存。
+      _fail(LoginFailureMessages.invalidAccount);
       return;
     }
     try {

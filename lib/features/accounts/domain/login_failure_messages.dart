@@ -25,6 +25,9 @@ abstract final class LoginFailureMessages {
 
   static const String generic = '登录失败，请重试';
 
+  /// 上游登录结果缺少 uid/authenticated；不能当成已登录账号。
+  static const String invalidAccount = '登录返回的账号信息无效，请重试';
+
   static String forFailure(MusicFailure failure, {LoginMethod? method}) {
     final details = failure.details;
     final code = _intValue(details['upstreamCode']) ??

@@ -113,6 +113,9 @@ class FakeLoginGateway implements LoginGateway {
 
   final List<AccountScope> fetchedScopes = <AccountScope>[];
   final Map<String, Account> accounts = <String, Account>{};
+
+  /// 显式指定上游返回的账号（例如游客账号，用于验证拒绝逻辑）。
+  Account? fetchedAccount;
   Object? fetchError;
   Completer<Account>? fetchGate;
 
@@ -196,6 +199,10 @@ class FakeLoginGateway implements LoginGateway {
     if (gate != null) {
       return gate.future;
     }
+    final explicit = fetchedAccount;
+    if (explicit != null) {
+      return explicit;
+    }
     return accounts[scope.key] ??
         signedIn(
           scope.provider,
@@ -215,6 +222,28 @@ class FakeLoginGateway implements LoginGateway {
 }
 
 MemoryAccountStore newStore() => MemoryAccountStore();
+
+/// 可阻塞的偏好存储：用于验证并发切换时作用域写入的先后顺序。
+class GatedSessionPreferences implements SessionPreferences {
+  AccountScope? _scope;
+  final List<AccountScope> writes = <AccountScope>[];
+  final List<Completer<void>> gates = <Completer<void>>[];
+  bool blockWrites = false;
+
+  @override
+  Future<AccountScope?> readScope() async => _scope;
+
+  @override
+  Future<void> writeScope(AccountScope scope) async {
+    writes.add(scope);
+    if (blockWrites) {
+      final gate = Completer<void>();
+      gates.add(gate);
+      await gate.future;
+    }
+    _scope = scope;
+  }
+}
 
 MemorySessionPreferences newPreferences([AccountScope? scope]) {
   final preferences = MemorySessionPreferences();
