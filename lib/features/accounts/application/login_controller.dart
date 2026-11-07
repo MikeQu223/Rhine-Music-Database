@@ -454,6 +454,16 @@ class LoginController extends ChangeNotifier {
       return;
     }
     if (token != _generation || _disposed) {
+      // 写盘期间用户已取消或切换平台：撤销这次迟到写入，避免下次启动
+      // 把从未完成登录的账号当成已登录。仅当缓存仍是本账号时才清理。
+      try {
+        final current = await store.read(method.scope);
+        if (current == account) {
+          await store.clear(method.scope);
+        }
+      } catch (_) {
+        // 回滚失败不能掩盖取消/切换的最终状态。
+      }
       return;
     }
     _pollTimer?.cancel();
