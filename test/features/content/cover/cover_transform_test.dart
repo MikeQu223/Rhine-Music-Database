@@ -95,7 +95,7 @@ void main() {
     expect(controller.transform.rotation, closeTo(math.pi / 4, 1e-9));
   });
 
-  test('单指绕视口中心旋转并跨角度归一', () {
+  test('单指绕视口中心旋转并按增量归一', () {
     final controller = CoverViewerController(viewport: const Size(200, 200));
     controller.handleScaleStart(
       const ScaleStartDetails(localFocalPoint: Offset(200, 100)),
@@ -108,7 +108,26 @@ void main() {
     controller.handleScaleUpdate(
       const ScaleUpdateDetails(localFocalPoint: Offset(100, 0), pointerCount: 1),
     );
-    expect(controller.transform.rotation, closeTo(math.pi, 1e-9));
+    expect(controller.transform.rotation, closeTo(-math.pi / 2, 1e-9));
+  });
+
+  test('单指跨 -π 边界的增量归一', () {
+    final controller = CoverViewerController(viewport: const Size(200, 200));
+    Offset point(double angle) => Offset(
+          100 + 100 * math.cos(angle),
+          100 + 100 * math.sin(angle),
+        );
+    controller.handleScaleStart(
+      ScaleStartDetails(localFocalPoint: point(3 * math.pi / 4)),
+    );
+    controller.handleScaleUpdate(
+      ScaleUpdateDetails(
+        localFocalPoint: point(-3 * math.pi / 4),
+        pointerCount: 1,
+      ),
+    );
+    // Δ = -3π/2，归一为 +π/2。
+    expect(controller.transform.rotation, closeTo(math.pi / 2, 1e-9));
   });
 
   test('reset 与 toggleZoom', () {
