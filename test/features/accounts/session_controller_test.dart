@@ -10,6 +10,7 @@ import 'package:rhine_music_database/features/accounts/domain/account_store.dart
 import 'package:rhine_music_database/features/accounts/domain/login_failure_messages.dart';
 import 'package:rhine_music_database/features/accounts/domain/login_method.dart';
 import 'package:rhine_music_database/features/accounts/domain/login_state.dart';
+import 'package:rhine_music_database/features/accounts/domain/session_preferences.dart';
 
 import 'support/fakes.dart';
 
@@ -323,6 +324,38 @@ void main() {
     expect(session.status, '已退出登录');
     expect(session.isSignedIn, isFalse);
     expect(await store.read(AccountScope.forProvider(MusicProvider.netease)), isNull);
+  });
+
+  test('迟到的账号写入排在退出清理之前', () async {
+    final gated = GatedAccountStore();
+    final gatedSession = SessionController(
+      gateway: gateway,
+      store: gated,
+      preferences: newPreferences(),
+      clock: clock,
+    );
+    addTearDown(gatedSession.dispose);
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    await gated.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await gatedSession.initialize();
+    expect(gatedSession.isSignedIn, isTrue);
+
+    gated.blockWrites = true;
+    final refreshing = gatedSession.refreshAccount();
+    await clock.flushMicrotasks();
+    expect(gated.writeGates, hasLength(1));
+
+    final loggingOut = gatedSession.logout();
+    await clock.flushMicrotasks();
+    // 清理必须排在在途写入之后，否则迟到的写入会把账号写回缓存。
+    gated.writeGates.single.complete();
+    await refreshing;
+    await loggingOut;
+
+    expect(gatedSession.isSignedIn, isFalse);
+    expect(gatedSession.status, '已退出登录');
+    expect(await gated.read(scope), isNull);
   });
 
   test('恢复时上游返回游客账号按登录失效处理', () async {
