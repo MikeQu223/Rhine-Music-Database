@@ -1,0 +1,242 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/domain/models/account.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
+import 'package:rhine_music_database/features/accounts/application/session_controller.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_store.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_method.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_state.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  late FakeLoginClock clock;
+  late FakeLoginGateway gateway;
+  late MemoryAccountStore store;
+  late MemorySessionPreferences preferences;
+  late SessionController session;
+  final scopeChanges = <String>[];
+  final accountChanges = <String>[];
+  final logouts = <String>[];
+
+  setUp(() {
+    clock = FakeLoginClock();
+    gateway = FakeLoginGateway();
+    store = newStore();
+    preferences = newPreferences();
+    scopeChanges.clear();
+    accountChanges.clear();
+    logouts.clear();
+    session = SessionController(
+      gateway: gateway,
+      store: store,
+      preferences: preferences,
+      clock: clock,
+      onScopeChanged: (previous, next) {
+        scopeChanges.add('${previous.key}->${next.key}');
+      },
+      onAccountChanged: (scope) => accountChanges.add(scope.key),
+      onLogout: (scope) => logouts.add(scope.key),
+    );
+  });
+
+  tearDown(() => session.dispose());
+
+  test('初始化默认网易云并从缓存恢复账号', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1', nickname: '网易用户'),
+    );
+    gateway.accounts['netease'] =
+        signedIn(MusicProvider.netease, uid: 'n-1', nickname: '网易用户');
+    await session.initialize();
+    expect(session.provider, MusicProvider.netease);
+    expect(session.account.uid, 'n-1');
+    expect(session.accountLabel, '网易用户');
+    expect(session.isSignedIn, isTrue);
+    expect(session.isRestoring, isFalse);
+    expect(session.status, contains('已登录'));
+  });
+
+  test('平台切换隔离账号，旧平台缓存不被覆盖', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1', nickname: '网易用户'),
+    );
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'q-1', nickname: 'QQ 用户'),
+    );
+    gateway.accounts['netease'] =
+        signedIn(MusicProvider.netease, uid: 'n-1');
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
+
+    await session.initialize();
+    expect(scopeChanges, isEmpty);
+
+    await session.switchTo(AccountScope.forProvider(MusicProvider.qq));
+    expect(session.provider, MusicProvider.qq);
+    expect(session.account.uid, 'q-1');
+    expect(scopeChanges, <String>['netease->qq']);
+
+    await session.switchTo(AccountScope.forProvider(MusicProvider.netease));
+    expect(session.account.uid, 'n-1');
+    expect(scopeChanges, <String>['netease->qq', 'qq->netease']);
+    expect(await store.read(AccountScope.forProvider(MusicProvider.qq)), isNotNull);
+  });
+
+  test('酷狗标准版与概念版凭据、账号完全独立', () async {
+    await store.write(
+      AccountScope.kugou(KugouEdition.standard),
+      signedIn(MusicProvider.kugou, uid: 'k-standard', nickname: '标准'),
+    );
+    await store.write(
+      AccountScope.kugou(KugouEdition.concept),
+      signedIn(MusicProvider.kugou, uid: 'k-concept', nickname: '概念'),
+    );
+    gateway.accounts['kugou:standard'] =
+        signedIn(MusicProvider.kugou, uid: 'k-standard');
+    gateway.accounts['kugou:concept'] =
+        signedIn(MusicProvider.kugou, uid: 'k-concept');
+
+    await session.initialize();
+    await session.switchTo(AccountScope.kugou(KugouEdition.standard));
+    expect(session.account.uid, 'k-standard');
+    expect(session.edition, KugouEdition.standard);
+
+    await session.switchTo(AccountScope.kugou(KugouEdition.concept));
+    expect(session.account.uid, 'k-concept');
+    expect(session.edition, KugouEdition.concept);
+    expect(session.platformLabel, contains('概念版'));
+    expect(
+      (await store.read(AccountScope.kugou(KugouEdition.standard)))?.uid,
+      'k-standard',
+    );
+  });
+
+  test('切换后先显示缓存身份，再后台刷新为最新账号', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'cached', nickname: '缓存昵称'),
+    );
+    await session.initialize();
+    gateway.fetchGate = Completer<Account>();
+
+    final switching = session.switchTo(AccountScope.forProvider(MusicProvider.qq));
+    await clock.flushMicrotasks();
+    expect(session.account.uid, 'cached');
+    expect(session.accountLabel, '缓存昵称');
+    expect(session.isRestoring, isTrue);
+    expect(session.status, contains('恢复'));
+
+    gateway.fetchGate!.complete(
+      signedIn(MusicProvider.qq, uid: 'fresh', nickname: '最新昵称'),
+    );
+    await switching;
+    expect(session.account.uid, 'fresh');
+    expect(session.accountLabel, '最新昵称');
+    expect(session.isRestoring, isFalse);
+    expect(accountChanges, contains('qq'));
+  });
+
+  test('恢复时 401 只标记登录失效并清账号，不清其他平台缓存', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'q-1'),
+    );
+    gateway.fetchError = failure(
+      MusicFailureKind.authExpired,
+      message: '登录已失效，请重新登录',
+    );
+    await session.initialize();
+    await session.switchTo(AccountScope.forProvider(MusicProvider.netease));
+    expect(session.isLoginExpired, isTrue);
+    expect(session.isSignedIn, isFalse);
+    expect(session.account.displayName, '登录已失效');
+    expect(session.status, contains('登录已失效'));
+    expect(await store.read(AccountScope.forProvider(MusicProvider.netease)), isNull);
+    expect(await store.read(AccountScope.forProvider(MusicProvider.qq)), isNotNull);
+  });
+
+  test('退出登录清账号缓存并触发最近播放清理回调', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    gateway.accounts['netease'] =
+        signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    expect(session.isSignedIn, isTrue);
+
+    await session.logout();
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '已退出登录');
+    expect(logouts, <String>['netease']);
+    expect(gateway.logoutScopes.single.key, 'netease');
+    expect(await store.read(AccountScope.forProvider(MusicProvider.netease)), isNull);
+  });
+
+  test('塞壬无需登录，不发账号请求', () async {
+    preferences = newPreferences(AccountScope.forProvider(MusicProvider.siren));
+    session.dispose();
+    session = SessionController(
+      gateway: gateway,
+      store: store,
+      preferences: preferences,
+      clock: clock,
+    );
+    await session.initialize();
+    expect(session.provider, MusicProvider.siren);
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, contains('无需登录'));
+    expect(gateway.fetchedScopes, isEmpty);
+    expect(session.loginState.phase, LoginPhase.idle);
+  });
+
+  test('本地平台被隐藏且不能切换', () async {
+    await session.initialize();
+    final result = await session.switchTo(
+      AccountScope.forProvider(MusicProvider.local),
+    );
+    expect(result, isFalse);
+    expect(session.provider, MusicProvider.netease);
+  });
+
+  test('登录方法必须匹配当前平台与版本', () async {
+    await session.initialize();
+    await session.beginLogin(LoginMethod.qqQr);
+    expect(gateway.createdMethods, isEmpty);
+    expect(session.loginState.phase, LoginPhase.idle);
+
+    await session.switchTo(AccountScope.kugou(KugouEdition.concept));
+    await session.beginLogin(LoginMethod.kugouStandardQr);
+    expect(gateway.createdMethods, isEmpty);
+    await session.beginLogin(LoginMethod.kugouConceptQr);
+    expect(gateway.createdMethods, <LoginMethod>[LoginMethod.kugouConceptQr]);
+  });
+
+  test('markLoginExpired 只失效账号并保留其他平台', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'q-1'),
+    );
+    gateway.accounts['netease'] =
+        signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    await session.markLoginExpired();
+    expect(session.isLoginExpired, isTrue);
+    expect(session.isSignedIn, isFalse);
+    expect(await store.read(AccountScope.forProvider(MusicProvider.qq)), isNotNull);
+  });
+}

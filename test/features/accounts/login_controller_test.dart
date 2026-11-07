@@ -1,0 +1,251 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/domain/models/account.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
+import 'package:rhine_music_database/features/accounts/application/login_controller.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_store.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_failure_messages.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_gateway.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_method.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_state.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  group('LoginController 二维码', () {
+    late FakeLoginClock clock;
+    late FakeLoginGateway gateway;
+    late MemoryAccountStore store;
+    late LoginController controller;
+
+    setUp(() {
+      clock = FakeLoginClock();
+      gateway = FakeLoginGateway();
+      store = newStore();
+      controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+      );
+    });
+
+    tearDown(() => controller.dispose());
+
+    test('801 → 802 → 803 成功，轮询计数与账号写回正确', () async {
+      gateway.pollResults.addAll(const <QrPollResult>[
+        QrPollResult(code: 801),
+        QrPollResult(code: 802),
+        QrPollResult(code: 803),
+      ]);
+      Account? authenticated;
+      controller.dispose();
+      controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+        onAuthenticated: (scope, account) {
+          authenticated = account;
+        },
+      );
+
+      await controller.startQr(LoginMethod.neteaseQr);
+      expect(controller.state.phase, LoginPhase.waiting);
+      expect(controller.state.qrKey, 'qr-key');
+      expect(controller.state.qrImage, qrDataUri);
+
+      await clock.elapse(const Duration(seconds: 1));
+      expect(controller.state.phase, LoginPhase.waiting);
+      expect(controller.state.pollCount, 1);
+
+      await clock.elapse(const Duration(seconds: 1));
+      expect(controller.state.phase, LoginPhase.scanned);
+      expect(controller.state.status, contains('确认'));
+
+      await clock.elapse(const Duration(seconds: 1));
+      expect(controller.state.phase, LoginPhase.success);
+      expect(controller.state.pollCount, 3);
+      expect(controller.state.qrKey, isEmpty);
+      expect(controller.state.status, contains('已登录'));
+      expect(authenticated?.provider, MusicProvider.netease);
+      expect(gateway.fetchedScopes.single.key, 'netease');
+      expect(
+        (await store.read(AccountScope.forProvider(MusicProvider.netease)))
+            .isSignedIn,
+        isTrue,
+      );
+    });
+
+    test('800 过期，清空二维码并停止轮询', () async {
+      gateway.pollResults.add(
+        const QrPollResult(code: 800, message: '二维码已过期，请重新生成'),
+      );
+      await controller.startQr(LoginMethod.qqQr);
+      await clock.elapse(const Duration(seconds: 1));
+      expect(controller.state.phase, LoginPhase.expired);
+      expect(controller.state.error, contains('过期'));
+      expect(controller.state.qrKey, isEmpty);
+      await clock.elapse(const Duration(seconds: 5));
+      expect(gateway.checkCalls, 1);
+    });
+
+    test('300 次未扫超时，状态为 expired 且不再轮询', () async {
+      gateway.pollResults.addAll(
+        List<QrPollResult>.generate(300, (_) => const QrPollResult(code: 801)),
+      );
+      await controller.startQr(LoginMethod.qqQr);
+      for (var i = 0; i < 300; i++) {
+        await clock.elapse(const Duration(seconds: 1));
+      }
+      expect(gateway.checkCalls, 300);
+      expect(controller.state.phase, LoginPhase.expired);
+      expect(controller.state.status, LoginFailureMessages.qrTimeout);
+      await clock.elapse(const Duration(seconds: 5));
+      expect(gateway.checkCalls, 300);
+    });
+
+    test('取消调用 qr/cancel 并阻止之后的轮询', () async {
+      gateway.pollResults.add(const QrPollResult(code: 801));
+      await controller.startQr(LoginMethod.neteaseQr);
+      await clock.elapse(const Duration(seconds: 1));
+      final callsBefore = gateway.checkCalls;
+      await controller.cancel();
+      expect(gateway.cancelKeys, <String>['qr-key']);
+      expect(controller.state.phase, LoginPhase.cancelled);
+      expect(controller.state.qrKey, isEmpty);
+      await clock.elapse(const Duration(seconds: 5));
+      expect(gateway.checkCalls, callsBefore);
+    });
+
+    test('二维码格式非法时失败且不开始轮询', () async {
+      gateway.ticket = const QrTicket(key: 'bad', image: 'not-a-data-uri');
+      await controller.startQr(LoginMethod.neteaseQr);
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.status, contains('格式无效'));
+      expect(gateway.checkCalls, 0);
+    });
+
+    test('旧二维码创建结果在切换方式后不得回写', () async {
+      gateway.createGate = Completer<QrTicket>();
+      final pending = controller.startQr(LoginMethod.qqQr);
+      await clock.flushMicrotasks();
+      await controller.startSms(LoginMethod.neteaseSms);
+      expect(controller.state.isSms, isTrue);
+      gateway.createGate!
+          .complete(const QrTicket(key: 'new-key', image: qrDataUri));
+      await pending;
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.idle);
+      expect(controller.state.qrKey, isEmpty);
+    });
+  });
+
+  group('LoginController 短信', () {
+    late FakeLoginClock clock;
+    late FakeLoginGateway gateway;
+    late MemoryAccountStore store;
+    late LoginController controller;
+
+    setUp(() {
+      clock = FakeLoginClock();
+      gateway = FakeLoginGateway();
+      store = newStore();
+      controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+      );
+    });
+
+    tearDown(() => controller.dispose());
+
+    test('手机号校验、60 秒重发冷却与发送成功文案', () async {
+      await controller.startSms(LoginMethod.neteaseSms);
+      await controller.sendSmsCode('123');
+      expect(controller.state.error, contains('手机号码'));
+      expect(gateway.sendSmsCalls, 0);
+
+      await controller.sendSmsCode('13800138000');
+      expect(gateway.sendSmsCalls, 1);
+      expect(controller.state.smsCooldown, const Duration(seconds: 60));
+      expect(controller.state.status, contains('验证码已发送'));
+
+      await controller.sendSmsCode('13800138000');
+      expect(gateway.sendSmsCalls, 1);
+      expect(controller.state.error, contains('请等待'));
+
+      await clock.elapse(const Duration(seconds: 60));
+      expect(controller.state.smsCooldown, Duration.zero);
+      await controller.sendSmsCode('13800138000');
+      expect(gateway.sendSmsCalls, 2);
+    });
+
+    test('验证码格式错误不发请求；正确后登录成功', () async {
+      gateway.smsAccount = signedIn(
+        MusicProvider.netease,
+        uid: 'sms-1',
+        nickname: '短信用户',
+      );
+      await controller.startSms(LoginMethod.neteaseSms);
+      await controller.submitSmsCode(phone: '13800138000', captcha: '12');
+      expect(controller.state.error, contains('验证码'));
+      expect(gateway.smsLoginCalls, 0);
+
+      await controller.submitSmsCode(phone: '13800138000', captcha: '1234');
+      expect(gateway.smsLoginCalls, 1);
+      expect(controller.state.phase, LoginPhase.success);
+      expect(controller.state.account?.uid, 'sms-1');
+      expect((await store.read(AccountScope.forProvider(MusicProvider.netease)))
+          .nickname, '短信用户');
+    });
+
+    test('登录失败保留表单并显示失败文案', () async {
+      gateway.smsLoginError = failure(
+        MusicFailureKind.provider,
+        message: '验证码错误',
+      );
+      await controller.startSms(LoginMethod.neteaseSms);
+      await controller.submitSmsCode(phone: '13800138000', captcha: '1234');
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.error, '验证码错误');
+      expect(controller.state.isSms, isTrue);
+    });
+  });
+
+  group('登录失败与冷却', () {
+    test('设备上限文案优先于通用失败', () {
+      final mapped = LoginFailureMessages.forFailure(
+        failure(
+          MusicFailureKind.provider,
+          details: <String, Object?>{'upstreamCode': 20279},
+        ),
+      );
+      expect(mapped, LoginFailureMessages.deviceLimit);
+    });
+
+    test('rateLimited 的 retryAfter 形成冷却并阻止立即重试', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..createError = failure(
+          MusicFailureKind.rateLimited,
+          retryAfter: const Duration(seconds: 5),
+        );
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startQr(LoginMethod.qqQr);
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.cooldown, const Duration(seconds: 5));
+      expect(controller.state.canRegenerate, isFalse);
+      await clock.elapse(const Duration(seconds: 5));
+      expect(controller.state.cooldown, Duration.zero);
+      expect(controller.state.canRegenerate, isTrue);
+    });
+  });
+}
