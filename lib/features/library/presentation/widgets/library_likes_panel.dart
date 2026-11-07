@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../../domain/models/library_item.dart';
+import '../../../../domain/provider.dart';
 import '../../application/library_controller.dart';
 import '../../domain/library_state.dart';
 import 'library_status_panel.dart';
@@ -44,7 +45,7 @@ class LibraryLikesPanel extends StatelessWidget {
           onRetry: () => unawaited(controller.retry()),
         );
       }
-      if (!state.isSignedIn) {
+      if (!state.isSignedIn && state.provider != MusicProvider.siren) {
         return LibraryMessagePanel(
           key: const Key('library.likes.empty'),
           icon: Icons.lock_outline,
