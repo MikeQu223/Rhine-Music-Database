@@ -37,6 +37,12 @@ class MusicGateway {
       onError: (Object error) {
         _failAll(MusicFailure.network('音乐服务连接中断，请重试', error));
       },
+      onDone: () {
+        // 流正常关闭同样意味着 Worker 进程已退出；不能让在途请求挂到 30 秒超时。
+        if (!_disposed) {
+          _failAll(MusicFailure.workerExited());
+        }
+      },
     );
   }
 
@@ -64,11 +70,29 @@ class MusicGateway {
   final Map<String, Map<String, Object?>> _kugouByEdition =
       <String, Map<String, Object?>>{};
 
+  /// 与 Qt Host::token 对齐：缓存 scope 必须取当前来源已登录的凭据，
+  /// 不能只看构造参数，否则登录后仍按 guest 作用域共享缓存。
+  String? get _scopeToken {
+    if (_provider == MusicProvider.qq) {
+      return _cookies['qqmusic_session'] ?? _token;
+    }
+    if (_provider == MusicProvider.kugou) {
+      final credential = _kugouByEdition[_edition];
+      final token = credential?['token'];
+      if (token is String && token.isNotEmpty) {
+        return token;
+      }
+      return _token;
+    }
+    return _cookies['MUSIC_U'] ?? _token;
+  }
+
   int _cacheHits = 0;
   int _cacheMisses = 0;
   final List<String> _cacheLog = <String>[];
   StreamSubscription<BridgeEnvelope>? _subscription;
   bool _disposed = false;
+  bool _closed = false;
 
   MusicProvider get provider => _provider;
 
@@ -143,16 +167,19 @@ class MusicGateway {
       }
     });
     _qqSessions = List<Object?>.unmodifiable(qqSessions);
+    _bumpGeneration('恢复登录凭据');
   }
 
   /// 恢复酷狗凭据（只在内存中使用，不落明文文件）。
   void restoreKugouCredential(String edition, Map<String, Object?> credential) {
     _kugouByEdition[edition] = Map<String, Object?>.unmodifiable(credential);
+    _bumpGeneration('恢复酷狗凭据');
   }
 
   /// 退出登录：作废在途请求并清空 cookie、QQ 会话与酷狗凭据。
   void clearSession({String reason = '退出登录'}) {
     _bumpGeneration(reason);
+    _token = null;
     _cookies.clear();
     _qqSessions = const <Object?>[];
     _kugouByEdition.clear();
@@ -178,6 +205,7 @@ class MusicGateway {
     int? cacheTtl,
     bool dedupe = true,
     Duration? timeout,
+    void Function(int requestId)? onRequestId,
   }) =>
       request(
         route,
@@ -187,6 +215,7 @@ class MusicGateway {
         cacheTtl: cacheTtl,
         dedupe: dedupe,
         timeout: timeout,
+        onRequestId: onRequestId,
       );
 
   Future<Map<String, Object?>> request(
@@ -197,6 +226,7 @@ class MusicGateway {
     int? cacheTtl,
     bool dedupe = true,
     Duration? timeout,
+    void Function(int requestId)? onRequestId,
   }) async {
     if (_disposed) {
       throw MusicFailure.runtimeUnavailable();
@@ -209,7 +239,7 @@ class MusicGateway {
     final key = RouteTtl.cacheKey(
       provider: _provider,
       edition: _edition,
-      scope: RouteTtl.scopeFor(_token),
+      scope: RouteTtl.scopeFor(_scopeToken),
       route: target,
       params: params,
     );
@@ -247,6 +277,7 @@ class MusicGateway {
       cacheKey: ttl > 0 ? key : null,
       ttl: ttl,
       timeout: timeout ?? requestTimeout,
+      onRequestId: onRequestId,
     );
     if (!safeToDedupe) {
       return future;
@@ -268,6 +299,7 @@ class MusicGateway {
     required String? cacheKey,
     required int ttl,
     required Duration timeout,
+    void Function(int requestId)? onRequestId,
   }) {
     final id = ++_nextId;
     final generation = _generation;
@@ -291,6 +323,7 @@ class MusicGateway {
       allowedCodes: allowedCodes,
       adapted: adapted,
     );
+    onRequestId?.call(id);
     final payload = <String, Object?>{
       'id': id,
       'route': target,
@@ -340,19 +373,21 @@ class MusicGateway {
     }
     final body = envelope.body;
     final code = body['code'] is num ? asInt(body['code']) : 200;
+    // 先吸收 cookie：301/401/800 等失败响应也可能携带刷新或清空登录态的 Set-Cookie。
+    _acceptCookies(envelope);
     if (!pending.allowedCodes.contains(code)) {
       pending.completer.completeError(MusicFailure.fromBody(body));
       return;
-    }
-    _acceptCookies(envelope);
-    if (code == 200 && pending.cacheKey != null && pending.ttl > 0) {
-      _storeCache(pending.cacheKey!, body, pending.ttl);
     }
     if (pending.adapted && !body.containsKey('value')) {
       pending.completer.completeError(
         MusicFailure(kind: MusicFailureKind.upstreamFormat, message: '音乐服务返回缺少 data.value'),
       );
       return;
+    }
+    // 只有通过结构校验的 200 响应才允许进入 TTL 缓存，防止畸形值把空结果锁死一整个 TTL。
+    if (code == 200 && pending.cacheKey != null && pending.ttl > 0) {
+      _storeCache(pending.cacheKey!, body, pending.ttl);
     }
     pending.completer.complete(Map<String, Object?>.from(body));
   }
@@ -398,8 +433,10 @@ class MusicGateway {
       result['__qqSessions'] = _qqSessions;
     }
     final kugou = _kugouByEdition[_edition];
-    if (kugou != null) {
-      result['__kugou'] = <String, Object?>{_edition: kugou};
+    if (kugou != null && _provider == MusicProvider.kugou) {
+      // Qt Host 只在 routeProvider 为 kugou 时把 __kugou 压平成当前 edition 的
+      // 凭据对象；worker/kugou.cjs 直接读 cookies.__kugou.token，不能套 edition 层。
+      result['__kugou'] = Map<String, Object?>.from(kugou);
     }
     return result;
   }
@@ -459,6 +496,9 @@ class MusicGateway {
     }
   }
 
+  /// BridgeWatchdog 用它在 Worker/runtime 退出时结束在途请求，保留失败类型。
+  void failPending(MusicFailure failure) => _failAll(failure);
+
   /// BridgeWatchdog 在 Worker 退出或握手断开时调用。
   void onWorkerExited(String detail) {
     _log?.call('worker.exited ' + detail);
@@ -478,6 +518,10 @@ class MusicGateway {
   }
 
   Future<void> dispose() async {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
     _disposed = true;
     cancelAll('gateway dispose');
     await _subscription?.cancel();
@@ -557,7 +601,12 @@ class MusicGateway {
         message: '请登录' + _provider.displayName,
       );
     }
-    final uid = value[0] is String ? value[0] as String : value[0].toString();
+    final rawUid = value[0];
+    final uid = rawUid is String
+        ? rawUid
+        : rawUid is num && rawUid.isFinite
+            ? rawUid.toInt().toString()
+            : '';
     final nickname = value.length > 1 && value[1] is String ? value[1] as String : '';
     if (uid.isEmpty || uid == '0') {
       throw MusicFailure(
@@ -591,13 +640,13 @@ class MusicGateway {
     return List<String>.unmodifiable(result);
   }
 
-  Future<PageResult<Track>> likedSongs() async {
-    final value = await callOperation('likedSongs', const <Object?>[]);
+  Future<PageResult<Track>> likedSongs({int offset = 0}) async {
+    final value = await callOperation('likedSongs', <Object?>[offset]);
     return PageResult.tracks(value);
   }
 
-  Future<PageResult<MediaItem>> likedAlbums() async {
-    final value = await callOperation('likedAlbums', const <Object?>[]);
+  Future<PageResult<MediaItem>> likedAlbums({int offset = 0}) async {
+    final value = await callOperation('likedAlbums', <Object?>[offset]);
     return PageResult.fromJson(value, MediaKind.album);
   }
 
@@ -610,7 +659,7 @@ class MusicGateway {
       'playback',
       <Object?>[track.playbackPayload(), quality.wire, alternative],
     );
-    return _playbackSource(value, track: track, quality: quality);
+    return _playbackSource(value, track: track, quality: quality, preview: false);
   }
 
   Future<PlaybackSource> preview(
@@ -622,19 +671,25 @@ class MusicGateway {
       'preview',
       <Object?>[track.playbackPayload(), quality.wire, alternative],
     );
-    return _playbackSource(value, track: track, quality: quality);
+    return _playbackSource(value, track: track, quality: quality, preview: true);
   }
 
   PlaybackSource _playbackSource(
     Object? value, {
     required Track track,
     required AudioQuality quality,
+    required bool preview,
   }) {
     final source = PlaybackSource.fromJson(value);
     if (source.url.isEmpty) {
+      // playback 的空地址是上游协议缺值，不是「试听」；只有 preview 才应
+      // 标记为试听不可用，避免把会员/版权问题误报成试听片段。
       throw MusicFailure(
-        kind: MusicFailureKind.previewUnavailable,
-        message: '暂无可用播放地址（' + quality.wire + '）：' + track.title,
+        kind: preview ? MusicFailureKind.previewUnavailable : MusicFailureKind.upstreamFormat,
+        message: (preview ? '暂无可用试听地址（' : '音乐服务未返回播放地址（') +
+            quality.wire +
+            '）：' +
+            track.title,
       );
     }
     if (!source.isPlayable) {
@@ -653,17 +708,216 @@ class MusicGateway {
 
   Future<PageResult<MediaItem>> catalog() async {
     final value = await callOperation('catalog', const <Object?>[]);
+    // 塞壬适配层返回 {songs, albums} 两个泳道（MusicBridge/client/siren.mjs），
+    // Qt MusicSiren.cpp 也是分别读这两项，不存在 'items' 包装。
+    final map = asJsonMap(value);
+    if (map != null && (map.containsKey('songs') || map.containsKey('albums'))) {
+      final songs = MediaItemCodec.tracks(map['songs']);
+      final albums = MediaItemCodec.list(map['albums'], MediaKind.album);
+      final items = <MediaItem>[...songs, ...albums];
+      return PageResult<MediaItem>(
+        items: List<MediaItem>.unmodifiable(items),
+        total: items.length,
+        rawCount: items.length,
+        more: false,
+      );
+    }
     return PageResult.fromJson(value, MediaKind.album);
   }
 
   Future<PageResult<MediaItem>> discover(
     String tab, {
     int offset = 0,
-    String category = '',
+    String category = '全部',
+    String newSongArea = '5',
   }) async {
-    final third = tab == 'new-songs' ? category : category;
+    // 网易云适配层没有 discover operation；发现页六类与分类必须走原始路由，
+    // 与 Qt MusicDiscover.cpp 的分支保持一致。QQ/酷狗仍使用 typed operation。
+    if (_provider == MusicProvider.netease) {
+      return _neteaseDiscover(tab, offset, category);
+    }
+    // Qt MusicDiscover.cpp: 新歌榜的第三参是分区 id（默认 "5"），其余榜单才是分类。
+    final third = tab == 'new-songs' ? newSongArea : category;
     final value = await callOperation('discover', <Object?>[tab, offset, third]);
     return PageResult.fromJson(value, _discoverKind(tab));
+  }
+
+  Future<PageResult<MediaItem>> _neteaseDiscover(
+    String tab,
+    int offset,
+    String category,
+  ) async {
+    final spec = _neteaseDiscoverSpec(tab, offset, category);
+    if (spec == null) {
+      throw MusicFailure.unsupported('不支持的发现类别');
+    }
+    final body = await raw(spec.route, params: spec.params);
+    Object? data = body[spec.field];
+    if (spec.daily) {
+      final daily = asJsonMap(asJsonMap(data)?['data']);
+      data = daily?['dailySongs'] ?? body['recommend'];
+    }
+    final rawItems = asJsonList(data);
+    final items = <MediaItem>[];
+    for (final entry in rawItems) {
+      final item = _neteaseRawItem(entry, spec.kind);
+      if (item != null) {
+        items.add(item);
+      }
+    }
+    final more = spec.moreField == null ? false : asBool(body[spec.moreField!]);
+    final pageCategory = asString(body['category']);
+    return PageResult<MediaItem>(
+      items: List<MediaItem>.unmodifiable(items),
+      total: asInt(body['total']),
+      rawCount: rawItems.length,
+      more: more,
+      category: pageCategory.isEmpty ? category : pageCategory,
+    );
+  }
+
+  _NeteaseDiscoverSpec? _neteaseDiscoverSpec(
+    String tab,
+    int offset,
+    String category,
+  ) {
+    switch (tab) {
+      case 'playlists':
+        return const _NeteaseDiscoverSpec(
+          route: '/personalized',
+          params: <String, Object?>{'limit': 30},
+          field: 'result',
+          kind: MediaKind.playlist,
+        );
+      case 'daily':
+        return const _NeteaseDiscoverSpec(
+          route: '/recommend/songs',
+          field: 'data',
+          kind: MediaKind.song,
+          daily: true,
+        );
+      case 'charts':
+        return const _NeteaseDiscoverSpec(
+          route: '/toplist',
+          field: 'list',
+          kind: MediaKind.playlist,
+        );
+      case 'albums':
+        return const _NeteaseDiscoverSpec(
+          route: '/album/newest',
+          field: 'albums',
+          kind: MediaKind.album,
+        );
+      case 'categories':
+        return _NeteaseDiscoverSpec(
+          route: '/top/playlist',
+          params: <String, Object?>{'cat': category, 'limit': 30, 'offset': offset},
+          field: 'playlists',
+          kind: MediaKind.playlist,
+          moreField: 'more',
+        );
+      case 'artists':
+        return _NeteaseDiscoverSpec(
+          route: '/artist/sublist',
+          params: <String, Object?>{'limit': 30, 'offset': offset},
+          field: 'data',
+          kind: MediaKind.artist,
+          moreField: 'hasMore',
+        );
+      default:
+        return null;
+    }
+  }
+
+  /// MusicData::parse 的 Dart 版本：只接受数字/字符串 id 与字符串 name，
+  /// 其余缺失字段用安全默认值，避免单条脏数据毁掉整页。
+  MediaItem? _neteaseRawItem(Object? value, MediaKind kind) {
+    final map = asJsonMap(value);
+    if (map == null) {
+      return null;
+    }
+    final id = _neteaseIdentifier(map['id']);
+    final title = asString(map['name']);
+    if (id == null || title.isEmpty) {
+      return null;
+    }
+    final creator = asJsonMap(map['creator']) ?? const <String, Object?>{};
+    final album = asJsonMap(map['al']) ??
+        asJsonMap(map['album']) ??
+        const <String, Object?>{};
+    final artists = <Artist>[];
+    Object? rawArtists = map['ar'];
+    if (rawArtists == null) {
+      rawArtists = map['artists'];
+    }
+    if (rawArtists == null && map['artist'] is Map) {
+      rawArtists = <Object?>[map['artist']];
+    }
+    for (final entry in asJsonList(rawArtists)) {
+      final artist = asJsonMap(entry);
+      if (artist == null) {
+        continue;
+      }
+      final name = asString(artist['name']);
+      if (name.isEmpty) {
+        continue;
+      }
+      artists.add(Artist(
+        id: _neteaseIdentifier(artist['id']) ?? '',
+        name: name,
+      ));
+    }
+    final artistName = kind == MediaKind.playlist
+        ? asString(creator['nickname'], '暂无创建者')
+        : artists.map((entry) => entry.name).join(' / ');
+    final publishTime = asInt(map['publishTime']);
+    final extra = <String, Object?>{};
+    if (kind == MediaKind.playlist) {
+      extra['specialType'] = asInt(map['specialType']);
+      extra['special'] = asInt(map['specialType']) == 5;
+    }
+    return MediaItem(
+      provider: MusicProvider.netease.wire,
+      kind: kind,
+      id: id,
+      title: title,
+      artist: artistName,
+      artists: List<Artist>.unmodifiable(artists),
+      creatorId: _neteaseIdentifier(creator['userId']) ?? '',
+      albumId: _neteaseIdentifier(album['id']) ?? '',
+      album: asString(album['name']),
+      cover: asString(
+        map['picUrl'],
+        asString(
+          map['coverImgUrl'],
+          asString(album['picUrl']),
+        ),
+      ),
+      description: asString(
+        map['description'],
+        asString(map['briefDesc']),
+      ),
+      date: publishTime <= 0
+          ? ''
+          : DateTime.fromMillisecondsSinceEpoch(publishTime, isUtc: true)
+              .toIso8601String()
+              .substring(0, 10),
+      duration: Duration(
+        milliseconds: asInt(map['dt'], asInt(map['duration'])),
+      ),
+      trackCount: asInt(map['trackCount'], asInt(map['size'])),
+      extra: Map<String, Object?>.unmodifiable(extra),
+    );
+  }
+
+  String? _neteaseIdentifier(Object? value) {
+    if (value is String && value.isNotEmpty) {
+      return value;
+    }
+    if (value is num && value.isFinite) {
+      return value.toInt().toString();
+    }
+    return null;
   }
 
   MediaKind _discoverKind(String tab) {
@@ -679,6 +933,17 @@ class MusicGateway {
   }
 
   Future<List<MediaCategory>> categories() async {
+    if (_provider == MusicProvider.netease) {
+      final body = await raw('/playlist/catlist');
+      final result = <MediaCategory>[];
+      for (final entry in asJsonList(body['sub'])) {
+        final name = asString(asJsonMap(entry)?['name']);
+        if (name.isNotEmpty) {
+          result.add(MediaCategory(id: name, name: name));
+        }
+      }
+      return List<MediaCategory>.unmodifiable(result);
+    }
     final value = await callOperation('categories', const <Object?>[]);
     final result = <MediaCategory>[];
     final raw = value is Map ? value['items'] : value;
@@ -704,7 +969,12 @@ class MusicGateway {
     Map<String, Object?> values,
   ) async {
     final value = await callOperation('mutate', <Object?>[route, values]);
-    return asJsonMap(value) ?? const <String, Object?>{};
+    final result = asJsonMap(value);
+    if (result == null) {
+      // 写操作不能把空/畸形响应当成功；QQ 的 502 + writeAttempted 由上游分类处理。
+      throw MusicFailure.writeUnconfirmed('写操作结果未确认，请刷新后重试');
+    }
+    return result;
   }
 
   Future<String> subscriptionStatus(String kind, String id) async {
@@ -729,6 +999,25 @@ class MusicGateway {
     final value = await callOperation('request', <Object?>[route, params]);
     return asJsonMap(value) ?? const <String, Object?>{};
   }
+}
+
+/// 网易云发现原始路由的分派规格；params 与 Qt MusicDiscover 对齐。
+class _NeteaseDiscoverSpec {
+  const _NeteaseDiscoverSpec({
+    required this.route,
+    required this.field,
+    required this.kind,
+    this.params = const <String, Object?>{},
+    this.moreField,
+    this.daily = false,
+  });
+
+  final String route;
+  final Map<String, Object?> params;
+  final String field;
+  final MediaKind kind;
+  final String? moreField;
+  final bool daily;
 }
 
 class _Pending {

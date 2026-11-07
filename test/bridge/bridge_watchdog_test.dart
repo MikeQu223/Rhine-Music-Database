@@ -62,14 +62,15 @@ void main() {
     watchdog.dispose();
   });
 
-  test('重启失败进入不可恢复状态', () async {
+  test('重启失败进入不可恢复状态但不冒充 runtime 退出', () async {
     restartThrows = true;
     final watchdog = build();
     watchdog.start();
     watchdog.workerExited();
     await Future<void>.delayed(Duration.zero);
     expect(watchdog.health, BridgeHealth.unrecoverable);
-    expect(failed.map((failure) => failure.kind), contains(MusicFailureKind.runtimeUnavailable));
+    expect(failed.map((failure) => failure.kind), contains(MusicFailureKind.workerExited));
+    expect(failed.map((failure) => failure.kind), isNot(contains(MusicFailureKind.runtimeUnavailable)));
     watchdog.dispose();
   });
 
@@ -82,6 +83,7 @@ void main() {
     }
     expect(watchdog.health, BridgeHealth.unrecoverable);
     expect(restarts, 3);
+    expect(failed.map((failure) => failure.kind), isNot(contains(MusicFailureKind.runtimeUnavailable)));
     watchdog.dispose();
   });
 }
