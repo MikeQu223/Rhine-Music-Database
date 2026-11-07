@@ -130,6 +130,37 @@ void main() {
     expect(controller.transform.rotation, closeTo(math.pi / 2, 1e-9));
   });
 
+  test('pointerCount 为 0 的手势被忽略', () {
+    final controller = CoverViewerController(viewport: const Size(200, 200));
+    controller.handleScaleStart(
+      const ScaleStartDetails(localFocalPoint: Offset(200, 100)),
+    );
+    controller.handleScaleUpdate(
+      const ScaleUpdateDetails(
+        localFocalPoint: Offset(100, 200),
+        scale: 3,
+        pointerCount: 0,
+      ),
+    );
+    expect(controller.transform.isIdentity, isTrue);
+  });
+
+  test('手势结束把平移夹取在视口边界内', () {
+    final controller = CoverViewerController(viewport: const Size(200, 200));
+    controller.handleScaleStart(
+      const ScaleStartDetails(localFocalPoint: Offset(100, 100)),
+    );
+    controller.handleScaleUpdate(
+      const ScaleUpdateDetails(
+        localFocalPoint: Offset(300, 300),
+        scale: 2,
+        pointerCount: 2,
+      ),
+    );
+    controller.handleScaleEnd(const ScaleEndDetails());
+    expect(controller.transform.offset, const Offset(100, 100));
+  });
+
   test('reset 与 toggleZoom', () {
     final controller = CoverViewerController(viewport: const Size(200, 200));
     controller.handleScaleStart(
@@ -150,6 +181,7 @@ void main() {
 
     controller.toggleZoom();
     expect(controller.transform.scale, 2);
+    expect(controller.transform.offset, Offset.zero);
 
     controller.reset();
     expect(controller.transform.isIdentity, isTrue);
