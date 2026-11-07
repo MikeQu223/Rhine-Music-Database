@@ -67,8 +67,9 @@
 | N-01 | 包名 | 继续 `rhine.music.database`，不重命名 | 读 `android/app/build.gradle.kts`；`aapt dump badging` | ____ | 未验证 |
 | N-02 | 签名 | 沿用脚手架现状（release 也指向 debug），不新增/修改 keystore，不读 `key.properties` | 对比 build.gradle.kts 签名配置；检查仓库无新增 keystore | ____ | 未验证 |
 | N-03 | minSdk / 权限 | `minSdk=24`；仅 INTERNET、ACCESS_NETWORK_STATE、POST_NOTIFICATIONS、FOREGROUND_SERVICE、FOREGROUND_SERVICE_MEDIA_PLAYBACK、WAKE_LOCK | 读 manifest 与 merged manifest；逐项列出实际权限 | ____ | 未验证 |
-| N-04 | ABI | 只打 `arm64-v8a`（模拟器另加 `x86_64`），不夹带其他 ABI | `unzip -l app.apk | grep lib/` | ____ | 未验证 |
-| N-05 | libnode 版本/哈希 | `libnode.so` 为 18.20.4，SHA 与 `android-source.json` 一致 | `sha256sum` 对比清单 | ____ | 未验证 |
+| N-04 | ABI | 只打 `arm64-v8a`（模拟器另加 `x86_64`），不夹带其他 ABI | 解包 APK 后列出 `lib/<abi>/` 目录（不用管道） | ____ | 未验证 |
+| N-05 | libnode 下载包哈希 | 下载包 `nodejs-mobile-v18.20.4-android.zip` 的 SHA-256 必须等于 `android-source.json` 的 `sha256`（`bd7321…c2af`），版本 18.20.4 | 对**下载 zip**执行 `sha256sum`，与清单逐字比对 | ____ | 未验证 |
+| N-05b | libnode.so 自身哈希 | 解包出的 `bin/arm64-v8a/libnode.so` 版本为 18.20.4；记录其自身 SHA-256 作为证据（`android-source.json` 未提供该字段） | `sha256sum libnode.so` 并记录；不得拿 zip 哈希冒充 | ____ | 未验证 |
 | N-06 | 16 KB 对齐 | `readelf -lW` 的 LOAD 段 `Align 0x4000`；APK `zipalign -c -P 16` 通过 | 对 `libnode.so` 与 APK 各执行一次 | ____ | 未验证 |
 | N-07 | 原生依赖随包 | `readelf -d` 的 `NEEDED` 全部在 APK 内；`libc++_shared.so` 只保留一份 | `readelf -d` + `unzip -l` 交叉核对 | ____ | 未验证 |
 | N-08 | NDK/CMake | 版本锁定；`externalNativeBuild` 只编 `nodehost`，不在 Flutter 插件内再编一份 Node | 读 Gradle/CMakeLists；检查插件原生构建 | ____ | 未验证 |
@@ -78,7 +79,7 @@
 | N-12 | 无第二套遥测/不改包名签名 | 不接会改包名/签名或引入第二套遥测的插件 | 审计表 + V-21 静态扫描 | ____ | 未验证 |
 | N-13 | 许可证随包 | nodejs-mobile、上游协议模块、3D 引擎许可证可滚动阅读 | 安装后关于页/许可证页逐项核对 | ____ | 未验证 |
 
-- **判定边界**：N-01…N-13 属于依赖/原生交付门禁，不替代 V-21 抓包，也不替代功能验收；`能编译`、`CI 绿` 均不能判通过。
+- **判定边界**：N-01…N-13（`N-05` 拆为 `N-05`/`N-05b`，共 14 项）属于依赖/原生交付门禁，不替代 V-21 抓包，也不替代功能验收；`能编译`、`CI 绿` 均不能判通过。
 
 ## 4. 第三方许可证展示
 
@@ -90,7 +91,7 @@
 | 字体（补充项，非 §7 强制） | ____ | ____ | ☐ 是 ☐ 否 | ____ | 未验证 |
 | 其他 Dart 包（补充项） | ____ | ____ | ☐ 是 ☐ 否 | ____ | 未验证 |
 
-- **展示要求**：许可证文本可滚动阅读；不得只放链接；不得缺项。
+- **展示要求**：许可证文本可滚动阅读；不得只放链接；§7 强制三项不得缺，补充项缺失单独记录、不单独判 §7 失败。
 - **范围说明**：§7 强制的三方为 nodejs-mobile、上游协议模块、3D 引擎；字体与其他 Dart 包为补充审计项，不因缺失单独判 §7 失败，但随包分发仍须可追溯。
 - **核对方式**：安装构建 → 打开关于页/许可证页 → 逐项对照清单 → 截图。
 
@@ -103,7 +104,7 @@
 ## 6. 判定
 
 - **已审计插件数**：0 / 实际依赖数 ____。
-- **依赖/原生门禁通过**：0 / 13。
+- **依赖/原生门禁通过**：0 / 14。
 - **许可证缺项**：____。
 - **遥测风险项**：____。
 - **当前判定：未完成（未执行依赖导出与逐项审计）。**
