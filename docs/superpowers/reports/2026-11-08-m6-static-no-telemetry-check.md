@@ -3,7 +3,7 @@
 > 对应计划 §5.2 V-21（模块 12-03/12-06）、§5.5 第 9 项、§1.5（更新检查不在范围）。
 > 模板，未执行。所有条目初始为「未验证」。
 > **静态扫描通过不等于 V-21 通过；必须同时有 10 分钟抓包证据。**
-> 各检查表的「结果」列同时作为该检查项状态：未执行写「未执行」并保持 `未验证`；只有该行有证据且满足判据才写「通过」；`不适用` 仅限 §1.5/§3.11/§5.4「若设备支持」。
+> 各检查表均设「状态」列，初始 `未验证`；只有该行有证据且满足判据才写 `通过`；发现禁止项写 `失败`；无法取得文件/构建/抓包条件写 `阻塞`；`不适用` 仅限 §1.5/§3.11/§5.4「若设备支持」。
 
 ## 0. 前置声明
 
@@ -26,44 +26,44 @@ V-21 通过必须同时满足：
 
 ### 2.1 Dart / Flutter 依赖
 
-| 检查项 | 方法 | 结果 | 证据 |
-| --- | --- | --- | --- |
-| `pubspec.yaml` 直接依赖 | 逐条登记依赖名/版本/用途 | ____ | ____ |
-| `pubspec.lock` 解析依赖 | 导出全部包名+版本，标记可疑项 | ____ | ____ |
-| 分析 SDK | 搜索 firebase_analytics、google_analytics、mixpanel、amplitude、segment、countly、umeng、talkingdata、appsflyer、adjust、datadog、newrelic | ____ | ____ |
-| 崩溃 SDK | 搜索 sentry、bugsnag、crashlytics、firebase_crashlytics、instabug、backtrace | ____ | ____ |
-| 归因/推送 SDK | 搜索 appsflyer、adjust、branch、onesignal、jpush、getui、umeng push | ____ | ____ |
-| 自建上报 | 搜索 report/analytics/telemetry/track/collect 等命名与端点 | ____ | ____ |
+| 检查项 | 方法 | 结果 | 证据 | 状态 |
+| --- | --- | --- | --- | --- |
+| `pubspec.yaml` 直接依赖 | 逐条登记依赖名/版本/用途 | ____ | ____ | 未验证 |
+| `pubspec.lock` 解析依赖 | 导出全部包名+版本，标记可疑项 | ____ | ____ | 未验证 |
+| 分析 SDK | 搜索 firebase_analytics、google_analytics、mixpanel、amplitude、segment、countly、umeng、talkingdata、appsflyer、adjust、datadog、newrelic | ____ | ____ | 未验证 |
+| 崩溃 SDK | 搜索 sentry、bugsnag、crashlytics、firebase_crashlytics、instabug、backtrace | ____ | ____ | 未验证 |
+| 归因/推送 SDK | 搜索 appsflyer、adjust、branch、onesignal、jpush、getui、umeng push | ____ | ____ | 未验证 |
+| 自建上报 | 搜索 report/analytics/telemetry/track/collect 等命名与端点 | ____ | ____ | 未验证 |
 
 ### 2.2 Android / Gradle 依赖
 
-| 检查项 | 方法 | 结果 | 证据 |
-| --- | --- | --- | --- |
-| `android/build.gradle.kts`、`app/build.gradle.kts` | 登记 plugins/dependencies | ____ | ____ |
-| `settings.gradle.kts`、`gradle/libs.versions.toml` | 登记仓库与版本目录 | ____ | ____ |
-| `gradle.properties` | 检查统计/崩溃开关 | ____ | ____ |
-| Maven 依赖 | 搜索上述 SDK 的 groupId/artifactId | ____ | ____ |
-| 插件 | 登记 Flutter 插件及其原生依赖 | ____ | ____ |
+| 检查项 | 方法 | 结果 | 证据 | 状态 |
+| --- | --- | --- | --- | --- |
+| `android/build.gradle.kts`、`app/build.gradle.kts` | 登记 plugins/dependencies | ____ | ____ | 未验证 |
+| `settings.gradle.kts`、`gradle/libs.versions.toml` | 登记仓库与版本目录 | ____ | ____ | 未验证 |
+| `gradle.properties` | 检查统计/崩溃开关 | ____ | ____ | 未验证 |
+| Maven 依赖 | 搜索上述 SDK 的 groupId/artifactId | ____ | ____ | 未验证 |
+| 插件 | 登记 Flutter 插件及其原生依赖 | ____ | ____ | 未验证 |
 
 ### 2.3 原生 / Node 侧
 
-| 检查项 | 方法 | 结果 | 证据 |
-| --- | --- | --- | --- |
-| `nodehost.cpp` / CMake | 检查链接库、初始化调用 | ____ | ____ |
-| `libnode.so` | 检查是否夹带统计模块（strings/依赖） | ____ | ____ |
-| 内嵌 JS/`node_modules` | 搜索上述 SDK 与上报域名 | ____ | ____ |
-| 原生崩溃上报 | 搜索 breakpad/crashpad/sentry-native | ____ | ____ |
+| 检查项 | 方法 | 结果 | 证据 | 状态 |
+| --- | --- | --- | --- | --- |
+| `nodehost.cpp` / CMake | 检查链接库、初始化调用 | ____ | ____ | 未验证 |
+| `libnode.so` | 检查是否夹带统计模块（strings/依赖） | ____ | ____ | 未验证 |
+| 内嵌 JS/`node_modules` | 搜索上述 SDK 与上报域名 | ____ | ____ | 未验证 |
+| 原生崩溃上报 | 搜索 breakpad/crashpad/sentry-native | ____ | ____ | 未验证 |
 
 ### 2.4 Manifest / 资源
 
-| 检查项 | 方法 | 结果 | 证据 |
-| --- | --- | --- | --- |
-| 权限 | 逐条登记（见 §3） | ____ | ____ |
-| service/receiver/provider | 逐条登记用途 | ____ | ____ |
-| meta-data | 登记统计/崩溃相关 key | ____ | ____ |
-| `allowBackup` | 应为 `false` | ____ | ____ |
-| `android:screenOrientation` | 应不存在（§1.4） | ____ | ____ |
-| assets 配置 | 搜索端点/统计开关 | ____ | ____ |
+| 检查项 | 方法 | 结果 | 证据 | 状态 |
+| --- | --- | --- | --- | --- |
+| 权限 | 逐条登记（见 §3） | ____ | ____ | 未验证 |
+| service/receiver/provider | 逐条登记用途 | ____ | ____ | 未验证 |
+| meta-data | 登记统计/崩溃相关 key | ____ | ____ | 未验证 |
+| `allowBackup` | 应为 `false` | ____ | ____ | 未验证 |
+| `android:screenOrientation` | 应不存在（§1.4） | ____ | ____ | 未验证 |
+| assets 配置 | 搜索端点/统计开关 | ____ | ____ | 未验证 |
 
 ## 3. Manifest 权限台账
 
