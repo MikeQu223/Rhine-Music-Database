@@ -66,7 +66,7 @@ class BrowseSnapshot {
     this.tab = 'discover',
     this.keyword = '',
     this.searchKind = 'song',
-    this.selectedLane = 0,
+    this.selectedLane = '',
     this.laneOffsets = const <String, int>{},
     this.discoverTab = 'playlists',
     this.discoverOffset = 0,
@@ -79,7 +79,8 @@ class BrowseSnapshot {
   final String tab;
   final String keyword;
   final String searchKind;
-  final int selectedLane;
+  /// 选中车道的稳定键（如 song/album/playlist），与 laneOffsets 的键同域。
+  final String selectedLane;
   final Map<String, int> laneOffsets;
   final String discoverTab;
   final int discoverOffset;
@@ -113,7 +114,7 @@ class BrowseSnapshot {
       tab: asString(map['tab'], 'discover'),
       keyword: asString(map['keyword']),
       searchKind: asString(map['searchKind'], 'song'),
-      selectedLane: asInt(map['selectedLane']),
+      selectedLane: asString(map['selectedLane']),
       laneOffsets: Map<String, int>.unmodifiable(offsets),
       discoverTab: asString(map['discoverTab'], 'playlists'),
       discoverOffset: asInt(map['discoverOffset']),
