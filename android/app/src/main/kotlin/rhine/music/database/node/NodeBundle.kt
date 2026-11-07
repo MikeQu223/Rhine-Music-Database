@@ -19,6 +19,10 @@ internal data class BundleManifest(
     companion object {
         const val SUPPORTED_FORMAT = 1
         private val SHA256_PATTERN = Regex("[0-9a-f]{64}")
+        val REQUIRED_ENTRIES = listOf(
+            "MusicBridge/ios-runtime.cjs",
+            "MusicBridge/worker.cjs",
+        )
 
         fun parse(text: String): BundleManifest {
             val root = try {
@@ -41,6 +45,9 @@ internal data class BundleManifest(
                 val item = files.optJSONObject(index)
                     ?: throw BundleFormatException("files[$index] 不是对象")
                 val path = NodeBundle.safeRelativePath(item.optString("path"))
+                if (NodeBundle.isReservedEntry(path)) {
+                    throw BundleFormatException("bundle.json 不能声明保留文件 $path")
+                }
                 val size = item.optLong("bytes", -1L)
                 val sha256 = item.optString("sha256").lowercase()
                 if (size < 0) {
@@ -57,6 +64,12 @@ internal data class BundleManifest(
             if (entries.isEmpty()) {
                 throw BundleFormatException("files 为空")
             }
+            val paths = entries.mapTo(HashSet()) { it.path }
+            for (required in REQUIRED_ENTRIES) {
+                if (!paths.contains(required)) {
+                    throw BundleFormatException("bundle.json 缺必需条目 $required")
+                }
+            }
             return BundleManifest(format, version, entries)
         }
     }
@@ -69,7 +82,12 @@ internal data class BundleManifest(
  */
 internal object NodeBundle {
     const val STAMP_FILE = ".bundle-stamp.json"
+    private const val MANIFEST_FILE = "bundle.json"
     private const val BUFFER_SIZE = 64 * 1024
+
+    /** 这两个名字由解压协议自己使用；manifest 声明它们会覆盖版本戳或清单本身。 */
+    internal fun isReservedEntry(path: String): Boolean =
+        path == STAMP_FILE || path == MANIFEST_FILE
 
     data class BundleStamp(val bundleVersion: String, val versionCode: Long)
 
@@ -109,6 +127,9 @@ internal object NodeBundle {
         val totalBytes = manifest.entries.sumOf { it.size }
         var copiedBytes = 0L
         for (entry in manifest.entries) {
+            if (isReservedEntry(entry.path)) {
+                throw BundleFormatException("资源路径占用保留文件: ${entry.path}")
+            }
             val destination = File(target, entry.path)
             if (!destination.canonicalFile.toPath().startsWith(canonicalRoot)) {
                 throw BundleFormatException("资源越界: ${entry.path}")
@@ -167,10 +188,16 @@ internal object NodeBundle {
             .put("format", BundleManifest.SUPPORTED_FORMAT)
             .put("bundleVersion", stamp.bundleVersion)
             .put("versionCode", stamp.versionCode)
-        File(root, STAMP_FILE).writeText(json.toString())
+        // 同目录 temp + rename，崩溃时不会留下半个 JSON 被下一次 isCurrent 当成有效戳。
+        val temporary = File(root, "$STAMP_FILE.tmp")
+        temporary.writeText(json.toString())
+        if (!temporary.renameTo(File(root, STAMP_FILE))) {
+            temporary.delete()
+            throw IOException("无法写入版本戳 ${File(root, STAMP_FILE).path}")
+        }
     }
 
-    /** 版本戳匹配且白名单文件长度一致才认为可复用；内容 sha 只在解压时校验。 */
+    /** 版本戳、长度与内容 sha256 全部一致才复用，避免只改大小或半写文件被误判。 */
     fun isCurrent(root: File, manifest: BundleManifest, versionCode: Long): Boolean {
         val stamp = readStamp(root) ?: return false
         if (stamp.bundleVersion != manifest.bundleVersion || stamp.versionCode != versionCode) {
@@ -178,9 +205,30 @@ internal object NodeBundle {
         }
         return manifest.entries.all { entry ->
             val file = File(root, entry.path)
-            file.isFile && file.length() == entry.size
+            if (!file.isFile || file.length() != entry.size) {
+                return@all false
+            }
+            try {
+                sha256(file) == entry.sha256
+            } catch (error: IOException) {
+                false
+            }
         }
     }
 
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(BUFFER_SIZE).use { input ->
+            val buffer = ByteArray(BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 }

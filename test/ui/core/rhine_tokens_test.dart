@@ -189,7 +189,10 @@ void main() {
         expect(theme.textTheme.bodyLarge, isNotNull);
         expect(theme.textTheme.bodyLarge!.fontFamily, RhineTypeface.family);
         expect(theme.textTheme.bodyLarge!.fontSize, expected.body.fontSize);
-        expect(theme.appBarTheme.toolbarHeight, RhineSizes.topBarCompact);
+        expect(
+          theme.appBarTheme.toolbarHeight,
+          RhineMetrics.forLayout(layout).topBarHeight,
+        );
         expect(
           theme.pageTransitionsTheme.builders[TargetPlatform.android],
           isA<RhinePageTransitionsBuilder>(),
