@@ -95,6 +95,8 @@ device-gated 项状态均为「未验证」。
    release 的 `SelectedRenderingAPI` 只会在满足条件时返回 `kImpellerAutoselect`（294-297），
    否则 `kSkiaOpenGLES`。因此 release 实际走自动选择；Vulkan 不可用时的 3D 降级需 Dart
    `SceneBackend` 运行时检测。Manifest 中的 `ImpellerBackend=vulkan` 只对 debug/profile 有意义。
+   新增 gate：`adb shell getprop ro.hardware.egl` 必须 ≠ `VIVANTE`；release 必须用 logcat 确认实际
+   后端为 Vulkan——若落到 `kSkiaOpenGLES`，Impeller 与 Flutter GPU 都不可用。
 2. **libnode 不能同进程重启**：`node::Start` 只允许一次；退出后 `NodeHost.start` 返回
    `runtime_exited`，只能由系统杀进程重来。
 3. **16KB 页（当前 blocker）**：nodehost 已链接 16KB 对齐参数，但预编译 `libnode.so`
@@ -122,6 +124,15 @@ device-gated 项状态均为「未验证」。
     的 `libnodeBytes`/`libnodeSha256`；这两个字段缺失或与 `libnode.so` 不符会拒绝 release。
 12. **nativeStart 失败只回传布尔**：Kotlin 只能区分成功/false，具体原因（端口、路径、claim、线程创建）
     只在 logcat；M0 接受，后续可改为错误码。
+13. **token 字符集是跨端隐形契约**：Dart 必须生成 16..512 个可打印 ASCII（`0x21..0x7E`）字符；
+    建议用 32 字节随机数的 base64url/hex。控制字符或非 ASCII 会被 `NodeStartRequest` 拒绝为
+    `invalid_arguments`，错误只回到 Dart，Kotlin 无日志。
+14. **`prepare()` 成功 ≠ native 可用**：`loadNativeLibraries` 失败只置 `nativeLoaded=false`，
+    `prepareBlocking` 仍可能解压完成并返回 `READY`；Dart 必须用 `status().nativeLoaded` 判断，
+    否则要到 `start()` 才收到 `native_unavailable`。
+15. **edge-to-edge 的 API 差异未验证**：API 24–29 上 `FlutterActivity.onCreate` 会用 `0x500`
+    覆盖 decor 的 legacy visibility，导航栏可能不被内容覆盖；API 30+ 是否复位 fitInsets 也需真机确认。
+    横屏刘海未设 `windowLayoutInDisplayCutoutMode`。这些列为设备 gate，本阶段不做静态改动。
 
 ## 5. 依赖与边界
 
@@ -131,4 +142,5 @@ device-gated 项状态均为「未验证」。
   + `data/`、`modules/`，布局与 Qt resources 一致（`MusicBridge/` 与 `data/` 同级）。
 - 不改：Dart `lib/`、`pubspec.yaml`、`main.dart`、计划文件；不改签名与包名。
 - 控制面方向：Dart 先 `ServerSocket.bind(127.0.0.1, 0)`，把 port+token 交给原生；Node 主动连接并以
-  token 作为首条消息。原生只负责启动，不监听端口。
+  token 作为首条消息。原生只负责启动，不监听端口。token 长度 16..512、仅可打印 ASCII
+  （`0x21..0x7E`），建议 32 字节随机数的 base64url/hex。
