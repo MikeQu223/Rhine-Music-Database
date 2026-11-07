@@ -675,10 +675,13 @@ class PlaybackQueue {
     _generation++;
     _loading = false;
     _loadError = null;
-    _resetIdsFromItems();
-    _selectedKey = '';
-    if (notify && wasActive) {
-      _notify();
+    // 没有在途加载时保持镜像与待落位身份：取消不存在的加载不应改状态。
+    if (wasActive) {
+      _resetIdsFromItems();
+      _selectedKey = '';
+      if (notify) {
+        _notify();
+      }
     }
   }
 
