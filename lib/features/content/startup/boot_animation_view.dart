@@ -49,7 +49,9 @@ class _BootAnimationViewState extends State<BootAnimationView>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 26920),
+      duration: Duration(
+        milliseconds: (BootTimeline.totalSeconds * 1000).round(),
+      ),
     )..addStatusListener(_onStatus);
     if (widget.enabled) {
       _controller.forward();
@@ -62,10 +64,11 @@ class _BootAnimationViewState extends State<BootAnimationView>
   void didUpdateWidget(covariant BootAnimationView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.restartToken != oldWidget.restartToken) {
-      _finishedSent = false;
       if (widget.enabled) {
+        _finishedSent = false;
         _controller.forward(from: 0);
       } else {
+        _controller.stop();
         _finishAfterFrame();
       }
       return;
@@ -119,22 +122,39 @@ class _BootAnimationViewState extends State<BootAnimationView>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onSkip,
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) {
-            final sample = _timeline.sample(_controller.value * BootTimeline.totalSeconds);
-            return CustomPaint(
-              painter: BootPainter(
-                sample: sample,
-                reducedMotion: widget.reducedMotion,
-                background: theme.brightness == Brightness.dark
-                    ? const Color(0xFF050506)
-                    : const Color(0xFF101014),
-                ink: const Color(0xFFF2F2F4),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedBuilder(
+              animation: _controller,
+              builder: (context, _) {
+                final sample = _timeline.sample(
+                  _controller.value * BootTimeline.totalSeconds,
+                );
+                return CustomPaint(
+                  painter: BootPainter(
+                    sample: sample,
+                    reducedMotion: widget.reducedMotion,
+                    background: theme.brightness == Brightness.dark
+                        ? const Color(0xFF050506)
+                        : const Color(0xFF101014),
+                    ink: const Color(0xFFF2F2F4),
+                  ),
+                  child: const SizedBox.expand(),
+                );
+              },
+            ),
+            if (widget.onSkip != null)
+              Positioned(
+                right: 24,
+                bottom: 24,
+                child: TextButton(
+                  key: const Key('boot-skip'),
+                  onPressed: widget.onSkip,
+                  child: const Text('ENTER SYSTEM ↗'),
+                ),
               ),
-              child: const SizedBox.expand(),
-            );
-          },
+          ],
         ),
       ),
     );
@@ -173,8 +193,9 @@ class BootPainter extends CustomPainter {
         _paintWelcome(canvas, size);
     }
 
-    if (sample.white > 0) {
-      canvas.drawRect(rect, Paint()..color = Colors.white.withValues(alpha: sample.white));
+    final white = reducedMotion ? sample.white * 0.25 : sample.white;
+    if (white > 0) {
+      canvas.drawRect(rect, Paint()..color = Colors.white.withValues(alpha: white));
     }
   }
 
@@ -307,19 +328,19 @@ class BootPainter extends CustomPainter {
   void _paintScan(Canvas canvas, Size size) {
     final unit = math.min(size.width, size.height);
     final center = Offset(size.width / 2, size.height * 0.46);
-    final glitch = !reducedMotion;
-    final scale = glitch ? sample.ringScale : 1.0;
-    final ringOpacity = glitch && sample.ringOpacity > 0 ? sample.ringOpacity : 0.16;
+    final scale = reducedMotion ? 1.0 : sample.ringScale;
+    final ringOpacity = sample.ringOpacity;
+    final blur = reducedMotion ? 0.0 : sample.ringBlur;
     for (var index = 0; index < 4; index += 1) {
       final radius = unit * (0.12 + index * 0.075) * scale;
-      canvas.drawCircle(
-        center,
-        radius,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = index == 0 ? 1.8 : 1
-          ..color = ink.withValues(alpha: ringOpacity * (1 - index * 0.18)),
-      );
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = index == 0 ? 1.8 : 1
+        ..color = ink.withValues(alpha: ringOpacity * (1 - index * 0.18));
+      if (blur > 0) {
+        paint.maskFilter = MaskFilter.blur(BlurStyle.normal, blur);
+      }
+      canvas.drawCircle(center, radius, paint);
     }
     final angle = sample.t * 0.9;
     for (var index = 0; index < 6; index += 1) {
@@ -367,44 +388,93 @@ class BootPainter extends CustomPainter {
     final unit = math.min(size.width, size.height);
     final opacity = sample.welcomeOpacity;
     final scale = reducedMotion ? 1.0 : sample.welcomeScale;
+    final textColor = Color.lerp(
+      background,
+      ink,
+      sample.welcomeInk.clamp(0.0, 1.0).toDouble(),
+    )!;
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(scale);
     canvas.translate(-size.width / 2, -size.height / 2);
 
-    final textPainter = TextPainter(
-      text: TextSpan(
-        text: 'RHINE',
-        style: TextStyle(
-          color: ink.withValues(alpha: opacity),
-          fontSize: unit * 0.2,
-          fontWeight: FontWeight.w200,
-          letterSpacing: unit * 0.05,
-          fontFamily: 'monospace',
+    final panelAlpha = reducedMotion
+        ? sample.welcomePanel * 0.3
+        : sample.welcomePanel;
+    if (panelAlpha > 0) {
+      canvas.drawRect(
+        Rect.fromLTWH(
+          size.width * (725 / 1920),
+          size.height * (344 / 1080),
+          size.width * (470 / 1920),
+          size.height * (392 / 1080),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-      textAlign: TextAlign.center,
-    )..layout();
+        Paint()..color = ink.withValues(alpha: panelAlpha),
+      );
+    }
+
+    final textPainter = _layoutText(
+      'RHINE',
+      fontSize: unit * 0.2,
+      color: textColor.withValues(alpha: opacity),
+      letterSpacing: unit * 0.05,
+      family: 'monospace',
+      align: TextAlign.center,
+    );
     textPainter.paint(
       canvas,
       Offset(size.width / 2 - textPainter.width / 2, size.height * 0.32),
     );
+    textPainter.dispose();
     if (sample.welcomeLogo) {
-      _logoMark(canvas, Offset(size.width / 2, size.height * 0.26), unit * 0.06, ink.withValues(alpha: opacity));
+      _logoMark(
+        canvas,
+        Offset(size.width / 2, size.height * 0.26),
+        unit * 0.06,
+        textColor.withValues(alpha: opacity),
+      );
     }
     if (sample.companyVisible) {
-      _text(
-        canvas,
+      final company = _layoutText(
         'RHINE LAB',
-        Offset(size.width / 2 - unit * 0.2, size.height * 0.58),
         fontSize: unit * 0.032,
-        color: ink.withValues(alpha: opacity * (sample.companyMask ? 0.3 : 0.8)),
+        color: textColor.withValues(
+          alpha: opacity * (sample.companyMask ? 0.3 : 0.8),
+        ),
         letterSpacing: unit * 0.016,
         family: 'monospace',
         align: TextAlign.center,
         width: unit * 0.4,
       );
+      final x = size.width / 2 - company.width / 2;
+      final y = size.height * 0.58;
+      company.paint(canvas, Offset(x, y));
+      if (sample.highlight > 0) {
+        final sweep = _layoutText(
+          'RHINE LAB',
+          fontSize: unit * 0.032,
+          color: background.withValues(
+            alpha: sample.companyMask ? 0.06 : 1,
+          ),
+          letterSpacing: unit * 0.016,
+          family: 'monospace',
+          align: TextAlign.center,
+          width: unit * 0.4,
+        );
+        canvas.save();
+        canvas.clipRect(
+          Rect.fromLTWH(
+            x,
+            y,
+            company.width * sample.highlight.clamp(0.0, 1.0),
+            company.height,
+          ),
+        );
+        sweep.paint(canvas, Offset(x, y));
+        canvas.restore();
+        sweep.dispose();
+      }
+      company.dispose();
     }
     if (sample.databaseVisible) {
       _text(
@@ -420,12 +490,6 @@ class BootPainter extends CustomPainter {
       );
     }
     canvas.restore();
-    if (sample.welcomePanel > 0) {
-      canvas.drawRect(
-        Offset.zero & size,
-        Paint()..color = Colors.white.withValues(alpha: sample.welcomePanel * 0.18),
-      );
-    }
   }
 
   void _logoMark(Canvas canvas, Offset center, double radius, Color color) {
@@ -460,7 +524,29 @@ class BootPainter extends CustomPainter {
     if (value.isEmpty) {
       return;
     }
-    final painter = TextPainter(
+    final painter = _layoutText(
+      value,
+      fontSize: fontSize,
+      color: color,
+      letterSpacing: letterSpacing,
+      family: family,
+      align: align,
+      width: width,
+    );
+    painter.paint(canvas, offset);
+    painter.dispose();
+  }
+
+  TextPainter _layoutText(
+    String value, {
+    required double fontSize,
+    required Color color,
+    double letterSpacing = 0,
+    String? family,
+    TextAlign align = TextAlign.left,
+    double? width,
+  }) {
+    return TextPainter(
       text: TextSpan(
         text: value,
         style: TextStyle(
@@ -473,12 +559,11 @@ class BootPainter extends CustomPainter {
       textDirection: TextDirection.ltr,
       textAlign: align,
     )..layout(maxWidth: width ?? double.infinity);
-    painter.paint(canvas, offset);
   }
 
   @override
   bool shouldRepaint(covariant BootPainter oldDelegate) =>
-      oldDelegate.sample != sample ||
+      oldDelegate.sample.t != sample.t ||
       oldDelegate.reducedMotion != reducedMotion ||
       oldDelegate.background != background ||
       oldDelegate.ink != ink;
