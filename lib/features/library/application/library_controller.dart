@@ -9,6 +9,7 @@ import '../../../domain/models/page_result.dart';
 import '../../../domain/music_failure.dart';
 import '../domain/library_capabilities.dart';
 import '../domain/library_gateway.dart';
+import '../domain/library_limits.dart';
 import '../domain/library_page.dart';
 import '../domain/library_sorting.dart';
 import '../domain/library_state.dart';
@@ -165,8 +166,11 @@ class LibraryController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get _needsLogin =>
+      !_account.isSignedIn && _account.provider != MusicProvider.siren;
+
   Future<bool> like(Track track) async {
-    if (_disposed || !_account.isSignedIn) {
+    if (_disposed || _needsLogin) {
       _status('请先登录');
       return false;
     }
@@ -238,7 +242,7 @@ class LibraryController extends ChangeNotifier {
     if (_disposed) {
       return false;
     }
-    if (!_account.isSignedIn) {
+    if (_needsLogin) {
       _status('请先登录');
       return false;
     }
@@ -263,8 +267,11 @@ class LibraryController extends ChangeNotifier {
       if (_disposed) {
         return false;
       }
+      final creatorId = _account.provider == MusicProvider.siren
+          ? localCollectionsCreatorId(_account.provider)
+          : _account.uid;
       final normalized = created.creatorId.isEmpty
-          ? Playlist.fromItem(created.copyWith(creatorId: _account.uid))
+          ? Playlist.fromItem(created.copyWith(creatorId: creatorId))
           : created;
       _insertMyPlaylist(normalized);
       _state = _state.copyWith(
@@ -490,7 +497,7 @@ class LibraryController extends ChangeNotifier {
     _initialized = false;
     _state = LibraryState(provider: account.provider, uid: account.uid);
     notifyListeners();
-    if (account.isSignedIn) {
+    if (account.isSignedIn || account.provider == MusicProvider.siren) {
       _initialized = true;
       await _loadSection(LibrarySection.liked, reset: true);
     }
@@ -504,7 +511,7 @@ class LibraryController extends ChangeNotifier {
   }
 
   bool _guardLibrary() {
-    if (!_account.isSignedIn) {
+    if (_needsLogin) {
       _status('请先登录后查看个人库');
       return false;
     }
