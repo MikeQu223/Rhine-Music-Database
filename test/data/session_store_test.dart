@@ -22,7 +22,7 @@ class _MemoryDocumentStore implements SessionDocumentStore {
 }
 
 Track track(String id) => Track(
-      provider: MusicProvider.qq,
+      provider: MusicProvider.qq.wire,
       id: id,
       title: '歌曲' + id,
       artist: '歌手',
