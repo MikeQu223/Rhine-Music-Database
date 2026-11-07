@@ -225,6 +225,58 @@ void main() {
       expect(mapped, LoginFailureMessages.deviceLimit);
     });
 
+    test('设备上限文案按登录方式区分平台', () {
+      final deviceLimit = failure(
+        MusicFailureKind.provider,
+        details: <String, Object?>{'upstreamCode': 20279},
+      );
+      expect(
+        LoginFailureMessages.forFailure(
+          deviceLimit,
+          method: LoginMethod.qqQr,
+        ),
+        LoginFailureMessages.deviceLimit,
+      );
+      expect(
+        LoginFailureMessages.forFailure(
+          deviceLimit,
+          method: LoginMethod.neteaseQr,
+        ),
+        LoginFailureMessages.deviceLimitGeneric,
+      );
+    });
+
+    test('限流文案不假设用户在使用 QQ', () {
+      expect(LoginFailureMessages.rateLimited, isNot(contains('QQ')));
+      expect(
+        LoginFailureMessages.forFailure(
+          failure(MusicFailureKind.rateLimited, code: 104604),
+        ),
+        LoginFailureMessages.rateLimited,
+      );
+    });
+
+    test('未知异常只显示通用文案，不泄漏内部文本', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..checkError = StateError('socket closed: token=secret');
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startQr(LoginMethod.neteaseQr);
+      await clock.elapse(const Duration(seconds: 1));
+
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.error, LoginFailureMessages.generic);
+      expect(controller.state.status, LoginFailureMessages.generic);
+      expect(controller.state.error, isNot(contains('socket')));
+      expect(controller.state.error, isNot(contains('secret')));
+    });
+
     test('rateLimited 的 retryAfter 形成冷却并阻止立即重试', () async {
       final clock = FakeLoginClock();
       final gateway = FakeLoginGateway()
