@@ -291,4 +291,56 @@ void main() {
     expect(error, isA<MusicFailure>());
     expect((error! as MusicFailure).kind, MusicFailureKind.provider);
   });
+
+  test('切换平台只保留目标平台条目并保持其选中', () {
+    final queue = PlaybackQueue();
+    queue.replace(
+      <Object?>[
+        makeTrack('n1'),
+        makeTrack('q1', provider: MusicProvider.qq),
+        makeTrack('q2', provider: MusicProvider.qq),
+      ],
+      selected: makeTrack('q2', provider: MusicProvider.qq),
+    );
+    expect(queue.currentTrack?.id, 'q2');
+
+    queue.provider = MusicProvider.qq;
+
+    expect(idsOf(queue), <String>['q1', 'q2']);
+    expect(queue.currentTrack?.id, 'q2');
+    expect(queue.index, 1);
+  });
+
+  test('切换平台会使在途补全失效', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    final future = queue.loadQueue(<String>['1', '2']);
+    expect(fetcher.calls.length, 1);
+    expect(queue.loading, isTrue);
+
+    queue.provider = MusicProvider.qq;
+    expect(queue.loading, isFalse);
+
+    fetcher.completers.single.complete(<Track>[makeTrack('1'), makeTrack('2')]);
+    await future;
+
+    expect(queue.items, isEmpty);
+    expect(queue.loading, isFalse);
+  });
+
+  test('loadQueue 指定平台时丢弃旧平台条目', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    queue.replace(<Object?>[makeTrack('1')], selected: makeTrack('1'));
+
+    await queue.loadQueue(<String>['q1'], provider: MusicProvider.qq);
+
+    expect(queue.provider, MusicProvider.qq);
+    expect(idsOf(queue), <String>['q1']);
+    expect(queue.currentTrack, isNull);
+    expect(fetcher.calls, <List<String>>[
+      <String>['q1'],
+    ]);
+  });
 }

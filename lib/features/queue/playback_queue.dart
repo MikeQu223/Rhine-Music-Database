@@ -112,7 +112,39 @@ class PlaybackQueue {
 
   MusicProvider get provider => _provider;
 
-  set provider(MusicProvider value) => _provider = value;
+  set provider(MusicProvider value) => _switchProvider(value);
+
+  /// 切换平台：丢弃不兼容条目、隔离在途补全，并尽量保留同一平台的选中项。
+  void _switchProvider(MusicProvider target) {
+    if (target == _provider) {
+      return;
+    }
+    final previousKey = current?.identity ?? _selectedKey;
+    _provider = target;
+    _generation++;
+    _loading = false;
+    _loadError = null;
+    _history.clear();
+    final kept = <QueueItem>[
+      for (final item in _items)
+        if (item.track.provider == target.wire) item,
+    ];
+    _items
+      ..clear()
+      ..addAll(kept);
+    _index = -1;
+    var selection = '';
+    if (previousKey.isNotEmpty) {
+      final row = _indexOfKey(previousKey);
+      if (row >= 0) {
+        _index = row;
+        selection = previousKey;
+      }
+    }
+    _selectedKey = selection;
+    _resetIdsFromItems();
+    _notify();
+  }
 
   QueueTrackFetcher? get fetcher => _fetcher;
 
@@ -301,7 +333,7 @@ class PlaybackQueue {
         complete.add(QueueItem(track: track));
       }
     }
-    _provider = provider ?? inferred;
+    _switchProvider(provider ?? inferred);
     Track? selected;
     if (savedIndex >= 0 && savedIndex < entries.length) {
       final map = asJsonMap(entries[savedIndex]) ?? const <String, Object?>{};
@@ -342,11 +374,14 @@ class PlaybackQueue {
         (sample == null
             ? _provider
             : MusicProvider.parse(sample.provider, fallback: _provider));
-    _provider = target;
+    _switchProvider(target);
+    final keepSelection = selectedKey.startsWith('${target.wire}:')
+        ? selectedKey
+        : '';
     _ids = <String>[];
     _missing = <String>[];
     _resolved.clear();
-    _selectedKey = selectedKey;
+    _selectedKey = keepSelection;
     final seenIds = <String>{};
     var validIds = 0;
     var invalidIds = 0;
@@ -380,7 +415,7 @@ class PlaybackQueue {
         _missing.add(id);
       }
     }
-    _publishResolved(selectedKey: selectedKey);
+    _publishResolved(selectedKey: keepSelection);
     if (_missing.isEmpty) {
       _loading = false;
       return;
