@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/provider.dart';
+import 'package:rhine_music_database/domain/provider.dart';
 
 void main() {
   test('本地音乐不在可切换列表且不可用', () {
