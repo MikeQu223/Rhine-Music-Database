@@ -166,4 +166,51 @@ void main() {
     expect(fetcher.providers.single, MusicProvider.qq);
     expect(queue.items.single.identity, 'qq:song:q1');
   });
+
+  test('先选中的当前曲在批量补全后仍然保留', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.selectTrack(makeTrack('x'));
+    expect(idsOf(queue), <String>['x']);
+
+    await queue.loadQueue(<String>['1', '2']);
+
+    expect(idsOf(queue), contains('x'));
+    expect(queue.currentTrack?.id, 'x');
+    expect(queue.index, idsOf(queue).indexOf('x'));
+  });
+
+  test('restore 指定平台后按该平台补全并保留当前曲', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final saved = <Object?>[
+      makeTrack('q1', provider: MusicProvider.qq).toJson(),
+      makeTrack('q2', provider: MusicProvider.qq).toJson(),
+    ];
+
+    queue.restore(saved, savedIndex: 0, hydrate: true, provider: MusicProvider.qq);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(queue.provider, MusicProvider.qq);
+    expect(queue.items.map((item) => item.identity).toList(),
+        <String>['qq:song:q1', 'qq:song:q2']);
+    expect(queue.index, 0);
+    expect(queue.currentTrack?.id, 'q1');
+  });
+
+  test('带标题的专辑 JSON 不会被当成歌曲', () {
+    final queue = PlaybackQueue();
+
+    queue.replace(<Object?>[
+      <String, Object?>{
+        'provider': 'netease',
+        'kind': 'album',
+        'id': 'al1',
+        'title': '专辑标题',
+      },
+    ]);
+
+    expect(queue.items, isEmpty);
+  });
 }

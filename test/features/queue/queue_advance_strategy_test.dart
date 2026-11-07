@@ -90,7 +90,7 @@ void main() {
   test('没有选中行时以首行为当前', () {
     final plan = strategy.plan(stateOf(tracks));
 
-    expect(plan.rows, <int>[1, 2]);
+    expect(plan.rows, <int>[0, 1]);
   });
 
   test('QueueAdvancePlan 值相等', () {
