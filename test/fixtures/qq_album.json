@@ -1,0 +1,25 @@
+{
+  "provider": "qq",
+  "kind": "album",
+  "id": "002fRO0N4FftzY",
+  "key": "qq:album:002fRO0N4FftzY",
+  "title": "范特西",
+  "artist": "周杰伦",
+  "artists": [
+    {
+      "id": "0025NhlN2yWrP4",
+      "name": "周杰伦"
+    }
+  ],
+  "creatorID": "",
+  "albumID": "",
+  "album": "",
+  "cover": "https://y.gtimg.cn/music/photo_new/T002R500x500M000002fRO0N4FftzY.jpg",
+  "description": "第二张专辑",
+  "wiki": "",
+  "date": "2001-09-14",
+  "duration": 0,
+  "trackCount": 10,
+  "owned": false,
+  "chart": false
+}
