@@ -80,7 +80,8 @@ class BrowseSnapshot {
   final String tab;
   final String keyword;
   final String searchKind;
-  /// 选中车道的稳定键（如 song/album/playlist），与 laneOffsets 的键同域。
+  /// 选中车道键，须与 [laneOffsets] 的键一致；空串表示未选择。
+  /// 旧档把车道写成数字序号，读入时按十进制字符串归一。
   final String selectedLane;
   final Map<String, int> laneOffsets;
   final String discoverTab;
@@ -115,7 +116,7 @@ class BrowseSnapshot {
       tab: asString(map['tab'], 'discover'),
       keyword: asString(map['keyword']),
       searchKind: asString(map['searchKind'], 'song'),
-      selectedLane: asString(map['selectedLane']),
+      selectedLane: _laneKey(map['selectedLane']),
       laneOffsets: Map<String, int>.unmodifiable(offsets),
       discoverTab: asString(map['discoverTab'], 'playlists'),
       discoverOffset: asInt(map['discoverOffset']),
@@ -123,6 +124,15 @@ class BrowseSnapshot {
       newSongArea: asString(map['newSongArea'], '全部'),
       current: MediaItemCodec.fromJson(map['current']),
     );
+  }
+
+  /// 兼容旧档的数字车道序号：统一成 laneOffsets 的字符串键。
+  static String _laneKey(Object? value) {
+    final text = asStringOrNull(value);
+    if (text != null) {
+      return text;
+    }
+    return value is num ? value.toInt().toString() : '';
   }
 
   @override
