@@ -48,16 +48,16 @@ void main() {
 
     await controller.search('   ');
     expect(gateway.requests, isEmpty);
-    expect(controller.state.error, contains('请输入 1–100 字关键词'));
+    expect(controller.state.validationError, contains('请输入 1–100 字关键词'));
 
     final accepted = List<String>.filled(100, 'a').join();
     await controller.search(accepted);
     expect(gateway.requests, hasLength(1));
-    expect(controller.state.error, isEmpty);
+    expect(controller.state.validationError, isEmpty);
 
     final tooLong = List<String>.filled(101, 'a').join();
     await controller.search(tooLong);
-    expect(controller.state.error, contains('1–100'));
+    expect(controller.state.validationError, contains('1–100'));
     expect(gateway.requests, hasLength(1));
 
     controller.setProvider(MusicProvider.qq);
@@ -65,17 +65,17 @@ void main() {
     final qqAccepted = List<String>.filled(60, 'b').join();
     await controller.search(qqAccepted);
     expect(gateway.requests, hasLength(2));
-    expect(controller.state.error, isEmpty);
+    expect(controller.state.validationError, isEmpty);
 
     final emoji = List<String>.filled(60, '🎵').join();
     await controller.search(emoji);
     expect(emoji.runes.length, 60);
-    expect(controller.state.error, isEmpty);
+    expect(controller.state.validationError, isEmpty);
     expect(gateway.requests, hasLength(3));
 
     final qqTooLong = List<String>.filled(61, 'c').join();
     await controller.search(qqTooLong);
-    expect(controller.state.error, contains('1–60'));
+    expect(controller.state.validationError, contains('1–60'));
     expect(gateway.requests, hasLength(3));
   });
 
@@ -439,5 +439,51 @@ void main() {
     pending.complete(searchPage(<MediaItem>[searchItem(MediaKind.song, 'a')]));
     await call;
     expect(controller.state.items, isEmpty);
+  });
+
+  test('非法关键词保留已有结果，只显示独立校验提示', () async {
+    final gateway = FakeSearchGateway(
+      handler: (request) async => searchPage(
+        <MediaItem>[searchItem(MediaKind.song, 'kept')],
+      ),
+    );
+    final controller = makeController(gateway);
+    await controller.search('正常');
+
+    await controller.search('   ');
+
+    expect(controller.state.items.single.id, 'kept');
+    expect(controller.state.keyword, '正常');
+    expect(controller.state.searched, isTrue);
+    expect(controller.state.validationError, contains('请输入 1–100 字关键词'));
+    expect(controller.state.error, isEmpty);
+    expect(controller.state.retryAvailable, isFalse);
+    expect(gateway.requests, hasLength(1));
+  });
+
+  test('加载更多失败后输入草稿仍保留错误与重试入口', () async {
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        if (request.offset == 0) {
+          return searchPage(
+            <MediaItem>[searchItem(MediaKind.song, 'a')],
+            total: 2,
+            rawCount: 1,
+            more: true,
+          );
+        }
+        throw searchFailure(MusicFailureKind.network, message: '断网');
+      },
+    );
+    final controller = makeController(gateway);
+    await controller.search('x');
+    await controller.loadMore();
+
+    controller.updateDraft('新草稿');
+
+    expect(controller.state.error, contains('断网'));
+    expect(controller.state.retryAvailable, isTrue);
+    expect(controller.state.items, hasLength(1));
+    expect(controller.state.draft, '新草稿');
   });
 }

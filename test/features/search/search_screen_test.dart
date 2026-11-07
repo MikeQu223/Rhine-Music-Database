@@ -268,4 +268,91 @@ void main() {
     );
     expect(find.byKey(const Key('search.hint')), findsOneWidget);
   });
+
+  testWidgets('IME 组合期间点击搜索会提交当前文本而不丢字', (tester) async {
+    final gateway = FakeSearchGateway(
+      handler: (request) async => searchPage(
+        <MediaItem>[searchItem(MediaKind.song, '1')],
+      ),
+    );
+    await pumpScreen(tester, gateway);
+
+    final field = find.byKey(const Key('search.field'));
+    await tester.tap(field);
+    await tester.pump();
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '周杰',
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+
+    expect(gateway.requests.single.query, '周杰');
+  });
+
+  testWidgets('加载更多失败时底部按钮可重试下一页', (tester) async {
+    var failMore = true;
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        if (request.offset == 20 && failMore) {
+          throw searchFailure(MusicFailureKind.network, message: '断网');
+        }
+        final items = List<MediaItem>.generate(
+          20,
+          (index) => searchItem(
+            MediaKind.song,
+            request.offset.toString() + '-' + index.toString(),
+          ),
+        );
+        return searchPage(
+          items,
+          total: 40,
+          rawCount: 20,
+          more: request.offset == 0,
+        );
+      },
+    );
+    final controller = await pumpScreen(tester, gateway);
+
+    await tester.enterText(find.byKey(const Key('search.field')), 'x');
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('search.results')),
+      const Offset(0, -1200),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('search.retry.loadMore')), findsOneWidget);
+    expect(controller.state.items, hasLength(20));
+
+    failMore = false;
+    await tester.tap(find.byKey(const Key('search.retry.loadMore')));
+    await tester.pumpAndSettle();
+
+    expect(controller.state.items, hasLength(40));
+    expect(controller.state.error, isEmpty);
+  });
+
+  testWidgets('超长关键词在输入框下显示校验提示且不请求', (tester) async {
+    final gateway = FakeSearchGateway(
+      handler: (request) async => searchPage(const <MediaItem>[]),
+    );
+    await pumpScreen(tester, gateway);
+
+    await tester.enterText(
+      find.byKey(const Key('search.field')),
+      List<String>.filled(101, 'a').join(),
+    );
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('请输入 1–100 字关键词'), findsWidgets);
+    expect(gateway.requests, isEmpty);
+    expect(find.byKey(const Key('search.hint')), findsOneWidget);
+  });
 }
