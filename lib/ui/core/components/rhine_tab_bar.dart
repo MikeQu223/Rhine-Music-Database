@@ -32,6 +32,7 @@ class RhineTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final RhineColors colors = context.rhineColors;
     final RhineTypeScale type = context.rhineType;
+    final bool scrollableMode = scrollable || tabs.length > 3;
 
     final List<Widget> items = <Widget>[
       for (int index = 0; index < tabs.length; index++)
@@ -41,11 +42,11 @@ class RhineTabBar extends StatelessWidget {
           type: type,
           colors: colors,
           onTap: () => onSelected(index),
-          expand: !scrollable,
+          expand: !scrollableMode,
         ),
     ];
 
-    final Widget row = scrollable
+    final Widget row = scrollableMode
         ? SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(mainAxisSize: MainAxisSize.min, children: items),
@@ -87,7 +88,10 @@ class _RhineTabItem extends StatelessWidget {
     final Widget content = Semantics(
       button: true,
       selected: selected,
-      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      label: tab.label,
+      value: tab.count?.toString(),
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(

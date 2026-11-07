@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../responsive/rhine_breakpoints.dart';
@@ -40,7 +42,12 @@ class RhineModalSheet extends StatelessWidget {
             : RhineModalPresentation.dialog);
     final bool isSheet = mode == RhineModalPresentation.sheet;
     final double maxWidth = isSheet ? RhineSizes.sheetMaxWidth : RhineSizes.dialogMaxWidth;
-    final double maxHeight = MediaQuery.sizeOf(context).height * 0.74;
+    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final double availableHeight = math.max(
+      0,
+      MediaQuery.sizeOf(context).height - keyboardInset,
+    );
+    final double maxHeight = math.max(0, availableHeight - RhineSpacing.xxl);
 
     final Widget body = Column(
       mainAxisSize: MainAxisSize.min,
@@ -60,39 +67,38 @@ class RhineModalSheet extends StatelessWidget {
               ),
             ),
           ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            metrics.pageInset,
-            isSheet ? RhineSpacing.md : metrics.pageInset,
-            metrics.pageInset,
-            metrics.pageInset,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              if (title != null) ...<Widget>[
-                Text(title!, style: type.title.copyWith(color: colors.ink)),
-                const SizedBox(height: RhineSpacing.xs),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              metrics.pageInset,
+              isSheet ? RhineSpacing.md : metrics.pageInset,
+              metrics.pageInset,
+              metrics.pageInset,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                if (title != null) ...<Widget>[
+                  Text(title!, style: type.title.copyWith(color: colors.ink)),
+                  const SizedBox(height: RhineSpacing.xs),
+                ],
+                if (subtitle != null) ...<Widget>[
+                  Text(subtitle!, style: type.micro.copyWith(color: colors.inkTertiary)),
+                  const SizedBox(height: RhineSpacing.lg),
+                ],
+                child,
+                if (actions.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: RhineSpacing.xxl),
+                  Wrap(
+                    spacing: RhineSpacing.md,
+                    runSpacing: RhineSpacing.md,
+                    alignment: WrapAlignment.end,
+                    children: actions,
+                  ),
+                ],
               ],
-              if (subtitle != null) ...<Widget>[
-                Text(subtitle!, style: type.micro.copyWith(color: colors.inkTertiary)),
-                const SizedBox(height: RhineSpacing.lg),
-              ],
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxHeight),
-                child: SingleChildScrollView(child: child),
-              ),
-              if (actions.isNotEmpty) ...<Widget>[
-                const SizedBox(height: RhineSpacing.xxl),
-                Wrap(
-                  spacing: RhineSpacing.md,
-                  runSpacing: RhineSpacing.md,
-                  alignment: WrapAlignment.end,
-                  children: actions,
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ],
@@ -108,7 +114,7 @@ class RhineModalSheet extends StatelessWidget {
         top: false,
         bottom: isSheet,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
+          constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
           child: body,
         ),
       ),
@@ -116,9 +122,42 @@ class RhineModalSheet extends StatelessWidget {
 
     return Semantics(
       container: true,
-      namesRoute: true,
       label: title,
-      child: surface,
+      child: AnimatedPadding(
+        padding: EdgeInsets.only(bottom: keyboardInset),
+        duration: context.rhineDuration(context.rhineMotion.fast),
+        curve: Curves.easeOutCubic,
+        child: surface,
+      ),
     );
   }
+}
+
+/// Shows a bottom sheet whose surface, barrier and back handling match
+/// [RhineModalSheet]. Use this for portrait-phone modals instead of hand-rolling
+/// [showModalBottomSheet].
+Future<T?> showRhineSheet<T>(
+  BuildContext context, {
+  required WidgetBuilder builder,
+  String? title,
+  String? subtitle,
+  List<Widget> actions = const <Widget>[],
+}) {
+  final RhineColors colors = context.rhineColors;
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: false,
+    backgroundColor: Colors.transparent,
+    barrierColor: colors.scrim.withValues(alpha: 0.52),
+    builder: (BuildContext sheetContext) {
+      return RhineModalSheet(
+        title: title,
+        subtitle: subtitle,
+        presentation: RhineModalPresentation.sheet,
+        actions: actions,
+        child: builder(sheetContext),
+      );
+    },
+  );
 }

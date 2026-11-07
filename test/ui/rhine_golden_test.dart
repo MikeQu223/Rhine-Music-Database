@@ -21,6 +21,8 @@ const List<RhineTab> _tabs = <RhineTab>[
 
 /// Baseline gallery for the fixed CI renderer. Baselines are generated once in
 /// the pinned environment; they are intentionally not produced on this host.
+const bool _goldensEnabled = bool.fromEnvironment('RHINE_GOLDENS');
+
 class _RhineGallery extends StatelessWidget {
   const _RhineGallery();
 
@@ -62,7 +64,6 @@ class _RhineGallery extends StatelessWidget {
             isPlaying: true,
             positionLabel: '01:42',
             durationLabel: '04:06',
-            expanded: true,
             onPlayPause: () {},
             onNext: () {},
             onPrevious: () {},
@@ -81,7 +82,12 @@ void main() {
 
   for (final RhineTestSurface surface in rhineTestSurfaces) {
     for (final Brightness brightness in rhineTestBrightnesses) {
-      testWidgets('gallery ' + surface.slug + ' ' + rhineBrightnessSlug(brightness), (WidgetTester tester) async {
+      testWidgets(
+        'gallery ' + surface.slug + ' ' + rhineBrightnessSlug(brightness),
+        skip: _goldensEnabled
+            ? false
+            : 'goldens require the pinned CI renderer; run with --dart-define=RHINE_GOLDENS=true --update-goldens',
+        (WidgetTester tester) async {
         tester.view.physicalSize = surface.size;
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -100,7 +106,8 @@ void main() {
           find.byType(_RhineGallery),
           matchesGoldenFile(rhineGoldenPath(surface, brightness, 'gallery')),
         );
-      });
+        },
+      );
     }
   }
 }

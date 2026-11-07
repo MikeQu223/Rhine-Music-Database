@@ -24,6 +24,20 @@ const Map<String, bool> expectedTwoPane = <String, bool>{
   '1280x800 landscape': true,
 };
 
+/// Literal stage scales per gate surface (reviewer blocker: the expectation
+/// must not re-type the implementation formula). Every surface clamps to the
+/// 0.75 floor except 411x891 portrait, where 891 / 1080 == 0.825 sits between
+/// the floor and the 1.25 ceiling.
+const Map<String, double> expectedStageScale = <String, double>{
+  '320x480 portrait': 0.75,
+  '360x800 portrait': 0.75,
+  '411x891 portrait': 0.825,
+  '800x360 landscape': 0.75,
+  '891x411 landscape': 0.75,
+  '1024x768 landscape': 0.75,
+  '1280x800 landscape': 0.75,
+};
+
 void main() {
   group('RhineBreakpoints', () {
     test('classifies on the shortest side', () {
@@ -41,6 +55,7 @@ void main() {
       expect(RhineBreakpoints.splitMin, 0.38);
       expect(RhineBreakpoints.splitMax, 0.42);
       expect(RhineBreakpoints.tabletSplit, closeTo(1 / 2.4, 0.0001));
+      expect(RhineBreakpoints.minLandscapeHeight, 360);
     });
   });
 
@@ -51,14 +66,7 @@ void main() {
         expect(layout.windowClass, expectedClasses[surface.label]);
         expect(layout.twoPane, expectedTwoPane[surface.label]);
         expect(layout.splitFraction, inInclusiveRange(0.38, 0.42));
-        expect(
-          layout.stageScale,
-          closeTo(
-            (surface.size.height / RhineBreakpoints.stageHeight)
-                .clamp(RhineBreakpoints.stageScaleMin, RhineBreakpoints.stageScaleMax),
-            1e-9,
-          ),
-        );
+        expect(layout.stageScale, closeTo(expectedStageScale[surface.label]!, 1e-9));
         expect(layout.size, surface.size);
         if (layout.twoPane) {
           expect(
@@ -246,6 +254,52 @@ void main() {
       expect(metrics.effectivePlayerBarHeight, 0);
       expect(metrics.resultViewportHeight, 210);
       expect(metrics.visibleRows, greaterThanOrEqualTo(3));
+    });
+
+    test('800x360 with a 216dp IME keeps exactly three result rows', () {
+      // Product decision A: 216 dp is the tallest IME that still fits three
+      // 48 dp rows on the tightest supported landscape window, because
+      // 360 - 3 * 48 == 216. Above that the third row cannot stay visible
+      // without shrinking the touch target.
+      expect(RhineMetrics.landscapeThreeRowKeyboardInset, 216);
+      final RhineMetrics metrics = RhineMetrics.forLayout(
+        RhineLayout.fromSize(
+          const Size(800, 360),
+          viewInsets: const EdgeInsets.only(bottom: 216),
+        ),
+      );
+      expect(metrics.immersiveKeyboard, isTrue);
+      expect(metrics.effectiveHeaderHeight, 0);
+      expect(metrics.effectivePlayerBarHeight, 0);
+      expect(metrics.listRowHeight, RhineSizes.minTouchTarget);
+      expect(metrics.resultViewportHeight, 144);
+      expect(metrics.visibleRows, 3);
+    });
+
+    test('800x360 with a 240dp IME documents the two-row physical limit', () {
+      // Documented limitation, not a defect: 360 - 240 == 120 dp remains and
+      // three rows need 144 dp. Rows keep the 48 dp touch target — no
+      // compressed rows and no sheet variant — so the third row scrolls
+      // instead of shrinking.
+      final RhineMetrics metrics = RhineMetrics.forLayout(
+        RhineLayout.fromSize(
+          const Size(800, 360),
+          viewInsets: const EdgeInsets.only(bottom: 240),
+        ),
+      );
+      expect(metrics.listRowHeight, RhineSizes.minTouchTarget);
+      expect(metrics.resultViewportHeight, 120);
+      expect(metrics.visibleRows, 2);
+      expect(
+        metrics.resultViewportHeight,
+        lessThan(3 * RhineSizes.listRowLandscape),
+        reason: 'three rows at the 48 dp target need 144 dp, more than 120 dp',
+      );
+      expect(
+        RhineMetrics.landscapeThreeRowKeyboardInset,
+        lessThan(240),
+        reason: '216 dp is the guarantee ceiling; 240 dp is past it',
+      );
     });
 
     test('portrait keyboard shrinks the list but keeps the bars', () {
