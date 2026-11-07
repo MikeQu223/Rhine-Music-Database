@@ -213,4 +213,39 @@ void main() {
 
     expect(queue.items, isEmpty);
   });
+
+  test('补全过程中入队或选中的曲目不会被补全结果挤掉', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    final future = queue.loadQueue(<String>['1', '2']);
+    expect(queue.enqueue(makeTrack('9')), isTrue);
+    expect(queue.selectTrack(makeTrack('8')), isTrue);
+
+    fetcher.completers.single.complete(<Track>[makeTrack('1'), makeTrack('2')]);
+    await future;
+
+    expect(idsOf(queue), <String>['1', '2', '9', '8']);
+    expect(queue.loadError, isNull);
+  });
+
+  test('loadQueue 只保留当前曲与已知项，不混入无关旧条目', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.replace(
+      <Object?>[makeTrack('1'), makeTrack('2'), makeTrack('3')],
+      selected: makeTrack('2'),
+    );
+    expect(queue.currentTrack?.id, '2');
+
+    await queue.loadQueue(
+      <String>['5', '6'],
+      known: <Track>[makeTrack('6')],
+    );
+
+    expect(idsOf(queue), <String>['5', '6', '2']);
+    expect(queue.currentTrack?.id, '2');
+    expect(queue.index, 2);
+  });
 }

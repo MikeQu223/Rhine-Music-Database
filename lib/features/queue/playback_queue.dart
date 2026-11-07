@@ -194,6 +194,40 @@ class PlaybackQueue {
 
   String _selectionKey(Object? item) => _asTrack(item)?.key ?? '';
 
+  /// 以当前条目重建 ID 镜像；未落地的补全请求一并丢弃。
+  void _resetIdsFromItems() {
+    _resolved.clear();
+    _ids = <String>[];
+    for (final item in _items) {
+      _resolved[item.identity] = item.track;
+      _ids.add(item.track.id);
+    }
+    _missing = <String>[];
+  }
+
+  /// 把条目注册进 ID 镜像，保持「条目顺序 ⊆ ID 顺序」的对应关系。
+  ///
+  /// [afterItem] 给出插在其后的锚点；为空时追加到末尾。
+  void _registerItemId(QueueItem item, {QueueItem? afterItem}) {
+    final track = item.track;
+    if (!track.isSong || track.id.isEmpty || track.provider != _provider.wire) {
+      return;
+    }
+    _resolved[track.key] = track;
+    _ids.removeWhere((id) => _keyForId(_provider, id) == track.key);
+    var at = _ids.length;
+    if (afterItem != null) {
+      final anchor = _ids.indexWhere(
+        (id) => _keyForId(_provider, id) == afterItem.identity,
+      );
+      if (anchor >= 0) {
+        at = anchor + 1;
+      }
+    }
+    final insertAt = at < 0 ? 0 : (at > _ids.length ? _ids.length : at);
+    _ids.insert(insertAt, track.id);
+  }
+
   int _indexOfKey(String key) {
     for (var row = 0; row < _items.length; row++) {
       if (_items[row].identity == key) {
@@ -230,6 +264,7 @@ class PlaybackQueue {
     cancelLoad();
     _history.clear();
     _publish(_sanitize(values), _selectionKey(selected));
+    _resetIdsFromItems();
   }
 
   /// 从会话快照恢复；deferred 项只留 ID，hydrate 时再按 ID 补齐。
@@ -276,6 +311,11 @@ class PlaybackQueue {
       }
     }
     _publish(complete, selected?.key ?? '');
+    _ids = List<String>.of(ids);
+    _missing = <String>[];
+    _resolved
+      ..clear()
+      ..addEntries(complete.map((item) => MapEntry(item.identity, item.track)));
     if (hydrate && ids.isNotEmpty) {
       unawaited(loadQueue(
         ids,
@@ -294,15 +334,19 @@ class PlaybackQueue {
     Iterable<Track> known = const <Track>[],
     MusicProvider? provider,
   }) async {
+    final selectedKey = current?.identity ?? _selectedKey;
+    final currentTrack = current?.track;
     cancelLoad();
-    final sample = known.isNotEmpty
-        ? known.first
-        : (_items.isEmpty ? null : _items.first.track);
+    final sample = known.isNotEmpty ? known.first : currentTrack;
     final target = provider ??
         (sample == null
             ? _provider
             : MusicProvider.parse(sample.provider, fallback: _provider));
     _provider = target;
+    _ids = <String>[];
+    _missing = <String>[];
+    _resolved.clear();
+    _selectedKey = selectedKey;
     final seenIds = <String>{};
     for (final id in ids) {
       if (id.isEmpty) {
@@ -312,15 +356,18 @@ class PlaybackQueue {
         _ids.add(id);
       }
     }
-    _absorbKnown(_items.map((item) => item.track));
-    _absorbKnown(known);
-    _missing = <String>[];
+    // 当前曲与已知项必须保留：补全只按 ID 重建，不能把它们挤掉。
+    _absorbKnown(<Track>[
+      if (currentTrack != null && currentTrack.provider == target.wire)
+        currentTrack,
+      ...known,
+    ]);
     for (final id in _ids) {
       if (!_resolved.containsKey(_keyForId(target, id))) {
         _missing.add(id);
       }
     }
-    _publishResolved();
+    _publishResolved(selectedKey: selectedKey);
     if (_missing.isEmpty) {
       _loading = false;
       return;
@@ -370,9 +417,9 @@ class PlaybackQueue {
     _resolved[track.key] = track;
   }
 
-  void _publishResolved() {
+  void _publishResolved({String? selectedKey}) {
     final previous = current;
-    final selected = previous?.identity ?? _selectedKey;
+    final selected = selectedKey ?? previous?.identity ?? _selectedKey;
     final result = <QueueItem>[];
     final seen = <String>{};
     for (final id in _ids) {
@@ -439,9 +486,7 @@ class PlaybackQueue {
     _generation++;
     _loading = false;
     _loadError = null;
-    _ids = <String>[];
-    _missing = <String>[];
-    _resolved.clear();
+    _resetIdsFromItems();
     _selectedKey = '';
   }
 
@@ -478,7 +523,10 @@ class PlaybackQueue {
       return moveTo(row);
     }
     _rememberCurrent();
-    _items.add(QueueItem(track: track));
+    final anchor = _items.isEmpty ? null : _items.last;
+    final item = QueueItem(track: track);
+    _items.add(item);
+    _registerItemId(item, afterItem: anchor);
     _index = _items.length - 1;
     _selectedKey = track.key;
     _notify();
@@ -502,7 +550,9 @@ class PlaybackQueue {
       if (existing == _index) {
         return false;
       }
-      _items.removeAt(existing);
+      final removed = _items.removeAt(existing);
+      _ids.removeWhere((id) => _keyForId(_provider, id) == removed.identity);
+      _resolved.remove(removed.identity);
       if (existing < _index) {
         _index--;
       }
@@ -511,7 +561,10 @@ class PlaybackQueue {
     final safePosition = position < 0
         ? 0
         : (position > _items.length ? _items.length : position);
-    _items.insert(safePosition, QueueItem(track: track));
+    final anchor = safePosition > 0 ? _items[safePosition - 1] : null;
+    final item = QueueItem(track: track);
+    _items.insert(safePosition, item);
+    _registerItemId(item, afterItem: anchor);
     _notify();
     return true;
   }
@@ -521,7 +574,9 @@ class PlaybackQueue {
     if (row < 0 || row >= _items.length || row == _index) {
       return false;
     }
-    _items.removeAt(row);
+    final removed = _items.removeAt(row);
+    _ids.removeWhere((id) => _keyForId(_provider, id) == removed.identity);
+    _resolved.remove(removed.identity);
     if (row < _index) {
       _index--;
     }
@@ -536,6 +591,7 @@ class PlaybackQueue {
       return false;
     }
     _items[_index] = QueueItem(track: track);
+    _resolved[track.key] = track;
     _notify();
     return true;
   }
@@ -554,6 +610,7 @@ class PlaybackQueue {
       _index = 0;
       _selectedKey = item.identity;
     }
+    _resetIdsFromItems();
     _notify();
   }
 
@@ -563,6 +620,7 @@ class PlaybackQueue {
     _items.clear();
     _index = -1;
     _selectedKey = '';
+    _resetIdsFromItems();
     _notify();
   }
 
