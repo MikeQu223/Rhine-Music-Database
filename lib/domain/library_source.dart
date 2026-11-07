@@ -1,11 +1,11 @@
 /// 资料库来源抽象；本地音乐首版只有不可达的空实现（计划 §3.9）。
 library;
 
-import '../models/library_item.dart';
-import '../models/lyrics.dart';
-import '../models/page_result.dart';
-import '../models/playback_source.dart';
-import '../provider.dart';
+import 'models/library_item.dart';
+import 'models/lyrics.dart';
+import 'models/page_result.dart';
+import 'models/playback_source.dart';
+import 'provider.dart';
 import 'music_failure.dart';
 
 /// 本地文件探测与权限申请的唯一入口；首版永远不应该被调用。

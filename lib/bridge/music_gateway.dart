@@ -61,6 +61,8 @@ class MusicGateway {
   final Map<String, Map<String, Object?>> _privateCredentials =
       <String, Map<String, Object?>>{};
   List<Object?> _qqSessions = const <Object?>[];
+  final Map<String, Map<String, Object?>> _kugouByEdition =
+      <String, Map<String, Object?>>{};
 
   int _cacheHits = 0;
   int _cacheMisses = 0;
@@ -82,6 +84,14 @@ class MusicGateway {
 
   /// 设备只会拿到不透明 key，真正的酷狗凭据留在内存里等待 CredentialStore 取走。
   List<String> get credentialKeys => List<String>.unmodifiable(_privateCredentials.keys);
+
+  List<Object?> get qqSessions => List<Object?>.unmodifiable(_qqSessions);
+
+  /// 当前 edition 的酷狗凭据副本；仅供安全存储持久化使用。
+  Map<String, Object?>? get currentKugouCredential {
+    final value = _kugouByEdition[_edition];
+    return value == null ? null : Map<String, Object?>.from(value);
+  }
 
   CacheStats get cacheStats =>
       CacheStats(hits: _cacheHits, misses: _cacheMisses, entries: _cache.length);
@@ -119,6 +129,33 @@ class MusicGateway {
     }
     _token = token;
     _bumpGeneration('账号凭据变化');
+  }
+
+  /// 宿主从安全存储恢复会话时调用；只接受普通 cookie 键。
+  void restoreCookies(
+    Map<String, String> cookies, {
+    List<Object?> qqSessions = const <Object?>[],
+  }) {
+    _cookies.clear();
+    cookies.forEach((key, value) {
+      if (!key.startsWith('__') && value.isNotEmpty) {
+        _cookies[key] = value;
+      }
+    });
+    _qqSessions = List<Object?>.unmodifiable(qqSessions);
+  }
+
+  /// 恢复酷狗凭据（只在内存中使用，不落明文文件）。
+  void restoreKugouCredential(String edition, Map<String, Object?> credential) {
+    _kugouByEdition[edition] = Map<String, Object?>.unmodifiable(credential);
+  }
+
+  /// 退出登录：作废在途请求并清空 cookie、QQ 会话与酷狗凭据。
+  void clearSession({String reason = '退出登录'}) {
+    _bumpGeneration(reason);
+    _cookies.clear();
+    _qqSessions = const <Object?>[];
+    _kugouByEdition.clear();
   }
 
   void _bumpGeneration(String reason) {
@@ -341,6 +378,7 @@ class MusicGateway {
           ? envelope.credentialKey
           : 'kugou-' + _generation.toString() + '-' + envelope.id.toString();
       _privateCredentials[key] = Map<String, Object?>.unmodifiable(credential);
+      _kugouByEdition[_edition] = Map<String, Object?>.unmodifiable(credential);
     }
   }
 
@@ -358,6 +396,10 @@ class MusicGateway {
     });
     if (_qqSessions.isNotEmpty) {
       result['__qqSessions'] = _qqSessions;
+    }
+    final kugou = _kugouByEdition[_edition];
+    if (kugou != null) {
+      result['__kugou'] = <String, Object?>{_edition: kugou};
     }
     return result;
   }
