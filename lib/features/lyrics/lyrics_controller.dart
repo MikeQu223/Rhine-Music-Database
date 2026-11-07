@@ -39,12 +39,21 @@ class LyricsController extends ChangeNotifier {
   static const String cacheStorageKey = 'lyrics-cache';
   static const String globalOffsetKey = 'lyrics-global-offset-ms';
   static const int localSourceLimit = 200;
+  static const Set<String> knownSources = <String>{
+    'auto',
+    'local',
+    'netease',
+    'qq',
+    'kugou',
+  };
 
   final LyricsRepository? _repository;
   final PreferencesStore? _preferences;
 
   final Map<String, LyricDocument> _cache = <String, LyricDocument>{};
+  final Map<String, String> _cacheSources = <String, String>{};
   final Map<String, String> _sources = <String, String>{};
+  Future<void> _writeChain = Future<void>.value();
 
   Track? _track;
   LyricDocument? _document;
@@ -77,7 +86,8 @@ class LyricsController extends ChangeNotifier {
 
   Duration get globalOffset => _globalOffset;
 
-  String? get source => _track == null ? null : _sources[_trackKey(_track!)];
+  String? get source =>
+      _track == null ? null : (_sources[_trackKey(_track!)] ?? 'auto');
 
   int? get activeIndex => _activeIndex;
 
@@ -118,7 +128,7 @@ class LyricsController extends ChangeNotifier {
 
   String trackKeyOf(Track track) => _trackKey(track);
 
-  String? sourceFor(Track track) => _sources[_trackKey(track)];
+  String? sourceFor(Track track) => _sources[_trackKey(track)] ?? 'auto';
 
   Future<void> load(Track track, {bool retry = false}) async {
     if (_disposed) {
@@ -131,16 +141,21 @@ class LyricsController extends ChangeNotifier {
     _track = track;
     _document = null;
     _activeIndex = null;
-    _lastPosition = null;
     _errorMessage = null;
-    if (!sameTrack || !retry) {
+    if (!sameTrack) {
+      // Qt: 切歌清空位置并回到全局偏移；同曲重载保留位置与单曲偏移。
+      _lastPosition = null;
       _offset = _globalOffset;
       _offsetAdjusted = false;
     }
     // 先占代数：缓存命中也要让更早的在途请求失效。
     final generation = ++_requestId;
-    final cached = retry ? null : _cache[_trackKey(track)];
-    if (cached != null) {
+    final key = _trackKey(track);
+    final desiredSource = _sources[key];
+    final cached = retry ? null : _cache[key];
+    if (cached != null &&
+        _matchesCacheSource(key, cached, desiredSource)) {
+      _touchCache(key);
       _accept(cached);
       return;
     }
@@ -157,7 +172,7 @@ class LyricsController extends ChangeNotifier {
     try {
       final document = await repository.fetch(
         track,
-        source: _sources[_trackKey(track)],
+        source: desiredSource,
       );
       if (generation != _requestId || _disposed) {
         return;
@@ -173,7 +188,7 @@ class LyricsController extends ChangeNotifier {
         _notify();
         return;
       }
-      _cachePut(_trackKey(track), document);
+      _cachePut(key, document, source: desiredSource);
       _accept(document);
     } catch (error) {
       if (generation != _requestId || _disposed) {
@@ -190,13 +205,18 @@ class LyricsController extends ChangeNotifier {
     if (track == null) {
       return;
     }
-    _cache.remove(_trackKey(track));
     await load(track, retry: true);
   }
 
   Future<void> selectSource(String? source) async {
     final track = _track;
     if (track == null) {
+      return;
+    }
+    if (source != null &&
+        source.isNotEmpty &&
+        !knownSources.contains(source)) {
+      // 与 Qt 一致：只接受 auto/local/netease/qq/kugou。
       return;
     }
     final key = _trackKey(track);
@@ -208,7 +228,7 @@ class LyricsController extends ChangeNotifier {
     while (_sources.length > localSourceLimit) {
       _sources.remove(_sources.keys.first);
     }
-    _cache.remove(key);
+    // 不预先删除唯一缓存副本：重载失败时仍可回退到旧歌词。
     await load(track, retry: true);
   }
 
@@ -305,6 +325,7 @@ class LyricsController extends ChangeNotifier {
 
   void clearCache() {
     _cache.clear();
+    _cacheSources.clear();
     unawaited(_persistCache());
   }
 
@@ -348,13 +369,42 @@ class LyricsController extends ChangeNotifier {
     _notify();
   }
 
-  void _cachePut(String key, LyricDocument document) {
+  void _cachePut(String key, LyricDocument document, {String? source}) {
     _cache.remove(key);
     _cache[key] = document;
+    if (source == null || source.isEmpty || source == 'auto') {
+      _cacheSources.remove(key);
+    } else {
+      _cacheSources[key] = source;
+    }
     while (_cache.length > cacheLimit) {
-      _cache.remove(_cache.keys.first);
+      final oldest = _cache.keys.first;
+      _cache.remove(oldest);
+      _cacheSources.remove(oldest);
     }
     unawaited(_persistCache());
+  }
+
+  bool _matchesCacheSource(
+    String key,
+    LyricDocument document,
+    String? desired,
+  ) {
+    if (desired == null || desired.isEmpty || desired == 'auto') {
+      return true;
+    }
+    final cached = _cacheSources[key];
+    if (cached != null && cached.isNotEmpty) {
+      return cached == desired;
+    }
+    return document.source == desired;
+  }
+
+  void _touchCache(String key) {
+    final document = _cache.remove(key);
+    if (document != null) {
+      _cache[key] = document;
+    }
   }
 
   void _restoreCache() {
@@ -390,39 +440,63 @@ class LyricsController extends ChangeNotifier {
         continue;
       }
       _cache[key] = document;
+      final source = asString(map['source']);
+      if (source.isNotEmpty && source != 'auto') {
+        _cacheSources[key] = source;
+      }
       if (_cache.length >= cacheLimit) {
         break;
       }
     }
   }
 
-  Future<void> _persistCache() async {
+  Future<void> _persistCache() {
     final preferences = _preferences;
     if (preferences == null) {
-      return;
+      return Future<void>.value();
     }
-    var entries = _cache.entries
+    final entries = _cache.entries
         .map((entry) => <String, Object?>{
               'key': entry.key,
+              'source': _cacheSources[entry.key] ?? '',
               'document': entry.value.toJson(),
             })
-        .toList(growable: false);
-    var encoded = jsonEncode(entries);
-    while (encoded.length > cacheMaxCharacters && entries.isNotEmpty) {
-      entries = entries.sublist(0, entries.length - 1);
-      encoded = jsonEncode(entries);
+        .toList(growable: true);
+    var trimmed = entries;
+    var encoded = jsonEncode(trimmed);
+    // _cache 是 oldest→newest，裁剪时必须丢最旧，保留最新歌词。
+    while (encoded.length > cacheMaxCharacters && trimmed.length > 1) {
+      trimmed = trimmed.sublist(1);
+      encoded = jsonEncode(trimmed);
     }
-    try {
-      await preferences.setString(cacheStorageKey, encoded);
-    } catch (error) {
-      debugPrint('写入歌词缓存失败: ' + error.toString());
+    if (encoded.length > cacheMaxCharacters) {
+      trimmed = <Map<String, Object?>>[];
+      encoded = '[]';
     }
+    final payload = encoded;
+    _writeChain = _writeChain.then((_) async {
+      try {
+        await preferences.setString(cacheStorageKey, payload);
+      } catch (error) {
+        debugPrint('写入歌词缓存失败: ' + error.toString());
+      }
+    });
+    return _writeChain;
   }
 
   void _restoreGlobalOffset() {
     final preferences = _preferences;
-    final raw = preferences?.getInt(globalOffsetKey) ?? 0;
-    _globalOffset = _clampOffset(Duration(milliseconds: raw));
+    if (preferences == null) {
+      return;
+    }
+    var raw = preferences.getInt(globalOffsetKey);
+    if (raw == null) {
+      // Qt 以字符串写入 QString::number，读取时兼容旧偏好。
+      final text = preferences.getString(globalOffsetKey);
+      final parsed = double.tryParse(text ?? '');
+      raw = parsed == null ? null : parsed.round();
+    }
+    _globalOffset = _clampOffset(Duration(milliseconds: raw ?? 0));
     _offset = _globalOffset;
   }
 
@@ -437,7 +511,7 @@ class LyricsController extends ChangeNotifier {
   }
 
   String _messageFor(Object error) {
-    if (error is MusicFailure) {
+    if (error is MusicFailure && error.message.trim().isNotEmpty) {
       return error.message;
     }
     return '歌词暂不可用，点击重试';

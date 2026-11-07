@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/features/lyrics/lyrics.dart';
 import 'package:rhine_music_database/features/playback/preferences_store.dart';
 
-import '../../queue/support/queue_fakes.dart';
+import '../queue/support/queue_fakes.dart';
 import 'support/lyrics_fakes.dart';
 
 void main() {
@@ -118,5 +118,16 @@ void main() {
 
     expect(controller.offset, const Duration(seconds: 2));
     expect(repository.calls, 2);
+  });
+
+  test('兼容 Qt 以字符串写入的全局偏移', () {
+    final controller = LyricsController(
+      preferences: MemoryPreferencesStore(<String, Object?>{
+        LyricsController.globalOffsetKey: '2500',
+      }),
+    );
+
+    expect(controller.globalOffset, const Duration(milliseconds: 2500));
+    expect(controller.offset, const Duration(milliseconds: 2500));
   });
 }
