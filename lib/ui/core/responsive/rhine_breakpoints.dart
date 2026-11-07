@@ -270,7 +270,11 @@ class RhineMetrics {
 
   double get effectivePlayerBarHeight => immersiveKeyboard ? 0 : playerBarHeight;
 
-  /// Height available to a scrolling list inside a pane.
+  /// Height available to the body between the chrome bars.
+  ///
+  /// This is the pane height, not always the height a list inside a pane can
+  /// use: the landscape index pane also hosts [navBarHeight] below its list, so
+  /// a list there gets [resultViewportHeight] - [navBarHeight].
   double get resultViewportHeight {
     final double keyboard = layout.keyboardVisible ? layout.keyboardInset : 0;
     return math.max(
@@ -290,6 +294,11 @@ class RhineMetrics {
   /// never compressed below [RhineSizes.minTouchTarget] and the interaction
   /// stays a scrolling list, so the limitation is documented and tested rather
   /// than simulated with a compressed-row or sheet variant.
+  ///
+  /// The arithmetic assumes [RhineLayout.contentHeight] == 360 dp, i.e. no
+  /// status or gesture bar, and a text scale of 1.0. A 24 dp status bar leaves
+  /// 336 dp, so the same 216 dp IME yields 120 dp = two rows; a larger text
+  /// scale grows the rows instead of the viewport.
   static const double landscapeThreeRowKeyboardInset =
       RhineBreakpoints.minLandscapeHeight - 3 * RhineSizes.listRowLandscape;
 
