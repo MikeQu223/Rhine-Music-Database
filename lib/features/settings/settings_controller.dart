@@ -20,6 +20,9 @@ abstract class SettingsEffects {
   void applyAlternative(String value);
   void applyQuality(AudioQuality quality);
   void applyArchiveMask(int strength);
+
+  /// 下发的是运行时生效值：motion=reduced 时为 off，但偏好仍可保持 on
+  /// （Qt Engine.cpp:1236）。宿主不得把这里的值反写偏好。
   void applyDiscRotation(String value);
   void replayStartupAnimation();
   Future<void> clearCache();
@@ -53,6 +56,9 @@ class SettingsController extends ChangeNotifier {
   static const String saveFailureStatus = '未能保存设置';
   static const String effectFailureStatus = '设置未能立即生效，请稍后重试';
   static const String restoreFailureStatus = '已恢复默认设置，但部分设置未能保存';
+  static const String restoreEffectFailureStatus =
+      '已恢复默认设置，但部分设置未能保存或立即生效';
+  static const Duration loadTimeout = Duration(seconds: 8);
 
   final PreferenceReader _readPreference;
   final PreferenceWriter _writePreference;
@@ -186,7 +192,19 @@ class SettingsController extends ChangeNotifier {
     }
     final completer = Completer<void>();
     _loadFuture = completer.future;
+    final watchdog = Timer(loadTimeout, () {
+      if (completer.isCompleted) {
+        return;
+      }
+      _fillMissingDefaults();
+      _loading = false;
+      _loaded = true;
+      _status = '部分设置读取失败，已使用默认值';
+      _notify();
+      completer.complete();
+    });
     unawaited(_runLoad().whenComplete(() {
+      watchdog.cancel();
       _loadFuture = null;
       if (!completer.isCompleted) {
         completer.complete();
@@ -224,9 +242,20 @@ class SettingsController extends ChangeNotifier {
       _loading = false;
       _loaded = true;
       if (readFailed) {
+        _fillMissingDefaults();
         _status = '部分设置读取失败，已使用默认值';
       }
       _notify();
+    }
+  }
+
+  void _fillMissingDefaults() {
+    for (final descriptor in SettingsCatalog.descriptors) {
+      if (!descriptor.persists || _values.containsKey(descriptor.id)) {
+        continue;
+      }
+      _values[descriptor.id] =
+          SettingsCatalog.defaultValueFor(descriptor, _provider);
     }
   }
 
@@ -309,19 +338,27 @@ class SettingsController extends ChangeNotifier {
       for (final descriptor in SettingsCatalog.restorableDescriptors(_provider)) {
         final value = SettingsCatalog.defaultValueFor(descriptor, _provider);
         _values[descriptor.id] = value;
-        if (!_apply(descriptor, value)) {
+        try {
+          if (!_apply(descriptor, value)) {
+            effectsFailed = true;
+          }
+        } catch (_) {
           effectsFailed = true;
         }
-        if (!await _persist(descriptor, value)) {
+        try {
+          if (!await _persist(descriptor, value)) {
+            persistenceFailed = true;
+          }
+        } catch (_) {
           persistenceFailed = true;
         }
       }
-    } catch (_) {
-      persistenceFailed = true;
     } finally {
       _restoring = false;
     }
-    if (persistenceFailed) {
+    if (persistenceFailed && effectsFailed) {
+      _status = restoreEffectFailureStatus;
+    } else if (persistenceFailed) {
       _status = restoreFailureStatus;
     } else if (effectsFailed) {
       _status = effectFailureStatus;
@@ -335,7 +372,21 @@ class SettingsController extends ChangeNotifier {
 
   Future<void> login() => _runEffect(_effects.login);
 
-  Future<void> logout() => _runEffect(_effects.logout);
+  /// 登出成功后清空账号，避免卡片继续显示旧昵称与会员档位。
+  /// 登录后的账号回填由宿主调用 updateProvider(provider, account: ...) 完成。
+  Future<void> logout() async {
+    try {
+      await _effects.logout();
+      if (_account == null) {
+        return;
+      }
+      _account = null;
+      _notify();
+    } catch (_) {
+      _status = effectFailureStatus;
+      _notify();
+    }
+  }
 
   Future<void> _runEffect(Future<void> Function() effect) async {
     try {
@@ -378,7 +429,7 @@ class SettingsController extends ChangeNotifier {
         continue;
       }
       final normalized = SettingsCatalog.normalizeValue(descriptor, provider, current);
-      if (normalized == current) {
+      if (normalized.isEmpty || normalized == current) {
         continue;
       }
       _values[descriptor.id] = normalized;
