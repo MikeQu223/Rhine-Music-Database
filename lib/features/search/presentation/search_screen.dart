@@ -77,8 +77,15 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _submit() {
+    // 点击搜索/键盘搜索时提交当前文本，并结束 IME 组合，避免提交旧草稿。
+    final value = _text.value;
+    if (value.composing.isValid) {
+      _text.value = value.copyWith(composing: TextRange.empty);
+    }
     FocusScope.of(context).unfocus();
-    unawaited(widget.controller.search());
+    final query = _text.text;
+    widget.controller.updateDraft(query);
+    unawaited(widget.controller.search(query));
   }
 
   void _clear() {
@@ -111,6 +118,9 @@ class _SearchScreenState extends State<SearchScreen> {
                           onSubmitted: (_) => _submit(),
                           decoration: InputDecoration(
                             hintText: '搜索歌曲、专辑、歌单或歌手',
+                            errorText: state.validationError.isEmpty
+                                ? null
+                                : state.validationError,
                             prefixIcon: const Icon(Icons.search),
                             suffixIcon: state.draft.isEmpty
                                 ? null
@@ -200,7 +210,7 @@ class _SearchScreenState extends State<SearchScreen> {
           onRetry: () => unawaited(widget.controller.retry()),
         );
       }
-      if (!state.searched) {
+      if (!state.searched || state.validationError.isNotEmpty) {
         return const _MessagePanel(
           key: Key('search.hint'),
           icon: Icons.manage_search,
@@ -265,6 +275,17 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _buildFooter(SearchState state) {
+    if (state.error.isNotEmpty) {
+      return Center(
+        child: TextButton(
+          key: const Key('search.retry.loadMore'),
+          onPressed: state.retryAvailable
+              ? () => unawaited(widget.controller.retry())
+              : null,
+          child: const Text('重试加载更多'),
+        ),
+      );
+    }
     if (state.loadingMore) {
       return const Padding(
         padding: EdgeInsets.all(16),
