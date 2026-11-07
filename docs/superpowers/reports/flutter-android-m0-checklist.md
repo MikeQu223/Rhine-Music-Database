@@ -30,6 +30,7 @@ device-gated 项状态均为「未验证」。
 
 提交（分支 `flutter-m0-android`）：
 
+- `89493eb` 初始化 Flutter 项目结构并配置 Android 平台
 - `d0bdd0b` 阶段一（Manifest/Gradle/CMake/JNI）
 - `a904d98` 阶段二（Kotlin 宿主 + 单测）
 - `629d854` 收紧 nodehost 的 JNI 入参与脚本可读性校验
@@ -43,9 +44,14 @@ device-gated 项状态均为「未验证」。
 - `935ce51` 对齐 bundle gate 与运行时的路径规则
 - `6ce7ffe` 修正检查清单中的 16KB 与 attach 结论
 - `f299bc2` 修正 NodeHost 重试与参数类型边界
+- `4205ecd` 校正 M0 门禁状态并补全阶段提交
 - `5278a00` 补充 M0 未决门禁与跨端契约
 - `56412c8` 拒绝非整数端口入参
+- `c5a9a8f` 更新 M0 JVM 单测计数
+- `774310c` 补充 M0 结论与 start 消息契约
 - `6073871` 修正 edge-to-edge 时序与系统栏透明
+- `94b81b2` 修正 attach 与配置变更注释
+- `968c69d` 修正 edge-to-edge 的清单状态
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -121,10 +127,12 @@ device-gated 项状态均为「未验证」。
    这是跨边界待办，不属于本次可改的 Dart 范围。`start` 消息还必须带 `TMPDIR`、
    `RHINE_QQ_DEVICE_STATE_PATH`、`RHINE_KUGOU_DEVICE_STATE_PATH`、`RHINE_KUGOU_EDITION`
    （路径可由 `prepare()` 返回值提供），否则 Node 侧状态目录/版本行为不完整。
-8. **Activity 重建**：MainActivity 用 `FlutterEngineCache` 复用 engine，正常旋转/分屏不会换
-   `BinaryMessenger`；`NodeHost.attach` 在 messenger 相同且 `methodChannel` 已存在时直接返回，
-   保留 EventChannel 订阅；只有首次挂载或将来 shell 换成新 engine（messenger 变化）时才重绑。
-   运行时状态保留在 `NodeHost` object 里，不随 Activity 重建。
+8. **Activity 重建**：MainActivity 用 `FlutterEngineCache` 复用 engine；旋转/分屏由 Manifest 的
+   `configChanges`（`orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode`）处理，
+   不重建 Activity；即使重建也拿到同一 engine，`BinaryMessenger` 不变。`NodeHost.attach` 在
+   messenger 相同且 `methodChannel` 已存在时直接返回，保留 EventChannel 订阅；只有首次挂载或
+   将来 shell 换成新 engine（messenger 变化）时才重绑。运行时状态保留在 `NodeHost` object 里，
+   不随 Activity 重建。
 9. **明文流量**：未设置全局 `usesCleartextTraffic`，只记录不改；loopback 由 Node 原生 socket 连接，
    不受 Android 网络安全配置拦截。
 10. **单元测试未执行**：按约束没有跑 Gradle/JVM 测试；静态检查覆盖了签名、路径与状态机，但不能替代执行。
