@@ -255,6 +255,33 @@ void main() {
     expect(queue.items.last.id, '9');
   });
 
+  test('空闲取消不丢 deferred 选中身份', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    queue.restore(
+      <Object?>[
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'song',
+          'id': 'b',
+          'deferred': true,
+        },
+      ],
+      savedIndex: 0,
+    );
+    var notifications = 0;
+    queue.onChanged = (_) => notifications++;
+
+    queue.cancelLoad();
+    expect(notifications, 0);
+    expect(queue.items, isEmpty);
+
+    await queue.loadQueue(<String>['b']);
+
+    expect(queue.index, 0);
+    expect(queue.currentTrack?.id, 'b');
+  });
+
   test('取消补全会通知监听者', () async {
     final fetcher = CompleterQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
