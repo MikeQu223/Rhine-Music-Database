@@ -4,6 +4,7 @@
 **本清单是待执行清单，不是 gate 通过证明**：按任务约束，本阶段没有运行 flutter/dart、Gradle、
 adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。除 §3 #6 已有静态失败证据外，其余
 device-gated 项状态均为「未验证」。
+**当前结论：M0 不具备通过条件**——#6 已有静态失败证据，#1–#4 被 Dart 侧未实现阻塞，其余项无设备验证。
 
 **范围现状**：本 worktree 只完成 M0 的 Android 原生承载（`android/**`、`scripts/**`）。Dart 侧 M0
 （替换 `lib/main.dart` 模板、`MusicGateway`、回环 `ServerSocket`、`just_audio`/`audio_service`、
@@ -106,13 +107,17 @@ device-gated 项状态均为「未验证」。
    M0 #6 必须重编 nodejs-mobile 或换用合规产物，而不是改 APK 对齐。
 4. **libc++_shared.so**：`ANDROID_STL=c++_shared` 由 AGP/NDK 打包，需用 `unzip -l app-debug.apk`
    确认 APK 内同时存在 `lib/arm64-v8a/libc++_shared.so` 与 `libnode.so`、`libnodehost.so`。
+   `llvm-readelf -d` 对真实 libnode 实测 `NEEDED` 为 `libm.so`、`libdl.so`、`liblog.so`、
+   `libc++_shared.so`、`libc.so`；除 `libc++_shared.so` 外均由系统提供。
 5. **首启解压体积**：`worker.cjs` 约 14 MB + upstream/data；当前每次 bundleVersion/versionCode
    变化都全量重解压，M0 接受，后续可做差分。
 6. **Gradle Kotlin 插件**：`android.builtInKotlin=false`，原模板未显式应用 KGP，本次在
    `android/app/build.gradle.kts` 补了 `org.jetbrains.kotlin.android`；需 Gradle sync 后确认无版本冲突。
 7. **Worker stderr → logcat**：native 只记录 runtime 退出码；Worker 的 stderr 由 `ios-runtime.cjs`
    通过控制面 `{type:'stderr'}` 发给 Dart，必须由 Dart 侧在 `stderrLog:true` 时写 logcat。
-   这是跨边界待办，不属于本次可改的 Dart 范围。
+   这是跨边界待办，不属于本次可改的 Dart 范围。`start` 消息还必须带 `TMPDIR`、
+   `RHINE_QQ_DEVICE_STATE_PATH`、`RHINE_KUGOU_DEVICE_STATE_PATH`、`RHINE_KUGOU_EDITION`
+   （路径可由 `prepare()` 返回值提供），否则 Node 侧状态目录/版本行为不完整。
 8. **Activity 重建**：MainActivity 用 `FlutterEngineCache` 复用 engine，正常旋转/分屏不会换
    `BinaryMessenger`；`NodeHost.attach` 在 messenger 相同且 `methodChannel` 已存在时直接返回，
    保留 EventChannel 订阅；只有首次挂载或将来 shell 换成新 engine（messenger 变化）时才重绑。
