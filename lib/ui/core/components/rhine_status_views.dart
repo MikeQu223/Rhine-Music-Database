@@ -16,7 +16,7 @@ class _RhineStatusFrame extends StatelessWidget {
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(RhineSpacing.huge),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
+          constraints: const BoxConstraints(maxWidth: RhineSizes.statusMaxWidth),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: children,
@@ -97,7 +97,10 @@ class RhineErrorState extends StatelessWidget {
           TextButton.icon(
             onPressed: onRetry,
             style: TextButton.styleFrom(
-              minimumSize: const Size(88, RhineSizes.minTouchTarget),
+              minimumSize: const Size(
+                RhineSizes.actionMinWidth,
+                RhineSizes.minTouchTarget,
+              ),
               foregroundColor: colors.accent,
             ),
             icon: const Icon(Icons.refresh_rounded, size: RhineSizes.icon),

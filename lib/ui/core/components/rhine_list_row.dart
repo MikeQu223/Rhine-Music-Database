@@ -57,12 +57,12 @@ class RhineListRow extends StatelessWidget {
                 children: <Widget>[
                   Container(
                     width: RhineBorders.strong,
-                    height: 22,
+                    height: RhineSizes.listSelectionBar,
                     color: selected ? colors.accent : Colors.transparent,
                   ),
                   const SizedBox(width: RhineSpacing.lg),
                   SizedBox(
-                    width: 30,
+                    width: RhineSizes.listNumberColumn,
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,

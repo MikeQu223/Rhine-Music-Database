@@ -80,6 +80,23 @@ abstract final class RhineSizes {
   static const double sheetMaxWidth = 620;
   static const double toastMaxWidth = 360;
 
+  /// Composite-component geometry. Screens and components read these tokens
+  /// instead of repeating designer pixel values.
+  static const double brandBlockCompact = 156;
+  static const double brandBlock = 220;
+  static const double topBarRuleCompact = 28;
+  static const double topBarRule = 34;
+  static const double navIndicatorWidth = 18;
+  static const double tabIndicatorWidth = 24;
+  static const double coverCompact = 40;
+  static const double coverLarge = 52;
+  static const double listSelectionBar = 22;
+  static const double listNumberColumn = 30;
+  static const double sheetHandleWidth = 36;
+  static const double sheetHandleHeight = 4;
+  static const double statusMaxWidth = 420;
+  static const double actionMinWidth = 88;
+
   static const double progressTrack = 2;
   static const double tabIndicator = 2;
   static const double hairline = RhineBorders.hairline;

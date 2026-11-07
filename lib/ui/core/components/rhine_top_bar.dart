@@ -34,7 +34,11 @@ class RhineTopBar extends StatelessWidget {
     final RhineLayout layout = context.rhineLayout;
 
     final Widget brand = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: layout.isCompact ? 156 : 220),
+      constraints: BoxConstraints(
+        maxWidth: layout.isCompact
+            ? RhineSizes.brandBlockCompact
+            : RhineSizes.brandBlock,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -84,7 +88,9 @@ class RhineTopBar extends StatelessWidget {
           SizedBox(width: layout.isCompact ? RhineSpacing.lg : RhineSpacing.xxl),
           Container(
             width: RhineBorders.hairline,
-            height: layout.isCompact ? 28 : 34,
+            height: layout.isCompact
+                ? RhineSizes.topBarRuleCompact
+                : RhineSizes.topBarRule,
             color: colors.rule,
           ),
           SizedBox(width: layout.isCompact ? RhineSpacing.lg : RhineSpacing.xxl),
