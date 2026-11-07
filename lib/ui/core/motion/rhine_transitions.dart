@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 const Curve _rhineEnterCurve = Curves.easeOutCubic;
 
 /// Reverse drift curve. Selected instead of [CurvedAnimation.reverseCurve]
-/// because [CurveAnimation] attaches a status listener to its parent and is
+/// because [CurvedAnimation] attaches a status listener to its parent and is
 /// never disposed when built from [PageTransitionsBuilder.buildTransitions],
 /// which runs on every animation tick.
 const Curve _rhineExitCurve = Curves.easeInCubic;
@@ -29,14 +29,20 @@ Widget rhinePageTransition(
   Animation<double> secondaryAnimation,
   Widget child,
 ) {
-  final bool reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  final bool reduceMotion =
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   if (reduceMotion) {
     return child;
   }
-  final Curve driftCurve =
-      animation.status == AnimationStatus.reverse ? _rhineExitCurve : _rhineEnterCurve;
-  final Animation<double> enter = animation.drive(CurveTween(curve: driftCurve));
-  final Animation<double> fade = animation.drive(CurveTween(curve: _rhineFadeInterval));
+  final Curve driftCurve = animation.status == AnimationStatus.reverse
+      ? _rhineExitCurve
+      : _rhineEnterCurve;
+  final Animation<double> enter = animation.drive(
+    CurveTween(curve: driftCurve),
+  );
+  final Animation<double> fade = animation.drive(
+    CurveTween(curve: _rhineFadeInterval),
+  );
   final Animation<double> depth = secondaryAnimation.drive(
     CurveTween(curve: _rhineEnterCurve),
   );
@@ -146,7 +152,9 @@ class RhineSheetRoute<T> extends PageRouteBuilder<T> {
            final Curve curve = animation.status == AnimationStatus.reverse
                ? _rhineExitCurve
                : _rhineEnterCurve;
-           final Animation<double> curved = animation.drive(CurveTween(curve: curve));
+           final Animation<double> curved = animation.drive(
+             CurveTween(curve: curve),
+           );
            return SlideTransition(
              position: Tween<Offset>(
                begin: const Offset(0.0, 0.08),
