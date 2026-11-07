@@ -87,8 +87,10 @@
      此时 `AnimatedPadding` 负责实际抬升。
 3. 弹层正文始终是 `SingleChildScrollView`，因此 inset 变化只会改变可视高度，
    不会产生溢出；`AnimatedPadding` 的时长取 `RhineMotion.fast`，减弱动效时为 0。
-4. 外壳的 `RhineKeyboardAutoScroll` 在键盘出现的那一帧把列表滚到底部的
-   输入框位置（减弱动效时用 `jumpTo`）。
+4. `RhineKeyboardAutoScroll` 在 inset 增长超过 8 dp 时，先按
+   `Scrollable.ensureVisible` 把当前聚焦控件带回视口（纵向 55% 处，减弱动效时
+   时长为 0）；没有聚焦控件、或焦点不在任何可滚动区域内时，才回退到把列表推到
+   末尾。inset 回落（键盘收起）不触发滚动，列表停留在用户当前阅读位置。
 
 ## 6. 旋转后的状态保留
 
@@ -143,6 +145,11 @@
 - 外壳：`test/ui/shell/rhine_shell_test.dart`（单栏/双栏、旋转后分区/草稿/
   滚动位置/弹层保留、横屏键盘沉浸、返回键逐个出栈、键盘自动滚动）、
   `rhine_shell_controller_test.dart`（索引、弹层栈、滚动与草稿记忆）。
+- 键盘避让：`test/ui/shell/rhine_keyboard_auto_scroll_test.dart`（聚焦控件
+  回到视口、无焦点回退到末尾、键盘收起不滚动、更换控制器重置 inset 记录）。
+- 弹层：`test/ui/shell/rhine_modal_layer_test.dart`（Escape 与
+  `dismissibleByBack`、遮罩点击策略、焦点进入与归还、竖屏底部弹层 /
+  横屏对话框）。
 - 系统栏：`test/ui/core/rhine_system_ui_test.dart`（应用样式、卸载后恢复宿主样式）。
 - 截图：`test/ui/rhine_golden_test.dart` 与 `rhine_shell_golden_test.dart`
   覆盖 7 个窗口 × 明暗两套主题，默认跳过，需 `--dart-define=RHINE_GOLDENS=true`
