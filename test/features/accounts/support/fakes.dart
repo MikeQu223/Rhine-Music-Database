@@ -1,0 +1,240 @@
+/// M3 账号测试替身：可控时钟、登录网关与内存 store。
+library;
+
+import 'dart:async';
+
+import 'package:rhine_music_database/domain/models/account.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
+import 'package:rhine_music_database/features/accounts/domain/account_store.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_clock.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_gateway.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_method.dart';
+import 'package:rhine_music_database/features/accounts/domain/session_preferences.dart';
+
+const String qrDataUri =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n0kAAAAASUVORK5CYII=';
+
+Account signedIn(
+  MusicProvider provider, {
+  String uid = 'uid',
+  String nickname = '测试用户',
+  String vipLevel = 'unknown',
+  Map<String, Object?> capabilities = const <String, Object?>{},
+}) =>
+    Account(
+      provider: provider,
+      uid: uid,
+      nickname: nickname,
+      authenticated: true,
+      vipLevel: vipLevel,
+      capabilities: capabilities,
+    );
+
+class FakeLoginClock implements LoginClock {
+  DateTime _now = DateTime.utc(2026, 11, 8, 3, 0, 0);
+  final List<_FakeTask> _tasks = <_FakeTask>[];
+
+  @override
+  DateTime now() => _now;
+
+  @override
+  LoginTimer schedule(Duration delay, void Function() callback) {
+    final task = _FakeTask(_now.add(delay), callback);
+    _tasks.add(task);
+    return task;
+  }
+
+  Future<void> elapse(Duration duration) async {
+    final target = _now.add(duration);
+    while (true) {
+      _FakeTask? next;
+      _tasks.sort((a, b) => a.when.compareTo(b.when));
+      for (final task in _tasks) {
+        if (!task.cancelled && !task.done && !task.when.isAfter(target)) {
+          next = task;
+          break;
+        }
+      }
+      if (next == null) {
+        break;
+      }
+      _now = next.when;
+      next.done = true;
+      next.callback();
+      await flushMicrotasks();
+    }
+    _now = target;
+    await flushMicrotasks();
+  }
+
+  Future<void> flushMicrotasks() async {
+    for (var i = 0; i < 4; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+}
+
+class _FakeTask implements LoginTimer {
+  _FakeTask(this.when, this.callback);
+
+  final DateTime when;
+  final void Function() callback;
+  bool cancelled = false;
+  bool done = false;
+
+  @override
+  void cancel() {
+    cancelled = true;
+  }
+}
+
+class FakeLoginGateway implements LoginGateway {
+  QrTicket ticket = const QrTicket(key: 'qr-key', image: qrDataUri);
+  Object? createError;
+  Completer<QrTicket>? createGate;
+  final List<LoginMethod> createdMethods = <LoginMethod>[];
+
+  final List<QrPollResult> pollResults = <QrPollResult>[];
+  Object? checkError;
+  int checkCalls = 0;
+  final List<String> checkKeys = <String>[];
+
+  final List<String> cancelKeys = <String>[];
+
+  int sendSmsCalls = 0;
+  final List<String> sentPhones = <String>[];
+  Object? sendSmsError;
+
+  int smsLoginCalls = 0;
+  Account? smsAccount;
+  Object? smsLoginError;
+
+  final List<AccountScope> fetchedScopes = <AccountScope>[];
+  final Map<String, Account> accounts = <String, Account>{};
+  Object? fetchError;
+  Completer<Account>? fetchGate;
+
+  final List<AccountScope> logoutScopes = <AccountScope>[];
+  Object? logoutError;
+
+  @override
+  Future<QrTicket> createQr({
+    required LoginMethod method,
+    required String timestamp,
+  }) async {
+    createdMethods.add(method);
+    final error = createError;
+    if (error != null) {
+      throw error;
+    }
+    final gate = createGate;
+    if (gate != null) {
+      return gate.future;
+    }
+    return ticket;
+  }
+
+  @override
+  Future<QrPollResult> checkQr({
+    required LoginMethod method,
+    required String key,
+    required String timestamp,
+  }) async {
+    checkCalls++;
+    checkKeys.add(key);
+    final error = checkError;
+    if (error != null) {
+      throw error;
+    }
+    if (pollResults.isEmpty) {
+      return const QrPollResult(code: 801);
+    }
+    return pollResults.removeAt(0);
+  }
+
+  @override
+  Future<void> cancelQr({
+    required LoginMethod method,
+    required String key,
+  }) async {
+    cancelKeys.add(key);
+  }
+
+  @override
+  Future<void> sendSmsCode({required String phone}) async {
+    sendSmsCalls++;
+    sentPhones.add(phone);
+    final error = sendSmsError;
+    if (error != null) {
+      throw error;
+    }
+  }
+
+  @override
+  Future<Account> loginWithSms({
+    required String phone,
+    required String captcha,
+  }) async {
+    smsLoginCalls++;
+    final error = smsLoginError;
+    if (error != null) {
+      throw error;
+    }
+    return smsAccount ?? signedIn(MusicProvider.netease, uid: 'sms-uid');
+  }
+
+  @override
+  Future<Account> fetchAccount(AccountScope scope) async {
+    fetchedScopes.add(scope);
+    final error = fetchError;
+    if (error != null) {
+      throw error;
+    }
+    final gate = fetchGate;
+    if (gate != null) {
+      return gate.future;
+    }
+    return accounts[scope.key] ??
+        signedIn(
+          scope.provider,
+          uid: 'uid-${scope.key}',
+          nickname: '账号 ${scope.displayName}',
+        );
+  }
+
+  @override
+  Future<void> logout(AccountScope scope) async {
+    logoutScopes.add(scope);
+    final error = logoutError;
+    if (error != null) {
+      throw error;
+    }
+  }
+}
+
+MemoryAccountStore newStore() => MemoryAccountStore();
+
+MemorySessionPreferences newPreferences([AccountScope? scope]) {
+  final preferences = MemorySessionPreferences();
+  if (scope != null) {
+    unawaited(preferences.writeScope(scope));
+  }
+  return preferences;
+}
+
+MusicFailure failure(
+  MusicFailureKind kind, {
+  String message = '失败',
+  Duration? retryAfter,
+  Map<String, Object?> details = const <String, Object?>{},
+  int? code,
+}) =>
+    MusicFailure(
+      kind: kind,
+      message: message,
+      retryAfter: retryAfter,
+      details: details,
+      code: code,
+    );
