@@ -90,15 +90,17 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private var lastProgressBytes = 0L
 
     /**
-     * MainActivity 用 FlutterEngineCache 复用 engine，正常旋转/分屏不会换 BinaryMessenger；
+     * MainActivity 用 FlutterEngineCache 复用 engine，正常旋转/分屏由 manifest 的 configChanges
+     * 处理、不重建 Activity；即使重建也拿到同一个 engine，BinaryMessenger 不变。
      * 重新绑定是为首次挂载以及将来 shell 换成新 engine 的情况保留的：旧通道不能继续用，
-     * 否则 Dart 会向已销毁的 engine 发消息。运行时状态（prepared/state/native）仍保留在
-     * 这个 object 里，不随 Activity 重建。
+     * 否则新 engine 的 Dart 调用会无人处理（MissingPluginException），平台→Dart 事件也会继续
+     * 发往旧 engine 的 sink。运行时状态（prepared/state/native）仍保留在这个 object 里，
+     * 不随 Activity 重建。
      */
     fun attach(context: Context, messenger: BinaryMessenger) {
         applicationContext = context.applicationContext
-        // 缓存 engine 复用时 messenger 不变；此时保留现有 EventChannel 订阅，避免重复 setStreamHandler
-        // 触发 onCancel 后 Dart 侧不再发送 listen、事件静默丢失。
+        // 缓存 engine 复用时 messenger 不变；此时保留现有 EventChannel 订阅。重复 setStreamHandler
+        // 会换掉 handler，而 Dart 不会因平台替换而重发 listen，事件会静默丢失。
         if (this.messenger === messenger && methodChannel != null) {
             return
         }
