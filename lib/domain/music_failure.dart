@@ -204,6 +204,13 @@ class MusicFailure implements Exception {
     if (map == null) {
       return const <String, Object?>{};
     }
+    return _safeFailure(map, allowNested: true);
+  }
+
+  static Map<String, Object?> _safeFailure(
+    Map<String, Object?> map, {
+    required bool allowNested,
+  }) {
     final result = <String, Object?>{};
     for (final key in const <String>[
       'failureStage',
@@ -217,6 +224,7 @@ class MusicFailure implements Exception {
       }
     }
     for (final key in const <String>[
+      'code',
       'retryAfterMs',
       'upstreamHttpStatus',
       'upstreamCode',
@@ -228,21 +236,26 @@ class MusicFailure implements Exception {
         result[key] = item;
       }
     }
-    for (final key in const <String>['retryable', 'writeAttempted', 'authExpired']) {
+    for (final key in const <String>['retryable', 'writeAttempted']) {
       final item = map[key];
-      if (item is bool && item) {
+      if (item is bool) {
         result[key] = item;
       }
+    }
+    if (map['authExpired'] == true) {
+      result['authExpired'] = true;
     }
     if (map['verification'] == 'unconfirmed') {
       result['verification'] = 'unconfirmed';
     }
-    for (final key in const <String>['lastFailure', 'primaryFailure']) {
-      final nested = asJsonMap(map[key]);
-      if (nested != null) {
-        final safe = safeFailureDetails(nested);
-        if (safe.isNotEmpty) {
-          result[key] = safe;
+    if (allowNested) {
+      for (final key in const <String>['lastFailure', 'primaryFailure']) {
+        final nested = asJsonMap(map[key]);
+        if (nested != null) {
+          final safe = _safeFailure(nested, allowNested: false);
+          if (safe.isNotEmpty) {
+            result[key] = safe;
+          }
         }
       }
     }

@@ -180,7 +180,8 @@ class LyricDocument {
     if (lines.isEmpty) {
       return null;
     }
-    final target = position - offset;
+    // Qt 侧把文件 offset 叠加到播放位置后与行时间戳比较。
+    final target = position + offset;
     var index = -1;
     for (var cursor = 0; cursor < lines.length; cursor++) {
       if (lines[cursor].start <= target) {

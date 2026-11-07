@@ -45,7 +45,9 @@ enum MusicProvider {
   /// 酷狗标准版/概念版是两个相互隔离的凭据槽位。
   bool get hasEditions => this == MusicProvider.kugou;
 
-  String get accountKey => this == MusicProvider.kugou ? 'kugou-standard' : wire;
+  /// Qt MusicLibrary 的账号偏好键：酷狗按 edition 分裂槽位。
+  String accountKey([String edition = 'standard']) =>
+      this == MusicProvider.kugou ? 'kugou-' + edition : wire;
 }
 
 /// 首版能力开关；本地音乐保留枚举但不可达（计划 §3.9）。
