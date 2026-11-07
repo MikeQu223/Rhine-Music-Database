@@ -93,6 +93,21 @@ void main() {
       );
     });
 
+    test('非法 scale 后丢弃下一帧，避免累计缩放被当成单帧增量', () {
+      final mapper = SceneInputMapper();
+      mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0);
+      expect(
+        mapper.map(pointerCount: 2, scale: double.infinity, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 2, scale: 2.0, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+      final events = mapper.map(pointerCount: 2, scale: 3.0, dx: 0.0, dy: 0.0);
+      expect((events.single as SceneZoomInput).scale, closeTo(1.5, 1e-12));
+    });
+
     test('三指及以上忽略，不猜测未定义手势', () {
       final mapper = SceneInputMapper();
       expect(
@@ -155,10 +170,17 @@ void main() {
       expect(radians, closeTo(expected, 1e-12));
     });
 
-    test('滚轮缩放因子与 Qt pow 公式一致', () {
-      final factor = SceneInputContract.radiusFactorForWheelDelta(10.0);
-      final expected = math.pow(0.95, 0.7 * 10.0 * 0.01).toDouble();
-      expect(factor, closeTo(expected, 1e-12));
+    test('滚轮缩放因子与 Qt pow 公式一致且方向有符号', () {
+      final scale = math.pow(0.95, 0.7 * 10.0 * 0.01).toDouble();
+      // 正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大）。
+      expect(
+        SceneInputContract.radiusFactorForWheelDelta(10.0),
+        closeTo(1.0 / scale, 1e-12),
+      );
+      expect(
+        SceneInputContract.radiusFactorForWheelDelta(-10.0),
+        closeTo(scale, 1e-12),
+      );
       expect(
         SceneInputContract.radiusFactorForVisualScale(1.25),
         closeTo(0.8, 1e-12),

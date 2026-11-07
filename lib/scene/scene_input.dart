@@ -54,11 +54,13 @@ abstract interface class SceneInputSink {
 final class SceneInputMapper {
   double _zoomBaseline = 1.0;
   int _pointerCount = 0;
+  bool _awaitBaseline = false;
 
   /// 手势开始/结束或切换触点时调用。
   void reset() {
     _zoomBaseline = 1.0;
     _pointerCount = 0;
+    _awaitBaseline = false;
   }
 
   /// [scale] 是 Flutter 手势累计缩放；[dx]/[dy] 是焦点位移（逻辑像素）。
@@ -85,7 +87,14 @@ final class SceneInputMapper {
     if (_pointerCount != pointerCount || !validScale) {
       _pointerCount = pointerCount;
       _zoomBaseline = validScale ? scale : 1.0;
+      // scale 非法时基线不可用，下一帧只重建基线，避免把累计缩放当成单帧增量。
+      _awaitBaseline = !validScale;
       // 双指起始帧只建立基线，不把换指位移当成平移。
+      return const <SceneInputEvent>[];
+    }
+    if (_awaitBaseline) {
+      _awaitBaseline = false;
+      _zoomBaseline = scale;
       return const <SceneInputEvent>[];
     }
     final zoom = scale / _zoomBaseline;
@@ -139,17 +148,20 @@ abstract final class SceneInputContract {
     return -2.0 * math.pi * dx * rotateSensitivity / viewportHeight;
   }
 
-  /// Qt 滚轮缩放返回的是半径因子；正 delta 缩小半径（放大画面）。
+  /// Qt 滚轮缩放返回的是轨道半径因子：`radius *= delta < 0 ? scale : 1 / scale`，
+  /// 其中 `scale = pow(0.95, 0.7 * abs(delta) * 0.01) < 1`。
+  /// 因此正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大），调用方无需再翻符号。
   static double radiusFactorForWheelDelta(double delta) {
     if (!delta.isFinite) {
       throw ArgumentError.value(delta, 'delta');
     }
-    return math
+    final scale = math
         .pow(
           wheelZoomBase,
           wheelZoomExponent * delta.abs() * wheelZoomScale,
         )
         .toDouble();
+    return delta < 0 ? scale : 1.0 / scale;
   }
 
   /// [SceneZoomInput.scale] 是视觉缩放；半径因子是它的倒数。
