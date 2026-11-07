@@ -7,6 +7,7 @@ import 'package:rhine_music_database/domain/provider.dart';
 import 'package:rhine_music_database/features/accounts/application/session_controller.dart';
 import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
 import 'package:rhine_music_database/features/accounts/domain/account_store.dart';
+import 'package:rhine_music_database/features/accounts/domain/login_failure_messages.dart';
 import 'package:rhine_music_database/features/accounts/domain/login_method.dart';
 import 'package:rhine_music_database/features/accounts/domain/login_state.dart';
 
@@ -249,6 +250,79 @@ void main() {
     expect(gateway.fetchedScopes, isEmpty);
     expect(session.isRestoring, isFalse);
     expect(session.status, '未登录');
+  });
+
+  test('刷新遇到未知异常时展示通用文案并结束刷新态', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    gateway.fetchError = StateError('boom: token=secret');
+
+    await session.refreshAccount();
+
+    expect(session.account.uid, 'n-1');
+    expect(session.error, LoginFailureMessages.generic);
+    expect(session.error, isNot(contains('boom')));
+    expect(session.error, isNot(contains('secret')));
+    expect(session.status, '网络异常，保留本机账号信息');
+    expect(session.isRestoring, isFalse);
+  });
+
+  test('并发刷新只发起一次请求', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    expect(gateway.fetchedScopes, hasLength(1));
+
+    final gate = Completer<Account>();
+    gateway.fetchGate = gate;
+    final first = session.refreshAccount();
+    await clock.flushMicrotasks();
+    expect(session.isRestoring, isTrue);
+
+    final second = session.refreshAccount();
+    await clock.flushMicrotasks();
+    // 初始化 1 次 + 首次刷新 1 次，第二次刷新被 _restoring 拦下。
+    expect(gateway.fetchedScopes, hasLength(2));
+
+    gate.complete(
+      signedIn(MusicProvider.netease, uid: 'n-1', nickname: '刷新后'),
+    );
+    await first;
+    await second;
+
+    expect(session.isRestoring, isFalse);
+    expect(session.accountLabel, '刷新后');
+  });
+
+  test('刷新途中退出登录不残留刷新态', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+
+    final gate = Completer<Account>();
+    gateway.fetchGate = gate;
+    final refreshing = session.refreshAccount();
+    await clock.flushMicrotasks();
+    expect(session.isRestoring, isTrue);
+
+    await session.logout();
+    gate.complete(signedIn(MusicProvider.netease, uid: 'n-1'));
+    await refreshing;
+
+    expect(session.isRestoring, isFalse);
+    expect(session.status, '已退出登录');
+    expect(session.isSignedIn, isFalse);
+    expect(await store.read(AccountScope.forProvider(MusicProvider.netease)), isNull);
   });
 
   test('恢复时上游返回游客账号按登录失效处理', () async {
