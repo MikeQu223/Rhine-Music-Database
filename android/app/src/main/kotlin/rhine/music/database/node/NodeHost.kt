@@ -88,9 +88,10 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private var lastProgressBytes = 0L
 
     /**
-     * 每次 configureFlutterEngine 都重新绑定通道：Activity 重建（旋转、分屏）会带来新的
-     * BinaryMessenger，若沿用旧通道，Dart 侧会向已销毁的 engine 发消息。运行时状态
-     * （prepared/state/native）仍保留在这个 object 里，不随 Activity 重建。
+     * MainActivity 用 FlutterEngineCache 复用 engine，正常旋转/分屏不会换 BinaryMessenger；
+     * 重新绑定是为首次挂载以及将来 shell 换成新 engine 的情况保留的：旧通道不能继续用，
+     * 否则 Dart 会向已销毁的 engine 发消息。运行时状态（prepared/state/native）仍保留在
+     * 这个 object 里，不随 Activity 重建。
      */
     fun attach(context: Context, messenger: BinaryMessenger) {
         applicationContext = context.applicationContext
