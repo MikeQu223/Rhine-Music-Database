@@ -16,7 +16,7 @@ class LibrarySourceLyricsRepository implements LyricsRepository {
   @override
   Future<LyricDocument?> fetch(Track track, {String? source}) {
     // TODO(m1): LibrarySource.lyrics 没有 source 参数；本地音乐来源切换需要 M1 扩展。
-    return source.lyrics(track);
+    return this.source.lyrics(track);
   }
 }
 

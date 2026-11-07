@@ -8,7 +8,7 @@ import 'package:rhine_music_database/domain/domain.dart';
 import 'package:rhine_music_database/features/lyrics/lyrics.dart';
 import 'package:rhine_music_database/features/playback/preferences_store.dart';
 
-import '../../queue/support/queue_fakes.dart';
+import '../queue/support/queue_fakes.dart';
 import 'support/lyrics_fakes.dart';
 
 void main() {
@@ -118,5 +118,44 @@ void main() {
       preferences.getString(LyricsController.cacheStorageKey),
       '[]',
     );
+  });
+
+  test('缓存命中会移到最新端以维持 LRU', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: simpleDocument()),
+    );
+
+    await controller.load(makeTrack('a'));
+    await controller.load(makeTrack('b'));
+    expect(controller.cachedKeys, <String>['netease:a', 'netease:b']);
+
+    await controller.load(makeTrack('a'));
+    expect(controller.cachedKeys, <String>['netease:b', 'netease:a']);
+  });
+
+  test('超长缓存裁剪保留最新曲目', () async {
+    final preferences = MemoryPreferencesStore();
+    final longText = List<String>.filled(30000, 'x').join();
+    final document = makeDocument(
+      lines: <LyricLine>[makeLine(0, text: longText)],
+    );
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: document),
+      preferences: preferences,
+    );
+
+    for (var index = 1; index <= 12; index++) {
+      await controller.load(makeTrack('big' + index.toString()));
+    }
+    await settleLyrics();
+
+    final stored = preferences.getString(LyricsController.cacheStorageKey);
+    expect(stored, isNotNull);
+    final decoded = jsonDecode(stored!) as List<Object?>;
+    final keys = decoded
+        .map((entry) => (entry as Map<String, Object?>)['key'])
+        .toList(growable: false);
+    expect(keys, contains('netease:big12'));
+    expect(keys, isNot(contains('netease:big1')));
   });
 }

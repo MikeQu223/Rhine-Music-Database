@@ -8,7 +8,7 @@ import 'package:rhine_music_database/domain/domain.dart';
 import 'package:rhine_music_database/features/lyrics/lyrics.dart';
 import 'package:rhine_music_database/features/playback/preferences_store.dart';
 
-import '../../queue/support/queue_fakes.dart';
+import '../queue/support/queue_fakes.dart';
 import 'support/lyrics_fakes.dart';
 
 void main() {
@@ -164,7 +164,7 @@ void main() {
     expect(controller.seekPositionForActiveLine(), isNull);
   });
 
-  test('切换来源会清缓存并重新按来源请求', () async {
+  test('切换来源会按来源重新请求并保留缓存副本', () async {
     final repository = FakeLyricsRepository(document: simpleDocument());
     final preferences = MemoryPreferencesStore();
     final controller = LyricsController(
@@ -175,12 +175,84 @@ void main() {
 
     await controller.load(track);
     expect(repository.sources.single, isNull);
+    expect(controller.source, 'auto');
 
     await controller.selectSource('qq');
 
     expect(controller.source, 'qq');
     expect(repository.sources.last, 'qq');
     expect(repository.calls, 2);
+    expect(controller.cachedKeys, contains('netease:s1'));
+  });
+
+  test('来源默认 auto，非法来源被忽略', () async {
+    final repository = FakeLyricsRepository(document: simpleDocument());
+    final controller = LyricsController(repository: repository);
+    final track = makeTrack('s1');
+
+    await controller.load(track);
+    expect(controller.source, 'auto');
+    expect(controller.sourceFor(track), 'auto');
+
+    await controller.selectSource('spotify');
+    expect(controller.source, 'auto');
+    expect(repository.calls, 1);
+
+    await controller.selectSource('qq');
+    expect(controller.source, 'qq');
+    expect(repository.sources.last, 'qq');
+
+    await controller.selectSource('auto');
+    expect(controller.source, 'auto');
+    expect(repository.sources.last, isNull);
+  });
+
+  test('同一曲目非 retry 重载保留单曲偏移并回退缓存', () async {
+    final repository = FakeLyricsRepository(document: simpleDocument());
+    final controller = LyricsController(repository: repository);
+    final track = makeTrack('s1');
+    await controller.load(track);
+    controller.adjustOffset(const Duration(seconds: 2));
+
+    repository.failure = StateError('bad');
+    await controller.load(track, retry: true);
+    expect(controller.status, LyricsStatus.error);
+    expect(controller.offset, const Duration(seconds: 2));
+
+    repository.failure = null;
+    await controller.load(track);
+    expect(controller.status, LyricsStatus.ready);
+    expect(controller.offset, const Duration(seconds: 2));
+  });
+
+  test('空错误文案回落到默认提示', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(
+        failure: const MusicFailure(
+          kind: MusicFailureKind.network,
+          message: '   ',
+        ),
+      ),
+    );
+
+    await controller.load(makeTrack('s1'));
+
+    expect(controller.status, LyricsStatus.error);
+    expect(controller.statusMessage, '歌词暂不可用，点击重试');
+  });
+
+  test('dispose 后不再通知', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: simpleDocument()),
+    );
+    await controller.load(makeTrack('s1'));
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    controller.dispose();
+    await controller.load(makeTrack('s2'));
+
+    expect(notifications, 0);
   });
 
   test('同一曲目再次 load 不重复请求', () async {
@@ -236,5 +308,75 @@ void main() {
 
     expect(controller.track?.id, 'b');
     expect(controller.lines.single.text, 'B1');
+  });
+
+  test('来源默认 auto，非法来源被忽略', () async {
+    final repository = FakeLyricsRepository(document: simpleDocument());
+    final controller = LyricsController(repository: repository);
+    final track = makeTrack('s1');
+
+    await controller.load(track);
+    expect(controller.source, 'auto');
+    expect(controller.sourceFor(track), 'auto');
+
+    await controller.selectSource('spotify');
+    expect(controller.source, 'auto');
+    expect(repository.calls, 1);
+
+    await controller.selectSource('qq');
+    expect(controller.source, 'qq');
+    expect(repository.sources.last, 'qq');
+
+    await controller.selectSource('auto');
+    expect(controller.source, 'auto');
+    expect(repository.sources.last, isNull);
+  });
+
+  test('同一曲目非 retry 重载保留单曲偏移并回退缓存', () async {
+    final repository = FakeLyricsRepository(document: simpleDocument());
+    final controller = LyricsController(repository: repository);
+    final track = makeTrack('s1');
+    await controller.load(track);
+    controller.adjustOffset(const Duration(seconds: 2));
+
+    repository.failure = StateError('bad');
+    await controller.load(track, retry: true);
+    expect(controller.status, LyricsStatus.error);
+    expect(controller.offset, const Duration(seconds: 2));
+
+    repository.failure = null;
+    await controller.load(track);
+    expect(controller.status, LyricsStatus.ready);
+    expect(controller.offset, const Duration(seconds: 2));
+  });
+
+  test('空错误文案回落到默认提示', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(
+        failure: const MusicFailure(
+          kind: MusicFailureKind.network,
+          message: '   ',
+        ),
+      ),
+    );
+
+    await controller.load(makeTrack('s1'));
+
+    expect(controller.status, LyricsStatus.error);
+    expect(controller.statusMessage, '歌词暂不可用，点击重试');
+  });
+
+  test('dispose 后不再通知', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: simpleDocument()),
+    );
+    await controller.load(makeTrack('s1'));
+    var notifications = 0;
+    controller.addListener(() => notifications++);
+
+    controller.dispose();
+    await controller.load(makeTrack('s2'));
+
+    expect(notifications, 0);
   });
 }
