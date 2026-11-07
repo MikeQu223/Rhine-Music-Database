@@ -7,6 +7,7 @@ import '../../domain/models/library_item.dart';
 import '../../domain/models/lyrics.dart';
 import '../../domain/models/page_result.dart';
 import '../../domain/models/playback_source.dart';
+import '../../domain/music_failure.dart';
 import '../../domain/provider.dart';
 import '../../domain/repositories/detail_repository.dart';
 import '../../domain/repositories/discover_repository.dart';
@@ -63,10 +64,10 @@ class GatewayLibraryRepository implements LibraryRepository {
   Future<List<String>> likedIDs(String uid) => _gateway.likedIDs(uid);
 
   @override
-  Future<PageResult<Track>> likedSongs() => _gateway.likedSongs();
+  Future<PageResult<Track>> likedSongs({int offset = 0}) => _gateway.likedSongs(offset: offset);
 
   @override
-  Future<PageResult<MediaItem>> likedAlbums() => _gateway.likedAlbums();
+  Future<PageResult<MediaItem>> likedAlbums({int offset = 0}) => _gateway.likedAlbums(offset: offset);
 
   @override
   Future<String> subscriptionStatus(String kind, String id) =>
@@ -83,8 +84,41 @@ class GatewayLibraryRepository implements LibraryRepository {
         ? '/playlist/subscribe'
         : kind == 'album'
             ? '/album/sub'
-            : '/artist/sub';
+            : kind == 'artist'
+                ? '/artist/sub'
+                : null;
+    if (route == null) {
+      throw MusicFailure.unsupported('不支持的收藏类型：' + kind);
+    }
     await mutate(route, <String, Object?>{'id': id, 't': subscribed ? 1 : 0});
+  }
+
+  @override
+  Future<void> createPlaylist(String name) async {
+    await mutate('/playlist/create', <String, Object?>{'name': name});
+  }
+
+  @override
+  Future<void> renamePlaylist(String id, String name) async {
+    await mutate('/playlist/name/update', <String, Object?>{'id': id, 'name': name});
+  }
+
+  @override
+  Future<void> deletePlaylist(String id) async {
+    await mutate('/playlist/delete', <String, Object?>{'id': id});
+  }
+
+  @override
+  Future<void> updatePlaylistTracks(
+    String id, {
+    required String trackId,
+    required bool add,
+  }) async {
+    await mutate('/playlist/tracks', <String, Object?>{
+      'pid': id,
+      'tracks': trackId,
+      'op': add ? 'add' : 'del',
+    });
   }
 
   /// QQ 走 mutate operation，其它平台直接写原始路由；写操作一律不缓存、不去重。
@@ -103,8 +137,18 @@ class GatewayDiscoverRepository implements DiscoverRepository {
   final MusicGateway _gateway;
 
   @override
-  Future<PageResult<MediaItem>> discover(String tab, {int offset = 0, String category = ''}) =>
-      _gateway.discover(tab, offset: offset, category: category);
+  Future<PageResult<MediaItem>> discover(
+    String tab, {
+    int offset = 0,
+    String category = '',
+    String newSongArea = '5',
+  }) =>
+      _gateway.discover(
+        tab,
+        offset: offset,
+        category: category.isEmpty ? '全部' : category,
+        newSongArea: newSongArea.isEmpty ? '5' : newSongArea,
+      );
 
   @override
   Future<List<MediaCategory>> categories() => _gateway.categories();

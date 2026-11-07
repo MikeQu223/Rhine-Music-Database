@@ -11,11 +11,11 @@ class AppSettings {
     this.provider = MusicProvider.netease,
     this.kugouEdition = 'standard',
     this.quality = AudioQuality.defaultQuality,
-    this.alternateSource = true,
+    this.alternateSource = false,
     this.localCoverCache = true,
-    this.theme = 'system',
+    this.theme = 'light',
     this.motion = true,
-    this.startupAnimation = true,
+    this.startupAnimation = false,
   });
 
   final MusicProvider provider;
@@ -86,7 +86,8 @@ class SettingsStore {
   static const String keyEdition = 'kugou-edition';
   static const String keyQuality = 'quality';
   static const String keyAlternate = 'alternate-source';
-  static const String keyLocalCover = 'local-cover-cache';
+  /// Qt 的同名键保存封面 URL 映射 JSON；布尔开关另用新键，避免覆盖旧缓存。
+  static const String keyLocalCover = 'local-cover-cache-enabled';
   static const String keyTheme = 'theme';
   static const String keyMotion = 'motion';
   static const String keyStartup = 'startup-animation';
@@ -102,11 +103,12 @@ class SettingsStore {
       provider: provider,
       kugouEdition: edition,
       quality: quality,
-      alternateSource: (await _store.read(keyAlternate)) != 'off',
+      alternateSource: (await _store.read(keyAlternate)) == 'on',
       localCoverCache: (await _store.read(keyLocalCover)) != 'off',
-      theme: await _store.read(keyTheme) ?? 'system',
-      motion: (await _store.read(keyMotion)) != 'off',
-      startupAnimation: (await _store.read(keyStartup)) != 'off',
+      theme: await _store.read(keyTheme) ?? 'light',
+      // Qt 用 reduced/full 表示动效档位，缺失视为 full。
+      motion: (await _store.read(keyMotion)) != 'reduced',
+      startupAnimation: (await _store.read(keyStartup)) == 'on',
     );
   }
 
@@ -117,7 +119,7 @@ class SettingsStore {
     await _store.write(keyAlternate, settings.alternateSource ? 'on' : 'off');
     await _store.write(keyLocalCover, settings.localCoverCache ? 'on' : 'off');
     await _store.write(keyTheme, settings.theme);
-    await _store.write(keyMotion, settings.motion ? 'on' : 'off');
+    await _store.write(keyMotion, settings.motion ? 'full' : 'reduced');
     await _store.write(keyStartup, settings.startupAnimation ? 'on' : 'off');
   }
 

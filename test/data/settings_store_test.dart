@@ -17,11 +17,11 @@ void main() {
     expect(settings.provider, MusicProvider.netease);
     expect(settings.kugouEdition, 'standard');
     expect(settings.quality, AudioQuality.exhigh);
-    expect(settings.alternateSource, isTrue);
+    expect(settings.alternateSource, isFalse);
     expect(settings.localCoverCache, isTrue);
-    expect(settings.theme, 'system');
+    expect(settings.theme, 'light');
     expect(settings.motion, isTrue);
-    expect(settings.startupAnimation, isTrue);
+    expect(settings.startupAnimation, isFalse);
   });
 
   test('保存后逐键写回并可重新加载', () async {
@@ -39,8 +39,11 @@ void main() {
     expect(await kv.read('provider'), 'qq');
     expect(await kv.read('kugou-edition'), 'lite');
     expect(await kv.read('quality'), 'lossless');
-    expect(await kv.read('alternate-source'), 'false');
+    expect(await kv.read('alternate-source'), 'off');
     expect(await kv.read('theme'), 'dark');
+    expect(await kv.read('motion'), 'reduced');
+    expect(await kv.read('startup-animation'), 'off');
+    expect(await kv.read('local-cover-cache-enabled'), 'off');
     expect(await store.load(), settings);
   });
 

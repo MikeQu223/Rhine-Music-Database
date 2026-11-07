@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/data/session_store.dart';
 import 'package:rhine_music_database/domain/models/library_item.dart';
@@ -22,7 +24,7 @@ class _MemoryDocumentStore implements SessionDocumentStore {
 }
 
 Track track(String id) => Track(
-      provider: MusicProvider.qq,
+      provider: 'qq',
       id: id,
       title: '歌曲' + id,
       artist: '歌手',
@@ -46,7 +48,7 @@ SessionSnapshot snapshot() => SessionSnapshot(
         tab: 'search',
         keyword: '周杰伦',
         searchKind: 'album',
-        selectedLane: 'playlist',
+        selectedLane: 2,
         laneOffsets: <String, int>{'song': 10, 'playlist': 20},
         discoverTab: 'charts',
         discoverOffset: 30,
@@ -87,6 +89,11 @@ void main() {
     expect(await store.load(), isNull);
   });
 
+  test('缺少版本号时丢弃快照', () async {
+    await document.write('{"provider":"qq"}');
+    expect(await store.load(), isNull);
+  });
+
   test('损坏 JSON 返回 null 并记录日志', () async {
     final logs = <String>[];
     store = SessionStore(document, log: logs.add);
@@ -100,6 +107,16 @@ void main() {
     store = SessionStore(document, maxBytes: 8);
     expect(await store.save(snapshot()), isFalse);
     expect(document.content, '{"version":1,"provider":"qq"}');
+  });
+
+  test('上限按 UTF-8 字节而不是码元计算', () async {
+    final encoded = jsonEncode(snapshot().toJson());
+    final byteLength = utf8.encode(encoded).length;
+    expect(encoded.length, lessThan(byteLength)); // 中文快照的字节数大于 UTF-16 码元数
+    store = SessionStore(document, maxBytes: byteLength - 1);
+    expect(await store.save(snapshot()), isFalse);
+    store = SessionStore(document, maxBytes: byteLength);
+    expect(await store.save(snapshot()), isTrue);
   });
 
   test('clear 删除文档', () async {
