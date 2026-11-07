@@ -76,6 +76,9 @@ class SessionController extends ChangeNotifier {
   int _revision = 0;
   bool _disposed = false;
 
+  /// 偏好写入串行化：并发切换时，后发起的作用域必须最后落盘。
+  Future<void> _preferenceWrites = Future<void>.value();
+
   AccountScope get scope => _scope;
 
   MusicProvider get provider => _scope.provider;
@@ -125,7 +128,7 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    if (_initialized) {
+    if (_initialized || _disposed) {
       return;
     }
     final stored = await _preferences.readScope();
@@ -137,6 +140,9 @@ class SessionController extends ChangeNotifier {
 
   /// 切换平台或酷狗版本。成功返回 true；本地平台不在此处开放。
   Future<bool> switchTo(AccountScope next) async {
+    if (_disposed) {
+      return false;
+    }
     if (!_initialized) {
       await initialize();
     }
@@ -149,6 +155,9 @@ class SessionController extends ChangeNotifier {
 
     final previous = _scope;
     await login.reset();
+    if (_disposed) {
+      return false;
+    }
     final token = ++_generation;
     ++_revision;
     _scope = next;
@@ -159,12 +168,29 @@ class SessionController extends ChangeNotifier {
     _loginExpired = false;
     _notify();
     onScopeChanged?.call(previous, next);
-    await _preferences.writeScope(next);
+    try {
+      await _persistScope(next);
+    } catch (_) {
+      // 偏好写入失败不阻塞切换：内存作用域已生效，重启后需重新选择。
+    }
     if (token != _generation) {
       return true;
     }
     await _loadScopeAccount(next, token);
     return true;
+  }
+
+  /// 串行写入当前平台偏好；失败由调用方决定是否提示。
+  Future<void> _persistScope(AccountScope scope) {
+    final write = _preferenceWrites.then(
+      (_) => _preferences.writeScope(scope),
+      onError: (Object _, StackTrace __) => _preferences.writeScope(scope),
+    );
+    _preferenceWrites = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return write;
   }
 
   Future<void> _loadScopeAccount(AccountScope scope, int token) async {
@@ -214,6 +240,11 @@ class SessionController extends ChangeNotifier {
           message: '账号平台与当前平台不一致',
         );
       }
+      if (!fetched.isSignedIn) {
+        // 上游只返回游客身份：按登录失效处理，绝不把游客账号写回缓存。
+        await _markExpired(scope, token);
+        return;
+      }
       await _store.write(scope, fetched);
       if (token != _generation) {
         return;
@@ -250,7 +281,10 @@ class SessionController extends ChangeNotifier {
 
   Future<void> refreshAccount() async {
     final scope = _scope;
-    if (!scope.supportsLogin) {
+    if (_disposed ||
+        !scope.supportsLogin ||
+        !_account.isSignedIn ||
+        _restoring) {
       return;
     }
     final token = _generation;
@@ -269,7 +303,14 @@ class SessionController extends ChangeNotifier {
     if (_disposed || scope != _scope) {
       return;
     }
+    if (account.provider != scope.provider || !account.isSignedIn) {
+      // 登录结果未通过身份校验：保持当前缓存，不切换到该账号。
+      return;
+    }
+    // 登录结果比在途的缓存恢复更新：递增 generation 丢弃旧响应。
+    ++_generation;
     _account = account;
+    _restoring = false;
     _loginExpired = false;
     _error = null;
     _status = '已登录：${account.displayName}';
@@ -324,10 +365,11 @@ class SessionController extends ChangeNotifier {
   /// 下游接口返回 301/401/800 时调用：只失效账号，不清本机歌单缓存。
   Future<void> markLoginExpired() async {
     final scope = _scope;
-    if (!scope.supportsLogin || !_account.isSignedIn) {
+    if (_disposed || !scope.supportsLogin || !_account.isSignedIn) {
       return;
     }
-    final token = _generation;
+    // 使在途的恢复/刷新失效，避免失效标记被迟到的成功响应覆盖。
+    final token = ++_generation;
     await _markExpired(scope, token);
   }
 

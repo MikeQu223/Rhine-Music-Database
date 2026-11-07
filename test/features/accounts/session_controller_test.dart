@@ -239,4 +239,88 @@ void main() {
     expect(session.isSignedIn, isFalse);
     expect(await store.read(AccountScope.forProvider(MusicProvider.qq)), isNotNull);
   });
+
+  test('未登录时刷新账号不发请求', () async {
+    await session.initialize();
+    expect(session.isSignedIn, isFalse);
+
+    await session.refreshAccount();
+
+    expect(gateway.fetchedScopes, isEmpty);
+    expect(session.isRestoring, isFalse);
+    expect(session.status, '未登录');
+  });
+
+  test('恢复时上游返回游客账号按登录失效处理', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    gateway.fetchedAccount = Account.guest(MusicProvider.netease);
+
+    await session.initialize();
+
+    expect(session.isLoginExpired, isTrue);
+    expect(session.isSignedIn, isFalse);
+    expect(
+      await store.read(AccountScope.forProvider(MusicProvider.netease)),
+      isNull,
+    );
+  });
+
+  test('markLoginExpired 使在途恢复结果失效', () async {
+    await store.write(
+      AccountScope.forProvider(MusicProvider.netease),
+      signedIn(MusicProvider.netease, uid: 'n-1'),
+    );
+    await session.initialize();
+    expect(session.isSignedIn, isTrue);
+
+    gateway.fetchGate = Completer<Account>();
+    final refreshing = session.refreshAccount();
+    await clock.flushMicrotasks();
+    expect(session.isRestoring, isTrue);
+
+    await session.markLoginExpired();
+    expect(session.isLoginExpired, isTrue);
+
+    gateway.fetchGate!.complete(signedIn(MusicProvider.netease, uid: 'stale'));
+    await refreshing;
+    await clock.flushMicrotasks();
+
+    expect(session.isLoginExpired, isTrue);
+    expect(session.account.displayName, '登录已失效');
+  });
+
+  test('并发切换平台时最后一次偏好写入胜出', () async {
+    final gated = GatedSessionPreferences();
+    session.dispose();
+    session = SessionController(
+      gateway: gateway,
+      store: store,
+      preferences: gated,
+      clock: clock,
+    );
+    await session.initialize();
+
+    gated.blockWrites = true;
+    final first = session.switchTo(AccountScope.forProvider(MusicProvider.qq));
+    await clock.flushMicrotasks();
+    final second = session.switchTo(AccountScope.kugou(KugouEdition.concept));
+    await clock.flushMicrotasks();
+
+    expect(gated.writes, <AccountScope>[
+      AccountScope.forProvider(MusicProvider.qq),
+    ]);
+    gated.gates.first.complete();
+    await clock.flushMicrotasks();
+    expect(gated.writes, hasLength(2));
+    gated.gates.last.complete();
+    await first;
+    await second;
+
+    expect(gated.writes.last, AccountScope.kugou(KugouEdition.concept));
+    expect(await gated.readScope(), AccountScope.kugou(KugouEdition.concept));
+    expect(session.scope, AccountScope.kugou(KugouEdition.concept));
+  });
 }
