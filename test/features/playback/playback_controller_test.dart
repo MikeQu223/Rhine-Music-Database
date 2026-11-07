@@ -1,6 +1,8 @@
 /// 播放状态机：加载、暂停、seek、音质、试听、恢复、队列续播与会话。
 library;
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/domain/domain.dart';
 import 'package:rhine_music_database/features/playback/playback.dart';
@@ -212,6 +214,7 @@ void main() {
     await settle();
 
     expect(controller.trial, isTrue);
+    expect(controller.actualQuality, isEmpty);
     expect(controller.status, '当前音源为试听片段');
   });
 
@@ -249,6 +252,8 @@ void main() {
     await controller.play(makeTrack('a'));
     await settle();
 
+    engine.emitSnapshot(playing: true);
+    await settle();
     engine.emitSnapshot(completed: true);
     await settle();
     await settle();
@@ -270,6 +275,8 @@ void main() {
     await controller.play(makeTrack('a'));
     await settle();
 
+    engine.emitSnapshot(playing: true);
+    await settle();
     engine.emitSnapshot(completed: true);
     await settle();
 
@@ -513,5 +520,174 @@ void main() {
 
     expect(tracks.single?.id, '1');
     expect(positions, contains(const Duration(seconds: 5)));
+  });
+
+  test('切换平台会中止在途准备且不加载旧平台音源', () async {
+    final pending = Completer<PlaybackSource?>();
+    final resolver = ScriptedPlaybackResolver(
+      (track, quality, alternative, preview) => pending.future,
+    );
+    final engine = FakeAudioEngine();
+    final controller = PlaybackController(engine: engine, resolver: resolver);
+
+    final playing = controller.play(makeTrack('n1'));
+    await settle();
+    expect(resolver.qualities, <AudioQuality>[AudioQuality.exhigh]);
+
+    controller.setProvider(MusicProvider.qq);
+    pending.complete(defaultPlaybackSource);
+    await playing;
+    await settle();
+
+    expect(controller.provider, MusicProvider.qq);
+    expect(controller.current, isNull);
+    expect(controller.loading, isFalse);
+    expect(engine.loads, isEmpty);
+  });
+
+  test('解析中切换音质会按新档位重新准备且只记一次历史', () async {
+    final pending = Completer<PlaybackSource?>();
+    final resolver = ScriptedPlaybackResolver(
+      (track, quality, alternative, preview) => quality == AudioQuality.exhigh
+          ? pending.future
+          : Future<PlaybackSource?>.value(defaultPlaybackSource),
+    );
+    final engine = FakeAudioEngine();
+    final preferences = MemoryPreferencesStore();
+    final history = JsonPlaybackHistoryStore(preferences);
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: resolver,
+      preferences: preferences,
+      history: history,
+    );
+
+    final playing = controller.play(makeTrack('s1'));
+    await settle();
+    expect(resolver.qualities, <AudioQuality>[AudioQuality.exhigh]);
+
+    await controller.setQuality(AudioQuality.lossless);
+    expect(resolver.qualities,
+        <AudioQuality>[AudioQuality.exhigh, AudioQuality.lossless]);
+    expect(engine.loads, hasLength(1));
+    expect(engine.loads.single.startPaused, isTrue);
+
+    pending.complete(defaultPlaybackSource);
+    await playing;
+    await settle();
+
+    expect(engine.loads, hasLength(1));
+    expect(history.read().map((track) => track.id).toList(), <String>['s1']);
+  });
+
+  test('播放后切换音质不会重复写历史', () async {
+    final engine = FakeAudioEngine();
+    final preferences = MemoryPreferencesStore();
+    final history = JsonPlaybackHistoryStore(preferences);
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(),
+      preferences: preferences,
+      history: history,
+    );
+
+    await controller.play(makeTrack('s1'));
+    await settle();
+    expect(history.read(), hasLength(1));
+
+    engine.emitSnapshot(
+      position: const Duration(seconds: 12),
+      playing: false,
+    );
+    await settle();
+    await controller.setQuality(AudioQuality.lossless);
+    await settle();
+
+    expect(engine.loads, hasLength(2));
+    expect(history.read(), hasLength(1));
+  });
+
+  test('试听终点停止续播并提示完整版', () async {
+    final engine = FakeAudioEngine();
+    final queue = PlaybackQueue();
+    queue.replace(
+      <Object?>[makeTrack('a'), makeTrack('b')],
+      selected: makeTrack('a'),
+    );
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(
+        source: sourceWith(raw: <String, Object?>{'preview': true}),
+      ),
+      queue: queue,
+    );
+    await controller.play(makeTrack('a'));
+    await settle();
+    engine.emitSnapshot(playing: true);
+    await settle();
+
+    engine.emitSnapshot(completed: true);
+    await settle();
+
+    expect(controller.trial, isTrue);
+    expect(controller.current?.id, 'a');
+    expect(controller.status, '试听结束，请打开官方客户端播放完整版');
+    expect(engine.loads, hasLength(1));
+  });
+
+  test('QQ 文件名前缀映射实际音质', () async {
+    final queue = PlaybackQueue(provider: MusicProvider.qq);
+    final controller = PlaybackController(
+      engine: FakeAudioEngine(),
+      resolver: FakePlaybackResolver(
+        source: sourceWith(url: 'https://cdn.example.com/F000abc.mp3'),
+      ),
+      queue: queue,
+    );
+
+    await controller.play(makeTrack('q1', provider: MusicProvider.qq));
+
+    expect(controller.actualQuality, '无损');
+  });
+
+  test('失败后重试从失败位置继续', () async {
+    final engine = FakeAudioEngine();
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(),
+    );
+    await controller.play(makeTrack('1'));
+    engine.emitSnapshot(
+      position: const Duration(seconds: 42),
+      playing: true,
+      seekable: true,
+    );
+    await settle();
+    engine.emitSnapshot(
+      error: 'fatal',
+      recoverable: false,
+      position: const Duration(seconds: 42),
+    );
+    await settle();
+    expect(controller.failed, isTrue);
+
+    await controller.toggle();
+
+    expect(engine.loads, hasLength(2));
+    expect(engine.loads.last.initialPosition, const Duration(seconds: 42));
+  });
+
+  test('dispose 会释放引擎与订阅', () async {
+    final engine = FakeAudioEngine();
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(),
+    );
+    await controller.play(makeTrack('1'));
+
+    controller.dispose();
+    await settle();
+
+    expect(engine.disposeCalls, 1);
   });
 }
