@@ -3,21 +3,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/ui/core/rhine_core.dart';
 
-const SystemUiOverlayStyle _hostStyle = SystemUiOverlayStyle(
-  statusBarColor: Color(0xFF102030),
-  statusBarIconBrightness: Brightness.dark,
-  systemNavigationBarColor: Color(0xFF203040),
-);
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late List<MethodCall> calls;
+
   setUp(() {
+    calls = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
-      return null;
-    });
-    SystemChrome.setSystemUIOverlayStyle(_hostStyle);
+        .setMockMethodCallHandler(SystemChannels.platform, (
+          MethodCall call,
+        ) async {
+          calls.add(call);
+          return null;
+        });
   });
 
   tearDown(() {
@@ -25,63 +24,128 @@ void main() {
         .setMockMethodCallHandler(SystemChannels.platform, null);
   });
 
-  testWidgets('scope draws transparent bars with scheme-matched icons', (tester) async {
+  bool sawEdgeToEdge() {
+    return calls.any(
+      (MethodCall call) =>
+          call.method == 'SystemChrome.setEnabledSystemUIMode' &&
+          call.arguments == 'SystemUiMode.edgeToEdge',
+    );
+  }
+
+  bool sawOverlayStyle() {
+    return calls.any(
+      (MethodCall call) =>
+          call.method == 'SystemChrome.setSystemUIOverlayStyle',
+    );
+  }
+
+  /// The innermost declared style wins, and `find.byType` walks the tree in
+  /// depth-first order, so the last region is the one the engine samples.
+  SystemUiOverlayStyle declaredStyle(WidgetTester tester) {
+    final List<AnnotatedRegion<SystemUiOverlayStyle>> regions = tester
+        .widgetList<AnnotatedRegion<SystemUiOverlayStyle>>(
+          find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+        )
+        .toList();
+    expect(regions, isNotEmpty);
+    return regions.last.value;
+  }
+
+  testWidgets('scope declares transparent bars with scheme-matched icons',
+      (WidgetTester tester) async {
     final RhineColors colors = RhineColors.resolve(Brightness.dark);
     await tester.pumpWidget(
       MaterialApp(
         home: RhineSystemUiScope(colors: colors, child: const SizedBox.expand()),
       ),
     );
+    await tester.pump();
 
-    final SystemUiOverlayStyle? style = SystemChrome.latestStyle;
-    expect(style, isNotNull);
-    expect(style!.statusBarColor, Colors.transparent);
+    final SystemUiOverlayStyle style = declaredStyle(tester);
+    expect(style.statusBarColor, Colors.transparent);
     expect(style.systemNavigationBarColor, Colors.transparent);
     expect(style.statusBarIconBrightness, Brightness.light);
     expect(style.systemNavigationBarIconBrightness, Brightness.light);
+    expect(style.systemNavigationBarDividerColor, Colors.transparent);
     expect(style.systemStatusBarContrastEnforced, isFalse);
     expect(style.systemNavigationBarContrastEnforced, isFalse);
-    expect(style.systemNavigationBarDividerColor, Colors.transparent);
+    expect(sawEdgeToEdge(), isTrue);
+    expect(sawOverlayStyle(), isTrue);
   });
 
-  testWidgets('scope restores the host overlay style when it unmounts', (tester) async {
-    final RhineColors colors = RhineColors.resolve(Brightness.dark);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: RhineSystemUiScope(colors: colors, child: const SizedBox.expand()),
-      ),
-    );
-    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.light);
-
-    await tester.pumpWidget(const MaterialApp(home: SizedBox.expand()));
-
-    expect(SystemChrome.latestStyle?.statusBarColor, const Color(0xFF102030));
-    expect(SystemChrome.latestStyle?.systemNavigationBarColor, const Color(0xFF203040));
-    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.dark);
-  });
-
-  testWidgets('light scheme keeps dark icons and never paints a scrim', (tester) async {
+  testWidgets('light scheme keeps dark icons and never paints a scrim',
+      (WidgetTester tester) async {
     final RhineColors colors = RhineColors.resolve(Brightness.light);
     await tester.pumpWidget(
       MaterialApp(
         home: RhineSystemUiScope(colors: colors, child: const SizedBox.expand()),
       ),
     );
-    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.dark);
-    expect(SystemChrome.latestStyle?.statusBarBrightness, Brightness.light);
-    expect(SystemChrome.latestStyle?.statusBarColor, Colors.transparent);
+
+    final SystemUiOverlayStyle style = declaredStyle(tester);
+    expect(style.statusBarIconBrightness, Brightness.dark);
+    expect(style.statusBarBrightness, Brightness.light);
+    expect(style.statusBarColor, Colors.transparent);
+    expect(style.systemNavigationBarContrastEnforced, isFalse);
   });
 
-  testWidgets('annotated region carries the same style for desktop hosts', (tester) async {
+  testWidgets('nested scope declares its style and the outer region wins again',
+      (WidgetTester tester) async {
+    final RhineColors light = RhineColors.resolve(Brightness.light);
+    final RhineColors dark = RhineColors.resolve(Brightness.dark);
+
+    Widget build({required bool withInner}) {
+      return MaterialApp(
+        home: RhineSystemUiScope(
+          colors: light,
+          child: withInner
+              ? RhineSystemUiScope(colors: dark, child: const SizedBox.expand())
+              : const SizedBox.expand(),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(build(withInner: true));
+    expect(declaredStyle(tester).statusBarIconBrightness, Brightness.light);
+
+    // Leaving the tree drops the inner annotation; the enclosing region is
+    // authoritative again without any imperative restore call.
+    await tester.pumpWidget(build(withInner: false));
+    expect(declaredStyle(tester).statusBarIconBrightness, Brightness.dark);
+  });
+
+  testWidgets(
+    'scope requests edge-to-edge again when the flag is enabled later',
+    (WidgetTester tester) async {
+    final RhineColors colors = RhineColors.resolve(Brightness.dark);
+    Widget build({required bool edgeToEdge}) {
+      return MaterialApp(
+        home: RhineSystemUiScope(
+          colors: colors,
+          edgeToEdge: edgeToEdge,
+          child: const SizedBox.expand(),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(build(edgeToEdge: false));
+    calls.clear();
+
+    await tester.pumpWidget(build(edgeToEdge: true));
+    await tester.pump();
+
+    expect(sawEdgeToEdge(), isTrue);
+  });
+
+  testWidgets('annotated region carries the same style for desktop hosts',
+      (WidgetTester tester) async {
     final RhineColors colors = RhineColors.resolve(Brightness.dark);
     await tester.pumpWidget(
       MaterialApp(
-        home: RhineSystemUiRegion(
-          colors: colors,
-          child: const SizedBox.expand(),
-        ),
+        home: RhineSystemUiRegion(colors: colors, child: const SizedBox.expand()),
       ),
     );
+
     final AnnotatedRegion<SystemUiOverlayStyle> region = tester.widget(
       find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
     );

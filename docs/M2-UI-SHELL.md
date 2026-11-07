@@ -128,9 +128,12 @@
   两个对比度强制开关都关闭，避免平台在字标上再刷一层灰色遮罩。
 - 内容不自行绘制到系统栏下：外壳用 `SafeArea` 让出 `viewPadding`；弹层的
   遮罩层留在安全区之外，保证点击遮罩与手势返回一致。
-- `RhineSystemUiScope` 在挂载时记录 `SystemChrome.latestStyle`，在
-  `dispose` 时恢复，避免嵌套主题切换把亮度泄漏到其他页面；`edgeToEdge`
-  开关变化时重新应用。
+- 系统栏外观是声明式的：`RhineSystemUiScope` 只在挂载与主题变化时请求
+  edge-to-edge 并推一次样式，真正生效的是
+  `AnnotatedRegion<SystemUiOverlayStyle>`；`RenderView` 每帧重新采样状态栏与
+  手势条位置的注解，所以嵌套作用域卸载后外层注解自动重新生效，既不需要也不
+  应该在 `dispose` 里回写宿主样式（`SystemChrome.latestStyle` 是仅测试可见
+  API，生产代码不读取）。
 
 ## 9. 验证
 
@@ -150,7 +153,8 @@
 - 弹层：`test/ui/shell/rhine_modal_layer_test.dart`（Escape 与
   `dismissibleByBack`、遮罩点击策略、焦点进入与归还、竖屏底部弹层 /
   横屏对话框）。
-- 系统栏：`test/ui/core/rhine_system_ui_test.dart`（应用样式、卸载后恢复宿主样式）。
+- 系统栏：`test/ui/core/rhine_system_ui_test.dart`（注解样式、edge-to-edge
+  请求、嵌套作用域卸载后外层注解重新生效）。
 - 截图：`test/ui/rhine_golden_test.dart` 与 `rhine_shell_golden_test.dart`
   覆盖 7 个窗口 × 明暗两套主题，默认跳过，需 `--dart-define=RHINE_GOLDENS=true`
   并生成基准图后才能比对。
