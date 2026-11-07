@@ -31,6 +31,7 @@ List<Track> sortTracks(List<Track> tracks, DetailSortField field) {
   return List<Track>.unmodifiable(decorated.map((entry) => entry.track));
 }
 
+/// 按 UTF-16 code unit 比较；中文按码位而非拼音，与 Qt 的 localeAwareCompare 不同。
 int _compare(Track left, Track right, DetailSortField field) {
   final leftValue = switch (field) {
     DetailSortField.title => left.title,
