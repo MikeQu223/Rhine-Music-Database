@@ -193,6 +193,27 @@ void main() {
     });
   });
 
+  group('hasNext', () {
+    test('反映队列边界与 off 模式末尾', () {
+      final queue = PlaybackQueue();
+      expect(queue.hasNext, isFalse);
+      expect(queue.hasPrevious, isFalse);
+
+      queue.replace(
+        <Object?>[makeTrack('a'), makeTrack('b')],
+        selected: makeTrack('b'),
+      );
+      expect(queue.hasNext, isTrue);
+      expect(queue.hasPrevious, isTrue);
+
+      queue.setMode(PlaybackMode.off);
+      expect(queue.hasNext, isFalse);
+
+      queue.select(0);
+      expect(queue.hasNext, isTrue);
+    });
+  });
+
   group('navigate 模式导航', () {
     test('空队列与 0 方向返回 -1', () {
       expect(PlaybackQueue().navigate(1), -1);

@@ -229,6 +229,25 @@ void main() {
     expect(queue.loadError, isNull);
   });
 
+  test('取消补全会通知监听者', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    var notifications = 0;
+    queue.onChanged = (_) => notifications++;
+
+    final future = queue.loadQueue(<String>['1', '2']);
+    expect(queue.loading, isTrue);
+    final beforeCancel = notifications;
+
+    queue.cancelLoad();
+    expect(queue.loading, isFalse);
+    expect(notifications, greaterThan(beforeCancel));
+
+    fetcher.completers.single.complete(makeTracks(<String>['1', '2']));
+    await future;
+    expect(queue.items, isEmpty);
+  });
+
   test('没有当前曲时 next 入队保持在队首', () async {
     final fetcher = CompleterQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
