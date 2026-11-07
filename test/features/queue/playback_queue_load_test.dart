@@ -378,6 +378,27 @@ void main() {
     expect(queue.loading, isFalse);
   });
 
+  test('切换平台后旧批次的失败不得写回 loadError', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    final stale = queue.loadQueue(<String>['1', '2']);
+    queue.provider = MusicProvider.qq;
+    expect(queue.loading, isFalse);
+
+    fetcher.completers.single.completeError(
+      const MusicFailure(
+        kind: MusicFailureKind.network,
+        message: '旧平台补全失败',
+      ),
+    );
+    await stale;
+
+    expect(queue.loading, isFalse);
+    expect(queue.loadError, isNull);
+    expect(queue.items, isEmpty);
+  });
+
   test('loadQueue 指定平台时丢弃旧平台条目', () async {
     final fetcher = FakeQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
