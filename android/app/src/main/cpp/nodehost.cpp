@@ -8,12 +8,15 @@
 #include <android/log.h>
 #include <jni.h>
 #include <pthread.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <exception>
+#include <new>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -62,10 +65,18 @@ void *RuntimeMain(void *opaque) {
     }
 
     Log(ANDROID_LOG_INFO, "node runtime thread started: " + start->script_path);
-    const int exit_code = node::Start(kRuntimeArgc, start->argv);
-    g_runtime_running.store(false);
-    Log(ANDROID_LOG_ERROR, "node runtime exited with code " + std::to_string(exit_code) + ": " +
-                               start->script_path);
+    int exit_code = 1;
+    try {
+        exit_code = node::Start(kRuntimeArgc, start->argv);
+    } catch (const std::exception &error) {
+        Log(ANDROID_LOG_ERROR, "node::Start threw an exception: " + std::string(error.what()));
+        exit_code = -1;
+    } catch (...) {
+        Log(ANDROID_LOG_ERROR, "node::Start threw an unknown exception");
+        exit_code = -1;
+    }
+    Log(exit_code == 0 ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
+        "node runtime exited with code " + std::to_string(exit_code) + ": " + start->script_path);
 
     if (g_java_vm != nullptr && g_node_host_class != nullptr && g_runtime_exited != nullptr) {
         JNIEnv *environment = nullptr;
@@ -86,21 +97,68 @@ void *RuntimeMain(void *opaque) {
         }
     }
 
+    g_runtime_running.store(false);
     delete start;
     return nullptr;
 }
 
+// Java 侧只传绝对路径与 ASCII 令牌。这里同时拒绝含内嵌 NUL 的字符串：
+// GetStringUTFChars 返回的是 C 字符串，内嵌 NUL 会被 strlen 截断，
+// 用 GetStringUTFLength 的长度对比可以避免把截断后的值交给 node::Start。
 std::string ToString(JNIEnv *environment, jstring value) {
     if (value == nullptr) {
         return {};
     }
+    const jsize expected_length = environment->GetStringUTFLength(value);
     const char *chars = environment->GetStringUTFChars(value, nullptr);
     if (chars == nullptr) {
         return {};
     }
     std::string result(chars);
     environment->ReleaseStringUTFChars(value, chars);
+    if (result.size() != static_cast<std::size_t>(expected_length)) {
+        return {};
+    }
     return result;
+}
+
+// 缓存 NodeHost.onRuntimeExited 的全局类引用与静态方法 ID。
+// 失败时释放本次申请的 global ref 并清掉 pending exception，之后仍可重试；
+// 这样不会因为一次 JNI 查找失败就把 runtime 永久锁死。
+bool EnsureExitCallback(JNIEnv *environment, jobject instance) {
+    if (g_node_host_class != nullptr && g_runtime_exited != nullptr) {
+        return true;
+    }
+    jclass local_class = environment->GetObjectClass(instance);
+    if (local_class == nullptr) {
+        if (environment->ExceptionCheck()) {
+            environment->ExceptionClear();
+        }
+        return false;
+    }
+    jclass global_class = static_cast<jclass>(environment->NewGlobalRef(local_class));
+    environment->DeleteLocalRef(local_class);
+    if (global_class == nullptr) {
+        if (environment->ExceptionCheck()) {
+            environment->ExceptionClear();
+        }
+        return false;
+    }
+    jmethodID runtime_exited =
+        environment->GetStaticMethodID(global_class, "onRuntimeExited", "(I)V");
+    if (runtime_exited == nullptr) {
+        if (environment->ExceptionCheck()) {
+            environment->ExceptionClear();
+        }
+        environment->DeleteGlobalRef(global_class);
+        return false;
+    }
+    if (g_node_host_class != nullptr) {
+        environment->DeleteGlobalRef(g_node_host_class);
+    }
+    g_node_host_class = global_class;
+    g_runtime_exited = runtime_exited;
+    return true;
 }
 
 void AppendArgument(std::vector<char> *arguments, const std::string &value) {
@@ -127,15 +185,31 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
     }
 
     RuntimeStart start;
-    start.script_path = ToString(environment, script_path);
-    start.port = std::to_string(static_cast<int>(port));
-    start.token = ToString(environment, token);
+    try {
+        start.script_path = ToString(environment, script_path);
+        start.port = std::to_string(static_cast<int>(port));
+        start.token = ToString(environment, token);
+    } catch (const std::exception &error) {
+        Log(ANDROID_LOG_ERROR, "cannot read start arguments: " + std::string(error.what()));
+        return JNI_FALSE;
+    }
     if (start.script_path.empty() || start.token.empty()) {
         Log(ANDROID_LOG_ERROR, "rejecting empty script path or token");
         return JNI_FALSE;
     }
+    // Kotlin 侧一律传 filesDir 下的绝对路径；相对路径在 node::Start 里会按进程 CWD 解析，
+    // 而 app 进程的 CWD 是 "/"，放行相对路径等于接受一个不可预期的脚本位置。
+    if (start.script_path.front() != '/') {
+        Log(ANDROID_LOG_ERROR, "rejecting non-absolute runtime script: " + start.script_path);
+        return JNI_FALSE;
+    }
     if (access(start.script_path.c_str(), R_OK) != 0) {
         Log(ANDROID_LOG_ERROR, "runtime script is not readable: " + start.script_path);
+        return JNI_FALSE;
+    }
+    struct stat script_stat {};
+    if (stat(start.script_path.c_str(), &script_stat) != 0 || !S_ISREG(script_stat.st_mode)) {
+        Log(ANDROID_LOG_ERROR, "runtime script is not a regular file: " + start.script_path);
         return JNI_FALSE;
     }
     if (g_runtime_claimed.exchange(true)) {
@@ -144,40 +218,53 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         return JNI_FALSE;
     }
 
-    if (g_node_host_class == nullptr) {
-        // NodeHost 是 Kotlin object，native 方法是实例方法；用 receiver 取声明类，
-        // 再缓存成全局引用供 runtime 线程回调 onRuntimeExited。
-        jclass local_class = environment->GetObjectClass(instance);
-        if (local_class != nullptr) {
-            g_node_host_class = static_cast<jclass>(environment->NewGlobalRef(local_class));
-            environment->DeleteLocalRef(local_class);
-            if (g_node_host_class != nullptr) {
-                g_runtime_exited =
-                    environment->GetStaticMethodID(g_node_host_class, "onRuntimeExited", "(I)V");
-            }
-        }
-    }
-    if (g_node_host_class == nullptr || g_runtime_exited == nullptr) {
-        if (environment->ExceptionCheck()) {
-            environment->ExceptionClear();
-        }
+    if (!EnsureExitCallback(environment, instance)) {
         Log(ANDROID_LOG_ERROR, "cannot resolve NodeHost.onRuntimeExited callback");
         g_runtime_claimed.store(false);
         return JNI_FALSE;
     }
 
-    AppendArgument(&start.arguments, "node");
-    AppendArgument(&start.arguments, start.script_path);
-    AppendArgument(&start.arguments, start.port);
-    AppendArgument(&start.arguments, start.token);
+    RuntimeStart *heap_start = nullptr;
+    try {
+        AppendArgument(&start.arguments, "node");
+        AppendArgument(&start.arguments, start.script_path);
+        AppendArgument(&start.arguments, start.port);
+        AppendArgument(&start.arguments, start.token);
+        heap_start = new RuntimeStart(std::move(start));
+    } catch (const std::exception &error) {
+        Log(ANDROID_LOG_ERROR, "cannot allocate runtime arguments: " + std::string(error.what()));
+        g_runtime_claimed.store(false);
+        delete heap_start;
+        return JNI_FALSE;
+    } catch (...) {
+        Log(ANDROID_LOG_ERROR, "cannot allocate runtime arguments");
+        g_runtime_claimed.store(false);
+        delete heap_start;
+        return JNI_FALSE;
+    }
 
-    auto *heap_start = new RuntimeStart(std::move(start));
     // 线程一旦启动就可能立刻结束并 delete heap_start，之后不能再解引用它。
     Log(ANDROID_LOG_INFO, "creating node runtime thread for loopback port " + heap_start->port);
     pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, kRuntimeStackBytes);
-    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    const int attribute_init = pthread_attr_init(&attributes);
+    if (attribute_init != 0) {
+        g_runtime_claimed.store(false);
+        delete heap_start;
+        Log(ANDROID_LOG_ERROR, "pthread_attr_init failed: " + std::to_string(attribute_init));
+        return JNI_FALSE;
+    }
+    int attribute_result = pthread_attr_setstacksize(&attributes, kRuntimeStackBytes);
+    if (attribute_result == 0) {
+        attribute_result = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    }
+    if (attribute_result != 0) {
+        pthread_attr_destroy(&attributes);
+        g_runtime_claimed.store(false);
+        delete heap_start;
+        Log(ANDROID_LOG_ERROR,
+            "pthread attribute setup failed: " + std::to_string(attribute_result));
+        return JNI_FALSE;
+    }
 
     g_runtime_running.store(true);
     pthread_t thread;
