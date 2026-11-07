@@ -21,8 +21,10 @@ enum SceneMoment {
 /// 场景视口；相机响应式构图依赖宽高与朝向，不把 1920 当固定宽度。
 ///
 /// [width]/[height] 使用 Flutter 逻辑像素（logical pixels），不是设备物理像素。
-/// Qt `NativeSceneCamera.cpp` 的 `m_width` 是物理像素；设备阶段若直接对比
-/// 1100 阈值，必须先按 `devicePixelRatio` 换算并记录，不能把两者混用。
+/// Qt `NativeSceneCamera.cpp` 的 `m_width` 也不是物理像素，而是 Engine 按
+/// 1080 高度归一化后的 stage 宽度（`logicalWidth * 1080 / logicalHeight`）。
+/// 设备阶段对比 1100 阈值时必须使用 [stageWidth]，不能乘 `devicePixelRatio`，
+/// 也不能拿 Flutter 逻辑宽度直接比较。
 final class SceneViewport {
   const SceneViewport({required this.width, required this.height})
       : assert(width > 0),
@@ -38,14 +40,27 @@ final class SceneViewport {
 
   double get aspect => width / height;
 
+  @override
+  bool operator ==(Object other) =>
+      other is SceneViewport && other.width == width && other.height == height;
+
+  @override
+  int get hashCode => Object.hash(width, height);
+
   /// 与 Qt `NativeSceneCamera.cpp` 的 portrait 判定一致。
   bool get isPortrait => aspect < 1.05;
 
-  /// 与 Qt `NativeSceneCamera.cpp` 的 compact 分支逻辑一致；阈值单位是
-  /// Flutter 逻辑像素，物理像素换算见类文档。
-  bool get isCompactLandscape => !isPortrait && width < 1100.0;
+  /// 1080 高度归一化后的 stage 宽度，与 Qt `NativeSceneCamera.cpp` 的
+  /// `m_width` 口径一致；只用于阈值/相机分支，不改变 [width]/[height] 的
+  /// 逻辑像素语义。
+  double get stageWidth => width * (1080.0 / height);
 
-  bool get isExpandedLandscape => !isPortrait && width >= 1100.0;
+  /// 使用与 Qt compact 分支相同的 1080 高度归一化 stage 宽度阈值。
+  /// 注意：Qt 的 1.05 portrait 阈值使该分支在应用路径上不可达；保留谓词只为
+  /// 设备阶段对照，不能把它当成 Flutter 逻辑宽度 < 1100。
+  bool get isCompactLandscape => !isPortrait && stageWidth < 1100.0;
+
+  bool get isExpandedLandscape => !isPortrait && stageWidth >= 1100.0;
 }
 
 /// 后端消费的场景状态；不包含任何 2D 图像或预烘帧。

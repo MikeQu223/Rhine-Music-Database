@@ -32,17 +32,19 @@ abstract interface class SceneBackend {
 
 /// Vulkan 可用性探测；设备阶段注入真实探测，静态阶段保持未接线。
 ///
-/// 当前布尔结果无法区分“设备无 Vulkan”与“Flutter GPU 未启用”，因此
-/// [SceneUnavailableReason.flutterGpuDisabled] 仅作为设备探针的预留原因；
-/// 静态阶段统一返回 false 时归为 [SceneUnavailableReason.deviceWithoutVulkan]。
+/// 布尔结果无法区分“设备无 Vulkan”与“Flutter GPU 未启用”，因此
+/// [SceneUnavailableReason.flutterGpuDisabled] 仅作为设备探针的预留原因。
+/// 只有探针显式返回 false 才归为 [SceneUnavailableReason.deviceWithoutVulkan]；
+/// 未配置探针属于 [SceneUnavailableReason.rendererNotWired]，不能当成设备结论。
 abstract interface class SceneVulkanProbe {
   Future<bool> supportsVulkan();
 }
 
-/// 默认探测：M0.5 静态阶段不猜测平台 SDK，统一返回不支持。
+/// 显式占位探测：M0.5 静态阶段不猜测平台 SDK，统一返回不支持。
 ///
-/// 这不是设备结论，只保证未接线时 UI 明确显示“3D 不可用”，而不是误报
-/// 可用或静默降级。
+/// 它不是 [VulkanSceneBackend] 的默认值；未配置探针会归为
+/// [SceneUnavailableReason.rendererNotWired]。只有显式传入本占位时，
+/// 才表示“静态阶段按不支持处理”，仍不是设备结论。
 final class UnsupportedSceneVulkanProbe implements SceneVulkanProbe {
   const UnsupportedSceneVulkanProbe();
 
@@ -71,17 +73,21 @@ abstract interface class VulkanSceneEntry {
 final class VulkanSceneBackend implements SceneBackend {
   VulkanSceneBackend({
     VulkanSceneEntry? entry,
-    SceneVulkanProbe probe = const UnsupportedSceneVulkanProbe(),
+    SceneVulkanProbe? probe,
   })  : _entry = entry,
         _probe = probe;
 
   final VulkanSceneEntry? _entry;
-  final SceneVulkanProbe _probe;
+
+  /// 为 null 表示设备探针尚未接线；这不能被解释为“设备无 Vulkan”。
+  final SceneVulkanProbe? _probe;
 
   SceneFixture? _fixture;
   bool _available = false;
+  bool _initialized = false;
   bool _disposed = false;
   SceneUnavailable? _unavailable;
+  Future<void>? _inFlightLoad;
 
   @override
   SceneBackendKind get kind => SceneBackendKind.vulkan;
@@ -102,13 +108,26 @@ final class VulkanSceneBackend implements SceneBackend {
       _unavailable = const SceneUnavailable(SceneUnavailableReason.rendererNotWired);
       return false;
     }
+    final probe = _probe;
+    if (probe == null) {
+      _available = false;
+      _unavailable = const SceneUnavailable(
+        SceneUnavailableReason.rendererNotWired,
+        detail: '未配置 Vulkan probe；占位时不能断言设备没有 Vulkan',
+      );
+      return false;
+    }
     bool supportsVulkan;
     try {
-      supportsVulkan = await _probe.supportsVulkan();
+      supportsVulkan = await probe.supportsVulkan();
+    } on SceneUnavailable catch (error) {
+      _available = false;
+      _unavailable = error;
+      return false;
     } catch (error) {
       _available = false;
       _unavailable = SceneUnavailable(
-        SceneUnavailableReason.deviceWithoutVulkan,
+        SceneUnavailableReason.rendererNotWired,
         detail: 'Vulkan 探测失败: ' + error.toString(),
       );
       return false;
@@ -124,7 +143,23 @@ final class VulkanSceneBackend implements SceneBackend {
   }
 
   @override
-  Future<void> load(SceneFixture fixture) async {
+  Future<void> load(SceneFixture fixture) {
+    final previous = _inFlightLoad;
+    final future = previous == null
+        ? _load(fixture)
+        : previous.then<void>(
+            (_) => _load(fixture),
+            onError: (Object _) => _load(fixture),
+          );
+    _inFlightLoad = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightLoad, future)) {
+        _inFlightLoad = null;
+      }
+    });
+  }
+
+  Future<void> _load(SceneFixture fixture) async {
     if (_disposed) {
       throw const SceneUnavailable(SceneUnavailableReason.backendDisposed);
     }
@@ -139,8 +174,18 @@ final class VulkanSceneBackend implements SceneBackend {
     if (entry == null) {
       throw const SceneUnavailable(SceneUnavailableReason.rendererNotWired);
     }
-    await entry.initialize();
+    if (!_initialized) {
+      await entry.initialize();
+      if (_disposed) {
+        throw const SceneUnavailable(SceneUnavailableReason.backendDisposed);
+      }
+      _initialized = true;
+    }
+    _fixture = null;
     await entry.load(fixture);
+    if (_disposed) {
+      throw const SceneUnavailable(SceneUnavailableReason.backendDisposed);
+    }
     _fixture = fixture;
   }
 
@@ -172,8 +217,26 @@ final class VulkanSceneBackend implements SceneBackend {
     }
     _disposed = true;
     _available = false;
-    _entry?.dispose();
     _fixture = null;
+    _unavailable = const SceneUnavailable(SceneUnavailableReason.backendDisposed);
+    final entry = _entry;
+    final pending = _inFlightLoad;
+    void disposeEntry() {
+      try {
+        entry?.dispose();
+      } catch (_) {
+        // 释放失败不能掩盖已经进入的 dispose 状态。
+      }
+    }
+
+    if (pending == null) {
+      disposeEntry();
+    } else {
+      pending.then<void>(
+        (_) => disposeEntry(),
+        onError: (Object _) => disposeEntry(),
+      );
+    }
   }
 }
 
@@ -221,7 +284,7 @@ final class SceneAvailability {
 final class SceneBackendProvider {
   SceneBackendProvider({
     VulkanSceneEntry? entry,
-    SceneVulkanProbe probe = const UnsupportedSceneVulkanProbe(),
+    SceneVulkanProbe? probe,
   }) : _vulkan = VulkanSceneBackend(entry: entry, probe: probe);
 
   final VulkanSceneBackend _vulkan;
