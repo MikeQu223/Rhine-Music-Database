@@ -9,25 +9,34 @@ adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。所有 d
 | 文件 | 作用 |
 | --- | --- |
 | `android/app/src/main/AndroidManifest.xml` | 6 个权限、`allowBackup=false`、`EnableFlutterGPU=true`、`ImpellerBackend=vulkan`；未写 `screenOrientation` |
-| `android/app/build.gradle.kts` | `minSdk=24`（不用 `flutter.minSdkVersion`）、`abiFilters=arm64-v8a`、`-DANDROID_STL=c++_shared`、libnode 存在才注册 CMake、release `verifyM0NativeInputs` 硬门禁、JVM 单测依赖 |
-| `android/app/src/main/cpp/CMakeLists.txt` | IMPORTED `rhine_node` 只链接 `jniLibs/arm64-v8a/libnode.so`；`nodehost` 使用 `-Wl,-z,max-page-size=16384` |
-| `android/app/src/main/cpp/nodehost.cpp` | JNI 入口：8 MiB 栈 pthread → `node::Start(4, argv)`；argv 生命周期覆盖运行时；logcat 记录退出码；`onRuntimeExited(I)V` 回调 |
-| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换 |
-| `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳 |
-| `.../node/NodeStartRequest.kt` | port 1..65535、token 非空且 ≥16 字符 |
-| `.../MainActivity.kt` | `configureFlutterEngine` 中 `NodeHost.attach` |
-| `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 17 个 JVM 单测（未执行） |
-| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json` |
+| `android/app/build.gradle.kts` | `minSdk=24`（不用 `flutter.minSdkVersion`）、`abiFilters=arm64-v8a`、`-DANDROID_STL=c++_shared`；配置时 libnode 存在才注册 CMake（`cmakeConfigured`）；release `verifyM0NativeInputs` 校验 libnode 的字节数/SHA-256 与 `bundle.json` 每个条目；JVM 单测依赖 |
+| `android/app/src/main/cpp/CMakeLists.txt` | IMPORTED `rhine_node` 只链接 `jniLibs/arm64-v8a/libnode.so`；`nodehost` 使用 `-Wl,-z,max-page-size=16384`；缺少 `liblog` 时配置期 `FATAL_ERROR` |
+| `android/app/src/main/cpp/nodehost.cpp` | JNI 入口：8 MiB 栈 pthread → `node::Start(4, argv)`；argv 生命周期覆盖运行时；logcat 记录退出码；`onRuntimeExited(I)V` 回调；`ReadString` 先按 UTF-16 拒 U+0000，失败清 pending exception；失败路径先回滚 claim 再打不分配日志 |
+| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；每次 `attach` 重建通道 |
+| `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳；拒绝把 `bundle.json`/`.bundle-stamp.json` 作为内容条目；必需 `MusicBridge/ios-runtime.cjs`、`MusicBridge/worker.cjs` |
+| `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
+| `.../MainActivity.kt` | `WindowCompat.setDecorFitsSystemWindows(window,false)` 在 `super.onCreate` 之前；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
+| `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 23 个 JVM 单测（16 + 7，未执行） |
+| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha` 分桶解压并校验 `libnodeSha256`；libnode 与 assets 均先 staging 再原子 rename，失败回滚 |
+| `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐 ≥16384；兼容 bash 3.2，可从任意目录调用 |
 | `android/.gitignore` | 忽略生成的 `jniLibs/` 与 `assets/node/` |
 
-提交：
-- 阶段一 `d0bdd0b2d35dbb7656b2655995d6ac01da9a6c29`（Manifest/Gradle/CMake/JNI）
-- 阶段二 `a904d9841e0f607ca8c8e15993ef9f032e1bf061`（Kotlin 宿主 + 单测）
+提交（分支 `flutter-m0-android`）：
+
+- `d0bdd0b` 阶段一（Manifest/Gradle/CMake/JNI）
+- `a904d98` 阶段二（Kotlin 宿主 + 单测）
+- `629d854` 收紧 nodehost 的 JNI 入参与脚本可读性校验
+- `b33bf72` 修正 nodehost 字符串读取的 JNI 异常与 NUL 校验
+- `17fdde5` 加固 NodeHost 生命周期与 NodeBundle 清单校验
+- `9db6037` 启用 edge-to-edge 并校正 Impeller 与原生构建配置
+- `e3590f7` 收紧 nodehost 失败路径的日志与回滚顺序
+- `0245c7a` 校验 libnode 指纹并加固 bundle 资源与 16KB 检查
 
 ## 2. 构建前置（本任务均未执行）
 
-1. 安装 Node 依赖并生成桥接源：`npm install && npm run build`（需要 `output/resources/MusicBridge/node_modules`）。
-2. 主机工具：`curl`、`unzip`、JDK 17、Android SDK/NDK（Flutter 自带版本即可）。
+1. 安装 Node 依赖并生成桥接源：在仓库根运行
+   `RHINE_ANDROID_BUILD=1 node scripts/build.cjs --resources-only`（需要 `output/resources/MusicBridge/node_modules`）。
+2. 主机工具：`curl`、`unzip`、JDK 17、Android SDK/NDK（Flutter 自带版本即可）、`llvm-readelf` 或 `readelf`。
 3. 生成原生输入：
 
    ```sh
@@ -35,15 +44,26 @@ adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。所有 d
    ```
 
    产物：
-   - `android/app/src/main/jniLibs/arm64-v8a/libnode.so`（SHA 校验 `vendor/nodejs-mobile/android-source.json`）
+   - `android/app/src/main/jniLibs/arm64-v8a/libnode.so`（大小与 SHA-256 对照 `vendor/nodejs-mobile/android-source.json`）
    - `android/app/src/main/assets/node/bundle.json` 与 `MusicBridge/`、`data/`、`modules/`
-4. 出包（device-gated，未运行）：
+4. 静态预检 16 KB 页对齐（不构建、不安装）：
 
    ```sh
-   cd android && ./gradlew :app:assembleDebug
+   bash scripts/check-libnode-16kb.sh
+   ```
+
+5. release gate（Gradle 任务 `verifyM0NativeInputs`，未运行）：校验 libnode 的 `libnodeBytes`/`libnodeSha256`、
+   `bundle.json` 的 format/bundleVersion/path/size/sha256/路径包含关系，以及必需 MusicBridge 条目。
+6. 出包（device-gated，未运行）：
+
+   ```sh
+   flutter build apk --debug
+   # release：flutter build apk --release
    ```
 
    缺少 libnode 时 debug 仍可出纯 Dart 包（无 Node）；release 会被 `verifyM0NativeInputs` 拒绝。
+   若准备 libnode 之前已经 sync 过 Gradle，必须重新 sync：`cmakeConfigured` 在配置阶段求值，
+   否则 release 包可能没有 nodehost。
 
 ## 3. M0 退出标准逐项
 
@@ -54,17 +74,20 @@ adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。所有 d
 | 3 | 网易云一首 ≥30s 暂停/继续/seek、锁屏媒体控制 | 真机播放 + 锁屏/通知栏操作 | 未验证 |
 | 4 | 锁屏队列自动续播 ≥2 首 | 真机播放队列 + 锁屏等待 | 未验证 |
 | 5 | 竖/横屏保持 + 旋转 10 次不崩 | 真机旋转；Manifest 未固定方向 | 未验证 |
-| 6 | Android 15 16KB 页模拟器能加载 libnode | 16KB 页 AVD 安装启动；失败则用 `-Wl,-z,max-page-size=16384` 重编 nodejs-mobile | 未验证；预编译 libnode 的页对齐未知 |
+| 6 | Android 15 16KB 页模拟器能加载 libnode | 先跑 `bash scripts/check-libnode-16kb.sh` 静态筛查，再在 16KB 页 AVD 安装启动；失败则用 `-Wl,-z,max-page-size=16384` 重编 nodejs-mobile | 未验证；预编译 libnode 的页对齐未在本机确认 |
 
 ## 4. 已知风险 / 待办
 
-1. **ImpellerBackend 在 release 被引擎忽略**：`FlutterEngineFlags` 中该 Flag `allowedInRelease=false`，
-   且 `flutter_main.cc` 的 opengles/vulkan 分支在 `#ifndef FLUTTER_RELEASE` 内。Manifest 仍按计划写
-   `vulkan`，但 release 实际走自动选择；Vulkan 不可用时的 3D 降级需 Dart `SceneBackend` 运行时检测。
-   已上报 lead，等待决策。
+1. **release 不能强制 Vulkan**：Flutter 3.47.8 的 `FlutterEngineFlags.java:162` 中
+   `ImpellerBackend` 的 `allowedInRelease=true`，所以 Manifest 里的 `vulkan` 会被读入；
+   但 `flutter_main.cc:283-292` 的 `opengles`/`vulkan` 分支包在 `#ifndef FLUTTER_RELEASE` 内，
+   release 的 `SelectedRenderingAPI` 只会在满足条件时返回 `kImpellerAutoselect`（294-297），
+   否则 `kSkiaOpenGLES`。因此 release 实际走自动选择；Vulkan 不可用时的 3D 降级需 Dart
+   `SceneBackend` 运行时检测。Manifest 中的 `ImpellerBackend=vulkan` 只对 debug/profile 有意义。
 2. **libnode 不能同进程重启**：`node::Start` 只允许一次；退出后 `NodeHost.start` 返回
    `runtime_exited`，只能由系统杀进程重来。
-3. **16KB 页**：nodehost 已链接 16KB 对齐参数，但预编译 `libnode.so` 是否满足需模拟器/真机确认；
+3. **16KB 页**：nodehost 已链接 16KB 对齐参数，`check-libnode-16kb.sh` 可静态检查预编译
+   `libnode.so` 的 `LOAD` 对齐；是否满足 Android 15 16KB 页加载仍需模拟器/真机确认。
    不满足时按计划重编 nodejs-mobile，而不是改 APK 对齐。
 4. **libc++_shared.so**：`ANDROID_STL=c++_shared` 由 AGP/NDK 打包，需用 `unzip -l app-debug.apk`
    确认 APK 内同时存在 `lib/arm64-v8a/libc++_shared.so` 与 `libnode.so`、`libnodehost.so`。
@@ -75,14 +98,21 @@ adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。所有 d
 7. **Worker stderr → logcat**：native 只记录 runtime 退出码；Worker 的 stderr 由 `ios-runtime.cjs`
    通过控制面 `{type:'stderr'}` 发给 Dart，必须由 Dart 侧在 `stderrLog:true` 时写 logcat。
    这是跨边界待办，不属于本次可改的 Dart 范围。
-8. **Activity 重建**：`NodeHost.attach` 幂等；若未来 shell 改为销毁/重建引擎，旧 messenger 不会自动迁移。
+8. **Activity 重建**：MainActivity 用 `FlutterEngineCache` 复用 engine，正常旋转/分屏不会换
+   `BinaryMessenger`；`NodeHost.attach` 每次 `configureFlutterEngine` 都会重建通道（不是幂等），
+   以覆盖首次挂载以及将来 shell 换成新 engine 的情况。旧通道不会自动迁移。
 9. **明文流量**：未设置全局 `usesCleartextTraffic`，只记录不改；loopback 由 Node 原生 socket 连接，
    不受 Android 网络安全配置拦截。
 10. **单元测试未执行**：按约束没有跑 Gradle/JVM 测试；静态检查覆盖了签名、路径与状态机，但不能替代执行。
+11. **release gate 的输入依赖**：`verifyM0NativeInputs` 读取 `vendor/nodejs-mobile/android-source.json`
+    的 `libnodeBytes`/`libnodeSha256`；这两个字段缺失或与 `libnode.so` 不符会拒绝 release。
+12. **nativeStart 失败只回传布尔**：Kotlin 只能区分成功/false，具体原因（端口、路径、claim、线程创建）
+    只在 logcat；M0 接受，后续可改为错误码。
 
 ## 5. 依赖与边界
 
-- 原生二进制：nodejs-mobile v18.20.4（`libnode.so`，47.2 MB 量级），只链接不重编。
+- 原生二进制：nodejs-mobile v18.20.4 的 `libnode.so`，62,475,584 字节，
+  SHA-256 `7c907316beb6e78e34495926c9ac1befe079369b14650d508ea812929258250c`，只链接不重编。
 - JS 资源：`scripts/bundle-bridge.cjs`（`RHINE_ANDROID_BUILD=1`）+ `MusicBridge/ios-runtime.cjs`
   + `data/`、`modules/`，布局与 Qt resources 一致（`MusicBridge/` 与 `data/` 同级）。
 - 不改：Dart `lib/`、`pubspec.yaml`、`main.dart`、计划文件；不改签名与包名。
