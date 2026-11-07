@@ -599,14 +599,17 @@ class PlaybackQueue {
   }
 
   /// 取消进行中的补全；迟到响应由 generation 隔离。
-  void cancelLoad() {
+  ///
+  /// 默认在确有 loading/错误时通知监听者，供播放器立即撤下 loading；
+  /// 整体替换/恢复等会紧接着发布新状态，传 [notify] = false 避免连续刷新。
+  void cancelLoad({bool notify = true}) {
     final wasActive = _loading || _loadError != null;
     _generation++;
     _loading = false;
     _loadError = null;
     _resetIdsFromItems();
     _selectedKey = '';
-    if (wasActive) {
+    if (notify && wasActive) {
       _notify();
     }
   }
@@ -723,7 +726,7 @@ class PlaybackQueue {
   void clearUpcoming([Track? currentTrack]) {
     final item = current ??
         (currentTrack == null ? null : QueueItem(track: currentTrack));
-    cancelLoad();
+    cancelLoad(notify: false);
     _history.clear();
     _items.clear();
     _index = -1;
@@ -738,7 +741,7 @@ class PlaybackQueue {
   }
 
   void clear() {
-    cancelLoad();
+    cancelLoad(notify: false);
     _history.clear();
     _items.clear();
     _index = -1;

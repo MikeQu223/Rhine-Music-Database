@@ -85,20 +85,31 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
     }
     final count = lookahead < 1 ? 1 : lookahead;
     final rows = <int>[];
-    var stops = false;
     if (state.mode == PlaybackMode.off) {
       for (var step = 1; step <= count; step++) {
         final row = index + step;
-        if (row >= size) {
-          stops = true;
+        if (row < 0 || row >= size) {
           break;
         }
         rows.add(row);
       }
-      return QueueAdvancePlan(rows: rows, stopsAfterCurrent: stops);
+      // 播完只取决于当前行是否末行，与前瞻是否越界无关。
+      return QueueAdvancePlan(
+        rows: rows,
+        stopsAfterCurrent: index >= size - 1,
+      );
     }
-    for (var step = 1; step <= count; step++) {
-      rows.add((index + step) % size);
+    if (size == 1) {
+      return const QueueAdvancePlan(rows: <int>[0]);
+    }
+    // 环形预取最多覆盖其余 size-1 行，避免长前瞻重复同几行。
+    final steps = count < size - 1 ? count : size - 1;
+    final seen = <int>{};
+    for (var step = 1; step <= steps; step++) {
+      final row = (index + step) % size;
+      if (seen.add(row)) {
+        rows.add(row);
+      }
     }
     return QueueAdvancePlan(rows: rows);
   }

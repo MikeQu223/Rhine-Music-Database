@@ -47,12 +47,10 @@ class PlaybackQueueController extends ChangeNotifier {
 
   Track? get currentTrack => _state.currentTrack;
 
-  bool get hasPrevious => _state.isNotEmpty;
+  bool get hasPrevious => _queue.hasPrevious;
 
-  bool get hasNext =>
-      _state.isNotEmpty &&
-      !(_state.mode == PlaybackMode.off &&
-          _state.index >= _state.length - 1);
+  /// 委托队列判定，避免控制器的副本与队列边界判断漂移。
+  bool get hasNext => _queue.hasNext;
 
   void _handleQueueChanged(QueueState state) {
     _state = state;
@@ -100,14 +98,12 @@ class PlaybackQueueController extends ChangeNotifier {
   }) async {
     await _queue.loadQueue(ids, known: known, provider: provider);
     _syncLoadFailure();
-    _notify();
   }
 
   void cancelLoad() {
     _queue.cancelLoad();
     _state = _queue.state;
     _syncLoadFailure();
-    _notify();
   }
 
   bool select(int row) => _queue.select(row);
