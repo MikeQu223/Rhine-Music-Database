@@ -87,7 +87,7 @@ internal object NodeBundle {
 
     /** 这两个名字由解压协议自己使用；manifest 声明它们会覆盖版本戳或清单本身。 */
     internal fun isReservedEntry(path: String): Boolean =
-        path == STAMP_FILE || path == MANIFEST_FILE
+        path == STAMP_FILE || path == MANIFEST_FILE || path.startsWith("$STAMP_FILE.")
 
     data class BundleStamp(val bundleVersion: String, val versionCode: Long)
 
