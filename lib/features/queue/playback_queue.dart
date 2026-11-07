@@ -78,14 +78,22 @@ class PlaybackQueue {
     PlaybackMode mode = PlaybackMode.all,
     Random? random,
     QueueTrackFetcher? fetcher,
-    this.batchSize = defaultBatchSize,
+    int batchSize = defaultBatchSize,
   })  : _provider = provider,
         _mode = mode,
         _random = random ?? Random(),
-        _fetcher = fetcher;
+        _fetcher = fetcher,
+        batchSize = _requireBatchSize(batchSize);
 
   /// 与 Qt FetchBatchSize 一致。
   static const int defaultBatchSize = 100;
+
+  static int _requireBatchSize(int value) {
+    if (value < 1) {
+      throw ArgumentError.value(value, 'batchSize', '队列补全批量必须大于 0');
+    }
+    return value;
+  }
 
   /// 与 Qt ShuffleHistoryLimit 一致。
   static const int shuffleHistoryLimit = 200;
