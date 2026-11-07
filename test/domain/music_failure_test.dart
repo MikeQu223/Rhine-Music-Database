@@ -55,7 +55,8 @@ void main() {
     expect(details.keys, isNot(contains('token')));
     expect(details['failureStage'], 'credential-exchange');
     expect(details['retryAfterMs'], 500);
-    expect(details.containsKey('writeAttempted'), isFalse);
+    expect(details['writeAttempted'], isFalse);
+    expect(details['code'], isNull);
     expect((details['lastFailure']! as Map<String, Object?>)['errorKey'], 'upstream.timeout');
     expect((details['lastFailure']! as Map<String, Object?>)['token'], isNull);
   });
