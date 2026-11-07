@@ -229,6 +229,21 @@ void main() {
     expect(queue.loadError, isNull);
   });
 
+  test('补全中追加的曲目在出版后仍落在队尾', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final future = queue.loadQueue(<String>['1', '2', '3']);
+
+    expect(queue.enqueue(makeTrack('9')), isTrue);
+    expect(idsOf(queue), <String>['1', '2', '3', '9']);
+
+    fetcher.completers.single.complete(makeTracks(<String>['1', '2', '3']));
+    await future;
+
+    expect(idsOf(queue), <String>['1', '2', '3', '9']);
+    expect(queue.items.last.id, '9');
+  });
+
   test('取消补全会通知监听者', () async {
     final fetcher = CompleterQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
