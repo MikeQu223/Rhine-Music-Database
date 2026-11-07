@@ -51,9 +51,12 @@ List<AudioQuality> fallbackQualityLadder(
   AudioQuality quality,
 ) {
   final ladder = qualityLadder(provider);
-  final index = ladder.indexOf(quality);
+  // 幂等归一：即使调用方传入平台不支持的档位（如网易云的 best），
+  // 也先映射到 effectiveQuality，避免从更高档位开始请求。
+  final normalized = effectiveQuality(provider, quality);
+  final index = ladder.indexOf(normalized);
   if (index < 0) {
-    return <AudioQuality>[quality];
+    return List<AudioQuality>.unmodifiable(<AudioQuality>[normalized]);
   }
   return List<AudioQuality>.unmodifiable(ladder.sublist(index));
 }
@@ -195,7 +198,12 @@ class QualityFallbackPlaybackPolicy implements PlaybackResolutionPolicy {
           error: error,
         ));
         lastError = error;
-        if (_abortsFallback(error)) {
+        // 非 MusicFailure 是编程错误或未知异常，不能当作「这一档不可用」
+        // 静默吞掉；交给控制器给出统一失败提示。
+        if (error is! MusicFailure) {
+          rethrow;
+        }
+        if (_abortsFallback(error, previewAttempt: attemptPreview)) {
           rethrow;
         }
         return null;
@@ -239,10 +247,10 @@ class QualityFallbackPlaybackPolicy implements PlaybackResolutionPolicy {
     return null;
   }
 
-  static bool _abortsFallback(Object error) {
-    if (error is! MusicFailure) {
-      return false;
-    }
+  static bool _abortsFallback(
+    MusicFailure error, {
+    required bool previewAttempt,
+  }) {
     switch (error.kind) {
       case MusicFailureKind.authExpired:
       case MusicFailureKind.loginExpired:
@@ -250,9 +258,12 @@ class QualityFallbackPlaybackPolicy implements PlaybackResolutionPolicy {
       case MusicFailureKind.regionRestricted:
       case MusicFailureKind.rateLimited:
       case MusicFailureKind.riskControl:
-      case MusicFailureKind.unsupported:
       case MusicFailureKind.runtimeUnavailable:
         return true;
+      case MusicFailureKind.unsupported:
+        // 适配器未实现 preview 时通常返回 unsupported；试听请求应继续
+        // 回退正式音源，而普通播放请求则无需再换档位。
+        return !previewAttempt;
       default:
         return false;
     }
