@@ -90,7 +90,7 @@ void main() {
         buildTrack(id: 'a', title: 'A'),
         buildTrack(id: 'b', title: 'B'),
       ],
-      loadMoreTracks: (offset) async {
+      fetchMoreTracks: (offset) async {
         loaded += 1;
         return <Track>[buildTrack(id: 'c', title: 'C')];
       },

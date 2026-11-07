@@ -49,7 +49,7 @@ class ContentDetailController extends ChangeNotifier {
     this.previewOnly = false,
     bool liked = false,
     this.subscribed,
-    this.canLike = true,
+    bool canLike = true,
     this.canSubscribe = true,
     this.editablePlaylist = false,
     this.wikiLoading = false,
@@ -57,10 +57,13 @@ class ContentDetailController extends ChangeNotifier {
     this.actions = const NoopContentDetailActions(),
     this.loadAllTracks,
     this.loadAllAlbumTracks,
-    this.loadMoreTracks,
-    this.loadMoreAlbums,
+    this.fetchMoreTracks,
+    this.fetchMoreAlbums,
+    bool albumsMore = false,
     List<Album> moreAlbums = const <Album>[],
-  })  : _trackCount = trackCount,
+  })  : _canLike = canLike,
+        _albumsMore = albumsMore,
+        _trackCount = trackCount,
         _albumTrackCount = albumTrackCount,
         _tracks = List<Track>.of(tracks),
         _albumTracks = List<Track>.of(albumTracks),
@@ -72,15 +75,16 @@ class ContentDetailController extends ChangeNotifier {
   final ContentDetailActions actions;
   final String qualityLabel;
   final bool previewOnly;
-  final bool canLike;
   final bool canSubscribe;
   final bool editablePlaylist;
   final bool wikiLoading;
   final Future<List<Track>> Function()? loadAllTracks;
   final Future<List<Track>> Function()? loadAllAlbumTracks;
-  final Future<List<Track>> Function(int offset)? loadMoreTracks;
-  final Future<List<Album>> Function(int offset)? loadMoreAlbums;
+  final Future<List<Track>> Function(int offset)? fetchMoreTracks;
+  final Future<List<Album>> Function(int offset)? fetchMoreAlbums;
 
+  final bool _canLike;
+  bool _albumsMore;
   final int? _trackCount;
   final int? _albumTrackCount;
   final List<Track> _tracks;
@@ -99,6 +103,8 @@ class ContentDetailController extends ChangeNotifier {
   String? _status;
   String? _currentKey;
   bool _directoryLoading = false;
+  bool _disposed = false;
+  int _sortGeneration = 0;
 
   DetailTab get tab => _tab;
   ArtistTab get artistTab => _artistTab;
@@ -112,13 +118,15 @@ class ContentDetailController extends ChangeNotifier {
   bool? get subscribed => _subscribed;
   bool get directoryLoading => _directoryLoading;
   bool get isSong => item.kind == MediaKind.song;
+  bool get canLike => _canLike && isSong;
   bool get isArtist => item.kind == MediaKind.artist;
   bool get canSort => item.kind == MediaKind.playlist || isSong;
 
   int get totalTracks => _trackCount ?? item.trackCount;
   int get albumTotal => _albumTrackCount ?? _albumTracks.length;
   bool get hasMoreTracks => !isSong && totalTracks > _tracks.length;
-  bool get hasMoreAlbums => _moreAlbums.isNotEmpty || _albums.length < item.trackCount;
+  bool get hasMoreAlbums =>
+      _moreAlbums.isNotEmpty || (_albumsMore && fetchMoreAlbums != null);
 
   List<Track> get tracks => sortTracks(_tracks, _sortField);
   List<Track> get albumTracks => sortTracks(_albumTracks, _sortField);
@@ -202,6 +210,8 @@ class ContentDetailController extends ChangeNotifier {
 
   Future<void> setSort(DetailSortField field) async {
     _sortField = field;
+    final generation = ++_sortGeneration;
+    _sortLoading = false;
     notifyListeners();
     if (field == DetailSortField.none) {
       return;
@@ -215,6 +225,9 @@ class ContentDetailController extends ChangeNotifier {
     notifyListeners();
     try {
       final loaded = await loader();
+      if (generation != _sortGeneration || _disposed) {
+        return;
+      }
       if (isSong) {
         _albumTracks
           ..clear()
@@ -228,19 +241,22 @@ class ContentDetailController extends ChangeNotifier {
     } catch (_) {
       _sortNotice = '未能补齐曲目，当前仅排序已载入内容，可加载更多后重试';
     } finally {
-      _sortLoading = false;
-      notifyListeners();
+      if (generation == _sortGeneration) {
+        _sortLoading = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> loadMoreTracks() async {
-    if (loadMoreTracks == null || _loadingMore || !hasMoreTracks) {
+    final loader = fetchMoreTracks;
+    if (loader == null || _loadingMore || !hasMoreTracks) {
       return;
     }
     _loadingMore = true;
     notifyListeners();
     try {
-      final more = await loadMoreTracks!(_tracks.length);
+      final more = await loader(_tracks.length);
       _tracks
         ..clear()
         ..addAll(_dedupe(<Track>[..._tracks, ...more]));
@@ -256,18 +272,22 @@ class ContentDetailController extends ChangeNotifier {
     if (_moreAlbums.isNotEmpty) {
       _albums.addAll(_moreAlbums);
       _moreAlbums.clear();
+      _albumsMore = _albumsMore && fetchMoreAlbums != null;
       notifyListeners();
       return;
     }
-    if (loadMoreAlbums == null || _directoryLoading) {
+    final loader = fetchMoreAlbums;
+    if (loader == null || _directoryLoading || !_albumsMore) {
       return;
     }
     _directoryLoading = true;
     notifyListeners();
     try {
-      final more = await loadMoreAlbums!(_albums.length);
+      final more = await loader(_albums.length);
       final keys = _albums.map((entry) => entry.key).toSet();
-      _albums.addAll(more.where((entry) => keys.add(entry.key)));
+      final added = more.where((entry) => keys.add(entry.key)).toList();
+      _albums.addAll(added);
+      _albumsMore = added.isNotEmpty;
     } catch (error) {
       _status = _message('加载专辑失败', error);
     } finally {
@@ -286,18 +306,21 @@ class ContentDetailController extends ChangeNotifier {
   }
 
   Future<void> openTrack(Track track, {List<Track>? queue}) async {
+    final previous = _currentKey;
     _currentKey = track.key;
     notifyListeners();
     try {
       await actions.playTrack(track, queue: queue ?? tracks);
     } catch (error) {
+      _currentKey = previous;
       _status = _message('播放失败', error);
       notifyListeners();
     }
   }
 
   Future<void> toggleLike() async {
-    final track = item is Track ? item as Track : null;
+    final current = item;
+    final track = current is Track ? current : null;
     if (track == null || !canLike) {
       return;
     }
@@ -379,6 +402,20 @@ class ContentDetailController extends ChangeNotifier {
       return prefix + '：' + error.message;
     }
     return prefix;
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   List<Track> _dedupe(List<Track> source) {

@@ -153,7 +153,7 @@ void main() {
           buildTrack(id: 'a', title: 'A'),
           buildTrack(id: 'b', title: 'B'),
         ],
-        loadMoreTracks: (offset) async {
+        fetchMoreTracks: (offset) async {
           expect(offset, 2);
           return <Track>[
             buildTrack(id: 'b', title: 'B'),
@@ -171,10 +171,60 @@ void main() {
       final controller = ContentDetailController(
         item: buildPlaylist(id: 'p', trackCount: 3),
         tracks: <Track>[buildTrack(id: 'a')],
-        loadMoreTracks: (offset) async => throw MusicFailure.network('断网'),
+        fetchMoreTracks: (offset) async => throw MusicFailure.network('断网'),
       );
       await controller.loadMoreTracks();
       expect(controller.status, '加载曲目失败：断网');
+    });
+  });
+
+  group('专辑分页', () {
+    test('歌手专辑按显式 more 标志分页', () async {
+      var calls = 0;
+      final controller = ContentDetailController(
+        item: buildItem(kind: MediaKind.artist, id: 'ar', trackCount: 99),
+        albums: <Album>[
+          Album(provider: 'netease', id: 'al1', title: '第一张'),
+        ],
+        albumsMore: true,
+        fetchMoreAlbums: (offset) async {
+          calls += 1;
+          expect(offset, calls);
+          return calls == 1
+              ? <Album>[Album(provider: 'netease', id: 'al2', title: '第二张')]
+              : <Album>[];
+        },
+      );
+      expect(controller.hasMoreAlbums, isTrue);
+      await controller.loadMoreAlbums();
+      expect(controller.albums.length, 2);
+      expect(controller.hasMoreAlbums, isTrue);
+      await controller.loadMoreAlbums();
+      expect(controller.albums.length, 2);
+      expect(controller.hasMoreAlbums, isFalse);
+    });
+
+    test('没有 more 标志时不显示更多专辑（歌手曲目数不作为专辑数）', () {
+      final controller = ContentDetailController(
+        item: buildItem(kind: MediaKind.artist, id: 'ar', trackCount: 99),
+        albums: <Album>[
+          Album(provider: 'netease', id: 'al1', title: '第一张'),
+        ],
+      );
+      expect(controller.hasMoreAlbums, isFalse);
+    });
+
+    test('预载的 moreAlbums 消费后隐藏更多', () async {
+      final controller = ContentDetailController(
+        item: buildItem(kind: MediaKind.artist, id: 'ar'),
+        moreAlbums: <Album>[
+          Album(provider: 'netease', id: 'al2', title: '第二张'),
+        ],
+      );
+      expect(controller.hasMoreAlbums, isTrue);
+      await controller.loadMoreAlbums();
+      expect(controller.albums.length, 1);
+      expect(controller.hasMoreAlbums, isFalse);
     });
   });
 
@@ -198,6 +248,27 @@ void main() {
       expect(controller.currentKey, 'netease:song:b');
       expect(actions.playedTrack?.id, 'b');
       expect(actions.playedQueue?.length, 2);
+    });
+
+    test('openTrack 失败回滚高亮', () async {
+      final actions = RecordingDetailActions()..failure = MusicFailure.network();
+      final controller = ContentDetailController(
+        item: buildPlaylist(id: 'p', trackCount: 2),
+        tracks: <Track>[buildTrack(id: 'a'), buildTrack(id: 'b')],
+        actions: actions,
+      );
+      await controller.openTrack(controller.tracks.first);
+      expect(controller.currentKey, isNull);
+      expect(controller.status, startsWith('播放失败'));
+    });
+
+    test('非歌曲项目不可喜欢', () {
+      final album = ContentDetailController(
+        item: buildItem(kind: MediaKind.album, id: 'al'),
+      );
+      expect(album.canLike, isFalse);
+      final song = ContentDetailController(item: buildTrack(id: 's'));
+      expect(song.canLike, isTrue);
     });
 
     test('toggleLike 乐观更新，失败回滚并提示', () async {
