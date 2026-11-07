@@ -521,6 +521,62 @@ void main() {
     ]);
   });
 
+  test('restore 指定平台时丢弃其它平台条目与选中项', () {
+    final queue = PlaybackQueue();
+    queue.restore(
+      <Object?>[
+        makeTrack('q1', provider: MusicProvider.qq).toJson(),
+        makeTrack('n1').toJson(),
+      ],
+      savedIndex: 0,
+      provider: MusicProvider.netease,
+    );
+
+    expect(queue.provider, MusicProvider.netease);
+    expect(queue.items.map((item) => item.identity).toList(),
+        <String>['netease:song:n1']);
+    expect(queue.index, -1);
+  });
+
+  test('known 里的外平台曲目不会掩盖缺失补全', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    await queue.loadQueue(
+      <String>['1'],
+      known: <Track>[makeTrack('1', provider: MusicProvider.qq)],
+    );
+
+    expect(fetcher.calls, <List<String>>[
+      <String>['1'],
+    ]);
+    expect(queue.items.single.identity, 'netease:song:1');
+    expect(queue.loadError, isNull);
+  });
+
+  test('cancelLoad 会通知监听者撤下加载状态', () {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    queue.replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));
+    var notifications = 0;
+    queue.onChanged = (state) => notifications++;
+
+    final pending = queue.loadQueue(<String>['1', '2']);
+    expect(queue.loading, isTrue);
+    final before = notifications;
+
+    queue.cancelLoad();
+
+    expect(notifications, before + 1);
+    expect(queue.loading, isFalse);
+    expect(queue.items.map((item) => item.id).toList(), <String>['a']);
+    // 取消后迟到的响应不得改变队列。
+    fetcher.completers.single.complete(<Track>[makeTrack('1'), makeTrack('2')]);
+    return pending.then((_) {
+      expect(queue.items.map((item) => item.id).toList(), <String>['a']);
+    });
+  });
+
   test('restore 接受 QueueItem 条目', () {
     final queue = PlaybackQueue();
     queue.restore(

@@ -459,7 +459,9 @@ class PlaybackQueue {
     final pendingKey = currentKey.isEmpty ? _selectedKey : '';
     final currentTrack = current?.track;
     cancelLoad(notify: false);
-    final sample = known.isNotEmpty ? known.first : currentTrack;
+    // 当前曲的平台优先：补全不能因 known 里混入的外平台曲目而改换解析端口。
+    final sample =
+        currentTrack ?? (known.isNotEmpty ? known.first : null);
     final target = provider ??
         (sample == null
             ? _provider
