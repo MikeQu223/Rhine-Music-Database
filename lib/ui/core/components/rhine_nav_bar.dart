@@ -135,9 +135,9 @@ class _RhineNavItem extends StatelessWidget {
                 ],
                 const SizedBox(height: RhineSpacing.xxs),
                 AnimatedContainer(
-                  duration: context.rhineDuration(const Duration(milliseconds: 160)),
+                  duration: context.rhineDuration(context.rhineMotion.base),
                   curve: Curves.easeOutCubic,
-                  width: selected ? 18 : 0,
+                  width: selected ? RhineSizes.navIndicatorWidth : 0,
                   height: RhineBorders.strong,
                   color: selected ? colors.accent : Colors.transparent,
                 ),

@@ -41,7 +41,10 @@ class RhineConfirmDialog extends StatelessWidget {
         TextButton(
           onPressed: onCancel,
           style: TextButton.styleFrom(
-            minimumSize: const Size(88, RhineSizes.minTouchTarget),
+            minimumSize: const Size(
+              RhineSizes.actionMinWidth,
+              RhineSizes.minTouchTarget,
+            ),
             foregroundColor: colors.inkSecondary,
           ),
           child: Text(cancelLabel),
@@ -49,7 +52,10 @@ class RhineConfirmDialog extends StatelessWidget {
         FilledButton(
           onPressed: onConfirm,
           style: FilledButton.styleFrom(
-            minimumSize: const Size(88, RhineSizes.minTouchTarget),
+            minimumSize: const Size(
+              RhineSizes.actionMinWidth,
+              RhineSizes.minTouchTarget,
+            ),
             backgroundColor: destructive ? colors.danger : colors.accent,
             foregroundColor: destructive ? colors.canvas : colors.onAccent,
           ),
@@ -93,7 +99,10 @@ Future<bool> showRhineConfirm(
                 TextButton(
                   onPressed: () => Navigator.of(sheetContext).pop(false),
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(88, RhineSizes.minTouchTarget),
+                    minimumSize: const Size(
+              RhineSizes.actionMinWidth,
+              RhineSizes.minTouchTarget,
+            ),
                     foregroundColor: colors.inkSecondary,
                   ),
                   child: Text(cancelLabel),
@@ -101,7 +110,10 @@ Future<bool> showRhineConfirm(
                 FilledButton(
                   onPressed: () => Navigator.of(sheetContext).pop(true),
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(88, RhineSizes.minTouchTarget),
+                    minimumSize: const Size(
+              RhineSizes.actionMinWidth,
+              RhineSizes.minTouchTarget,
+            ),
                     backgroundColor: destructive ? colors.danger : colors.accent,
                     foregroundColor: destructive ? colors.canvas : colors.onAccent,
                   ),
