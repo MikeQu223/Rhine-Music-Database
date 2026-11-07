@@ -293,7 +293,7 @@ class ContentDetailPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _tabs(context, <({String key, String label, bool selected, VoidCallback onTap})>[
-          (key: 'detail-tab-overview', label: item.provider == 'local' ? '文件信息' : '歌曲百科', selected: controller.tab == DetailTab.overview, onTap: () => controller.setTab(DetailTab.overview)),
+          (key: 'detail-tab-overview', label: controller.item.provider == 'local' ? '文件信息' : '歌曲百科', selected: controller.tab == DetailTab.overview, onTap: () => controller.setTab(DetailTab.overview)),
           (key: 'detail-tab-notes', label: '专辑信息', selected: controller.tab == DetailTab.notes, onTap: () => controller.setTab(DetailTab.notes)),
           (key: 'detail-tab-history', label: controller.historyTabLabel, selected: controller.tab == DetailTab.history, onTap: () => controller.setTab(DetailTab.history)),
         ]),

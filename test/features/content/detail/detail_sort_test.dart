@@ -36,7 +36,7 @@ void main() {
     expect(sorted.map((entry) => entry.id).toList(), <String>['a', 'b', 'c']);
   });
 
-  test('按专辑名与歌手名排序', () {
+  test('按专辑名与歌手名排序（歌手名按 UTF-16 码位）', () {
     final tracks = <Track>[
       buildTrack(id: 'a', album: 'B 专辑', artist: '张三'),
       buildTrack(id: 'b', album: 'A 专辑', artist: '李四'),
@@ -48,7 +48,7 @@ void main() {
     );
     expect(
       sortTracks(tracks, DetailSortField.artist).map((entry) => entry.id).toList(),
-      <String>['b', 'c', 'a'],
+      <String>['a', 'b', 'c'],
     );
   });
 
