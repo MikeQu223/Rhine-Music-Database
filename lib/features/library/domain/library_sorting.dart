@@ -4,6 +4,7 @@ library;
 import '../../../domain/models/library_item.dart';
 
 enum LibrarySort {
+  none('默认排序'),
   title('歌名'),
   album('专辑'),
   artist('歌手');
@@ -25,6 +26,8 @@ enum LibraryGroup {
 
 String _sortValue(Track track, LibrarySort sort) {
   switch (sort) {
+    case LibrarySort.none:
+      return '';
     case LibrarySort.title:
       return track.title;
     case LibrarySort.album:
@@ -36,6 +39,9 @@ String _sortValue(Track track, LibrarySort sort) {
 
 List<Track> sortTracks(Iterable<Track> tracks, LibrarySort sort) {
   final result = tracks.toList(growable: false);
+  if (sort == LibrarySort.none) {
+    return result;
+  }
   result.sort((left, right) {
     final a = _sortValue(left, sort).toLowerCase();
     final b = _sortValue(right, sort).toLowerCase();
