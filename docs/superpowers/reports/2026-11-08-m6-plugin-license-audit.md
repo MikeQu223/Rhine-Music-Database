@@ -66,12 +66,12 @@
 | --- | --- | --- | --- | --- | --- |
 | N-01 | 包名 | 继续 `rhine.music.database`，不重命名 | 读 `android/app/build.gradle.kts`；`aapt dump badging` | ____ | 未验证 |
 | N-02 | 签名 | 沿用脚手架现状（release 也指向 debug），不新增/修改 keystore，不读 `key.properties` | 对比 build.gradle.kts 签名配置；检查仓库无新增 keystore | ____ | 未验证 |
-| N-03 | minSdk / 权限 | `minSdk=24`；仅 INTERNET、ACCESS_NETWORK_STATE、POST_NOTIFICATIONS、FOREGROUND_SERVICE、FOREGROUND_SERVICE_MEDIA_PLAYBACK、WAKE_LOCK | 读 manifest 与 merged manifest；逐项列出实际权限 | ____ | 未验证 |
+| N-03 | minSdk / 权限 | `minSdk=24`；权限按计划清单为最低要求、不得额外申请：INTERNET、ACCESS_NETWORK_STATE、POST_NOTIFICATIONS、FOREGROUND_SERVICE、FOREGROUND_SERVICE_MEDIA_PLAYBACK、WAKE_LOCK | 读 manifest 与 merged manifest；逐项列出实际权限 | ____ | 未验证 |
 | N-04 | ABI | 只打 `arm64-v8a`（模拟器另加 `x86_64`），不夹带其他 ABI | 解包 APK 后列出 `lib/<abi>/` 目录（不用管道） | ____ | 未验证 |
 | N-05 | libnode 下载包哈希 | 下载包 `nodejs-mobile-v18.20.4-android.zip` 的 SHA-256 必须等于 `android-source.json` 的 `sha256`（`bd7321…c2af`），版本 18.20.4 | 对**下载 zip**执行 `sha256sum`，与清单逐字比对 | ____ | 未验证 |
 | N-05b | libnode.so 自身哈希 | 解包出的 `bin/arm64-v8a/libnode.so` 版本为 18.20.4；记录其自身 SHA-256 作为证据（`android-source.json` 未提供该字段） | `sha256sum libnode.so` 并记录；不得拿 zip 哈希冒充 | ____ | 未验证 |
 | N-06 | 16 KB 对齐 | `readelf -lW` 的 LOAD 段 `Align 0x4000`；APK `zipalign -c -P 16` 通过 | 对 `libnode.so` 与 APK 各执行一次 | ____ | 未验证 |
-| N-07 | 原生依赖随包 | `readelf -d` 的 `NEEDED` 全部在 APK 内；`libc++_shared.so` 只保留一份 | `readelf -d` + `unzip -l` 交叉核对 | ____ | 未验证 |
+| N-07 | 原生依赖随包 | `readelf -d` 的 `NEEDED` 全部在 APK 内；`libc++_shared.so` 每个 ABI 各一份，不重复打包 | `readelf -d` + `unzip -l` 交叉核对 | ____ | 未验证 |
 | N-08 | NDK/CMake | 版本锁定；`externalNativeBuild` 只编 `nodehost`，不在 Flutter 插件内再编一份 Node | 读 Gradle/CMakeLists；检查插件原生构建 | ____ | 未验证 |
 | N-09 | 桥接产物 | `bundle-bridge.cjs`（`RHINE_ANDROID_BUILD=1`）+ `ios-runtime.cjs` + `data/` 版本/哈希固定；首启解压到 `filesDir/node/` 并校验 | 产物清单 + 首启日志 | ____ | 未验证 |
 | N-10 | 3D 开关 | manifest `EnableFlutterGPU=true`、`ImpellerBackend=vulkan`；release 构建实测生效，不依赖 `flutter run` | 读 manifest；release 启动日志/截图 | ____ | 未验证 |
