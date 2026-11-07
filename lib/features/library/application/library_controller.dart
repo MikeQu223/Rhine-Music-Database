@@ -33,6 +33,7 @@ class LibraryController extends ChangeNotifier {
   Account _account;
   LibraryState _state;
   int _generation = 0;
+  int _writeScope = 0;
   bool _initialized = false;
   bool _disposed = false;
 
@@ -44,6 +45,8 @@ class LibraryController extends ChangeNotifier {
       LibraryCapabilities.forAccount(_account);
 
   bool get isInitialized => _initialized;
+
+  bool get canLoadMore => _state.canLoadMore;
 
   Future<void> initialize() async {
     if (_initialized || _disposed) {
@@ -182,6 +185,8 @@ class LibraryController extends ChangeNotifier {
       return false;
     }
 
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
     final before = _state.likedStatus(track) ?? false;
     final next = !before;
     final previousMap = _state.likedStates;
@@ -203,7 +208,9 @@ class LibraryController extends ChangeNotifier {
 
     try {
       final authoritative = await _gateway.setLiked(_account, track, next);
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
       final syncedPages =
@@ -223,6 +230,11 @@ class LibraryController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       final restoredPages =
           Map<LibrarySection, LibraryPage<MediaItem>>.from(_state.pages);
       restoredPages[LibrarySection.liked] = previousPage;
@@ -259,12 +271,16 @@ class LibraryController extends ChangeNotifier {
       return false;
     }
 
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
     _state = _state.copyWith(busy: true, error: '');
     notifyListeners();
     try {
       final created =
           await _gateway.createPlaylist(_account, rawName.trim());
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
       final creatorId = _account.provider == MusicProvider.siren
@@ -281,6 +297,11 @@ class LibraryController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       _state = _state.copyWith(
         busy: false,
         error: '创建歌单失败：' + _messageOf(error),
@@ -309,6 +330,8 @@ class LibraryController extends ChangeNotifier {
     }
 
     final name = rawName.trim();
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
     final previousPage = _state.pageOf(LibrarySection.myPlaylists);
     final previousOpen = _state.openPlaylist;
     _renameLocal(playlist, name);
@@ -317,7 +340,9 @@ class LibraryController extends ChangeNotifier {
 
     try {
       final renamed = await _gateway.renamePlaylist(_account, playlist, name);
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
       _renameLocal(playlist, renamed.title);
@@ -328,6 +353,11 @@ class LibraryController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       final restored =
           Map<LibrarySection, LibraryPage<MediaItem>>.from(_state.pages);
       restored[LibrarySection.myPlaylists] = previousPage;
@@ -355,6 +385,9 @@ class LibraryController extends ChangeNotifier {
       return false;
     }
 
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
+    final previousSection = _state.section;
     final previousPage = _state.pageOf(LibrarySection.myPlaylists);
     final previousOpen = _state.openPlaylist;
     _removePlaylistLocal(playlist);
@@ -363,17 +396,37 @@ class LibraryController extends ChangeNotifier {
 
     try {
       await _gateway.deletePlaylist(_account, playlist);
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
-      _state = _state.copyWith(busy: false, status: '歌单已删除');
+      final pages = Map<LibrarySection, LibraryPage<MediaItem>>.from(
+        _state.pages,
+      );
+      pages[LibrarySection.playlistTracks] = const LibraryPage<MediaItem>();
+      _state = _state.copyWith(
+        section: previousSection == LibrarySection.playlistTracks
+            ? LibrarySection.myPlaylists
+            : previousSection,
+        pages: Map.unmodifiable(pages),
+        openPlaylist: null,
+        busy: false,
+        status: '歌单已删除',
+      );
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       final restored =
           Map<LibrarySection, LibraryPage<MediaItem>>.from(_state.pages);
       restored[LibrarySection.myPlaylists] = previousPage;
       _state = _state.copyWith(
+        section: previousSection,
         pages: Map.unmodifiable(restored),
         openPlaylist: previousOpen,
         busy: false,
@@ -397,6 +450,8 @@ class LibraryController extends ChangeNotifier {
       return false;
     }
 
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
     final previousPage = _state.pageOf(LibrarySection.myPlaylists);
     final previousTracks = _state.pageOf(LibrarySection.playlistTracks);
     final previousOpen = _state.openPlaylist;
@@ -407,7 +462,9 @@ class LibraryController extends ChangeNotifier {
 
     try {
       await _gateway.addTrack(_account, playlist, track);
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
       _state = _state.copyWith(
@@ -417,6 +474,11 @@ class LibraryController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       _restorePlaylistPages(previousPage, previousTracks, previousOpen);
       _state = _state.copyWith(
         busy: false,
@@ -440,6 +502,8 @@ class LibraryController extends ChangeNotifier {
       return false;
     }
 
+    final writeScope = _writeScope;
+    final writeUid = _account.uid;
     final previousPage = _state.pageOf(LibrarySection.myPlaylists);
     final previousTracks = _state.pageOf(LibrarySection.playlistTracks);
     final previousOpen = _state.openPlaylist;
@@ -464,13 +528,20 @@ class LibraryController extends ChangeNotifier {
 
     try {
       await _gateway.removeTrack(_account, playlist, track);
-      if (_disposed) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
         return false;
       }
       _state = _state.copyWith(busy: false, status: '已从歌单移除');
       notifyListeners();
       return true;
     } catch (error) {
+      if (_disposed ||
+          writeScope != _writeScope ||
+          writeUid != _account.uid) {
+        return false;
+      }
       _restorePlaylistPages(previousPage, previousTracks, previousOpen);
       _state = _state.copyWith(
         busy: false,
@@ -493,6 +564,7 @@ class LibraryController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    _writeScope++;
     _generation++;
     _initialized = false;
     _state = LibraryState(provider: account.provider, uid: account.uid);
@@ -507,6 +579,7 @@ class LibraryController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    _writeScope++;
     super.dispose();
   }
 
@@ -740,6 +813,9 @@ class LibraryController extends ChangeNotifier {
   }
 
   void _status(String message) {
+    if (_disposed) {
+      return;
+    }
     _state = _state.copyWith(
       loading: false,
       loadingMore: false,
