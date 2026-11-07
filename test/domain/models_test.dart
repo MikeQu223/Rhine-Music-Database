@@ -139,5 +139,13 @@ void main() {
       expect(PlaybackMode.parse('nope'), PlaybackMode.all);
       expect(PlaybackMode.parse('one'), PlaybackMode.one);
     });
+
+    test('QueueItem.identity 使用 provider wire 与 id，不含 kind', () {
+      const item = QueueItem(
+        track: Track(provider: 'qq', id: 'abc', title: 'A'),
+      );
+      expect(item.identity, 'qq:abc');
+      expect(item.id, 'abc');
+    });
   });
 }
