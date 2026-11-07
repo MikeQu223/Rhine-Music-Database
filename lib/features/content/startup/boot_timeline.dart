@@ -138,6 +138,7 @@ class BootTimeline {
         : 0.0;
     final logoOpacity = time >= 9.16 && time < 19.48 ? 1.0 : 0.0;
     final glitch = _at(frame, const <int>[525, 526, 528, 529]);
+    final measuredFrame = time * 25;
     final exit = _ease(_progress(time, 26.56, 26.92));
     final flashIndex = frame - 569;
     const welcomeIntro = <double>[1, 0, 0.28, 0, 1, 0, 0];
@@ -158,11 +159,11 @@ class BootTimeline {
       poweredLetters: _typed('POWERED BY RHINE LAB', frame, 279, 295).length,
       scanVisible: time >= 19.48 && time < 22.76,
       ringScale: glitch ? 1.94 : 1.0,
-      ringOpacity: glitch ? 0.32 : 0.0,
+      ringOpacity: glitch ? 0.32 : _track(_ringOpacityKeys, measuredFrame),
       ringBlur: glitch ? 2.2 : 0.0,
       permissionOpacity: time < 21.8
           ? _progress(time, 19.48, 19.88)
-          : 1.0,
+          : _track(_permissionOpacityKeys, measuredFrame),
       ornament: time >= 21.84,
       welcomeVisible: time >= 22.76 && time < 26.92,
       welcomePanel: hasFlash ? welcomeIntro[flashIndex] : 0.0,
@@ -176,11 +177,102 @@ class BootTimeline {
       exit: exit,
       backgroundOpacity: time < 26.92 ? 1.0 : 0.0,
       white: _ease(_progress(time, 26.16, 26.88)),
-      highlight: _progress(time, 23.4, 25.1),
+      highlight: _track(_highlightKeys, measuredFrame) / 410,
       databaseVisible:
           frame >= 626 && !_at(frame, const <int>[628, 629, 631, 634]),
       finished: time >= 26.92,
     );
+  }
+
+  /// boot-tracks.json：ringOpacity 在扫描段内由 0 升到 1。
+  static const List<(double, double)> _ringOpacityKeys = <(double, double)>[
+    (487, 0),
+    (488, 0.18),
+    (490, 0.6),
+    (493, 1),
+  ];
+
+  /// boot-tracks.json：545 帧后权限文案快速淡出，551 帧归零。
+  static const List<(double, double)> _permissionOpacityKeys =
+      <(double, double)>[
+        (545, 1),
+        (546, 0.4),
+        (547, 0.3),
+        (548, 0.25),
+        (549, 0.1),
+        (550, 0.04),
+        (551, 0),
+      ];
+
+  /// boot-tracks.json：company 高亮扫过区间，除以 410 得到 0..1。
+  static const List<(double, double)> _highlightKeys = <(double, double)>[
+    (588, 4),
+    (589, 39),
+    (592, 225),
+    (593, 261),
+    (594, 288),
+    (595, 310),
+    (596, 328),
+    (597, 343),
+    (598, 356),
+    (599, 366),
+    (600, 375),
+    (601, 382),
+    (602, 389),
+    (603, 394),
+    (604, 398),
+    (605, 402),
+    (606, 405),
+    (607, 407),
+    (608, 408),
+    (609, 409),
+    (610, 410),
+    (611, 410),
+  ];
+
+  /// Qt SceneMotion::track：单调 Hermite 插值，端点沿用相邻段斜率。
+  static double _track(List<(double, double)> keys, double time) {
+    if (keys.isEmpty) {
+      return 0;
+    }
+    if (time <= keys.first.$1) {
+      return keys.first.$2;
+    }
+    final last = keys.length - 1;
+    if (time >= keys.last.$1) {
+      return keys.last.$2;
+    }
+    double slope(int index) =>
+        (keys[index + 1].$2 - keys[index].$2) /
+        (keys[index + 1].$1 - keys[index].$1);
+    double tangent(int index) {
+      if (index == 0 || index == last) {
+        return slope(index == 0 ? 0 : last - 1);
+      }
+      final a = slope(index - 1);
+      final b = slope(index);
+      if (a * b <= 0) {
+        return 0;
+      }
+      final left = keys[index].$1 - keys[index - 1].$1;
+      final right = keys[index + 1].$1 - keys[index].$1;
+      final w0 = 2 * right + left;
+      final w1 = right + 2 * left;
+      return (w0 + w1) / (w0 / a + w1 / b);
+    }
+
+    var index = 0;
+    while (index + 1 < keys.length && keys[index + 1].$1 < time) {
+      index += 1;
+    }
+    final span = keys[index + 1].$1 - keys[index].$1;
+    final amount = (time - keys[index].$1) / span;
+    final square = amount * amount;
+    final cube = square * amount;
+    return (2 * cube - 3 * square + 1) * keys[index].$2 +
+        (cube - 2 * square + amount) * span * tangent(index) +
+        (-2 * cube + 3 * square) * keys[index + 1].$2 +
+        (cube - square) * span * tangent(index + 1);
   }
 
   static bool _at(int frame, List<int> values) => values.contains(frame);

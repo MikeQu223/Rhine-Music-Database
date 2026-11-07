@@ -83,4 +83,44 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('显式跳过按钮可点，关闭状态重播不重复回调', (tester) async {
+    var skipped = 0;
+    var finished = 0;
+    var token = 0;
+    var enabled = true;
+    late StateSetter setHostState;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return BootAnimationView(
+                enabled: enabled,
+                restartToken: token,
+                onFinished: () => finished += 1,
+                onSkip: () => skipped += 1,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('boot-skip')));
+    expect(skipped, 1);
+
+    setHostState(() {
+      token += 1;
+      enabled = false;
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(finished, 1);
+
+    setHostState(() => token += 1);
+    await tester.pump();
+    await tester.pump();
+    expect(finished, 1);
+  });
 }
