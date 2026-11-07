@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,31 @@ final class _ThrowingProbe implements SceneVulkanProbe {
   @override
   Future<bool> supportsVulkan() async {
     throw StateError('probe-failed');
+  }
+}
+
+final class _UnavailableProbe implements SceneVulkanProbe {
+  const _UnavailableProbe();
+
+  @override
+  Future<bool> supportsVulkan() async {
+    throw const SceneUnavailable(
+      SceneUnavailableReason.backendDisposed,
+      detail: 'probe-disposed',
+    );
+  }
+}
+
+final class _BlockingEntry extends FakeVulkanSceneEntry {
+  _BlockingEntry() : super(engineName: 'blocking-vulkan');
+
+  final Completer<void> loadGate = Completer<void>();
+
+  @override
+  Future<void> load(SceneFixture fixture) async {
+    loadCalls += 1;
+    await loadGate.future;
+    loadedFixture = fixture;
   }
 }
 
@@ -96,7 +122,18 @@ void main() {
       backend.dispose();
     });
 
-    test('探测抛错时归为 deviceWithoutVulkan，不向上抛裸异常', () async {
+    test('未配置 probe 时归为 rendererNotWired，不冒充设备结论', () async {
+      final backend = VulkanSceneBackend(entry: FakeVulkanSceneEntry());
+      expect(await backend.isAvailable(), isFalse);
+      expect(
+        backend.unavailableReason?.reason,
+        SceneUnavailableReason.rendererNotWired,
+      );
+      expect(backend.unavailableReason?.diagnostic, contains('未配置 Vulkan probe'));
+      backend.dispose();
+    });
+
+    test('探测抛错时归为 rendererNotWired，不向上抛裸异常', () async {
       final backend = VulkanSceneBackend(
         entry: FakeVulkanSceneEntry(),
         probe: const _ThrowingProbe(),
@@ -104,9 +141,23 @@ void main() {
       expect(await backend.isAvailable(), isFalse);
       expect(
         backend.unavailableReason?.reason,
-        SceneUnavailableReason.deviceWithoutVulkan,
+        SceneUnavailableReason.rendererNotWired,
       );
       expect(backend.unavailableReason?.diagnostic, contains('probe-failed'));
+      backend.dispose();
+    });
+
+    test('probe 抛 SceneUnavailable 时保留原始 reason', () async {
+      final backend = VulkanSceneBackend(
+        entry: FakeVulkanSceneEntry(),
+        probe: const _UnavailableProbe(),
+      );
+      expect(await backend.isAvailable(), isFalse);
+      expect(
+        backend.unavailableReason?.reason,
+        SceneUnavailableReason.backendDisposed,
+      );
+      expect(backend.unavailableReason?.diagnostic, 'probe-disposed');
       backend.dispose();
     });
 
@@ -121,6 +172,39 @@ void main() {
       expect(entry.loadCalls, 1);
       expect(entry.loadedFixture, same(fixture));
       backend.dispose();
+    });
+
+    test('多次 load 只 initialize 一次，并串行记录最后一次 fixture', () async {
+      final entry = FakeVulkanSceneEntry();
+      final backend = VulkanSceneBackend(
+        entry: entry,
+        probe: const StaticVulkanProbe(true),
+      );
+      await backend.load(fixture);
+      await backend.load(fixture);
+      expect(entry.initializeCalls, 1);
+      expect(entry.loadCalls, 2);
+      backend.dispose();
+    });
+
+    test('load 进行中 dispose 会等请求结束后才释放 entry', () async {
+      final entry = _BlockingEntry();
+      final backend = VulkanSceneBackend(
+        entry: entry,
+        probe: const StaticVulkanProbe(true),
+      );
+      final loading = backend.load(fixture);
+      await Future<void>.delayed(Duration.zero);
+      backend.dispose();
+      expect(entry.disposeCalls, 0);
+
+      entry.loadGate.complete();
+      await expectLater(
+        loading,
+        throwsA(isA<SceneUnavailable>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(entry.disposeCalls, 1);
     });
 
     test('可用时初始化、加载并构建入口 widget', () async {
@@ -164,6 +248,18 @@ void main() {
         availability.reason?.reason,
         SceneUnavailableReason.rendererNotWired,
       );
+      provider.dispose();
+    });
+
+    test('只提供 entry 而不提供 probe 时归为 rendererNotWired', () async {
+      final provider = SceneBackendProvider(entry: FakeVulkanSceneEntry());
+      final availability = await provider.resolve();
+      expect(availability.isAvailable, isFalse);
+      expect(
+        availability.reason?.reason,
+        SceneUnavailableReason.rendererNotWired,
+      );
+      expect(availability.reason?.diagnostic, contains('未配置 Vulkan probe'));
       provider.dispose();
     });
 
@@ -256,6 +352,139 @@ void main() {
       expect(state.viewport.height, 800.0);
     });
 
+    testWidgets('显式 viewport 优先于布局约束', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final entry = FakeVulkanSceneEntry();
+      final provider = SceneBackendProvider(
+        entry: entry,
+        probe: const StaticVulkanProbe(true),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SceneSurface(
+              provider: provider,
+              fixture: fixture,
+              state: SceneState.libraryIdle,
+              viewport: const SceneViewport(width: 1000.0, height: 800.0),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(entry.lastState?.viewport.width, 1000.0);
+      expect(entry.lastState?.viewport.height, 800.0);
+    });
+
+    testWidgets('SceneState 非默认 viewport 优先于布局约束', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final entry = FakeVulkanSceneEntry();
+      final provider = SceneBackendProvider(
+        entry: entry,
+        probe: const StaticVulkanProbe(true),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SceneSurface(
+              provider: provider,
+              fixture: fixture,
+              state: SceneState.libraryIdle.copyWith(
+                viewport: const SceneViewport(width: 800.0, height: 600.0),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(entry.lastState?.viewport.width, 800.0);
+      expect(entry.lastState?.viewport.height, 600.0);
+    });
+
+    testWidgets('boxed 约束优先于整屏 MediaQuery', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final entry = FakeVulkanSceneEntry();
+      final provider = SceneBackendProvider(
+        entry: entry,
+        probe: const StaticVulkanProbe(true),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                height: 200,
+                child: SceneSurface(
+                  provider: provider,
+                  fixture: fixture,
+                  state: SceneState.libraryIdle,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(entry.lastState?.viewport.width, 300.0);
+      expect(entry.lastState?.viewport.height, 200.0);
+    });
+
+    testWidgets('切换 provider 时等旧 load 结束再释放旧 provider', (tester) async {
+      final oldEntry = _BlockingEntry();
+      final oldProvider = SceneBackendProvider(
+        entry: oldEntry,
+        probe: const StaticVulkanProbe(true),
+      );
+      final newEntry = FakeVulkanSceneEntry();
+      final newProvider = SceneBackendProvider(
+        entry: newEntry,
+        probe: const StaticVulkanProbe(true),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SceneSurface(
+              provider: oldProvider,
+              fixture: fixture,
+              state: SceneState.libraryIdle,
+              disposeProvider: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(oldEntry.loadCalls, 1);
+      expect(oldEntry.disposeCalls, 0);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SceneSurface(
+              provider: newProvider,
+              fixture: fixture,
+              state: SceneState.libraryIdle,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(oldEntry.disposeCalls, 0);
+
+      oldEntry.loadGate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(oldEntry.disposeCalls, 1);
+      expect(newEntry.loadCalls, 1);
+    });
+
     testWidgets('入口 load 抛非 SceneUnavailable 时归为 rendererNotWired',
         (tester) async {
       final provider = SceneBackendProvider(
@@ -279,9 +508,13 @@ void main() {
 
       expect(find.text('3D 不可用'), findsOneWidget);
       expect(find.textContaining('UnimplementedError'), findsOneWidget);
+      final view = tester.widget<SceneUnavailableView>(
+        find.byType(SceneUnavailableView),
+      );
+      expect(view.reason, SceneUnavailableReason.rendererNotWired);
     });
 
-    testWidgets('disposeProvider=false 时不释放外部 provider', (tester) async {
+    testWidgets('默认不释放外部注入的 provider', (tester) async {
       final entry = FakeVulkanSceneEntry();
       final provider = SceneBackendProvider(
         entry: entry,
@@ -294,7 +527,6 @@ void main() {
               provider: provider,
               fixture: fixture,
               state: SceneState.libraryIdle,
-              disposeProvider: false,
             ),
           ),
         ),

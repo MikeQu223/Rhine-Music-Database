@@ -21,7 +21,7 @@ Future<SceneFixture> loadRepoSceneFixture() {
   return SceneFixture.load(repoSceneAssetSource());
 }
 
-final class FakeVulkanSceneEntry implements VulkanSceneEntry {
+class FakeVulkanSceneEntry implements VulkanSceneEntry {
   FakeVulkanSceneEntry({this.engineName = 'fake-vulkan', this.loadError});
 
   @override
