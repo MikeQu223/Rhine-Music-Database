@@ -22,7 +22,7 @@ device-gated 项状态均为「未验证」。
 | `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳；拒绝把 `bundle.json`/`.bundle-stamp.json` 作为内容条目；必需 `MusicBridge/ios-runtime.cjs`、`MusicBridge/worker.cjs` |
 | `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
 | `.../MainActivity.kt` | `WindowCompat.setDecorFitsSystemWindows(window,false)` 在 `super.onCreate` 之前；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
-| `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 23 个 JVM 单测（16 + 7，未执行） |
+| `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 24 个 JVM 单测（17 + 7，未执行） |
 | `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha` 分桶解压并校验 `libnodeSha256`；libnode 与 assets 均先 staging 再原子 rename，失败回滚 |
 | `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐 ≥16384；兼容 bash 3.2，可从任意目录调用 |
 | `android/.gitignore` | 忽略生成的 `jniLibs/` 与 `assets/node/` |
