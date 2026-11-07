@@ -159,8 +159,18 @@ class PlaybackQueue {
     if (value is Track) {
       return value;
     }
+    if (value is QueueItem) {
+      return value.track;
+    }
     if (value is MediaItem) {
       return value.isSong ? Track.fromItem(value) : null;
+    }
+    final map = asJsonMap(value);
+    if (map != null) {
+      final kind = asString(map['kind']);
+      if (kind.isNotEmpty && kind != MediaKind.song.wire) {
+        return null;
+      }
     }
     return MediaItemCodec.track(value);
   }
@@ -227,17 +237,25 @@ class PlaybackQueue {
     Iterable<Object?> saved, {
     int savedIndex = 0,
     bool hydrate = false,
+    MusicProvider? provider,
   }) {
     cancelLoad();
+    _history.clear();
     final entries = saved.toList(growable: false);
     final complete = <QueueItem>[];
     final ids = <String>[];
     final seen = <String>{};
+    var inferred = _provider;
+    var hasInferred = false;
     for (final entry in entries) {
       final map = asJsonMap(entry) ?? const <String, Object?>{};
       final track = _asTrack(entry);
       if (track == null || !track.isSong || track.id.isEmpty) {
         continue;
+      }
+      if (!hasInferred) {
+        inferred = MusicProvider.parse(track.provider, fallback: _provider);
+        hasInferred = true;
       }
       final deferred = asBool(map['deferred']);
       if (!seen.add(track.key)) {
@@ -248,6 +266,7 @@ class PlaybackQueue {
         complete.add(QueueItem(track: track));
       }
     }
+    _provider = provider ?? inferred;
     Track? selected;
     if (savedIndex >= 0 && savedIndex < entries.length) {
       final map = asJsonMap(entries[savedIndex]) ?? const <String, Object?>{};
@@ -256,9 +275,13 @@ class PlaybackQueue {
         selected = track;
       }
     }
-    _publish(_sanitize(complete), selected?.key ?? '');
+    _publish(complete, selected?.key ?? '');
     if (hydrate && ids.isNotEmpty) {
-      unawaited(loadQueue(ids, known: complete.map((item) => item.track)));
+      unawaited(loadQueue(
+        ids,
+        known: complete.map((item) => item.track),
+        provider: _provider,
+      ));
     }
   }
 
@@ -272,7 +295,13 @@ class PlaybackQueue {
     MusicProvider? provider,
   }) async {
     cancelLoad();
-    final target = provider ?? _provider;
+    final sample = known.isNotEmpty
+        ? known.first
+        : (_items.isEmpty ? null : _items.first.track);
+    final target = provider ??
+        (sample == null
+            ? _provider
+            : MusicProvider.parse(sample.provider, fallback: _provider));
     _provider = target;
     final seenIds = <String>{};
     for (final id in ids) {
@@ -320,24 +349,25 @@ class PlaybackQueue {
       if (!track.isSong || track.id.isEmpty) {
         continue;
       }
-      if (_resolved.containsKey(track.key)) {
+      _resolved[track.key] = track;
+      if (track.provider != _provider.wire) {
         continue;
       }
-      _resolved[track.key] = track;
+      final key = _keyForId(_provider, track.id);
+      if (!_ids.any((id) => _keyForId(_provider, id) == key)) {
+        _ids.add(track.id);
+      }
     }
   }
 
-  void _absorbFetched(Track track) {
+  void _absorbFetched(Track track, Set<String> requestedKeys) {
     if (!track.isSong || track.id.isEmpty) {
       return;
     }
-    if (_resolved.containsKey(track.key)) {
+    if (!requestedKeys.contains(track.key)) {
       return;
     }
     _resolved[track.key] = track;
-    if (!_ids.contains(track.id)) {
-      _ids.add(track.id);
-    }
   }
 
   void _publishResolved() {
@@ -371,11 +401,17 @@ class PlaybackQueue {
       }
       if (fetcher == null) {
         _loading = false;
-        _notify();
+        _loadError = const MusicFailure(
+          kind: MusicFailureKind.unsupported,
+          message: '缺少队列补全端口，无法加载歌曲详情',
+        );
+        _publishResolved();
         return;
       }
       final batch = _missing.take(batchSize).toList(growable: false);
       _missing = _missing.skip(batch.length).toList(growable: false);
+      final requestedKeys =
+          batch.map((id) => _keyForId(provider, id)).toSet();
       List<Track> fetched;
       try {
         fetched = await fetcher.fetchTracks(batch, provider: provider);
@@ -386,14 +422,13 @@ class PlaybackQueue {
         _loading = false;
         _loadError = error;
         _publishResolved();
-        _notify();
         return;
       }
       if (generation != _generation) {
         return;
       }
       for (final track in fetched) {
-        _absorbFetched(track);
+        _absorbFetched(track, requestedKeys);
       }
       _publishResolved();
     }
@@ -506,8 +541,9 @@ class PlaybackQueue {
   }
 
   /// 清空后续：只保留当前曲（Qt clearUpcoming 语义）。
-  void clearUpcoming() {
-    final item = current;
+  void clearUpcoming([Track? currentTrack]) {
+    final item = current ??
+        (currentTrack == null ? null : QueueItem(track: currentTrack));
     cancelLoad();
     _history.clear();
     _items.clear();
@@ -569,8 +605,11 @@ class PlaybackQueue {
   ///
   /// 与 Qt 一致：单曲循环下前进后退都停在当前曲；随机后退沿真实播放历史。
   int navigate(int direction) {
-    if (_items.isEmpty || direction == 0) {
+    if (_items.isEmpty) {
       return -1;
+    }
+    if (direction == 0) {
+      return _index >= 0 ? _index : -1;
     }
     if (_mode == PlaybackMode.one) {
       return _index >= 0 ? _index : 0;

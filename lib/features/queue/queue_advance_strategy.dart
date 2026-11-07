@@ -73,13 +73,13 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
       return const QueueAdvancePlan(stopsAfterCurrent: true);
     }
     final size = state.items.length;
-    final current = state.index >= 0 && state.index < size ? state.index : 0;
+    final index = state.index >= 0 && state.index < size ? state.index : -1;
     if (state.mode == PlaybackMode.one) {
-      return QueueAdvancePlan(rows: <int>[current]);
+      return QueueAdvancePlan(rows: <int>[index >= 0 ? index : 0]);
     }
     if (state.mode == PlaybackMode.shuffle) {
       return QueueAdvancePlan(
-        rows: <int>[current],
+        rows: <int>[index >= 0 ? index : 0],
         requiresHandlerIsolate: true,
       );
     }
@@ -88,7 +88,7 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
     var stops = false;
     if (state.mode == PlaybackMode.off) {
       for (var step = 1; step <= count; step++) {
-        final row = current + step;
+        final row = index + step;
         if (row >= size) {
           stops = true;
           break;
@@ -98,7 +98,7 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
       return QueueAdvancePlan(rows: rows, stopsAfterCurrent: stops);
     }
     for (var step = 1; step <= count; step++) {
-      rows.add((current + step) % size);
+      rows.add((index + step) % size);
     }
     return QueueAdvancePlan(rows: rows);
   }

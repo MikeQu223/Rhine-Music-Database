@@ -49,7 +49,10 @@ class PlaybackQueueController extends ChangeNotifier {
 
   bool get hasPrevious => _state.isNotEmpty;
 
-  bool get hasNext => _state.isNotEmpty;
+  bool get hasNext =>
+      _state.isNotEmpty &&
+      !(_state.mode == PlaybackMode.off &&
+          _state.index >= _state.length - 1);
 
   void _handleQueueChanged(QueueState state) {
     _state = state;
@@ -100,7 +103,12 @@ class PlaybackQueueController extends ChangeNotifier {
     _notify();
   }
 
-  void cancelLoad() => _queue.cancelLoad();
+  void cancelLoad() {
+    _queue.cancelLoad();
+    _state = _queue.state;
+    _syncLoadFailure();
+    _notify();
+  }
 
   bool select(int row) => _queue.select(row);
 
@@ -113,7 +121,8 @@ class PlaybackQueueController extends ChangeNotifier {
 
   bool updateCurrent(Track track) => _queue.updateCurrent(track);
 
-  void clearUpcoming() => _queue.clearUpcoming();
+  void clearUpcoming([Track? currentTrack]) =>
+      _queue.clearUpcoming(currentTrack);
 
   void clear() => _queue.clear();
 

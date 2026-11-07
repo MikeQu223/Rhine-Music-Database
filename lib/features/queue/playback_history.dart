@@ -6,6 +6,7 @@ library;
 
 import 'dart:convert';
 
+import '../../core/json.dart';
 import '../../domain/domain.dart';
 import '../playback/preferences_store.dart';
 
@@ -100,6 +101,13 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
   }
 
   Track? _sanitize(Object? value) {
+    final map = asJsonMap(value);
+    if (map != null) {
+      final kind = asString(map['kind']);
+      if (kind.isNotEmpty && kind != MediaKind.song.wire) {
+        return null;
+      }
+    }
     final track = MediaItemCodec.track(value);
     if (track == null || !track.isSong) {
       return null;
