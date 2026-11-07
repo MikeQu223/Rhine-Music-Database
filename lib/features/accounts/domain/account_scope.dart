@@ -78,28 +78,33 @@ class AccountScope {
         edition: edition ?? this.edition,
       );
 
-  /// 解析持久化的作用域键；未知值退回网易云，避免启动失败。
+  /// 解析持久化的作用域；未知值退回网易云，避免启动失败。
+  ///
+  /// 同时接受 [MusicProvider]、页面键（kugou:lite）与账号存储键
+  /// （kugou-lite），因为 Qt 侧与页面缓存使用不同的编码形式。
   static AccountScope parse(Object? value, {AccountScope? fallback}) {
     if (value is AccountScope) {
       return value;
     }
-    if (value is! String || value.isEmpty) {
-      return fallback ?? const AccountScope(MusicProvider.netease);
+    if (value is MusicProvider) {
+      return AccountScope.forProvider(value);
     }
-    if (value == 'netease') {
-      return const AccountScope(MusicProvider.netease);
-    }
-    if (value == 'qq') {
-      return const AccountScope(MusicProvider.qq);
-    }
-    if (value == 'siren') {
-      return const AccountScope(MusicProvider.siren);
-    }
-    if (value == 'kugou' || value == 'kugou:standard') {
-      return AccountScope.kugou(KugouEdition.standard);
-    }
-    if (value == 'kugou:lite' || value == 'kugou:concept') {
-      return AccountScope.kugou(KugouEdition.concept);
+    final normalized = value is String ? value.trim().toLowerCase() : '';
+    switch (normalized) {
+      case 'netease':
+        return const AccountScope(MusicProvider.netease);
+      case 'qq':
+        return const AccountScope(MusicProvider.qq);
+      case 'siren':
+        return const AccountScope(MusicProvider.siren);
+      case 'kugou':
+      case 'kugou:standard':
+      case 'kugou-standard':
+        return AccountScope.kugou(KugouEdition.standard);
+      case 'kugou:lite':
+      case 'kugou:concept':
+      case 'kugou-lite':
+        return AccountScope.kugou(KugouEdition.concept);
     }
     return fallback ?? const AccountScope(MusicProvider.netease);
   }
