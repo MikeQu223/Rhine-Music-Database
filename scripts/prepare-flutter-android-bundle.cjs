@@ -195,10 +195,17 @@ function stageAssets() {
     const stagingRoot = path.join(stagingParent, 'staging');
     fs.mkdirSync(stagingParent, { recursive: true });
     fs.rmSync(stagingRoot, { recursive: true, force: true });
-    // 清掉旧版本脚本可能留在 assets 源集里的同前缀目录。
-    for (const stale of [`${assetsRoot}.staging`, `${assetsRoot}.previous`]) {
-        fs.rmSync(stale, { recursive: true, force: true });
+    // 清掉旧版本脚本可能留在 assets 源集里的 staging；.previous 只在 assets 仍存在时
+    // 才是可丢弃的旧拷贝，assets 缺失时它可能是崩溃后唯一的好目录，先恢复再继续。
+    const legacyPrevious = `${assetsRoot}.previous`;
+    if (fs.existsSync(legacyPrevious)) {
+        if (!fs.existsSync(assetsRoot)) {
+            fs.renameSync(legacyPrevious, assetsRoot);
+        } else {
+            fs.rmSync(legacyPrevious, { recursive: true, force: true });
+        }
     }
+    fs.rmSync(`${assetsRoot}.staging`, { recursive: true, force: true });
     fs.mkdirSync(path.join(stagingRoot, 'MusicBridge'), { recursive: true });
 
     for (const name of ['worker.cjs', 'xhr-sync-worker.js']) {
