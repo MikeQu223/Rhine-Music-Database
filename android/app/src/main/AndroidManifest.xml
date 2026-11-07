@@ -13,9 +13,11 @@
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false">
         <!-- M0 §3.7：Flutter GPU 必须显式开启；Impeller 后端写为 Vulkan（小写，引擎按
-             flutter_main.cc 的 == "vulkan" 比较）。注意 release 构建中 FlutterLoader 会忽略
-             ImpellerBackend（FlutterEngineFlags 中该 Flag 默认 allowedInRelease=false），
-             实际后端由引擎自动选择；Vulkan 可用性需由 Dart SceneBackend 在运行时检测。 -->
+             flutter_main.cc 的 == "vulkan" 比较）。pinned Flutter 3.47.8 的 ImpellerBackend
+             Flag 允许在 release 读取，但 flutter_main.cc 的 SelectedRenderingAPI 把
+             opengles/vulkan 显式分支包在 #ifndef FLUTTER_RELEASE 内，release 最终走
+             kImpellerAutoselect，因此该值不能“强制” Vulkan；Vulkan 可用性仍需 Dart
+             SceneBackend 在运行时检测。 -->
         <meta-data
             android:name="io.flutter.embedding.android.EnableFlutterGPU"
             android:value="true" />

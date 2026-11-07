@@ -44,4 +44,21 @@ class NodeStartRequestTest {
             NodeStartRequest.parse(1234, "short")
         }
     }
+
+    @Test
+    fun rejectsOverlongToken() {
+        val token = "a".repeat(NodeStartRequest.MAX_TOKEN_LENGTH + 1)
+        assertThrows(IllegalArgumentException::class.java) {
+            NodeStartRequest.parse(1234, token)
+        }
+    }
+
+    @Test
+    fun rejectsControlCharactersAndWhitespace() {
+        listOf("0123456789abcde\u0000", "0123456789 abcdef", "0123456789abcde\n").forEach { token ->
+            assertThrows(token, IllegalArgumentException::class.java) {
+                NodeStartRequest.parse(1234, token)
+            }
+        }
+    }
 }

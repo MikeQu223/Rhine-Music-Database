@@ -51,7 +51,14 @@ void main() {
         expect(layout.windowClass, expectedClasses[surface.label]);
         expect(layout.twoPane, expectedTwoPane[surface.label]);
         expect(layout.splitFraction, inInclusiveRange(0.38, 0.42));
-        expect(layout.stageScale, closeTo(0.75, 1e-9));
+        expect(
+          layout.stageScale,
+          closeTo(
+            (surface.size.height / RhineBreakpoints.stageHeight)
+                .clamp(RhineBreakpoints.stageScaleMin, RhineBreakpoints.stageScaleMax),
+            1e-9,
+          ),
+        );
         expect(layout.size, surface.size);
         if (layout.twoPane) {
           expect(
