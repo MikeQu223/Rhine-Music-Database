@@ -180,7 +180,8 @@ class LyricDocument {
     if (lines.isEmpty) {
       return null;
     }
-    final target = position - offset;
+    // 正向偏移与 Qt 一致：position + documentOffset，正值让歌词整体后移。
+    final target = position + offset;
     var index = -1;
     for (var cursor = 0; cursor < lines.length; cursor++) {
       if (lines[cursor].start <= target) {

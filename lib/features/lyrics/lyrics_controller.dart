@@ -338,9 +338,8 @@ class LyricsController extends ChangeNotifier {
 
   int? _indexAt(LyricDocument document, Duration position) {
     final lines = document.lines;
-    // 注意：M1 LyricDocument.lineIndexAt 用 position - offset，Qt 用
-    // position + document.offsetMs + userOffset；两者符号相反。这里按 Qt，
-    // 与 seekPositionForLine 的扣回逻辑保持一致。
+    // 与 Qt 一致：position + documentOffset + userOffset；
+    // seekPositionForLine 是它的逆运算。
     final target = position.inMilliseconds +
         document.offset.inMilliseconds +
         _offset.inMilliseconds;
@@ -459,8 +458,10 @@ class LyricsController extends ChangeNotifier {
       if (source.isNotEmpty && source != 'auto') {
         _cacheSources[key] = source;
       }
-      if (_cache.length >= cacheLimit) {
-        break;
+      if (_cache.length > cacheLimit) {
+        final oldest = _cache.keys.first;
+        _cache.remove(oldest);
+        _cacheSources.remove(oldest);
       }
     }
   }
