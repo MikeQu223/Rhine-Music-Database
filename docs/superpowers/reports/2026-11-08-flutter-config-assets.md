@@ -74,7 +74,7 @@
 ### 2.3 pubspec 注册位置
 
 - 3D 资产：`pubspec.yaml:84-88`，逐文件列出，未使用目录通配。
-- 字体：`pubspec.yaml:93-106`，两个 family；RhineMiSans 四个 weight 与文件一一对应，NotoSansSymbols2 单 weight 400。
+- 字体：`pubspec.yaml:93-107`，两个 family（`93` 为 `fonts:`，`107` 为最后一条 `weight: 400`）；RhineMiSans 四个 weight 与文件一一对应，NotoSansSymbols2 单 weight 400。
 - 没有添加 `assets:` 目录级通配，避免把未来未审查的文件自动打包。
 
 ### 2.4 全量清点：49 个资产文件 vs 9 个注册
@@ -170,7 +170,7 @@
 - `any` 不是选定的版本约束，只是把包名登记进 manifest 的占位符；它明确表示“尚未批准版本”，避免把猜测写成 `^x.y.z` 后被误当作已解析依赖。
 - `pubspec.lock` 是完整解析结果，包含每个包的 source、version、sha256 及传递闭包；仅凭包名无法静态生成这些字段。伪造 lock 会破坏可复现构建，故 **lock 保持原样**。
 - 当前状态是有意的“manifest 已登记、lock 未重生成”。任何执行 `flutter pub get` / `dart pub get` 的环境都会重写 lock；该动作不在本任务权限内，且需要先批准精确版本。
-- `any` 在 pub 语义上等价于“任意版本”，所以本 manifest 在 B1 批准前**不是可解析/可构建状态**；不得以 `any` 已存在为由运行 `pub get`、声称依赖已安装，或把 `any` 当作版本决策。它只是登记占位符，lock 仍只对现有 27 个包负责。
+- `any` 在 pub 语义上**是合法约束、可被解析**（会选中解析当时的最新兼容版），但**不是已批准的版本决策**：解析结果不可复现，且会立刻重写 lock。因此在 B1 批准前，本 manifest 不得用于可复现构建，也不得以 `any` 已存在为由运行 `pub get`、声称依赖已安装，或把 `any` 当作版本决策。它只是登记占位符，lock 仍只对现有 27 个包负责（与 §4.4 R6 一致）。
 
 ### 4.3 版本审批台账
 
