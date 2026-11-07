@@ -7,7 +7,7 @@ import '../support/fake_bridge_channel.dart';
 
 Map<String, Object?> song(String id) => <String, Object?>{'id': id, 'name': '歌曲' + id, 'ar': <Object?>[]};
 
-Track track(String id) => Track(provider: MusicProvider.netease, id: id, title: '歌曲' + id, artist: '歌手');
+Track track(String id) => Track(provider: 'netease', id: id, title: '歌曲' + id, artist: '歌手');
 
 FakeBridgeChannel channelWithBody(Map<String, Object?> body) {
   final channel = FakeBridgeChannel();
@@ -91,7 +91,7 @@ void main() {
     final channel = FakeBridgeChannel();
     channel.onSend = (request, ch) {
       final route = request['route'] as String;
-      if (route == '/native/netease/categories') {
+      if (route == '/native/qq/categories') {
         ch.respond(request['id'] as int, <String, Object?>{
           'code': 200,
           'value': <String, Object?>{
@@ -102,7 +102,7 @@ void main() {
         });
         return;
       }
-      expect(route, '/native/netease/discover');
+      expect(route, '/native/qq/discover');
       ch.respond(request['id'] as int, <String, Object?>{
         'code': 200,
         'value': <String, Object?>{
@@ -116,7 +116,8 @@ void main() {
         },
       });
     };
-    final gateway = MusicGateway(channel: channel);
+    // 网易云的发现页走原始路由，typed PageResult 解析用 QQ 适配层验证。
+    final gateway = MusicGateway(channel: channel, provider: MusicProvider.qq);
     final discover = GatewayDiscoverRepository(gateway);
     final page = await discover.discover('playlists', offset: 30, category: '华语');
     expect(page.items.single.id, '1');

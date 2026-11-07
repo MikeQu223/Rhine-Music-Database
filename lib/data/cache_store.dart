@@ -84,12 +84,12 @@ class MemoryJsonCacheStore implements JsonCacheStore {
       _bytes -= entry.bytes;
       _misses++;
       _evictions++;
-      _log.add('cache.expired ' + key);
+      _record('cache.expired ' + key);
       return null;
     }
     _entries[key] = entry;
     _hits++;
-    _log.add('cache.hit ' + key);
+    _record('cache.hit ' + key);
     return entry.value;
   }
 
@@ -97,7 +97,7 @@ class MemoryJsonCacheStore implements JsonCacheStore {
   Future<void> put(String key, Object? value, {Duration ttl = const Duration(minutes: 15)}) async {
     final size = utf8.encode(jsonEncode(value)).length;
     if (size > maxBytes) {
-      _log.add('cache.too-large ' + key);
+      _record('cache.too-large ' + key);
       return;
     }
     final previous = _entries.remove(key);
@@ -107,7 +107,11 @@ class MemoryJsonCacheStore implements JsonCacheStore {
     _entries[key] = _CacheEntry(value, _clock().add(ttl), size);
     _bytes += size;
     _evictions += _trim();
-    _log.add('cache.put ' + key);
+    _record('cache.put ' + key);
+  }
+
+  void _record(String entry) {
+    _log.add(entry);
     if (_log.length > 200) {
       _log.removeRange(0, _log.length - 200);
     }
@@ -146,6 +150,6 @@ class MemoryJsonCacheStore implements JsonCacheStore {
   Future<void> clear() async {
     _entries.clear();
     _bytes = 0;
-    _log.add('cache.clear');
+    _record('cache.clear');
   }
 }

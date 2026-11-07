@@ -70,7 +70,8 @@ class SessionStore {
         return null;
       }
       final storedVersion = decoded['version'];
-      if (storedVersion is num && storedVersion.toInt() != expectedVersion) {
+      // 版本必须是数字且严格匹配；字符串或缺失都视为不可信旧档。
+      if (storedVersion is! num || storedVersion.toInt() != expectedVersion) {
         _log?.call('session.version-mismatch ' + storedVersion.toString());
         return null;
       }
@@ -84,8 +85,10 @@ class SessionStore {
   /// 保存前检查体积；超限时保留旧档而不是覆盖成半截文件。
   Future<bool> save(SessionSnapshot snapshot) async {
     final encoded = jsonEncode(snapshot.toJson());
-    if (encoded.length > maxBytes) {
-      _log?.call('session.too-large ' + encoded.length.toString());
+    // 上限按 UTF-8 字节数计算，中文快照的字节数远大于 UTF-16 码元数。
+    final byteLength = utf8.encode(encoded).length;
+    if (byteLength > maxBytes) {
+      _log?.call('session.too-large ' + byteLength.toString());
       return false;
     }
     await _document.write(encoded);

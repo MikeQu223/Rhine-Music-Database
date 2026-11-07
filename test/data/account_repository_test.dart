@@ -60,9 +60,9 @@ void main() {
     final channel = FakeBridgeChannel();
     channel.onSend = (request, ch) {
       final id = request['id'] as int;
-      if (request['route'] == '/login/qr/key') {
+      if (request['route'] == '/qq/login/qr/key') {
         ch.respond(id, <String, Object?>{'code': 200, 'data': <String, Object?>{'unikey': 'q1'}});
-      } else if (request['route'] == '/login/qr/create') {
+      } else if (request['route'] == '/qq/login/qr/create') {
         ch.respond(id, <String, Object?>{
           'code': 200,
           'data': <String, Object?>{'qrimg': 'data:image/png;base64,AAA'},
@@ -77,11 +77,33 @@ void main() {
     expect(channel.sent.map((item) => item['route']).toList(), ['/qq/login/qr/key', '/qq/login/qr/create']);
   });
 
+  test('酷狗二维码返回裸 base64 时补成 data URL', () async {
+    final channel = FakeBridgeChannel();
+    channel.onSend = (request, ch) {
+      final id = request['id'] as int;
+      if (request['route'] == '/kugou/login/qr/key') {
+        ch.respond(id, <String, Object?>{'code': 200, 'data': <String, Object?>{'unikey': 'k1'}});
+      } else if (request['route'] == '/kugou/login/qr/create') {
+        ch.respond(id, <String, Object?>{
+          'code': 200,
+          'data': <String, Object?>{'qrimg': 'iVBORw0KGgo='},
+        });
+      } else {
+        fail('unexpected route ' + request['route'].toString());
+      }
+    };
+    final repository = GatewayAccountRepository(
+      MusicGateway(channel: channel, provider: MusicProvider.kugou),
+    );
+    final challenge = await repository.beginQrLogin();
+    expect(challenge.imageData, 'data:image/png;base64,iVBORw0KGgo=');
+  });
+
   test('二维码图片格式非法时抛上游格式错误', () async {
     final channel = FakeBridgeChannel();
     channel.onSend = (request, ch) {
       final id = request['id'] as int;
-      if (request['route'] == '/login/qr/key') {
+      if (request['route'] == '/qq/login/qr/key') {
         ch.respond(id, <String, Object?>{'code': 200, 'data': <String, Object?>{'unikey': 'q1'}});
       } else {
         ch.respond(id, <String, Object?>{'code': 200, 'data': <String, Object?>{'qrimg': 'https://x'}});
@@ -140,6 +162,25 @@ void main() {
     expect(gateway.cookies, isEmpty);
     expect(store.record, isNull);
     expect(store.deletes, 1);
+  });
+
+  test('restore 遇到超时保留本机凭据', () async {
+    final store = FakeCredentialStore()
+      ..record = const CredentialRecord(
+        provider: MusicProvider.netease,
+        edition: 'standard',
+        uid: '42',
+        cookies: <String, String>{'MUSIC_U': 'stored'},
+      );
+    // 不注册 onSend：请求只能等到超时，模拟离线启动。
+    final gateway = MusicGateway(
+      channel: FakeBridgeChannel(),
+      requestTimeout: const Duration(milliseconds: 20),
+    );
+    final repository = GatewayAccountRepository(gateway, credentials: store);
+    expect(await repository.restore(), isNull);
+    expect(store.record, isNotNull);
+    expect(store.deletes, 0);
   });
 
   test('短信验证码手机号与频率在本地校验', () async {
