@@ -248,7 +248,8 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         return JNI_FALSE;
     }
     if (port <= 0 || port > 65535) {
-        Log(ANDROID_LOG_ERROR, "rejecting invalid loopback port: " + std::to_string(port));
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "rejecting invalid loopback port: %d",
+                            static_cast<int>(port));
         return JNI_FALSE;
     }
 
@@ -274,7 +275,9 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
     // Kotlin 侧一律传 filesDir 下的绝对路径；相对路径在 node::Start 里会按进程 CWD 解析，
     // 而 app 进程的 CWD 是 "/"，放行相对路径等于接受一个不可预期的脚本位置。
     if (start.script_path.front() != '/') {
-        Log(ANDROID_LOG_ERROR, "rejecting non-absolute runtime script: " + start.script_path);
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "rejecting non-absolute runtime script: %s",
+                            start.script_path.c_str());
         return JNI_FALSE;
     }
     // fail-fast 诊断，不是安全边界：node::Start 真正打开脚本前仍有 TOCTOU 窗口。
@@ -294,7 +297,9 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         return JNI_FALSE;
     }
     if (!S_ISREG(script_stat.st_mode)) {
-        Log(ANDROID_LOG_ERROR, "runtime script is not a regular file: " + start.script_path);
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "runtime script is not a regular file: %s",
+                            start.script_path.c_str());
         return JNI_FALSE;
     }
     if (g_runtime_claimed.exchange(true)) {
@@ -317,25 +322,28 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         AppendArgument(&start.arguments, start.token);
         heap_start = new RuntimeStart(std::move(start));
     } catch (const std::exception &error) {
-        Log(ANDROID_LOG_ERROR, "cannot allocate runtime arguments: " + std::string(error.what()));
+        // 先回滚 claim 再打日志：此时可能已经 bad_alloc，日志本身也不能再失败。
         g_runtime_claimed.store(false);
-        delete heap_start;
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "cannot allocate runtime arguments: %s", error.what());
         return JNI_FALSE;
     } catch (...) {
-        Log(ANDROID_LOG_ERROR, "cannot allocate runtime arguments");
         g_runtime_claimed.store(false);
-        delete heap_start;
+        Log(ANDROID_LOG_ERROR, "cannot allocate runtime arguments");
         return JNI_FALSE;
     }
 
     // 线程一旦启动就可能立刻结束并 delete heap_start，之后不能再解引用它。
-    Log(ANDROID_LOG_INFO, "creating node runtime thread for loopback port " + heap_start->port);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "creating node runtime thread for loopback port %s",
+                        heap_start->port.c_str());
     pthread_attr_t attributes;
     const int attribute_init = pthread_attr_init(&attributes);
     if (attribute_init != 0) {
         g_runtime_claimed.store(false);
         delete heap_start;
-        Log(ANDROID_LOG_ERROR, "pthread_attr_init failed: " + std::to_string(attribute_init));
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "pthread_attr_init failed: %d",
+                            attribute_init);
         return JNI_FALSE;
     }
     int attribute_result = pthread_attr_setstacksize(&attributes, kRuntimeStackBytes);
@@ -346,8 +354,8 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         pthread_attr_destroy(&attributes);
         g_runtime_claimed.store(false);
         delete heap_start;
-        Log(ANDROID_LOG_ERROR,
-            "pthread attribute setup failed: " + std::to_string(attribute_result));
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "pthread attribute setup failed: %d", attribute_result);
         return JNI_FALSE;
     }
 
@@ -359,7 +367,8 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject
         g_runtime_running.store(false);
         g_runtime_claimed.store(false);
         delete heap_start;
-        Log(ANDROID_LOG_ERROR, "pthread_create failed: " + std::to_string(create_result));
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "pthread_create failed: %d",
+                            create_result);
         return JNI_FALSE;
     }
     Log(ANDROID_LOG_INFO, "node runtime thread created");
