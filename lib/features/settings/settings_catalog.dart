@@ -181,7 +181,7 @@ class SettingsCatalog {
       titleZh: '替代音源',
       titleEn: 'ALTERNATE SOURCE',
       defaultValue: settingOff,
-      preferenceKey: 'alternative',
+      preferenceKey: alternateSourcePreferenceKey,
       choices: alternativeChoices,
       onlyProviders: <MusicProvider>{MusicProvider.netease},
     ),
@@ -276,6 +276,47 @@ class SettingsCatalog {
     }
   }
 
+  /// Qt MusicPlayer::prepare 中 documented effectiveQuality 的移植：
+  /// 当前 provider 不支持存量音质时，播放前回落到该平台可用的档位。
+  /// 塞壬在 Qt 中回落到 original，这里对应唯一的官网原始音源 lossless。
+  static String effectiveQuality(MusicProvider provider, String raw) {
+    final value = raw.trim();
+    if (value.isEmpty) {
+      return value;
+    }
+    final options = qualityOptionsFor(provider);
+    if (options.isEmpty) {
+      return value;
+    }
+    for (final option in options) {
+      if (option.quality.wire == value) {
+        return value;
+      }
+    }
+    var effective = value;
+    final qqQuality =
+        value == AudioQuality.best.wire || value == AudioQuality.ape.wire;
+    if (qqQuality && provider != MusicProvider.qq) {
+      effective = AudioQuality.lossless.wire;
+    }
+    if (provider != MusicProvider.netease) {
+      if (effective == 'jymaster' ||
+          effective == 'jyeffect' ||
+          effective == 'sky') {
+        effective = AudioQuality.lossless.wire;
+      } else if (effective == AudioQuality.higher.wire) {
+        effective = AudioQuality.standard.wire;
+      }
+    }
+    if (provider == MusicProvider.kugou && value == AudioQuality.ape.wire) {
+      effective = AudioQuality.lossless.wire;
+    }
+    if (provider == MusicProvider.siren) {
+      effective = AudioQuality.lossless.wire;
+    }
+    return effective;
+  }
+
   static List<SettingDescriptor> descriptorsFor(
     SettingsSectionId section,
     MusicProvider provider,
@@ -344,7 +385,9 @@ class SettingsCatalog {
         return fallback == settingOn || fallback == settingOff ? fallback : settingOff;
       case SettingKind.choice:
         final options = choicesFor(descriptor, provider);
-        final value = raw.trim();
+        final value = descriptor.providerScopedChoices
+            ? effectiveQuality(provider, raw)
+            : raw.trim();
         for (final option in options) {
           if (option.value == value) {
             return value;

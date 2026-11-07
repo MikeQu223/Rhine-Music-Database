@@ -40,6 +40,12 @@ void main() {
       expect(SettingsCatalog.mobileHiddenIds, contains('render-scale'));
     });
 
+    test('替代音源使用 Qt 偏好键 alternate-source', () {
+      final alternative = descriptorOf('alternative');
+      expect(alternative.preferenceKey, alternateSourcePreferenceKey);
+      expect(alternative.preferenceKey, 'alternate-source');
+    });
+
     test('音质行只对在线平台可见，替代音源只对网易云可见', () {
       final quality = descriptorOf('quality');
       expect(quality.visibleFor(MusicProvider.netease), isTrue);
@@ -121,13 +127,17 @@ void main() {
       expect(SettingsCatalog.normalizeValue(mask, MusicProvider.netease, ''), '50');
     });
 
-    test('音质按 provider 校验并回落', () {
+    test('音质按 provider 校验并按 Qt effectiveQuality 回落', () {
       final quality = descriptorOf('quality');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'best'), 'best');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'hires'), 'exhigh');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.siren, 'best'), 'lossless');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.siren, ''), 'lossless');
-      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.kugou, 'ape'), 'exhigh');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.kugou, 'ape'), 'lossless');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.kugou, 'best'), 'lossless');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'jymaster'), 'lossless');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'higher'), 'standard');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.netease, 'ape'), 'lossless');
     });
   });
 
