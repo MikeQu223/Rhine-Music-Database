@@ -23,7 +23,11 @@ final class BundleSceneAssetSource implements SceneAssetSource {
   @override
   Future<Uint8List> read(String assetPath) async {
     final data = await (_bundle ?? rootBundle).load(assetPath);
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    // 复制而不是返回 ByteData 的视图：调用方改写返回值时不能污染缓存，
+    // 否则同一 fixture 的第二次读取会得到被改过的字节。
+    return Uint8List.fromList(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
   }
 }
 
