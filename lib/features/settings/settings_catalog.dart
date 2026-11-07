@@ -388,6 +388,9 @@ class SettingsCatalog {
         final value = descriptor.providerScopedChoices
             ? effectiveQuality(provider, raw)
             : raw.trim();
+        if (options.isEmpty) {
+          return value;
+        }
         for (final option in options) {
           if (option.value == value) {
             return value;
@@ -398,7 +401,7 @@ class SettingsCatalog {
             return option.value;
           }
         }
-        return options.isEmpty ? '' : options.first.value;
+        return options.first.value;
       case SettingKind.stepper:
         final parsed = int.tryParse(raw.trim());
         final fallback = int.tryParse(descriptor.defaultValue);
