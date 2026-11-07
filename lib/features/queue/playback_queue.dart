@@ -115,8 +115,21 @@ class PlaybackQueue {
   int _generation = 0;
   Object? _loadError;
 
-  /// 状态变化回调；控制器用它触发重建，纯逻辑测试可留空。
+  /// 一次性状态回调；控制器改用监听者集合，测试可留空。
   void Function(QueueState state)? onChanged;
+
+  final Set<void Function(QueueState)> _stateListeners =
+      <void Function(QueueState)>{};
+
+  /// 追加状态监听者；任意顺序增删都不会污染别人的槽位。
+  void addStateListener(void Function(QueueState) listener) {
+    _stateListeners.add(listener);
+  }
+
+  bool removeStateListener(void Function(QueueState) listener) =>
+      _stateListeners.remove(listener);
+
+  bool get hasStateListeners => _stateListeners.isNotEmpty;
 
   MusicProvider get provider => _provider;
 
@@ -321,6 +334,13 @@ class PlaybackQueue {
 
   void _notify() {
     onChanged?.call(state);
+    if (_stateListeners.isEmpty) {
+      return;
+    }
+    for (final listener
+        in List<void Function(QueueState)>.of(_stateListeners)) {
+      listener(state);
+    }
   }
 
   /// 来源整体替换；不给 selected 时没有当前曲（与 Qt replace 一致）。
@@ -710,16 +730,26 @@ class PlaybackQueue {
     if (!track.isSong || track.id.isEmpty) {
       return false;
     }
-    // 跨平台曲目不能进入当前队列，否则补全出版时会静默消失。
-    if (track.provider != _provider.wire) {
-      return false;
-    }
     if (_index >= 0 && _items[_index].identity == track.key) {
       return true;
     }
     final row = _indexOfKey(track.key);
     if (row >= 0) {
+      if (track.provider != _provider.wire) {
+        // 队列可能仍暂存着旧平台的行；选中它需要先把解析端口迁过去，
+        // 否则补全出版会把这行静默丢掉。
+        _switchProvider(
+          MusicProvider.parse(track.provider, fallback: _provider),
+          notify: false,
+        );
+        final relocated = _indexOfKey(track.key);
+        return relocated >= 0 ? moveTo(relocated) : false;
+      }
       return moveTo(row);
+    }
+    // 新增曲目必须属于当前平台，否则补全出版时会静默消失。
+    if (track.provider != _provider.wire) {
+      return false;
     }
     _rememberCurrent();
     final item = QueueItem(track: track);
@@ -734,17 +764,13 @@ class PlaybackQueue {
   /// 插入队列：next 为 true 时插到当前曲之后，否则追加到末尾。
   ///
   /// 同一首歌已在队列时先移除旧位置（当前曲除外，重复入队当前曲返回 false）；
-  /// 本地与非本地互相隔离（移动端没有本地音乐，守卫保持与 Qt 一致）。
+  /// 跨平台曲目一律拒绝（移动端没有本地音乐，平台守卫与 Qt 一致）。
   bool enqueue(Track track, {bool next = false}) {
     if (!track.isSong || track.id.isEmpty) {
       return false;
     }
     // 与 selectTrack 一致：拒绝不匹配平台的曲目，而不是返回成功再丢 id。
     if (track.provider != _provider.wire) {
-      return false;
-    }
-    final isLocalQueue = _provider.isLocal;
-    if (isLocalQueue != (track.provider == MusicProvider.local.wire)) {
       return false;
     }
     final existing = _indexOfKey(track.key);

@@ -164,6 +164,18 @@ void main() {
     expect(shared.items, hasLength(1));
   });
 
+  test('反序销毁共享队列后不残留已销毁回调', () {
+    final owner = PlaybackQueueController();
+    final queue = owner.queue;
+    final shared = PlaybackQueueController(queue: queue);
+
+    owner.dispose();
+    shared.dispose();
+
+    expect(queue.onChanged, isNull);
+    expect(queue.hasStateListeners, isFalse);
+  });
+
   test('销毁自有队列解除回调且可重复调用', () {
     final controller = PlaybackQueueController();
     final queue = controller.queue;
