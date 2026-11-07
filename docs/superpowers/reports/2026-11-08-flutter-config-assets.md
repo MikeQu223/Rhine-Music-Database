@@ -77,21 +77,21 @@
 
 ### 2.4 全量清点：49 个资产文件 vs 9 个注册
 
-`find Assets -type f` 共 **49** 个文件、**61,913,310 B（约 59 MB）**；pubspec 只注册 **9** 个（4 个 3D + 5 个字体）。
+`find Assets -type f` 共 **49** 个文件、**61,913,310 B（59.05 MiB）**；pubspec 只注册 **9** 个（4 个 3D + 5 个字体），注册部分合计 **35,178,936 B**，未注册 **40** 个合计 **26,734,374 B**。下表体积为逐目录 `os.path.getsize` 求和（非 `du` 块占用）。
 
-| 目录 | 文件数 | 体积 | 注册情况 | 内容与处置 |
+| 目录 | 文件数 | 字节数 | 注册情况 | 内容与处置 |
 | --- | ---: | ---: | --- | --- |
-| `Assets/android-3d/` | 4 | 6.7 MB | **全部注册** | 计划 §3.6 固定 3D 输入 |
-| `Assets/fonts/` | 7 | 29 MB | 5 个注册 | 4 个 OTF + `NotoSansSymbols2-Regular.ttf` 注册；`misans-glyphs.json`、`music-fonts.version` 未注册 |
-| `Assets/animation/` | 1 | 16 KB | 未注册 | `boot-tracks.json`：Qt 启动动画曲线（brandX / highlightKeys 关键帧） |
-| `Assets/icons/` | 8 | 244 KB | 未注册 | 图标主图源（`AppIcon.ico` + 7 个 PNG） |
-| `Assets/models/` | 2 | 6.6 MB | 未注册 | 与 `Assets/android-3d/` 的两个 GLB **逐字节相同** |
-| `Assets/previews/` | 9 | 18 MB | 未注册 | Qt 版参考截图（detail/discover/list/lyrics/panel/queue/settings/tabmode 等） |
-| `Assets/quality/` | 18 | 108 KB | 未注册 | 旧 Qt 音质角标（PNG + SVG）与 `sources.json` 溯源 |
+| `Assets/android-3d/` | 4 | 6,943,432 | **全部注册** | 计划 §3.6 固定 3D 输入 |
+| `Assets/fonts/` | 7 | 29,918,849 | 5 个注册 | 4 个 OTF + `NotoSansSymbols2-Regular.ttf` 注册；`misans-glyphs.json`、`music-fonts.version` 未注册 |
+| `Assets/animation/` | 1 | 13,084 | 未注册 | `boot-tracks.json`：Qt 启动动画曲线（brandX / highlightKeys 关键帧） |
+| `Assets/icons/` | 8 | 227,324 | 未注册 | 图标主图源（`AppIcon.ico` + 7 个 PNG：16/32/64/128/256/512/1024） |
+| `Assets/models/` | 2 | 6,908,860 | 未注册 | 与 `Assets/android-3d/` 的两个 GLB **逐字节相同** |
+| `Assets/previews/` | 9 | 17,836,292 | 未注册 | Qt 版参考截图（detail / detail_dark / discover / list / lyrics / panel / queue / settings / tabmode_dark） |
+| `Assets/quality/` | 18 | 65,469 | 未注册 | 旧 Qt 音质角标（10 个 PNG + 7 个 SVG + `sources.json` 溯源） |
 
 未注册理由与风险控制：
 
-1. **无目录通配**：`pubspec.yaml:84-88` 逐文件列举，故 49-9 = **40 个未注册文件不会进入 APK**。若改写成 `Assets/` 或 `Assets/previews/` 通配，会把 18 MB 参考截图与 6.6 MB 重复 GLB 一起打进包，这是本次坚持逐文件列举的直接收益。
+1. **无目录通配**：`pubspec.yaml:84-88` 逐文件列举，故 49-9 = **40 个未注册文件不会进入 APK**。若改写成 `Assets/` 或 `Assets/previews/` 通配，会把 17,836,292 B 参考截图与 6,908,860 B 重复 GLB 一起打进包，这是本次坚持逐文件列举的直接收益。
 2. **`Assets/icons/` 是构建期主图**：运行期由 Android 资源打包（`android/app/src/main/AndroidManifest.xml:5` 的 `android:icon="@mipmap/ic_launcher"`；`res/mipmap-*dpi/ic_launcher.png` 为已缩放副本，MD5/SHA 与 `Assets/icons/icon-32.png` 不同），Flutter 侧不需要 `assets:` 声明。
 3. **`Assets/models/` 是历史副本**：SHA-256 与 `Assets/android-3d/` 完全一致（`d411170676f55a32…` = assembly 3,343,744 B；`dda42b9b3b471d11…` = cassette 3,565,116 B）。本任务不删资产文件（不属 pubspec 所有权），只保证不注册、不双引用。
 4. **`Assets/fonts/` 两个元数据文件**：`misans-glyphs.json` 是逐字 advance/path 的字形表（Qt 自绘文本用），`music-fonts.version` 记录 `full-misans-4.003-v1`；Flutter 走 `TextPainter`/字体引擎，不需要这两份数据。
