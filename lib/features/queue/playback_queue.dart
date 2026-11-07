@@ -123,7 +123,10 @@ class PlaybackQueue {
   set provider(MusicProvider value) => _switchProvider(value);
 
   /// 切换平台：丢弃不兼容条目、隔离在途补全，并尽量保留同一平台的选中项。
-  void _switchProvider(MusicProvider target) {
+  ///
+  /// provider 与 generation 必须同增：[_fetchNext] 的 provider 形参依赖该
+  /// 不变量与 [_provider] 保持一致，否则迟到批次会按错误平台出版。
+  void _switchProvider(MusicProvider target, {bool notify = true}) {
     if (target == _provider) {
       return;
     }
@@ -151,7 +154,9 @@ class PlaybackQueue {
     }
     _selectedKey = selection;
     _resetIdsFromItems();
-    _notify();
+    if (notify) {
+      _notify();
+    }
   }
 
   QueueTrackFetcher? get fetcher => _fetcher;
@@ -293,7 +298,11 @@ class PlaybackQueue {
   /// 队列内查找同一首歌曲的行号；找不到返回 -1。
   int indexOfIdentity(String identity) => _indexOfKey(identity);
 
-  void _publish(Iterable<QueueItem> values, String selectedKey) {
+  void _publish(
+    Iterable<QueueItem> values,
+    String selectedKey, {
+    bool notify = true,
+  }) {
     _items
       ..clear()
       ..addAll(values);
@@ -305,7 +314,9 @@ class PlaybackQueue {
       }
     }
     _selectedKey = selectedKey;
-    _notify();
+    if (notify) {
+      _notify();
+    }
   }
 
   void _notify() {
@@ -322,6 +333,25 @@ class PlaybackQueue {
 
   /// 从会话快照恢复；deferred 项只留 ID，hydrate 时再按 ID 补齐。
   ///
+  /// deferred 条目可能只带 id（没有 title 无法构造 Track）；这里单独识别。
+  static String? _stubId(Map<String, Object?>? map) {
+    if (map == null || !asBool(map['deferred'])) {
+      return null;
+    }
+    final kind = asString(map['kind']);
+    if (kind.isNotEmpty && kind != MediaKind.song.wire) {
+      return null;
+    }
+    final id = asString(map['id']);
+    if (id.isEmpty || !_isValidSongId(id)) {
+      return null;
+    }
+    return id;
+  }
+
+  static bool _isDeferred(Map<String, Object?>? map, Track track) =>
+      asBool(map?['deferred']) || asBool(track.extra['deferred']);
+
   /// 平台只由调用方显式指定或首个合法条目推断；其余平台的条目、ID 与选中项
   /// 全部丢弃，避免混合快照把队列带到错误的解析端口。
   void restore(
@@ -337,54 +367,75 @@ class PlaybackQueue {
     var hasInferred = false;
     for (final entry in entries) {
       final track = _asTrack(entry);
-      if (track == null || !track.isSong || track.id.isEmpty) {
+      final map = asJsonMap(entry);
+      final id = track != null && track.isSong && track.id.isNotEmpty
+          ? track.id
+          : _stubId(map);
+      if (id == null || id.isEmpty) {
         continue;
       }
       if (!hasInferred) {
-        inferred = MusicProvider.parse(track.provider, fallback: _provider);
+        final wire =
+            track?.provider ?? asString(map?['provider'], _provider.wire);
+        inferred = MusicProvider.parse(wire, fallback: _provider);
         hasInferred = true;
       }
     }
     final target = provider ?? inferred;
-    _switchProvider(target);
+    // 紧随其后的 _publish 必然通知，静音中间态。
+    _switchProvider(target, notify: false);
     final complete = <QueueItem>[];
+    final completeKeys = <String>{};
     final ids = <String>[];
     final seen = <String>{};
     for (final entry in entries) {
-      final map = asJsonMap(entry) ?? const <String, Object?>{};
+      final map = asJsonMap(entry);
       final track = _asTrack(entry);
-      if (track == null || !track.isSong || track.id.isEmpty) {
+      final hasTrack = track != null && track.isSong && track.id.isNotEmpty;
+      final id = hasTrack ? track.id : _stubId(map);
+      if (id == null || id.isEmpty) {
         continue;
       }
-      if (track.provider != target.wire) {
+      final wire = hasTrack
+          ? track.provider
+          : asString(map?['provider'], _provider.wire);
+      if (wire != target.wire) {
         continue;
       }
-      final deferred = asBool(map['deferred']);
-      if (!seen.add(track.key)) {
-        continue;
+      final key = _keyForId(target, id);
+      // 同一首可能先出现 ID-only stub、后出现完整条目；条目不能被 stub 挤掉。
+      if (seen.add(key)) {
+        ids.add(id);
       }
-      ids.add(track.id);
-      if (!deferred) {
+      if (hasTrack && !_isDeferred(map, track) && completeKeys.add(key)) {
         complete.add(QueueItem(track: track));
       }
     }
-    Track? selected;
+    var selectedKey = '';
     if (savedIndex >= 0 && savedIndex < entries.length) {
-      final track = _asTrack(entries[savedIndex]);
-      if (track != null &&
-          track.isSong &&
-          track.id.isNotEmpty &&
-          track.provider == target.wire) {
-        // deferred 项此时还没有完整条目，选中身份由 ID 镜像在补全后落位。
-        selected = track;
+      final entry = entries[savedIndex];
+      final track = _asTrack(entry);
+      final map = asJsonMap(entry);
+      final hasTrack = track != null && track.isSong && track.id.isNotEmpty;
+      final id = hasTrack ? track.id : _stubId(map);
+      final wire = hasTrack
+          ? track.provider
+          : asString(map?['provider'], _provider.wire);
+      if (id != null && id.isNotEmpty && wire == target.wire) {
+        // deferred 项没有完整条目，选中身份由 ID 镜像在补全后落位。
+        selectedKey = _keyForId(target, id);
       }
     }
-    _publish(complete, selected?.key ?? '');
+    _publish(complete, selectedKey, notify: false);
     _ids = List<String>.of(ids);
-    _missing = <String>[];
     _resolved
       ..clear()
       ..addEntries(complete.map((item) => MapEntry(item.identity, item.track)));
+    _missing = <String>[
+      for (final id in _ids)
+        if (!_resolved.containsKey(_keyForId(target, id))) id,
+    ];
+    _notify();
     if (hydrate && ids.isNotEmpty) {
       unawaited(loadQueue(
         ids,
@@ -403,22 +454,24 @@ class PlaybackQueue {
     Iterable<Track> known = const <Track>[],
     MusicProvider? provider,
   }) async {
-    final selectedKey = current?.identity ?? _selectedKey;
+    final currentKey = current?.identity ?? '';
+    // 只有「没有当前曲」时 _selectedKey 才是待落位的 deferred 选中。
+    final pendingKey = currentKey.isEmpty ? _selectedKey : '';
     final currentTrack = current?.track;
     cancelLoad(notify: false);
-    final sample = known.isNotEmpty ? known.first : currentTrack;
+    // 当前曲的平台优先：补全不能因 known 里混入的外平台曲目而改换解析端口。
+    final sample =
+        currentTrack ?? (known.isNotEmpty ? known.first : null);
     final target = provider ??
         (sample == null
             ? _provider
             : MusicProvider.parse(sample.provider, fallback: _provider));
-    _switchProvider(target);
-    final keepSelection = selectedKey.startsWith('${target.wire}:')
-        ? selectedKey
-        : '';
+    // 紧随其后的 _publishResolved 必然通知，静音中间态。
+    _switchProvider(target, notify: false);
     _ids = <String>[];
     _missing = <String>[];
     _resolved.clear();
-    _selectedKey = keepSelection;
+    _selectedKey = '';
     final seenIds = <String>{};
     var validIds = 0;
     var invalidIds = 0;
@@ -441,6 +494,15 @@ class PlaybackQueue {
         message: '队列请求的歌曲 ID 无效',
       );
     }
+    // 当前曲总是保留；deferred 选中项只在本次请求确实包含它时保留，
+    // 否则旧快照的待落位身份会污染无关歌单，让 index 永远停在 -1。
+    final keepSelection = currentKey.startsWith('${target.wire}:')
+        ? currentKey
+        : (pendingKey.startsWith('${target.wire}:') &&
+                _ids.any((id) => _keyForId(target, id) == pendingKey)
+            ? pendingKey
+            : '');
+    _selectedKey = keepSelection;
     // 当前曲与已知项必须保留：补全只按 ID 重建，不能把它们挤掉。
     _absorbKnown(<Track>[
       if (currentTrack != null && currentTrack.provider == target.wire)
@@ -467,9 +529,10 @@ class PlaybackQueue {
       _notify();
       return;
     }
+    // 代际必须在通知监听者之前捕获：回调里可能已切平台/取消加载。
+    final generation = _generation;
     _loading = true;
     _notify();
-    final generation = _generation;
     await _fetchNext(generation, target);
   }
 
@@ -545,6 +608,12 @@ class PlaybackQueue {
       }
       if (_missing.isEmpty) {
         _loading = false;
+        if (_index < 0 &&
+            _selectedKey.isNotEmpty &&
+            !_resolved.containsKey(_selectedKey)) {
+          // 等待落位的选中项最终没被解析出来，清掉以免永久卡住。
+          _selectedKey = '';
+        }
         _publishResolved();
         return;
       }

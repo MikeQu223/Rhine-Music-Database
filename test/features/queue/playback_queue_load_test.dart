@@ -28,6 +28,17 @@ void main() {
     ]);
   });
 
+  test('batchSize=1 时每轮至少推进一条', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher, batchSize: 1);
+
+    await queue.loadQueue(<String>['1', '2', '3']);
+
+    expect(fetcher.calls.map((batch) => batch.single).toList(),
+        <String>['1', '2', '3']);
+    expect(idsOf(queue), <String>['1', '2', '3']);
+  });
+
   test('按 batchSize 分批补全（100/100/50）', () async {
     final fetcher = FakeQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
@@ -229,6 +240,21 @@ void main() {
     expect(queue.loadError, isNull);
   });
 
+  test('补全中追加的曲目在出版后仍落在队尾', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final future = queue.loadQueue(<String>['1', '2', '3']);
+
+    expect(queue.enqueue(makeTrack('9')), isTrue);
+    expect(idsOf(queue), <String>['1', '2', '3', '9']);
+
+    fetcher.completers.single.complete(makeTracks(<String>['1', '2', '3']));
+    await future;
+
+    expect(idsOf(queue), <String>['1', '2', '3', '9']);
+    expect(queue.items.last.id, '9');
+  });
+
   test('取消补全会通知监听者', () async {
     final fetcher = CompleterQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
@@ -363,6 +389,27 @@ void main() {
     expect(queue.loading, isFalse);
   });
 
+  test('切换平台后旧批次的失败不得写回 loadError', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    final stale = queue.loadQueue(<String>['1', '2']);
+    queue.provider = MusicProvider.qq;
+    expect(queue.loading, isFalse);
+
+    fetcher.completers.single.completeError(
+      const MusicFailure(
+        kind: MusicFailureKind.network,
+        message: '旧平台补全失败',
+      ),
+    );
+    await stale;
+
+    expect(queue.loading, isFalse);
+    expect(queue.loadError, isNull);
+    expect(queue.items, isEmpty);
+  });
+
   test('loadQueue 指定平台时丢弃旧平台条目', () async {
     final fetcher = FakeQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
@@ -400,6 +447,134 @@ void main() {
     expect(idsOf(queue), <String>['a', 'b']);
     expect(queue.index, 1);
     expect(queue.currentTrack?.id, 'b');
+  });
+
+  test('restore 接受仅 ID 的 deferred 条目', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.restore(
+      <Object?>[
+        makeTrack('a').toJson(),
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'song',
+          'id': 'b',
+          'deferred': true,
+        },
+      ],
+      savedIndex: 1,
+      hydrate: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['a', 'b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
+    expect(queue.currentTrack?.id, 'b');
+  });
+
+  test('restore 跳过非歌曲 JSON 且不把它的 id 送进补全', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.restore(
+      <Object?>[
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'album',
+          'id': 'al1',
+          'title': '专辑标题',
+        },
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'song',
+          'id': 'b',
+          'deferred': true,
+        },
+      ],
+      savedIndex: 0,
+      hydrate: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
+  });
+
+  test('restore 识别 QueueItem 携带的 deferred 标记', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final stub = makeTrack('b').copyWith(
+      extra: <String, Object?>{'deferred': true},
+    );
+
+    queue.restore(<Object?>[makeTrack('a'), stub], hydrate: true);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['a', 'b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
+  });
+
+  test('restore 指定平台时丢弃其它平台条目与选中项', () {
+    final queue = PlaybackQueue();
+    queue.restore(
+      <Object?>[
+        makeTrack('q1', provider: MusicProvider.qq).toJson(),
+        makeTrack('n1').toJson(),
+      ],
+      savedIndex: 0,
+      provider: MusicProvider.netease,
+    );
+
+    expect(queue.provider, MusicProvider.netease);
+    expect(queue.items.map((item) => item.identity).toList(),
+        <String>['netease:song:n1']);
+    expect(queue.index, -1);
+  });
+
+  test('known 里的外平台曲目不会掩盖缺失补全', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    await queue.loadQueue(
+      <String>['1'],
+      known: <Track>[makeTrack('1', provider: MusicProvider.qq)],
+    );
+
+    expect(fetcher.calls, <List<String>>[
+      <String>['1'],
+    ]);
+    expect(queue.items.single.identity, 'netease:song:1');
+    expect(queue.loadError, isNull);
+  });
+
+  test('cancelLoad 会通知监听者撤下加载状态', () {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    queue.replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));
+    var notifications = 0;
+    queue.onChanged = (state) => notifications++;
+
+    final pending = queue.loadQueue(<String>['1', '2']);
+    expect(queue.loading, isTrue);
+    final before = notifications;
+
+    queue.cancelLoad();
+
+    expect(notifications, before + 1);
+    expect(queue.loading, isFalse);
+    expect(queue.items.map((item) => item.id).toList(), <String>['a']);
+    // 取消后迟到的响应不得改变队列。
+    fetcher.completers.single.complete(<Track>[makeTrack('1'), makeTrack('2')]);
+    return pending.then((_) {
+      expect(queue.items.map((item) => item.id).toList(), <String>['a']);
+    });
   });
 
   test('restore 接受 QueueItem 条目', () {
