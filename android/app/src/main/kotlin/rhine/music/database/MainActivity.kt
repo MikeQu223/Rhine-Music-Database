@@ -36,9 +36,9 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Activity 重建（旋转/分屏/返回后重进）时复用同一个 FlutterEngine：
-     * 旧实现每次新建 engine，Dart isolate 与 loopback server 随旧 engine 销毁，
-     * 而 libnode 不能在同一进程内重启，运行中的 Node 就会变成孤儿。
+     * Activity 重建（返回后重进等；旋转/分屏由 manifest 的 configChanges 处理，不会重建）
+     * 时复用同一个 FlutterEngine：旧实现每次新建 engine，Dart isolate 与 loopback server
+     * 随旧 engine 销毁，而 libnode 不能在同一进程内重启，运行中的 Node 就会变成孤儿。
      */
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
         FlutterEngineCache.getInstance().get(ENGINE_ID)
