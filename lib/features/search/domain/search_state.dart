@@ -21,6 +21,7 @@ class SearchState {
     this.searched = false,
     this.pageCount = 0,
     this.error = '',
+    this.validationError = '',
     this.retryAvailable = false,
   });
 
@@ -43,22 +44,33 @@ class SearchState {
   final bool searched;
   final int pageCount;
   final String error;
+
+  /// 关键词校验提示；不进入结果错误面板，也不清空已有结果。
+  final String validationError;
   final bool retryAvailable;
 
   bool get hasQuery => keyword.isNotEmpty;
 
   bool get hasResults => items.isNotEmpty;
 
-  bool get isInitial => !searched && !loading && error.isEmpty;
+  bool get isInitial =>
+      !searched && !loading && error.isEmpty && validationError.isEmpty;
 
   bool get isEmptyResult =>
-      searched && !loading && error.isEmpty && items.isEmpty;
+      searched &&
+      !loading &&
+      error.isEmpty &&
+      validationError.isEmpty &&
+      items.isEmpty;
 
   int get resultCount => total >= items.length ? total : items.length;
 
   String get summary {
     if (loading) {
       return '正在搜索…';
+    }
+    if (validationError.isNotEmpty) {
+      return validationError;
     }
     if (error.isNotEmpty) {
       return error;
@@ -86,6 +98,7 @@ class SearchState {
     bool? searched,
     int? pageCount,
     Object? error = _unsetState,
+    Object? validationError = _unsetState,
     bool? retryAvailable,
   }) =>
       SearchState(
@@ -101,7 +114,10 @@ class SearchState {
         loadingMore: loadingMore ?? this.loadingMore,
         searched: searched ?? this.searched,
         pageCount: pageCount ?? this.pageCount,
-        error: identical(error, _unsetState) ? this.error : error as String,
+        error: identical(error, _unsetState) ? this.error : (error as String? ?? ''),
+        validationError: identical(validationError, _unsetState)
+            ? this.validationError
+            : (validationError as String? ?? ''),
         retryAvailable: retryAvailable ?? this.retryAvailable,
       );
 }

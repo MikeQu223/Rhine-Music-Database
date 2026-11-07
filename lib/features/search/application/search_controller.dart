@@ -53,8 +53,7 @@ class SearchController extends ChangeNotifier {
     }
     _state = _state.copyWith(
       draft: value,
-      error: '',
-      retryAvailable: false,
+      validationError: '',
     );
     _notify();
   }
@@ -79,6 +78,7 @@ class SearchController extends ChangeNotifier {
       searched: false,
       pageCount: 0,
       error: '',
+      validationError: '',
       retryAvailable: false,
     );
     _notify();
@@ -107,16 +107,10 @@ class SearchController extends ChangeNotifier {
       _generation++;
       _state = _state.copyWith(
         draft: raw ?? _state.draft,
-        keyword: '',
-        items: const <MediaItem>[],
-        total: 0,
-        cursor: 0,
-        more: false,
         loading: false,
         loadingMore: false,
-        searched: false,
-        pageCount: 0,
-        error: validation,
+        validationError: validation,
+        error: '',
         retryAvailable: false,
       );
       _notify();
@@ -185,6 +179,7 @@ class SearchController extends ChangeNotifier {
       searched: true,
       pageCount: 0,
       error: '',
+      validationError: '',
       retryAvailable: false,
     );
     _notify();
@@ -227,6 +222,7 @@ class SearchController extends ChangeNotifier {
     _state = _state.copyWith(
       loadingMore: true,
       error: '',
+      validationError: '',
       retryAvailable: false,
     );
     _notify();
@@ -276,6 +272,7 @@ class SearchController extends ChangeNotifier {
       searched: true,
       pageCount: reset ? 1 : _state.pageCount + 1,
       error: '',
+      validationError: '',
       retryAvailable: false,
     );
     _notify();
@@ -293,6 +290,7 @@ class SearchController extends ChangeNotifier {
         loading: false,
         loadingMore: false,
         error: '检索已取消',
+        validationError: '',
         retryAvailable: false,
       );
       _notify();
@@ -307,7 +305,8 @@ class SearchController extends ChangeNotifier {
       loading: false,
       loadingMore: false,
       error: authExpired ? '登录已失效，请重新登录' : '检索失败：${failure.message}',
-      retryAvailable: true,
+      validationError: '',
+      retryAvailable: authExpired || failure.retryable,
     );
     _notify();
   }
