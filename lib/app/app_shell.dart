@@ -209,12 +209,22 @@ class _RuntimeStatusPageState extends State<_RuntimeStatusPage> {
         '。';
   }
 
+  /// 桥接运行时的接线口径来自组合根持有的通道本身，而不是全局常量。
+  _StatusEntry get _bridgeEntry {
+    final NodeHostWiring? wiring = widget.composition.nodeHostWiring;
+    if (wiring == null) {
+      return const _StatusEntry(
+        '桥接运行时',
+        '未声明启动',
+        '组合根只按 BridgeChannel 契约持有通道，不会调用 start()；'
+        '通道是否已启动由宿主决定，本页不读取也不声明连通性。',
+      );
+    }
+    return _StatusEntry('桥接运行时', wiring.wiringStatus, wiring.wiringDetail);
+  }
+
   List<_StatusEntry> get _entries => <_StatusEntry>[
-        const _StatusEntry(
-          '桥接运行时',
-          NodeHostBridgeChannel.wiring,
-          NodeHostBridgeChannel.reason,
-        ),
+        _bridgeEntry,
         const _StatusEntry(
           '播放引擎',
           '未接入',
