@@ -44,7 +44,7 @@ void main() {
 
     expect(resolution!.quality, AudioQuality.exhigh);
     expect(resolution.degraded, isTrue);
-    expect(resolution.qualityNote, '已回退至较高音质');
+    expect(resolution.qualityNote, '已回退至极高音质');
     expect(resolver.qualities,
         <AudioQuality>[AudioQuality.lossless, AudioQuality.exhigh]);
     expect(resolution.attempts.map((attempt) => attempt.succeeded).toList(),
@@ -59,9 +59,12 @@ void main() {
     );
     final alive = ScriptedPlaybackResolver((track, quality, _, __) {
       if (quality == AudioQuality.lossless) {
-        return defaultPlaybackSource;
+        return const PlaybackSource(url: '');
       }
-      throw failure;
+      if (quality == AudioQuality.exhigh) {
+        throw failure;
+      }
+      return defaultPlaybackSource;
     });
 
     final resolution = await const QualityFallbackPlaybackPolicy().resolve(
@@ -70,7 +73,11 @@ void main() {
       provider: MusicProvider.netease,
       quality: AudioQuality.lossless,
     );
-    expect(resolution!.quality, AudioQuality.lossless);
+    expect(resolution!.quality, AudioQuality.higher);
+    expect(
+      resolution.attempts.map((attempt) => attempt.succeeded).toList(),
+      <bool>[false, false, true],
+    );
 
     final dead = ScriptedPlaybackResolver((track, quality, _, __) {
       throw failure;
@@ -188,13 +195,55 @@ void main() {
     expect(
       fallbackQualityLadder(MusicProvider.netease, AudioQuality.best),
       <AudioQuality>[
-        AudioQuality.jymaster,
-        AudioQuality.hires,
         AudioQuality.lossless,
         AudioQuality.exhigh,
         AudioQuality.higher,
         AudioQuality.standard,
       ],
     );
+  });
+
+  test('非 MusicFailure 异常立即中止，不被静默降级', () async {
+    final error = StateError('boom');
+    final resolver = ScriptedPlaybackResolver((track, quality, _, __) {
+      throw error;
+    });
+
+    await expectLater(
+      const QualityFallbackPlaybackPolicy().resolve(
+        resolver,
+        makeTrack('s1'),
+        provider: MusicProvider.netease,
+        quality: AudioQuality.exhigh,
+      ),
+      throwsA(same(error)),
+    );
+    expect(resolver.qualities, <AudioQuality>[AudioQuality.exhigh]);
+  });
+
+  test('试听请求遇到 unsupported 时继续回退正式音源', () async {
+    const failure = MusicFailure(
+      kind: MusicFailureKind.unsupported,
+      message: '当前音源不支持试听',
+    );
+    final resolver =
+        ScriptedPlaybackResolver((track, quality, alternative, preview) {
+      if (preview) {
+        throw failure;
+      }
+      return defaultPlaybackSource;
+    });
+
+    final resolution = await const QualityFallbackPlaybackPolicy().resolve(
+      resolver,
+      makeTrack('s1'),
+      provider: MusicProvider.netease,
+      quality: AudioQuality.exhigh,
+      preview: true,
+    );
+
+    expect(resolution!.previewFallback, isTrue);
+    expect(resolution.quality, AudioQuality.exhigh);
+    expect(resolver.previews, <bool>[true, false]);
   });
 }
