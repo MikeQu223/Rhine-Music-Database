@@ -63,7 +63,7 @@ abstract final class RhineTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        toolbarHeight: RhineSizes.topBarCompact,
+        toolbarHeight: RhineMetrics.forLayout(layout).topBarHeight,
         titleTextStyle: type.title.copyWith(color: colors.ink),
       ),
       dividerTheme: DividerThemeData(
