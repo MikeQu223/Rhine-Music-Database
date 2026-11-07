@@ -10,6 +10,10 @@ import '../../domain/domain.dart';
 const String settingOn = 'on';
 const String settingOff = 'off';
 
+/// Qt 的替代音源偏好键是 alternate-source（见 MusicPlayer.cpp 与 Host.cpp），
+/// 不是 alternative；alternative 只是 SettingsSchema 中的行 id。
+const String alternateSourcePreferenceKey = 'alternate-source';
+
 /// 设置区块，顺序与 Qt/src/SettingsSchema.cpp 的 section 对应。
 enum SettingsSectionId { provider, preferences, performance, storage, update, project, footer }
 
