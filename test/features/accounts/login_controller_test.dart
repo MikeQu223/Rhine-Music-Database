@@ -442,5 +442,30 @@ void main() {
       expect(controller.state.phase, LoginPhase.success);
       expect(controller.state.account?.uid, 'sms-9');
     });
+
+    test('写入期间取消会回滚迟到缓存并保持取消态', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway();
+      final store = GatedAccountStore()..blockWrites = true;
+      final controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+      const scope = AccountScope(MusicProvider.netease);
+
+      gateway.pollResults.add(const QrPollResult(code: 803));
+      await controller.startQr(LoginMethod.neteaseQr);
+      await clock.elapse(const Duration(seconds: 1));
+      expect(store.writeGates, hasLength(1));
+
+      await controller.cancel();
+      store.writeGates.single.complete();
+      await clock.flushMicrotasks();
+
+      expect(controller.state.phase, LoginPhase.cancelled);
+      expect(await store.read(scope), isNull);
+    });
   });
 }
