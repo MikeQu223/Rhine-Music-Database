@@ -336,9 +336,9 @@ class PlaybackQueue {
     _switchProvider(provider ?? inferred);
     Track? selected;
     if (savedIndex >= 0 && savedIndex < entries.length) {
-      final map = asJsonMap(entries[savedIndex]) ?? const <String, Object?>{};
       final track = _asTrack(entries[savedIndex]);
-      if (track != null && track.isSong && !asBool(map['deferred'])) {
+      if (track != null && track.isSong && track.id.isNotEmpty) {
+        // deferred 项此时还没有完整条目，选中身份由 ID 镜像在补全后落位。
         selected = track;
       }
     }
