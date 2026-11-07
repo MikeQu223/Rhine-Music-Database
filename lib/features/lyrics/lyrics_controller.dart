@@ -137,6 +137,8 @@ class LyricsController extends ChangeNotifier {
       _offset = _globalOffset;
       _offsetAdjusted = false;
     }
+    // 先占代数：缓存命中也要让更早的在途请求失效。
+    final generation = ++_requestId;
     final cached = retry ? null : _cache[_trackKey(track)];
     if (cached != null) {
       _accept(cached);
@@ -152,7 +154,6 @@ class LyricsController extends ChangeNotifier {
       _notify();
       return;
     }
-    final generation = ++_requestId;
     try {
       final document = await repository.fetch(
         track,

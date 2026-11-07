@@ -1,6 +1,8 @@
 /// 歌词状态机：拉取、空态、错误、同步、双行跳转与来源。
 library;
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/domain/domain.dart';
 import 'package:rhine_music_database/features/lyrics/lyrics.dart';
@@ -207,5 +209,32 @@ void main() {
     expect(controller.document, isNull);
     expect(controller.activeIndex, isNull);
     expect(controller.statusMessage, isEmpty);
+  });
+
+  test('缓存命中会让更早的在途请求失效', () async {
+    final docB = makeDocument(
+      lines: <LyricLine>[makeLine(0, text: 'B1')],
+    );
+    final repository = FakeLyricsRepository(document: docB);
+    final controller = LyricsController(repository: repository);
+    final trackB = makeTrack('b');
+    final trackA = makeTrack('a');
+
+    await controller.load(trackB);
+    final completer = Completer<LyricDocument?>();
+    repository.onFetch = (track, source) => completer.future;
+    final pending = controller.load(trackA);
+    await Future<void>.delayed(Duration.zero);
+
+    await controller.load(trackB);
+    expect(controller.track?.id, 'b');
+
+    completer.complete(
+      makeDocument(lines: <LyricLine>[makeLine(0, text: 'A1')]),
+    );
+    await pending;
+
+    expect(controller.track?.id, 'b');
+    expect(controller.lines.single.text, 'B1');
   });
 }
