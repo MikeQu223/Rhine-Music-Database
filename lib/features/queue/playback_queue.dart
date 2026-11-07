@@ -123,7 +123,10 @@ class PlaybackQueue {
   set provider(MusicProvider value) => _switchProvider(value);
 
   /// 切换平台：丢弃不兼容条目、隔离在途补全，并尽量保留同一平台的选中项。
-  void _switchProvider(MusicProvider target) {
+  ///
+  /// provider 与 generation 必须同增：[_fetchNext] 的 provider 形参依赖该
+  /// 不变量与 [_provider] 保持一致，否则迟到批次会按错误平台出版。
+  void _switchProvider(MusicProvider target, {bool notify = true}) {
     if (target == _provider) {
       return;
     }
@@ -151,7 +154,9 @@ class PlaybackQueue {
     }
     _selectedKey = selection;
     _resetIdsFromItems();
-    _notify();
+    if (notify) {
+      _notify();
+    }
   }
 
   QueueTrackFetcher? get fetcher => _fetcher;
@@ -346,7 +351,8 @@ class PlaybackQueue {
       }
     }
     final target = provider ?? inferred;
-    _switchProvider(target);
+    // 紧随其后的 _publish 必然通知，静音中间态。
+    _switchProvider(target, notify: false);
     final complete = <QueueItem>[];
     final ids = <String>[];
     final seen = <String>{};
@@ -411,7 +417,8 @@ class PlaybackQueue {
         (sample == null
             ? _provider
             : MusicProvider.parse(sample.provider, fallback: _provider));
-    _switchProvider(target);
+    // 紧随其后的 _publishResolved 必然通知，静音中间态。
+    _switchProvider(target, notify: false);
     final keepSelection = selectedKey.startsWith('${target.wire}:')
         ? selectedKey
         : '';
@@ -467,9 +474,10 @@ class PlaybackQueue {
       _notify();
       return;
     }
+    // 代际必须在通知监听者之前捕获：回调里可能已切平台/取消加载。
+    final generation = _generation;
     _loading = true;
     _notify();
-    final generation = _generation;
     await _fetchNext(generation, target);
   }
 
