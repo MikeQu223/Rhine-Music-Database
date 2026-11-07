@@ -37,11 +37,11 @@ class SessionController extends ChangeNotifier {
     this.onAccountChanged,
     this.onLogout,
   })  : _gateway = gateway,
-        _store = store,
+        _store = SerializedAccountStore(store),
         _preferences = preferences {
     login = LoginController(
       gateway: gateway is LoginGateway ? gateway as LoginGateway : _UnsupportedLoginGateway(),
-      store: store,
+      store: _store,
       clock: clock,
       onAuthenticated: _handleAuthenticated,
     );

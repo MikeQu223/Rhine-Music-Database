@@ -258,6 +258,29 @@ class ThrowingAccountStore implements AccountStore {
   }
 }
 
+/// 写入可被闸门卡住的账号 store：验证迟到写入与退出清理的先后顺序。
+class GatedAccountStore implements AccountStore {
+  final MemoryAccountStore _inner = MemoryAccountStore();
+  bool blockWrites = false;
+  final List<Completer<void>> writeGates = <Completer<void>>[];
+
+  @override
+  Future<Account?> read(AccountScope scope) => _inner.read(scope);
+
+  @override
+  Future<void> write(AccountScope scope, Account account) async {
+    if (blockWrites) {
+      final gate = Completer<void>();
+      writeGates.add(gate);
+      await gate.future;
+    }
+    await _inner.write(scope, account);
+  }
+
+  @override
+  Future<void> clear(AccountScope scope) => _inner.clear(scope);
+}
+
 /// 可阻塞的偏好存储：用于验证并发切换时作用域写入的先后顺序。
 class GatedSessionPreferences implements SessionPreferences {
   AccountScope? _scope;
