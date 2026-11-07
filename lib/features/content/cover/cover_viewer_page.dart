@@ -156,7 +156,7 @@ class _CoverViewerPageState extends State<CoverViewerPage> {
   Widget _back(Size size, ThemeData theme) {
     final side = size.shortestSide * 0.78;
     return Container(
-      key: const ValueKey('cover-back'),
+      key: const ValueKey('cover-back-face'),
       width: side,
       height: side,
       padding: const EdgeInsets.all(20),
