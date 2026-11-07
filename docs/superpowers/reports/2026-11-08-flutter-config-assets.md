@@ -5,7 +5,8 @@
 - 分支：`flutter-config-assets`
 - 基线提交：`89493eb`（build: 初始化 Flutter 项目结构并配置 Android 平台）
 - stage1 提交：`aaab398`（build: 注册 Rhine 字体与 Android 3D 场景资源）
-- stage2 提交：本文件所在提交，最终 SHA 见交付报告
+- stage2 提交：`3ab2189`（build: 登记播放与存储依赖占位并补齐资源审计）
+- stage3 提交：本文件所在提交（docs: 校正资产体积、补插件原生集成风险与发布阻塞）
 - 审查方式：**纯静态**。未运行 `flutter` / `dart` / `pub` / `build` / `test` / `analyze` / `gradle` / `adb` / 真机。
 
 计划依据（行号均指 `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`）：
@@ -23,7 +24,8 @@
 3. **3D 引擎未引入**：M0.5 候选 A/B 尚未实测、无设备、无选定引擎；因此没有加入 `flutter_scene` 或任何其他 3D renderer。
 4. **未解阻塞**：7 个插件的精确版本选择与 lock 重生成需要 owner 审批及一次获准的 `pub get`；本次任务被禁止运行 pub，故只能登记为 blocked。
 5. **字体内部名差异非阻塞**：四个 OTF 的内部 family 是 `"Rhine MiSans"`（有空格），pubspec 声明为 `RhineMiSans`（无空格）；Flutter 以 pubspec family 为准，M2 token 使用的正是 `RhineMiSans`，资产路径逐一匹配。
-6. **全量清点完成**：`Assets/` 共 49 个文件（61,913,310 B ≈ 59 MB），仅 9 个注册（4 个 3D + 5 个字体）。其余 40 个为 Qt 遗留参考/角标/图标主图/字形元数据与 2 个重复 GLB；因 `assets:` 逐文件列举、无目录通配，它们不会被分包进 APK（见 §2.4）。
+6. **全量清点完成**：`Assets/` 共 49 个文件（61,913,310 B / 59.05 MiB），仅 9 个注册（4 个 3D + 5 个字体，合计 35,178,936 B）。其余 40 个为 Qt 遗留参考/角标/图标主图/字形元数据与 2 个重复 GLB；因 `assets:` 逐文件列举、无目录通配，它们不会被分包进 APK（见 §2.4）。
+7. **发布侧阻塞（范围外，R1）**：`android/app/src/main/AndroidManifest.xml` 没有任何 `<uses-permission>`，`INTERNET` 只在 debug/profile manifest 声明；本次登记的联网插件栈（流播放、封面下载）在 release 会静默失败。归属 M0 Android owner，本次只记录不改（见 §4.4）。
 
 > 证据文件位置：本工作树（基线 `aaab398`）不含计划与 gate 文档。计划位于仓库主 checkout 的
 > `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`，M0.5 gate 位于
@@ -180,6 +182,22 @@
 
 补充旁证（**不构成 lock 证据，未采用**）：本机 pub cache 中存在 `shared_preferences 2.5.6`、`path_provider 2.1.6` 及其平台包；其余 5 个包未在本地 cache 中发现。即使存在 cache，也不能替代 lock 的版本+sha256 证据。
 
+### 4.4 插件原生集成风险（仅静态核查，未验证）
+
+下列风险均在仓库内静态确认，**未**经过任何构建或设备验证（见 B4）。manifest 与 Gradle 属 M0 Android owner 范围（边界同 §5 的 G0.5-P3/P4），本次**未修改**。
+
+| ID | 风险 | 仓库证据 | 影响 | 归属 |
+| --- | --- | --- | --- | --- |
+| R1 | release 缺 `INTERNET` 权限 | `android/app/src/main/AndroidManifest.xml` 全文无 `<uses-permission>`；仅 `android/app/src/debug/AndroidManifest.xml:6` 与 `android/app/src/profile/AndroidManifest.xml:6` 声明 | release APK 无法联网：流播放、`cached_network_image` 封面下载全部失败（debug 正常、release 静默失败） | M0 Android owner |
+| R2 | `audio_service` 需要 Android 前台服务 | main manifest 无 `<service>`、无 `FOREGROUND_SERVICE` 权限 | 后台播放、通知栏/锁屏控制不可用 | M0 Android owner |
+| R3 | `minSdk` 未显式固定 | `android/app/build.gradle.kts:22` 为 `minSdk = flutter.minSdkVersion` | 插件各自有下界，版本批准后可能被迫抬高 minSdk | 依赖 owner + Android owner |
+| R4 | `ndkVersion` 同样继承默认 | `android/app/build.gradle.kts:10` 为 `ndkVersion = flutter.ndkVersion` | 若插件带 native 代码，ABI/NDK 需重核 | Android owner |
+| R5 | R8/ProGuard 规则未验证 | 未做 release 构建 | 播放/存储插件若被裁剪会在 release 崩溃 | B4 阶段 |
+| R6 | `any` 会被解析为「当时最新兼容版」 | `pubspec.yaml:48-54` | 任何 `pub get` 都会把最新版写进新 lock；这不是「已决定的版本」 | B1 |
+| R7 | 传递依赖会扩张 lock 清点 | `cached_network_image` 经 `flutter_cache_manager` 引入额外包 | §3 的 27 包清点在 lock 重生成后必然失效，必须重新清点 | B2 |
+
+说明：R1 是本范围外、但会被本次登记的插件栈放大成发布阻塞的最严重项——Flutter 模板只在 debug/profile 声明 `INTERNET`，release 直接继承 main 时就没有网络权限。R1/R2 的修法（补权限、补 service 声明）必须由 Android owner 在获准的构建阶段落地并验证，不能靠 pubspec 注释代替。
+
 ## 5. 3D 引擎决策
 
 M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md`）：
@@ -217,19 +235,21 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | B2 | `pubspec.lock` 未包含 7 个插件，且本任务禁止运行 pub | lock 与 manifest 不一致；`pub get` 会重写 lock | 获准执行 `pub get` 并审查新 lock 的 version+sha256 |
 | B3 | M0.5 3D 引擎 A/B 未实测、未选定、无设备 | 不能添加任何 3D renderer 依赖 | M0.5 gate 完成设备实测并给出选择 |
 | B4 | 运行时/构建验证未做 | 字体加载、原生插件配置、资源打包均未验证 | 后续 CI/设备构建阶段执行 |
+| B5 | release 缺 `INTERNET`、缺前台服务声明（R1/R2） | 联网播放/封面与后台播放将在 release 不可用 | Android owner 在获准构建阶段补 manifest 并验证 |
 
 非阻塞记录：
 
 - 字体内部 family 与 pubspec family 的空格差异，已按 Flutter 语义处理并在 §2.1 记录。
 - M0.5 G0.5-P3/P4（manifest GPU 开关）不在本工作树范围，未修改。
-- `Assets/models/archive-assembly.glb`、`archive-cassette.glb` 与 `Assets/android-3d/` 同哈希（重复 6.6 MB）。未删除：资产文件不属本次 pubspec 所有权；建议由资产 owner 后续去重。
-- `Assets/previews/`（9 个，18 MB）、`Assets/quality/`（18 个）、`Assets/icons/`（8 个）、`Assets/animation/boot-tracks.json`、`Assets/fonts/misans-glyphs.json`、`music-fonts.version` 保留在仓库但未注册，属 Qt 遗留或构建期主图；建议后续迁移/归档，本次不动文件。
+- `Assets/models/archive-assembly.glb`、`archive-cassette.glb` 与 `Assets/android-3d/` 同哈希（重复 6,908,860 B / 6.59 MiB）。未删除：资产文件不属本次 pubspec 所有权；建议由资产 owner 后续去重。去重前需注意 `docs/ANDROID.md:275` 仍把 `Assets/models` 描述为 Python 打包脚本的默认源路径，需先确认旧管线是否还在使用。
+- `Assets/previews/`（9 个，17,836,292 B）、`Assets/quality/`（18 个，65,469 B）、`Assets/icons/`（8 个，227,324 B）、`Assets/animation/boot-tracks.json`、`Assets/fonts/misans-glyphs.json`、`music-fonts.version` 保留在仓库但未注册，属 Qt 遗留或构建期主图；建议后续迁移/归档，本次不动文件。
 
 ## 8. 提交记录
 
 | 阶段 | 提交 | 内容 |
 | --- | --- | --- |
 | stage1 | `aaab398` | 注册 4 个 RhineMiSans 字重、NotoSansSymbols2、4 个 Android 3D 固定输入 |
-| stage2 | 本文件所在提交 | 登记 7 个插件为 blocked 占位；新增本审计文档；lock 未改 |
+| stage2 | `3ab2189` | 登记 7 个插件为 blocked 占位；新增本审计文档；lock 未改 |
+| stage3 | 本文件所在提交 | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）与阻塞 B5 |
 
 基线：`89493eb`。
