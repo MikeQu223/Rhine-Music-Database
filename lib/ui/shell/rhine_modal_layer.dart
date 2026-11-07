@@ -76,11 +76,22 @@ class RhineModalLayer extends StatelessWidget {
       },
       child: entry == null
           ? const SizedBox.shrink(key: ValueKey<String>('rhine-modal-closed'))
-          : _RhineModalContent(
+          // The shell Scaffold already shrinks its body above the IME, so the
+          // bottom inset is cleared before the sheet is built: otherwise
+          // RhineModalSheet would lift itself a second time and leave a gap
+          // the height of the keyboard. A standalone showRhineSheet route is
+          // mounted outside this layer, still sees the raw inset and pads once.
+          : KeyedSubtree(
               key: ValueKey<String>(entry.id),
-              entry: entry,
-              controller: controller,
-              isSheet: isSheet,
+              child: MediaQuery.removeViewInsets(
+                context: context,
+                removeBottom: true,
+                child: _RhineModalContent(
+                  entry: entry,
+                  controller: controller,
+                  isSheet: isSheet,
+                ),
+              ),
             ),
     );
   }
