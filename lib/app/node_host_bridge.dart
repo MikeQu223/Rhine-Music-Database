@@ -12,9 +12,9 @@
 /// - docs/superpowers/reports/flutter-android-m0-checklist.md §5：Dart 先 bind，
 ///   原生只负责启动，不监听端口。
 ///
-/// 静态阶段的边界：除 [NodeHostContract.facts]（状态页展示）外，本文件的
-/// token 生成器、prepare/status 解析器与 start 帧当前没有调用方。它们是下一阶段
-/// 接线的唯一入口，本阶段不执行、也不伪造任何成功结果。
+/// 静态阶段的边界：状态页只读 [NodeHostContract.facts] 与 [NodeHostWiring] 口径；
+/// 本文件的 token 生成器、prepare/status 解析器与 start 帧仍没有调用方。它们是
+/// 下一阶段接线的唯一入口，本阶段不执行、也不伪造任何成功结果。
 library;
 
 import 'dart:convert';
@@ -419,7 +419,7 @@ final class NodeHostStartFrame {
 /// 桥接运行时的接线口径：只陈述“接线到哪一步”，不推断连通性。
 ///
 /// 组合根把通道交给状态页展示时只读这两个字段，因此不必依赖具体通道类型：
-/// 实现了本接口的通道自报口径；没有实现的通道由组合根按“已注入未启动”呈现。
+/// 实现了本接口的通道自报口径；没实现的通道由状态页按“未声明启动”呈现。
 /// 本库的占位通道永远报告 [NodeHostBridgeChannel.wiring]，绝不会报告已连接。
 abstract interface class NodeHostWiring {
   /// 状态页第一列的文案，例如“未接线”。

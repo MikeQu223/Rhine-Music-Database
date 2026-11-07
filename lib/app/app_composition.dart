@@ -8,6 +8,7 @@ library;
 
 import 'dart:async';
 
+import '../bridge/bridge.dart';
 import '../data/key_value_store.dart';
 import '../features/accounts/accounts.dart';
 import '../features/settings/settings.dart';
@@ -27,7 +28,8 @@ class AppComposition {
     required this.nodeHost,
   });
 
-  factory AppComposition.create() {
+  /// [nodeHost] 只按 [BridgeChannel] 契约接入；默认是未接线的占位通道。
+  factory AppComposition.create({BridgeChannel? nodeHost}) {
     final AppSettingsEffects effects = AppSettingsEffects();
     final InMemoryKeyValueStore preferences = InMemoryKeyValueStore();
     final SettingsController settings = SettingsController(
@@ -56,7 +58,7 @@ class AppComposition {
       account: account,
       playback: const UnsupportedAudioEngine(),
       scene: VulkanOnlySceneSelection(),
-      nodeHost: const NodeHostBridgeChannel(),
+      nodeHost: nodeHost ?? const NodeHostBridgeChannel(),
     );
   }
 
@@ -73,8 +75,19 @@ class AppComposition {
   /// 3D 选择：只注册 Vulkan，没有 GLES/2D/Qt 回退。
   final VulkanOnlySceneSelection scene;
 
-  /// NodeHost 通道：契约已对齐原生，传输未接线。
-  final NodeHostBridgeChannel nodeHost;
+  /// NodeHost 通道：只按 [BridgeChannel] 契约持有，默认是未接线的占位通道。
+  ///
+  /// 宿主层的接线实现（`lib/bootstrap/node_host_bridge_channel.dart`，同为
+  /// [NodeHostBridgeChannel] 这个名字）实现同一契约；该目录不在本分支时占位保持
+  /// 默认，状态页因此只报“未接线”。组合根不调用 [BridgeChannel.start]，也不替
+  /// 宿主声明连接成功。
+  final BridgeChannel nodeHost;
+
+  /// 状态页可读的接线口径；通道没有实现 [NodeHostWiring] 时返回 null。
+  NodeHostWiring? get nodeHostWiring {
+    final BridgeChannel channel = nodeHost;
+    return channel is NodeHostWiring ? channel : null;
+  }
 
   /// 组合根当前使用的键值存储；内存实现，宿主目录注入后可替换为文件实现。
   final InMemoryKeyValueStore preferences;
