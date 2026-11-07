@@ -346,6 +346,21 @@ void main() {
       expect(store.values['theme'], 'light');
     });
 
+    test('效果与写入同时失败时报告组合状态', () async {
+      final store = MockPreferenceStore();
+      final effects = MockSettingsEffects();
+      final controller = buildSettingsController(store: store, effects: effects);
+      await controller.load();
+      effects.applyError = StateError('engine');
+      store.writeError = StateError('disk full');
+
+      await controller.restoreDefaults();
+
+      expect(controller.status, SettingsController.restoreEffectFailureStatus);
+      expect(controller.restoring, isFalse);
+      expect(controller.valueOf('theme'), 'light');
+    });
+
     test('不重置非持久化动作与桌面设置', () async {
       final store = MockPreferenceStore();
       final effects = MockSettingsEffects();
@@ -531,6 +546,21 @@ void main() {
       expect(store.values['quality'], 'lossless');
       expect(controller.rowsOf(SettingsSectionId.preferences).any((row) => row.id == 'alternative'), isFalse);
     });
+
+    test('切到无音质候选的本地来源时保留原值', () async {
+      final store = MockPreferenceStore(<String, String>{'quality': 'best'});
+      final effects = MockSettingsEffects();
+      final controller = buildSettingsController(store: store, effects: effects);
+      await controller.load();
+      expect(controller.valueOf('quality'), 'best');
+
+      await controller.updateProvider(MusicProvider.local);
+
+      expect(controller.provider, MusicProvider.local);
+      expect(controller.valueOf('quality'), 'best');
+      expect(store.values['quality'], 'best');
+      expect(effects.applied.any((entry) => entry.startsWith('quality:')), isFalse);
+    });
   });
 
   group('动作透传', () {
@@ -549,6 +579,30 @@ void main() {
       expect(effects.switches, 1);
       expect(effects.logins, 1);
       expect(effects.logouts, 1);
+    });
+
+    test('退出成功后清空账号并回到未登录', () async {
+      final effects = MockSettingsEffects();
+      final account = Account(
+        provider: MusicProvider.qq,
+        uid: '7',
+        nickname: '听众',
+        authenticated: true,
+      );
+      final controller = buildSettingsController(
+        store: MockPreferenceStore(),
+        effects: effects,
+        provider: MusicProvider.qq,
+        account: account,
+      );
+      await controller.load();
+
+      await controller.logout();
+
+      expect(effects.logouts, 1);
+      expect(controller.account, isNull);
+      expect(controller.signedIn, isFalse);
+      expect(controller.accountLabel, '未登录');
     });
 
     test('动作效果异常时给出通用提示', () async {
