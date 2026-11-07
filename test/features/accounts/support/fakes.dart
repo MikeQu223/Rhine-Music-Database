@@ -102,6 +102,8 @@ class FakeLoginGateway implements LoginGateway {
   final List<String> checkKeys = <String>[];
 
   final List<String> cancelKeys = <String>[];
+  bool blockCancels = false;
+  final List<Completer<void>> cancelGates = <Completer<void>>[];
 
   int sendSmsCalls = 0;
   final List<String> sentPhones = <String>[];
@@ -110,6 +112,7 @@ class FakeLoginGateway implements LoginGateway {
   int smsLoginCalls = 0;
   Account? smsAccount;
   Object? smsLoginError;
+  Completer<Account>? smsLoginGate;
 
   final List<AccountScope> fetchedScopes = <AccountScope>[];
   final Map<String, Account> accounts = <String, Account>{};
@@ -163,6 +166,11 @@ class FakeLoginGateway implements LoginGateway {
     required String key,
   }) async {
     cancelKeys.add(key);
+    if (blockCancels) {
+      final gate = Completer<void>();
+      cancelGates.add(gate);
+      await gate.future;
+    }
   }
 
   @override
@@ -184,6 +192,10 @@ class FakeLoginGateway implements LoginGateway {
     final error = smsLoginError;
     if (error != null) {
       throw error;
+    }
+    final gate = smsLoginGate;
+    if (gate != null) {
+      return gate.future;
     }
     return smsAccount ?? signedIn(MusicProvider.netease, uid: 'sms-uid');
   }
@@ -222,6 +234,29 @@ class FakeLoginGateway implements LoginGateway {
 }
 
 MemoryAccountStore newStore() => MemoryAccountStore();
+
+/// clear 必定失败的 store：验证退出/失效在缓存清理失败时仍然完成本地登出。
+class ThrowingAccountStore implements AccountStore {
+  ThrowingAccountStore({
+    MemoryAccountStore? backing,
+    this.clearError = const FormatException('cache down'),
+  }) : _backing = backing ?? MemoryAccountStore();
+
+  final MemoryAccountStore _backing;
+  final Object clearError;
+
+  @override
+  Future<Account?> read(AccountScope scope) => _backing.read(scope);
+
+  @override
+  Future<void> write(AccountScope scope, Account account) =>
+      _backing.write(scope, account);
+
+  @override
+  Future<void> clear(AccountScope scope) async {
+    throw clearError;
+  }
+}
 
 /// 可阻塞的偏好存储：用于验证并发切换时作用域写入的先后顺序。
 class GatedSessionPreferences implements SessionPreferences {

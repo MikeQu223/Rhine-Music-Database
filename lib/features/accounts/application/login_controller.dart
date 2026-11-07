@@ -57,6 +57,20 @@ class LoginController extends ChangeNotifier {
       throw ArgumentError.value(method, 'method', '不是二维码登录方式');
     }
     if (_state.cooldown > Duration.zero) {
+      // 冷却期内不能重新生成，但必须把状态机切到本次选择的方式：
+      // 否则面板会拿上一个方式的二维码/文案渲染，形成方式错配。
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      _state = _state.copyWith(
+        method: method,
+        phase: LoginPhase.failed,
+        status: LoginFailureMessages.rateLimited,
+        error: LoginFailureMessages.rateLimited,
+        qrImage: '',
+        qrKey: '',
+        pollCount: 0,
+      );
+      _notify();
       return;
     }
     await cancel(silent: true);
@@ -133,6 +147,10 @@ class LoginController extends ChangeNotifier {
     if (method == null || !method.isSms) {
       return;
     }
+    if (_state.phase == LoginPhase.preparing) {
+      // 正在发送：忽略重复点击，避免重复消耗验证码配额。
+      return;
+    }
     final normalized = phone.trim();
     if (!_isValidPhone(normalized)) {
       _state = _state.copyWith(
@@ -196,6 +214,10 @@ class LoginController extends ChangeNotifier {
         status: '请选择短信登录方式',
       );
       _notify();
+      return;
+    }
+    if (_state.phase == LoginPhase.confirming) {
+      // 已在提交中：忽略重复点击，避免并发创建两个登录会话。
       return;
     }
     final normalizedPhone = phone.trim();
@@ -273,13 +295,16 @@ class LoginController extends ChangeNotifier {
     _notify();
   }
 
-  /// 关闭登录面板时调用；不保留上一次的错误/二维码。
+  /// 关闭登录面板时调用；不保留上一次的错误/二维码，但保留应用侧冷却。
   Future<void> reset() async {
     await cancel(silent: true);
     if (_disposed) {
       return;
     }
-    _state = const LoginState();
+    _state = LoginState(
+      cooldown: _state.cooldown,
+      smsCooldown: _state.smsCooldown,
+    );
     _notify();
   }
 
@@ -326,6 +351,10 @@ class LoginController extends ChangeNotifier {
         timestamp: _timestamp(),
       );
       if (token != _generation || _disposed) {
+        return;
+      }
+      if (_state.method != method) {
+        // 二维码已切到其它方式：本轮结果不再回写，避免方式错配。
         return;
       }
       _state = _state.copyWith(pollCount: nextCount);
@@ -494,6 +523,7 @@ class LoginController extends ChangeNotifier {
       phase: LoginPhase.failed,
       status: message,
       error: message,
+      account: null,
       qrImage: '',
       qrKey: '',
     );
