@@ -24,8 +24,8 @@ device-gated 项状态均为「未验证」。
 | `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
 | `.../MainActivity.kt` | `super.onCreate` 之后调用 `WindowCompat.setDecorFitsSystemWindows(window,false)`（避免 FlutterActivity 在 super 末尾覆盖 legacy visibility）；API<35 系统栏透明，API 28+ 刘海 `shortEdges`；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
 | `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 24 个 JVM 单测（17 + 7，未执行） |
-| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha` 分桶解压并校验 `libnodeSha256`；libnode 与 assets 均先 staging 再原子 rename，失败回滚 |
-| `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐 ≥16384；兼容 bash 3.2，可从任意目录调用 |
+| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha+libnode sha` 分桶解压并校验 `libnodeSha256`（缓存不符先删再解一次，marker 校验后才写）；libnode 与 assets 均先 staging 再原子 rename，staging/backup 位于 `android/app/build/tmp/node-bundle/` 而非 assets 源集 |
+| `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐为 16384 的整数倍；兼容 bash 3.2，可从任意目录调用；工具缺失 exit 2，产物不合格 exit 1 |
 | `android/.gitignore` | 忽略生成的 `jniLibs/` 与 `assets/node/` |
 
 提交（分支 `flutter-m0-android`）：
@@ -52,6 +52,8 @@ device-gated 项状态均为「未验证」。
 - `6073871` 修正 edge-to-edge 时序与系统栏透明
 - `94b81b2` 修正 attach 与配置变更注释
 - `968c69d` 修正 edge-to-edge 的清单状态
+- `896a5dc` 隔离 bundle 暂存目录并加固解压缓存
+- `65a8137` 区分 16 KB 检查的工具缺失与产物不合格
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -114,6 +116,8 @@ device-gated 项状态均为「未验证」。
    的 4 个 LOAD 段 Align 均为 `0x1000`；`check-libnode-16kb.sh` 已在本机对真实产物执行并以
    exit 1 结束。`-Wl,-z,max-page-size=16384` 只作用于 nodehost，不会改变 libnode；
    M0 #6 必须重编 nodejs-mobile 或换用合规产物，而不是改 APK 对齐。
+   release gate 只校验字节数/SHA 与 `bundle.json`，**不包含 LOAD 段页对齐**，因此 gate 绿
+   不等于 #6 通过；`check-libnode-16kb.sh` 必须作为独立必跑项。
 4. **libc++_shared.so**：`ANDROID_STL=c++_shared` 由 AGP/NDK 打包，需用 `unzip -l app-debug.apk`
    确认 APK 内同时存在 `lib/arm64-v8a/libc++_shared.so` 与 `libnode.so`、`libnodehost.so`。
    `llvm-readelf -d` 对真实 libnode 实测 `NEEDED` 为 `libm.so`、`libdl.so`、`liblog.so`、
