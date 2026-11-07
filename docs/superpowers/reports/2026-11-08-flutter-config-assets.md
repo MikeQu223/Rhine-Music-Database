@@ -13,7 +13,7 @@
 
 - §3.3 播放：`:319`（just_audio + audio_service + audio_session）。
 - §3.4 持久化：`:331`（shared_preferences / flutter_secure_storage / 缓存）。
-- §3.8 技术选型：`:416-427`（cached_network_image、音频栈、存储栈；flutter_scene 仅候选）。
+- §3.8 技术选型表：`:416-427`（`:424` cached_network_image、`:425` 音频栈、`:426` 存储栈）。3D 引擎首选/备选见 `:357-358`，选定插件清单见 `:436`（`flutter_scene` 只是首选，从未选定）。
 - §3.6 3D 硬要求：`:349-351`（四个固定资产，不重建模、不换相机、禁止 2D 替代）。
 - §4/M0：`:546`（四字重 + NotoSansSymbols2）。
 
@@ -68,7 +68,7 @@
 证据与约束：
 
 - 计划 `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md:349-351`：直接使用上述四个文件，不重新建模、不换相机；禁止预烘 PNG、2D `Transform`、视频或截面贴图替代 3D。
-- M0.5 gate `.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md:92` 的 G0.5-P2 明确：`pubspec.yaml` 注册 `Assets/android-3d/**` 属 M0 owner；本次已由 config-assets owner 完成。
+- M0.5 gate `.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md:97` 的 G0.5-P2 明确：`pubspec.yaml` 注册 `Assets/android-3d/**` 属 M0 owner；本次已由 config-assets owner 完成。
 - `Assets/android-3d/` 目录当前恰好只有这 4 个文件，无多余预烘图或替代资源。
 
 ### 2.3 pubspec 注册位置
@@ -202,11 +202,13 @@
 
 M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md`）：
 
-- `:92` G0.5-P2：`Assets/android-3d/**` 的 pubspec 注册为 BLOCKED，属 M0 owner；本任务已完成注册。
-- `:95` G0.5-P5：候选 A `flutter_scene` 依赖/API 未确认，保持 seam。
-- `:96` G0.5-P6：候选 B（`just_graphics_engine` / `glint_engine` / `flutter3d`）可构建性未确认。
-- `:102-107`：A/B 均未采集、未测、未跑、未选定；没有设备。
-- `:93-94` G0.5-P3/P4：Android manifest 的 `EnableFlutterGPU` / `ImpellerBackend=vulkan` 属 M0 Android owner，本任务未改、也不应改。
+- `:97` G0.5-P2：`pubspec.yaml` 注册 `Assets/android-3d/**` 为 BLOCKED，属 M0 owner；本任务已完成注册。
+- `:100` G0.5-P5：候选 A `flutter_scene` 依赖/API 未确认，保持 seam。
+- `:101` G0.5-P6：候选 B（`just_graphics_engine` / `glint_engine` / `flutter3d`）可构建性未确认。
+- `:105-112`：§4.2 A/B 比较表两行结论均为「未比较 / 未通过 / 未选定」，`:110-112` 明确「当前没有候选 A/B 比较结果」「当前没有选定引擎」，且无设备（G0.5-P1 见 `:96`）。
+- `:98-99` G0.5-P3/P4：Android manifest 的 `EnableFlutterGPU` / `ImpellerBackend=vulkan` 属 M0 Android owner，本任务未改、也不应改。
+
+> 行号说明：以上 gate 行号本轮已在 M0.5 侧最新提交 `eb7418e` 上重新核对；gate 文档仍会被 M0.5 owner 修改，引用时应以 `G0.5-Pn` ID 为准，行号仅作定位。
 
 因此：
 
@@ -241,6 +243,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 
 - 字体内部 family 与 pubspec family 的空格差异，已按 Flutter 语义处理并在 §2.1 记录。
 - M0.5 G0.5-P3/P4（manifest GPU 开关）不在本工作树范围，未修改。
+- M2 侧 `lib/ui/core/tokens/rhine_typography.dart:8-12` 的注释仍写着「`pubspec.yaml` 尚未声明 `fonts:`」，本次注册后该注释已过时（运行不受影响，family/asset 常量仍正确）。属 M2 owner，本次不改。
 - `Assets/models/archive-assembly.glb`、`archive-cassette.glb` 与 `Assets/android-3d/` 同哈希（重复 6,908,860 B / 6.59 MiB）。未删除：资产文件不属本次 pubspec 所有权；建议由资产 owner 后续去重。去重前需注意 `docs/ANDROID.md:275` 仍把 `Assets/models` 描述为 Python 打包脚本的默认源路径，需先确认旧管线是否还在使用。
 - `Assets/previews/`（9 个，17,836,292 B）、`Assets/quality/`（18 个，65,469 B）、`Assets/icons/`（8 个，227,324 B）、`Assets/animation/boot-tracks.json`、`Assets/fonts/misans-glyphs.json`、`music-fonts.version` 保留在仓库但未注册，属 Qt 遗留或构建期主图；建议后续迁移/归档，本次不动文件。
 
