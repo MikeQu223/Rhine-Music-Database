@@ -70,6 +70,14 @@ void main() {
     expect(plan.stopsAfterCurrent, isFalse);
   });
 
+  test('两首歌环形预取不含当前行', () {
+    final plan = strategy.plan(
+      stateOf(makeTracks(<String>['a', 'b']), selectedIndex: 0),
+    );
+
+    expect(plan.rows, <int>[1]);
+  });
+
   test('环形预取超长前瞻不重复', () {
     final plan = strategy.plan(
       stateOf(tracks.sublist(0, 3), selectedIndex: 1),
