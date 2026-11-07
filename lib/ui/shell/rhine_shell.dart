@@ -139,11 +139,30 @@ class _RhineShellState extends State<RhineShell> {
     // A rotation happened: remember where every section was and re-apply the
     // offsets once the new viewports have been laid out.
     _controller.invalidateLayout();
+    _scheduleScrollRestore(attempt: 0);
+  }
+
+  /// Attempts allowed for one geometry change (rotation or split change).
+  static const int _maxScrollRestoreAttempts = 3;
+
+  /// Re-applies the remembered offsets once the new viewports exist.
+  ///
+  /// A single post-frame callback is not always enough: the first frame after
+  /// a rotation can still report zero extents for a list that has not been
+  /// measured yet, and [RhineShellController.restoreScrollOffsets] leaves such
+  /// offsets pending rather than clamping them to zero. Retrying a bounded
+  /// number of frames makes the restore reliable without animating anything,
+  /// so the retry is invisible to the user.
+  void _scheduleScrollRestore({required int attempt}) {
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
       if (!mounted) {
         return;
       }
       _controller.restoreScrollOffsets();
+      if (_controller.pendingScrollRestore &&
+          attempt + 1 < _maxScrollRestoreAttempts) {
+        _scheduleScrollRestore(attempt: attempt + 1);
+      }
     });
   }
 
