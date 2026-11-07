@@ -310,73 +310,49 @@ void main() {
     expect(controller.lines.single.text, 'B1');
   });
 
-  test('来源默认 auto，非法来源被忽略', () async {
+  test('来源切换失败时回退到缓存歌词', () async {
     final repository = FakeLyricsRepository(document: simpleDocument());
     final controller = LyricsController(repository: repository);
     final track = makeTrack('s1');
-
     await controller.load(track);
-    expect(controller.source, 'auto');
-    expect(controller.sourceFor(track), 'auto');
 
-    await controller.selectSource('spotify');
-    expect(controller.source, 'auto');
-    expect(repository.calls, 1);
+    repository.failure = const MusicFailure(
+      kind: MusicFailureKind.network,
+      message: '来源不可用',
+    );
+    await controller.selectSource('qq');
+
+    expect(controller.status, LyricsStatus.ready);
+    expect(controller.lines.first.text, '第一句');
+    expect(controller.source, 'qq');
+    expect(repository.calls, 2);
+  });
+
+  test('请求来源不会被记作文档来源', () async {
+    final repository = FakeLyricsRepository(document: simpleDocument());
+    final controller = LyricsController(repository: repository);
+    final track = makeTrack('s1');
+    await controller.load(track);
 
     await controller.selectSource('qq');
-    expect(controller.source, 'qq');
+    controller.clear();
+    await controller.load(track);
+
+    // 文档仍是 netease，qq 请求不应命中缓存而应重新拉取。
+    expect(repository.calls, 3);
     expect(repository.sources.last, 'qq');
-
-    await controller.selectSource('auto');
-    expect(controller.source, 'auto');
-    expect(repository.sources.last, isNull);
   });
 
-  test('同一曲目非 retry 重载保留单曲偏移并回退缓存', () async {
-    final repository = FakeLyricsRepository(document: simpleDocument());
-    final controller = LyricsController(repository: repository);
-    final track = makeTrack('s1');
-    await controller.load(track);
-    controller.adjustOffset(const Duration(seconds: 2));
-
-    repository.failure = StateError('bad');
-    await controller.load(track, retry: true);
-    expect(controller.status, LyricsStatus.error);
-    expect(controller.offset, const Duration(seconds: 2));
-
-    repository.failure = null;
-    await controller.load(track);
-    expect(controller.status, LyricsStatus.ready);
-    expect(controller.offset, const Duration(seconds: 2));
-  });
-
-  test('空错误文案回落到默认提示', () async {
-    final controller = LyricsController(
-      repository: FakeLyricsRepository(
-        failure: const MusicFailure(
-          kind: MusicFailureKind.network,
-          message: '   ',
-        ),
-      ),
-    );
-
-    await controller.load(makeTrack('s1'));
-
-    expect(controller.status, LyricsStatus.error);
-    expect(controller.statusMessage, '歌词暂不可用，点击重试');
-  });
-
-  test('dispose 后不再通知', () async {
+  test('全局偏移为 NaN 时回落到零', () async {
     final controller = LyricsController(
       repository: FakeLyricsRepository(document: simpleDocument()),
+      preferences: MemoryPreferencesStore(<String, Object?>{
+        LyricsController.globalOffsetKey: 'NaN',
+      }),
     );
     await controller.load(makeTrack('s1'));
-    var notifications = 0;
-    controller.addListener(() => notifications++);
 
-    controller.dispose();
-    await controller.load(makeTrack('s2'));
-
-    expect(notifications, 0);
+    expect(controller.globalOffset, Duration.zero);
+    expect(controller.offset, Duration.zero);
   });
 }

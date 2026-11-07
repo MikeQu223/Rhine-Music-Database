@@ -194,6 +194,13 @@ class LyricsController extends ChangeNotifier {
       if (generation != _requestId || _disposed) {
         return;
       }
+      final fallback = _cache[key];
+      if (fallback != null) {
+        // 来源切换/重载失败时保留旧歌词，不预删唯一缓存副本。
+        _touchCache(key);
+        _accept(fallback);
+        return;
+      }
       _status = LyricsStatus.error;
       _errorMessage = _messageFor(error);
       _notify();
@@ -331,6 +338,9 @@ class LyricsController extends ChangeNotifier {
 
   int? _indexAt(LyricDocument document, Duration position) {
     final lines = document.lines;
+    // 注意：M1 LyricDocument.lineIndexAt 用 position - offset，Qt 用
+    // position + document.offsetMs + userOffset；两者符号相反。这里按 Qt，
+    // 与 seekPositionForLine 的扣回逻辑保持一致。
     final target = position.inMilliseconds +
         document.offset.inMilliseconds +
         _offset.inMilliseconds;
@@ -372,10 +382,14 @@ class LyricsController extends ChangeNotifier {
   void _cachePut(String key, LyricDocument document, {String? source}) {
     _cache.remove(key);
     _cache[key] = document;
-    if (source == null || source.isEmpty || source == 'auto') {
+    // 记录文档真实来源，而不是请求来源：M1 目前忽略 source 参数，
+    // 若把请求的 qq 当成来源会让 netease 文档误命中。
+    final provenance =
+        document.source.isNotEmpty ? document.source : (source ?? '');
+    if (provenance.isEmpty || provenance == 'auto') {
       _cacheSources.remove(key);
     } else {
-      _cacheSources[key] = source;
+      _cacheSources[key] = provenance;
     }
     while (_cache.length > cacheLimit) {
       final oldest = _cache.keys.first;
@@ -404,6 +418,7 @@ class LyricsController extends ChangeNotifier {
     final document = _cache.remove(key);
     if (document != null) {
       _cache[key] = document;
+      unawaited(_persistCache());
     }
   }
 
@@ -494,7 +509,7 @@ class LyricsController extends ChangeNotifier {
       // Qt 以字符串写入 QString::number，读取时兼容旧偏好。
       final text = preferences.getString(globalOffsetKey);
       final parsed = double.tryParse(text ?? '');
-      raw = parsed == null ? null : parsed.round();
+      raw = parsed == null || !parsed.isFinite ? null : parsed.round();
     }
     _globalOffset = _clampOffset(Duration(milliseconds: raw ?? 0));
     _offset = _globalOffset;
