@@ -82,10 +82,24 @@ fun verifyNodeBundleManifest(assetsRoot: File, manifestFile: File, problems: Mut
             problems.add("${manifestFile.path} files[$index] 的 sha256 不是 64 位小写十六进制")
             return@forEachIndexed
         }
-        val normalized = path.replace('\\', '/')
+        // 与 NodeBundle.safeRelativePath 保持一致：拒绝反斜杠与 NUL，而不是把两者“修好”，
+        // 否则 gate 可能放行一份运行时会拒绝的清单。
+        if (path.contains('\\') || path.contains('\u0000')) {
+            problems.add("${manifestFile.path} 的资源路径含反斜杠或 NUL: $path")
+            return@forEachIndexed
+        }
+        val normalized = path
         val segments = normalized.split('/')
         if (normalized.startsWith("/") || segments.any { it.isEmpty() || it == "." || it == ".." }) {
             problems.add("${manifestFile.path} 含不安全路径: $path")
+            return@forEachIndexed
+        }
+        if (normalized == "bundle.json" || normalized == ".bundle-stamp.json") {
+            problems.add("${manifestFile.path} 不能声明保留文件: $path")
+            return@forEachIndexed
+        }
+        if (!listedPaths.add(normalized)) {
+            problems.add("${manifestFile.path} 含重复条目: $path")
             return@forEachIndexed
         }
         val file = File(assetsRoot, normalized)
@@ -117,7 +131,6 @@ fun verifyNodeBundleManifest(assetsRoot: File, manifestFile: File, problems: Mut
             problems.add("${manifestFile.path} 文件 SHA-256 不符: $path")
             return@forEachIndexed
         }
-        listedPaths.add(normalized)
     }
     listOf("MusicBridge/ios-runtime.cjs", "MusicBridge/worker.cjs").forEach { required ->
         if (!listedPaths.contains(required)) {
