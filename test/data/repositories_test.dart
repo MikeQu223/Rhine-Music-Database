@@ -7,7 +7,7 @@ import '../support/fake_bridge_channel.dart';
 
 Map<String, Object?> song(String id) => <String, Object?>{'id': id, 'name': '歌曲' + id, 'ar': <Object?>[]};
 
-Track track(String id) => Track(provider: MusicProvider.netease, id: id, title: '歌曲' + id, artist: '歌手');
+Track track(String id) => Track(provider: MusicProvider.netease.wire, id: id, title: '歌曲' + id, artist: '歌手');
 
 FakeBridgeChannel channelWithBody(Map<String, Object?> body) {
   final channel = FakeBridgeChannel();

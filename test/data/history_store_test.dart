@@ -5,7 +5,7 @@ import 'package:rhine_music_database/domain/models/library_item.dart';
 import 'package:rhine_music_database/domain/provider.dart';
 
 Track track(String id, {String wiki = '百科', String description = '简介'}) => Track(
-      provider: MusicProvider.netease,
+      provider: MusicProvider.netease.wire,
       id: id,
       title: '歌曲' + id,
       artist: '歌手',
