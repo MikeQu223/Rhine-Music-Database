@@ -51,7 +51,7 @@ class LibraryCapabilities {
           canLike: allows('mutations', 'likeSong'),
           canViewPlaylists: true,
           canViewCollectedAlbums: true,
-          canViewCollectedArtists: true,
+          canViewCollectedArtists: false,
           canCreatePlaylist:
               allows('playlistManagement', 'createPlaylist'),
           canRenamePlaylist:
@@ -67,8 +67,8 @@ class LibraryCapabilities {
           uid: account.uid,
           isSignedIn: account.isSignedIn,
           canViewPlaylists: true,
-          canViewCollectedAlbums: true,
-          canViewCollectedArtists: true,
+          canViewCollectedAlbums: false,
+          canViewCollectedArtists: false,
         );
       case MusicProvider.siren:
         // 塞壬使用本地收藏夹，不要求账号体系；写权限由本地集合承载。

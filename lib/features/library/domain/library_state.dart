@@ -29,7 +29,7 @@ class LibraryState {
     this.pages = const <LibrarySection, LibraryPage<MediaItem>>{},
     this.likedStates = const <String, bool>{},
     this.openPlaylist,
-    this.sort = LibrarySort.title,
+    this.sort = LibrarySort.none,
     this.group = LibraryGroup.none,
     this.loading = false,
     this.loadingMore = false,
