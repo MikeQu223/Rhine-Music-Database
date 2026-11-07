@@ -17,6 +17,7 @@ import '../queue/playback_queue.dart';
 import 'audio_engine.dart';
 import 'playback_fallback.dart';
 import 'playback_quality.dart';
+import 'playback_recovery.dart';
 import 'playback_resolver.dart';
 import 'preferences_store.dart';
 
@@ -28,11 +29,14 @@ class PlaybackController extends ChangeNotifier {
     PreferencesStore? preferences,
     PlaybackHistoryStore? history,
     PlaybackResolutionPolicy? resolutionPolicy,
+    List<Duration>? recoveryDelays,
     this.headersProvider,
   })  : _engine = engine,
         _resolver = resolver,
         _resolutionPolicy =
             resolutionPolicy ?? const QualityFallbackPlaybackPolicy(),
+        _recoveryDelays = List<Duration>.unmodifiable(
+            recoveryDelays ?? defaultPlaybackRecoveryDelays),
         queue = queue ?? PlaybackQueue(),
         _preferences = preferences ?? MemoryPreferencesStore(),
         _history = history {
@@ -48,6 +52,7 @@ class PlaybackController extends ChangeNotifier {
   final AudioEngine _engine;
   final PlaybackResolver _resolver;
   final PlaybackResolutionPolicy _resolutionPolicy;
+  final List<Duration> _recoveryDelays;
   final PreferencesStore _preferences;
   final PlaybackHistoryStore? _history;
   final PlaybackQueue queue;
@@ -85,6 +90,7 @@ class PlaybackController extends ChangeNotifier {
   String _status = '';
   String _actualQuality = '';
   PlaybackResolution? _lastResolution;
+  Timer? _recoveryTimer;
 
   MusicProvider get provider => queue.provider;
 
@@ -156,6 +162,7 @@ class PlaybackController extends ChangeNotifier {
     if (queueIndex != null) {
       queue.select(queueIndex);
     }
+    _cancelRecovery();
     _generation++;
     _resumePosition = resumePosition;
     _resumePaused = resumePosition != null && resumePaused;
@@ -285,11 +292,18 @@ class PlaybackController extends ChangeNotifier {
     }
     if (!_loading && status.error != null) {
       final error = status.error!;
-      if (!_failed &&
-          status.recoverable &&
-          _recoveryAttempts < maxRecoveryAttempts &&
-          queue.provider.isOnline) {
-        unawaited(recoverPlayback());
+      final plan = _failed
+          ? null
+          : planPlaybackRecovery(
+              error: error,
+              engineRecoverable: status.recoverable,
+              online: queue.provider.isOnline,
+              attempts: _recoveryAttempts,
+              maxAttempts: maxRecoveryAttempts,
+              delays: _recoveryDelays,
+            );
+      if (plan != null) {
+        _scheduleRecovery(plan);
         return;
       }
       _fail(_errorMessage(error));
@@ -298,11 +312,37 @@ class PlaybackController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> recoverPlayback() async {
-    final track = _current;
-    if (track == null) {
+  void _scheduleRecovery(PlaybackRecoveryPlan plan) {
+    if (_recoveryTimer != null) {
       return;
     }
+    final generation = _generation;
+    _status = '播放中断，正在恢复（' +
+        plan.attempt.toString() +
+        '/' +
+        maxRecoveryAttempts.toString() +
+        '）…';
+    _notify();
+    _recoveryTimer = Timer(plan.delay, () {
+      _recoveryTimer = null;
+      if (_disposed || generation != _generation) {
+        return;
+      }
+      unawaited(recoverPlayback());
+    });
+  }
+
+  void _cancelRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+  }
+
+  Future<void> recoverPlayback() async {
+    final track = _current;
+    if (track == null || _recoveryAttempts >= maxRecoveryAttempts) {
+      return;
+    }
+    _cancelRecovery();
     _recoveryAttempts++;
     _generation++;
     _resumePosition = _position;
@@ -310,7 +350,11 @@ class PlaybackController extends ChangeNotifier {
     _loading = true;
     _failed = false;
     _actualQuality = '';
-    _status = '正在恢复播放（' + _recoveryAttempts.toString() + '/2）…';
+    _status = '正在恢复播放（' +
+        _recoveryAttempts.toString() +
+        '/' +
+        maxRecoveryAttempts.toString() +
+        '）…';
     _notify();
     await _safeStop();
     await _prepare(track);
@@ -416,6 +460,7 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
     _quality = value;
+    _cancelRecovery();
     await _preferences.setString('quality', value.wire);
     final track = _current;
     if (track == null || (_loading && _resumePosition == null)) {
@@ -445,6 +490,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    _cancelRecovery();
     _generation++;
     _resumePosition = null;
     _resumePaused = false;
@@ -514,11 +560,14 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void _fail(String message) {
+    _cancelRecovery();
     if (!_restoringSession) {
       _resumePosition = null;
     }
     _failed = true;
     _loading = false;
+    _playing = false;
+    _seekable = false;
     _actualQuality = '';
     _status = message;
     _notify();
@@ -607,6 +656,7 @@ class PlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelRecovery();
     unawaited(_statusSubscription.cancel());
     super.dispose();
   }

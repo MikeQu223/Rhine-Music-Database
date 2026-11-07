@@ -283,6 +283,7 @@ void main() {
     final controller = PlaybackController(
       engine: engine,
       resolver: FakePlaybackResolver(),
+      recoveryDelays: const <Duration>[Duration.zero, Duration.zero],
     );
     await controller.play(makeTrack('1'));
 
