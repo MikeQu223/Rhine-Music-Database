@@ -116,9 +116,9 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void * /*reserved*/) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jclass clazz,
+Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jobject instance,
                                                     jstring script_path, jint port, jstring token) {
-    if (environment == nullptr || clazz == nullptr || script_path == nullptr || token == nullptr) {
+    if (environment == nullptr || instance == nullptr || script_path == nullptr || token == nullptr) {
         return JNI_FALSE;
     }
     if (port <= 0 || port > 65535) {
@@ -145,10 +145,16 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jclass 
     }
 
     if (g_node_host_class == nullptr) {
-        g_node_host_class = static_cast<jclass>(environment->NewGlobalRef(clazz));
-        if (g_node_host_class != nullptr) {
-            g_runtime_exited =
-                environment->GetStaticMethodID(g_node_host_class, "onRuntimeExited", "(I)V");
+        // NodeHost 是 Kotlin object，native 方法是实例方法；用 receiver 取声明类，
+        // 再缓存成全局引用供 runtime 线程回调 onRuntimeExited。
+        jclass local_class = environment->GetObjectClass(instance);
+        if (local_class != nullptr) {
+            g_node_host_class = static_cast<jclass>(environment->NewGlobalRef(local_class));
+            environment->DeleteLocalRef(local_class);
+            if (g_node_host_class != nullptr) {
+                g_runtime_exited =
+                    environment->GetStaticMethodID(g_node_host_class, "onRuntimeExited", "(I)V");
+            }
         }
     }
     if (g_node_host_class == nullptr || g_runtime_exited == nullptr) {
@@ -189,6 +195,7 @@ Java_rhine_music_database_node_NodeHost_nativeStart(JNIEnv *environment, jclass 
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_rhine_music_database_node_NodeHost_nativeIsRunning(JNIEnv * /*environment*/, jclass /*clazz*/) {
+Java_rhine_music_database_node_NodeHost_nativeIsRunning(JNIEnv * /*environment*/,
+                                                         jobject /*instance*/) {
     return g_runtime_running.load() ? JNI_TRUE : JNI_FALSE;
 }

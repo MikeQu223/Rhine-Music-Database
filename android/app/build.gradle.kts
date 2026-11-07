@@ -2,6 +2,9 @@ import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
+    // gradle.properties 关闭了 AGP 内置 Kotlin（android.builtInKotlin=false），
+    // MainActivity/NodeHost 与 JVM 单测都需要显式应用 KGP（本文件末尾的 kotlin{} 也依赖它）。
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
