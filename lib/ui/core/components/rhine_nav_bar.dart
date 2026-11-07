@@ -107,6 +107,8 @@ class _RhineNavItem extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
+      onTap: onTap,
+      excludeSemantics: true,
       label: destination.label,
       child: InkWell(
         onTap: onTap,
@@ -115,7 +117,7 @@ class _RhineNavItem extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: RhineSpacing.xs,
-              vertical: RhineSpacing.sm,
+              vertical: RhineSpacing.xxs,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,

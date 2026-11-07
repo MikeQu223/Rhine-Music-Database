@@ -33,23 +33,28 @@ class RhineTopBar extends StatelessWidget {
     final RhineMetrics metrics = context.rhineMetrics;
     final RhineLayout layout = context.rhineLayout;
 
-    final Widget brand = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          'RHINE LAB',
-          maxLines: 1,
-          softWrap: false,
-          style: type.brand.copyWith(color: colors.ink),
-        ),
-        Text(
-          'MUSIC DATABASE',
-          maxLines: 1,
-          softWrap: false,
-          style: type.brandMeta.copyWith(color: colors.inkSecondary),
-        ),
-      ],
+    final Widget brand = ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: layout.isCompact ? 156 : 220),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'RHINE LAB',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: type.brand.copyWith(color: colors.ink),
+          ),
+          Text(
+            'MUSIC DATABASE',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: type.brandMeta.copyWith(color: colors.inkSecondary),
+          ),
+        ],
+      ),
     );
 
     final Widget identity = Column(

@@ -245,6 +245,79 @@ void main() {
     );
   });
 
+  testWidgets('portrait confirm opens a sheet and reports cancel', (WidgetTester tester) async {
+    bool? confirmed;
+    await rhinePumpSurface(
+      tester,
+      surface: rhineSurfacePhoneSmall,
+      brightness: Brightness.light,
+      child: Builder(
+        builder: (BuildContext context) {
+          return Center(
+            child: TextButton(
+              onPressed: () async {
+                confirmed = await showRhineConfirm(
+                  context,
+                  title: '移出资料库',
+                  message: '该曲目仍在磁盘上，只从当前资料库移除。',
+                  confirmLabel: '移除',
+                  destructive: true,
+                );
+              },
+              child: const Text('open confirm'),
+            ),
+          );
+        },
+      ),
+    );
+
+    await tester.tap(find.text('open confirm'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RhineModalSheet), findsOneWidget);
+    expect(tester.getSize(find.byType(RhineModalSheet)).width, lessThanOrEqualTo(RhineSizes.sheetMaxWidth));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(confirmed, isFalse);
+    expect(find.byType(RhineModalSheet), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('modal sheet scrolls instead of overflowing above the keyboard', (WidgetTester tester) async {
+    await rhinePumpSurface(
+      tester,
+      surface: rhineSurfaceLandscapeSmall,
+      brightness: Brightness.light,
+      viewInsets: const EdgeInsets.only(bottom: 240),
+      wrapInScaffold: false,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: RhineModalSheet(
+          title: '筛选资料库',
+          subtitle: '输入关键字后应用筛选',
+          actions: <Widget>[
+            TextButton(onPressed: () {}, child: const Text('重置')),
+            FilledButton(onPressed: () {}, child: const Text('应用')),
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const TextField(decoration: InputDecoration(hintText: '搜索资料库')),
+              for (int index = 0; index < 6; index++)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text('Filter row ' + index.toString()),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('筛选资料库'), findsOneWidget);
+    expect(find.text('应用'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('modal dialog caps width and confirm reports both choices', (WidgetTester tester) async {
     bool confirmed = false;
     bool cancelled = false;
