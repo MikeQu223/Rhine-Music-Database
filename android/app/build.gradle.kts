@@ -286,6 +286,8 @@ kotlin {
 }
 
 dependencies {
+    // WindowCompat 由 MainActivity 直接使用；显式声明，避免依赖 Flutter embedding 的传递版本。
+    implementation("androidx.core:core-ktx:1.13.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- M0 §3.7：联网与播放所需的运行时权限。通知权限在 Android 13+ 首次播放前由 Dart 侧请求。 -->
+    <!-- M0 §3.7：预声明联网与播放所需权限。POST_NOTIFICATIONS 是运行时权限，但 Dart 侧
+         请求逻辑尚未实现；其余为 normal 权限。播放落地时还需补 foregroundServiceType 的 service。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
