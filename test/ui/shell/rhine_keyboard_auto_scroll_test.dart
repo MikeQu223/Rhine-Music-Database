@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/ui/core/responsive/rhine_responsive.dart';
 import 'package:rhine_music_database/ui/shell/rhine_keyboard_auto_scroll.dart';
+import 'package:rhine_music_database/ui/shell/rhine_shell.dart';
+import 'package:rhine_music_database/ui/shell/rhine_shell_controller.dart';
 
 const Size _window = Size(360, 800);
 
@@ -11,31 +14,32 @@ Widget _build({
   int leadingRows = 24,
   int trailingRows = 12,
 }) {
+  // No Scaffold here on purpose: a Scaffold removes the bottom view inset
+  // from the MediaQuery its body sees, which would make the widget blind to
+  // the keyboard. The shell path is covered separately below.
   return MaterialApp(
     home: MediaQuery(
       data: MediaQueryData(size: _window, viewInsets: EdgeInsets.only(bottom: inset)),
-      child: Scaffold(
-        body: SizedBox.expand(
-          child: RhineKeyboardAutoScroll(
+      child: SizedBox.expand(
+        child: RhineKeyboardAutoScroll(
+          controller: controller,
+          child: SingleChildScrollView(
             controller: controller,
-            child: SingleChildScrollView(
-              controller: controller,
-              child: Column(
-                children: <Widget>[
-                  for (int i = 0; i < leadingRows; i += 1)
-                    SizedBox(height: 60, child: Text('row $i')),
-                  if (revealFocus != null)
-                    SizedBox(
-                      height: 60,
-                      child: Focus(
-                        focusNode: revealFocus,
-                        child: const Text('focused field', key: ValueKey<String>('focused-field')),
-                      ),
+            child: Column(
+              children: <Widget>[
+                for (int i = 0; i < leadingRows; i += 1)
+                  SizedBox(height: 60, child: Text('row $i')),
+                if (revealFocus != null)
+                  SizedBox(
+                    height: 60,
+                    child: Focus(
+                      focusNode: revealFocus,
+                      child: const Text('focused field', key: ValueKey<String>('focused-field')),
                     ),
-                  for (int i = 0; i < trailingRows; i += 1)
-                    SizedBox(height: 60, child: Text('tail $i')),
-                ],
-              ),
+                  ),
+                for (int i = 0; i < trailingRows; i += 1)
+                  SizedBox(height: 60, child: Text('tail $i')),
+              ],
             ),
           ),
         ),
@@ -110,6 +114,50 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.offset, closeTo(revealed, 1.0));
+  });
+
+  testWidgets('inside a shell the inset comes from the scope, not the Scaffold body',
+      (WidgetTester tester) async {
+    _useWindow(tester);
+    final RhineShellController shell = RhineShellController();
+    addTearDown(shell.dispose);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+
+    Widget build({required double shellInset}) {
+      return MaterialApp(
+        home: MediaQuery(
+          // This is what the body of a Scaffold sees: no bottom inset left.
+          data: const MediaQueryData(size: _window),
+          child: RhineShellScope(
+            controller: shell,
+            layout: RhineLayout.fromSize(
+              _window,
+              viewInsets: EdgeInsets.only(bottom: shellInset),
+            ),
+            child: Scaffold(
+              body: RhineKeyboardAutoScroll(
+                controller: controller,
+                child: ListView.builder(
+                  controller: controller,
+                  itemCount: 40,
+                  itemBuilder: (BuildContext context, int index) =>
+                      SizedBox(height: 60, child: Text('row $index')),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(build(shellInset: 0));
+    expect(controller.hasClients, isTrue);
+
+    await tester.pumpWidget(build(shellInset: 300));
+    await tester.pumpAndSettle();
+
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
   });
 
   testWidgets('a new controller resets the inset bookkeeping', (WidgetTester tester) async {

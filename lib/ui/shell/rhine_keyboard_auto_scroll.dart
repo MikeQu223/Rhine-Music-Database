@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'rhine_shell.dart';
+
 /// Keeps a scrollable usable while the software keyboard (IME) is open.
 ///
 /// When the keyboard grows, the focused field is revealed with
@@ -9,10 +11,13 @@ import 'package:flutter/material.dart';
 /// [ScrollController] is advanced to its end instead, which keeps freshly
 /// inserted result rows reachable.
 ///
-/// The widget is deliberately unaware of shell geometry: the shell Scaffold
-/// already shrinks its body by [MediaQuery.viewInsets], so revealing the field
-/// only has to move it inside the new viewport. Closing the keyboard never
-/// scrolls back, so the reader keeps the position they were looking at.
+/// Inside a [RhineShell] the inset is read from [RhineShellScope.layout],
+/// because [Scaffold] strips the bottom inset from the [MediaQuery] its body
+/// sees. Outside a shell the widget falls back to
+/// [MediaQuery.viewInsetsOf]. Either way the shell or the Scaffold already
+/// shrinks the viewport, so revealing the field only has to move it inside the
+/// new viewport. Closing the keyboard never scrolls back, so the reader keeps
+/// the position they were looking at.
 ///
 /// The scroll offset survives rotation because the caller owns the
 /// [ScrollController] (the shell keeps one per section in
@@ -64,8 +69,23 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
     }
   }
 
+  /// Bottom inset as seen by the shell, falling back to the ambient query.
+  ///
+  /// A [Scaffold] removes the bottom view inset from the [MediaQuery] it hands
+  /// to its body (`resizeToAvoidBottomInset` does the resizing instead), so
+  /// reading [MediaQuery.viewInsetsOf] here would always report zero inside a
+  /// [RhineShell]. The shell resolves the inset above its Scaffold and exposes
+  /// it through the scope.
+  double _inset() {
+    final RhineShellScope? scope = RhineShellScope.maybeOf(context);
+    if (scope != null) {
+      return scope.layout.keyboardInset;
+    }
+    return MediaQuery.viewInsetsOf(context).bottom;
+  }
+
   void _handleInsets() {
-    final double inset = MediaQuery.viewInsetsOf(context).bottom;
+    final double inset = _inset();
     final bool grown = inset > _lastInset + _insetDelta;
     _lastInset = inset;
     if (!grown) {
