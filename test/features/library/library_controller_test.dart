@@ -451,5 +451,32 @@ void main() {
       expect(controller.state.status, '当前平台不支持创建歌单');
       expect(gateway.createCalls, isEmpty);
     });
+
+    test('塞壬无需登录即可管理本地收藏与歌单', () async {
+      final gateway = FakeLibraryGateway(
+        liked: <MediaItem>[_track('1')],
+      );
+      final controller = _controller(
+        gateway,
+        account: _account(MusicProvider.siren, signedIn: false),
+      );
+
+      await controller.initialize();
+      expect(controller.state.isSignedIn, isFalse);
+      expect(controller.state.pageOf(LibrarySection.liked).items, hasLength(1));
+
+      expect(await controller.like(_track('2')), isTrue);
+      expect(await controller.createPlaylist('本地歌单'), isTrue);
+      final created = controller.state
+          .pageOf(LibrarySection.myPlaylists)
+          .items
+          .single as Playlist;
+      expect(created.creatorId, 'siren-local');
+      expect(await controller.renamePlaylist(created, '改名歌单'), isTrue);
+      expect(
+        controller.state.pageOf(LibrarySection.myPlaylists).items.single.title,
+        '改名歌单',
+      );
+    });
   });
 }
