@@ -38,7 +38,7 @@ class QueueItem {
   String get artist => track.artistsLabel;
 
   /// 对齐 Qt PlaybackQueue::identity（provider:id），不含 kind。
-  String get identity => track.provider.wire + ':' + track.id;
+  String get identity => track.provider + ':' + track.id;
 
   Duration get duration => track.duration;
 
@@ -71,7 +71,7 @@ class BrowseSnapshot {
     this.discoverTab = 'playlists',
     this.discoverOffset = 0,
     this.discoverCategory = '全部',
-    this.newSongArea = '全部',
+    this.newSongArea = '5',
     this.current,
   });
 
@@ -108,8 +108,12 @@ class BrowseSnapshot {
     if (rawOffsets != null) {
       rawOffsets.forEach((key, item) => offsets[key] = asInt(item));
     }
+    final provider = MusicProvider.parse(map['provider']);
+    final rawCurrent = MediaItemCodec.fromJson(map['current']);
+    final current =
+        rawCurrent != null && rawCurrent.provider == provider.wire ? rawCurrent : null;
     return BrowseSnapshot(
-      provider: MusicProvider.parse(map['provider']),
+      provider: provider,
       tab: asString(map['tab'], 'discover'),
       keyword: asString(map['keyword']),
       searchKind: asString(map['searchKind'], 'song'),
@@ -118,8 +122,8 @@ class BrowseSnapshot {
       discoverTab: asString(map['discoverTab'], 'playlists'),
       discoverOffset: asInt(map['discoverOffset']),
       discoverCategory: asString(map['discoverCategory'], '全部'),
-      newSongArea: asString(map['newSongArea'], '全部'),
-      current: MediaItemCodec.fromJson(map['current']),
+      newSongArea: asString(map['newSongArea'], '5'),
+      current: current,
     );
   }
 
@@ -250,6 +254,7 @@ class SessionSnapshot {
     }
     final rawCurrent = MediaItemCodec.track(map['current']);
     final current = rawCurrent != null && rawCurrent.provider == provider.wire ? rawCurrent : null;
+    final browse = BrowseSnapshot.fromJson(map['browse']);
     final rawPosition = asInt(map['position']);
     final position = rawPosition < 0 || rawPosition > maxPositionMs
         ? Duration.zero
@@ -266,15 +271,18 @@ class SessionSnapshot {
       position: position,
       requested: asBool(map['requested']),
       preview: asBool(map['preview']),
-      browse: BrowseSnapshot.fromJson(map['browse']),
+      browse: browse.provider == provider ? browse : BrowseSnapshot(provider: provider),
     );
   }
+
+  /// 用于区分「未传 current」与「显式清空 current」。
+  static const Object _unset = Object();
 
   SessionSnapshot copyWith({
     MusicProvider? provider,
     String? edition,
     String? uid,
-    Track? current,
+    Object? current = _unset,
     List<QueueItem>? queue,
     int? index,
     PlaybackMode? mode,
@@ -288,7 +296,7 @@ class SessionSnapshot {
         provider: provider ?? this.provider,
         edition: edition ?? this.edition,
         uid: uid ?? this.uid,
-        current: current ?? this.current,
+        current: identical(current, _unset) ? this.current : current as Track?,
         queue: queue ?? this.queue,
         index: index ?? this.index,
         mode: mode ?? this.mode,

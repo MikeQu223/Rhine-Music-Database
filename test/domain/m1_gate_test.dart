@@ -47,7 +47,7 @@ class _CountingProbe implements LocalFileProbe {
   }
 }
 
-Track track(String id, {MusicProvider provider = MusicProvider.kugou}) => Track(
+Track track(String id, {String provider = 'kugou'}) => Track(
       provider: provider,
       id: id,
       title: '歌曲' + id,
@@ -69,7 +69,7 @@ SessionSnapshot snapshot() => SessionSnapshot(
         provider: MusicProvider.kugou,
         tab: 'library',
         keyword: '',
-        selectedLane: 'album',
+        selectedLane: 1,
         laneOffsets: <String, int>{'album': 40},
         discoverTab: 'daily',
       ),
@@ -94,9 +94,25 @@ void main() {
     expect(restored.position, const Duration(minutes: 1, seconds: 2));
     expect(restored.requested, isTrue);
     expect(restored.preview, isFalse);
-    expect(restored.browse.selectedLane, 'album');
+    expect(restored.browse.selectedLane, 1);
     expect(restored.browse.laneOffsets['album'], 40);
-    expect(restored.toJson().length, 12); // version + 11 个会话字段
+    expect(
+      restored.toJson().keys.toSet(),
+      <String>{
+        'version',
+        'provider',
+        'edition',
+        'uid',
+        'current',
+        'queue',
+        'index',
+        'mode',
+        'position',
+        'requested',
+        'preview',
+        'browse',
+      },
+    );
   });
 
   test('Gate 4：切换来源后旧账号响应不能写入 cookie', () async {

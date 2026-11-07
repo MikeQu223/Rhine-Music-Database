@@ -162,7 +162,7 @@ class MusicFailure implements Exception {
     required Map<String, Object?> details,
     required MusicFailureKind fallback,
   }) {
-    if (details['verification'] == 'unconfirmed') {
+    if (details['verification'] == 'unconfirmed' || details['writeAttempted'] == true) {
       return MusicFailureKind.writeUnconfirmed;
     }
     if (authExpired || code == 301 || code == 401) {
