@@ -57,33 +57,29 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # To add assets to your application, add an assets section, like this:
-  # assets:
-  #   - images/a_dot_burr.jpeg
-  #   - images/a_dot_ham.jpeg
+  # M0 §3.6: fixed 3D scene inputs. Runtime paths are referenced by
+  # lib/scene/scene_fixture.dart (M0.5 seam); no fallback 2D assets.
+  assets:
+    - Assets/android-3d/archive-assembly.glb
+    - Assets/android-3d/archive-cassette.glb
+    - Assets/android-3d/scene-fixture.json
+    - Assets/android-3d/slots.json
 
-  # An image asset can refer to one or more resolution-specific "variants", see
-  # https://flutter.dev/to/resolution-aware-images
-
-  # For details regarding adding assets from package dependencies, see
-  # https://flutter.dev/to/asset-from-package
-
-  # To add custom fonts to your application, add a fonts section here,
-  # in this "flutter" section. Each entry in this list should have a
-  # "family" key with the font family name, and a "fonts" key with a
-  # list giving the asset and other descriptors for the font. For
-  # example:
-  # fonts:
-  #   - family: Schyler
-  #     fonts:
-  #       - asset: fonts/Schyler-Regular.ttf
-  #       - asset: fonts/Schyler-Italic.ttf
-  #         style: italic
-  #   - family: Trajan Pro
-  #     fonts:
-  #       - asset: fonts/TrajanPro.ttf
-  #       - asset: fonts/TrajanPro_Bold.ttf
-  #         weight: 700
-  #
-  # For details regarding fonts from package dependencies,
-  # see https://flutter.dev/to/font-from-package
+  # M0 §3.8 / M2 tokens: offline MiSans pack + symbol fallback.
+  # Declared family is the pubspec key (authoritative in Flutter), while the
+  # files' internal name is "Rhine MiSans"; see the config-assets audit.
+  fonts:
+    - family: RhineMiSans
+      fonts:
+        - asset: Assets/fonts/RhineMiSans-light.otf
+          weight: 300
+        - asset: Assets/fonts/RhineMiSans-regular.otf
+          weight: 400
+        - asset: Assets/fonts/RhineMiSans-demibold.otf
+          weight: 600
+        - asset: Assets/fonts/RhineMiSans-bold.otf
+          weight: 700
+    - family: NotoSansSymbols2
+      fonts:
+        - asset: Assets/fonts/NotoSansSymbols2-Regular.ttf
+          weight: 400
