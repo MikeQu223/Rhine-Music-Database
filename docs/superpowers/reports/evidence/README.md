@@ -14,6 +14,7 @@ docs/superpowers/reports/evidence/
 │   └── V-01_logcat_20261108-101500_pixel8.txt
 ├── EX-01/
 ├── DEV-01/
+├── DEV-SIZE/
 ├── LG-01/
 ├── V-21/
 ├── V-22/
@@ -21,7 +22,7 @@ docs/superpowers/reports/evidence/
 └── ...
 ```
 
-- 一级目录使用验收项 ID：`V-01…V-20`、`V-21`、`V-22`、`V-23`（后三项按专项检查另列）、`V-P1-1…V-P1-4`、`EX-01…EX-11`、`DEV-01…DEV-10`、`LG-01…LG-06`、`C-01…C-07`。
+- 一级目录使用验收项 ID：`V-01…V-20`、`V-21`、`V-22`、`V-23`（后三项按专项检查另列）、`V-P1-1…V-P1-4`、`EX-01…EX-11`、`DEV-01…DEV-10`、`DEV-SIZE`（6 组屏幕尺寸）、`LG-01…LG-06`、`C-01…C-07`。
 - 一个验收项一个目录；跨项共用证据放主项目录，并在其他项 `metadata.md` 中写「引用」。
 - 目录内必须有 `metadata.md`；否则证据无效。
 
