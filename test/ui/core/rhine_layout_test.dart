@@ -302,6 +302,21 @@ void main() {
       );
     });
 
+    test('the 216dp guarantee assumes the whole window is content', () {
+      // Precondition, not a defect: contentHeight subtracts system padding, so
+      // a 24 dp status bar leaves 336 dp and the same 216 dp IME yields two
+      // rows. The three-row guarantee is stated for the 360 dp content floor.
+      final RhineMetrics metrics = RhineMetrics.forLayout(
+        RhineLayout.fromSize(
+          const Size(800, 360),
+          viewPadding: const EdgeInsets.only(top: 24),
+          viewInsets: const EdgeInsets.only(bottom: 216),
+        ),
+      );
+      expect(metrics.resultViewportHeight, 120);
+      expect(metrics.visibleRows, 2);
+    });
+
     test('portrait keyboard shrinks the list but keeps the bars', () {
       final RhineMetrics metrics = RhineMetrics.forLayout(
         RhineLayout.fromSize(
