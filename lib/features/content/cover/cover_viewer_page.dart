@@ -58,7 +58,7 @@ class _CoverViewerPageState extends State<CoverViewerPage> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         leading: IconButton(
-          key: const ValueKey('cover-back'),
+          key: const ValueKey('cover-back-button'),
           onPressed: widget.onBack ?? () => Navigator.of(context).maybePop(),
           icon: const Icon(Icons.arrow_back),
         ),

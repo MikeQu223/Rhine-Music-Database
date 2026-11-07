@@ -79,6 +79,9 @@ class CoverViewerController extends ChangeNotifier {
   }
 
   void handleScaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount == 0) {
+      return;
+    }
     if (details.pointerCount >= 2) {
       final nextScale =
           (_startScale * details.scale).clamp(minScale, maxScale).toDouble();
@@ -100,7 +103,20 @@ class CoverViewerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void handleScaleEnd(ScaleEndDetails details) {}
+  /// 手势结束时把平移夹取在可视边界内，避免封面被拖出视口。
+  void handleScaleEnd(ScaleEndDetails details) {
+    final limitX = math.max(0.0, _viewport.width * (_scale - 1) / 2);
+    final limitY = math.max(0.0, _viewport.height * (_scale - 1) / 2);
+    final clamped = Offset(
+      _offset.dx.clamp(-limitX, limitX).toDouble(),
+      _offset.dy.clamp(-limitY, limitY).toDouble(),
+    );
+    if (clamped == _offset) {
+      return;
+    }
+    _offset = clamped;
+    notifyListeners();
+  }
 
   void toggleZoom() {
     if (_scale > 1.05) {
@@ -108,6 +124,7 @@ class CoverViewerController extends ChangeNotifier {
       _offset = Offset.zero;
     } else {
       _scale = 2;
+      _offset = Offset.zero;
     }
     notifyListeners();
   }
