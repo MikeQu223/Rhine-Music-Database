@@ -229,6 +229,21 @@ void main() {
     expect(queue.loadError, isNull);
   });
 
+  test('没有当前曲时 next 入队保持在队首', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final future = queue.loadQueue(<String>['1', '2', '3']);
+    expect(queue.index, -1);
+
+    expect(queue.enqueue(makeTrack('9'), next: true), isTrue);
+    expect(idsOf(queue), <String>['9']);
+
+    fetcher.completers.single.complete(makeTracks(<String>['1', '2', '3']));
+    await future;
+
+    expect(idsOf(queue), <String>['9', '1', '2', '3']);
+  });
+
   test('loadQueue 只保留当前曲与已知项，不混入无关旧条目', () async {
     final fetcher = FakeQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);

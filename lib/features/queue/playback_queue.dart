@@ -187,6 +187,14 @@ class PlaybackQueue {
 
   Track? get currentTrack => current?.track;
 
+  /// 是否还能前进；off 模式下末行之后视为播完。
+  bool get hasNext =>
+      _items.isNotEmpty &&
+      !(_mode == PlaybackMode.off && _index >= _items.length - 1);
+
+  /// 是否还能后退；随机模式沿播放历史，其余模式只要非空即可。
+  bool get hasPrevious => _items.isNotEmpty;
+
   QueueState get state => QueueState(
         items: List<QueueItem>.unmodifiable(_items),
         index: _index,
@@ -247,24 +255,29 @@ class PlaybackQueue {
 
   /// 把条目注册进 ID 镜像，保持「条目顺序 ⊆ ID 顺序」的对应关系。
   ///
-  /// [afterItem] 给出插在其后的锚点；为空时追加到末尾。
-  void _registerItemId(QueueItem item, {QueueItem? afterItem}) {
+  /// 插入位优先取 [afterItem] 之后；锚点不在镜像里时退回 [atIndex]；
+  /// 都未给出则追加到末尾。
+  void _registerItemId(
+    QueueItem item, {
+    QueueItem? afterItem,
+    int? atIndex,
+  }) {
     final track = item.track;
     if (!track.isSong || track.id.isEmpty || track.provider != _provider.wire) {
       return;
     }
     _resolved[track.key] = track;
     _ids.removeWhere((id) => _keyForId(_provider, id) == track.key);
-    var at = _ids.length;
+    final at = atIndex ?? _ids.length;
+    var insertAt = at < 0 ? 0 : (at > _ids.length ? _ids.length : at);
     if (afterItem != null) {
       final anchor = _ids.indexWhere(
         (id) => _keyForId(_provider, id) == afterItem.identity,
       );
       if (anchor >= 0) {
-        at = anchor + 1;
+        insertAt = anchor + 1;
       }
     }
-    final insertAt = at < 0 ? 0 : (at > _ids.length ? _ids.length : at);
     _ids.insert(insertAt, track.id);
   }
 
@@ -301,29 +314,28 @@ class PlaybackQueue {
 
   /// 来源整体替换；不给 selected 时没有当前曲（与 Qt replace 一致）。
   void replace(Iterable<Object?> values, {Object? selected}) {
-    cancelLoad();
+    cancelLoad(notify: false);
     _history.clear();
     _publish(_sanitize(values), _selectionKey(selected));
     _resetIdsFromItems();
   }
 
   /// 从会话快照恢复；deferred 项只留 ID，hydrate 时再按 ID 补齐。
+  ///
+  /// 平台只由调用方显式指定或首个合法条目推断；其余平台的条目、ID 与选中项
+  /// 全部丢弃，避免混合快照把队列带到错误的解析端口。
   void restore(
     Iterable<Object?> saved, {
     int savedIndex = 0,
     bool hydrate = false,
     MusicProvider? provider,
   }) {
-    cancelLoad();
+    cancelLoad(notify: false);
     _history.clear();
     final entries = saved.toList(growable: false);
-    final complete = <QueueItem>[];
-    final ids = <String>[];
-    final seen = <String>{};
     var inferred = _provider;
     var hasInferred = false;
     for (final entry in entries) {
-      final map = asJsonMap(entry) ?? const <String, Object?>{};
       final track = _asTrack(entry);
       if (track == null || !track.isSong || track.id.isEmpty) {
         continue;
@@ -331,6 +343,21 @@ class PlaybackQueue {
       if (!hasInferred) {
         inferred = MusicProvider.parse(track.provider, fallback: _provider);
         hasInferred = true;
+      }
+    }
+    final target = provider ?? inferred;
+    _switchProvider(target);
+    final complete = <QueueItem>[];
+    final ids = <String>[];
+    final seen = <String>{};
+    for (final entry in entries) {
+      final map = asJsonMap(entry) ?? const <String, Object?>{};
+      final track = _asTrack(entry);
+      if (track == null || !track.isSong || track.id.isEmpty) {
+        continue;
+      }
+      if (track.provider != target.wire) {
+        continue;
       }
       final deferred = asBool(map['deferred']);
       if (!seen.add(track.key)) {
@@ -341,11 +368,13 @@ class PlaybackQueue {
         complete.add(QueueItem(track: track));
       }
     }
-    _switchProvider(provider ?? inferred);
     Track? selected;
     if (savedIndex >= 0 && savedIndex < entries.length) {
       final track = _asTrack(entries[savedIndex]);
-      if (track != null && track.isSong && track.id.isNotEmpty) {
+      if (track != null &&
+          track.isSong &&
+          track.id.isNotEmpty &&
+          track.provider == target.wire) {
         // deferred 项此时还没有完整条目，选中身份由 ID 镜像在补全后落位。
         selected = track;
       }
@@ -360,7 +389,7 @@ class PlaybackQueue {
       unawaited(loadQueue(
         ids,
         known: complete.map((item) => item.track),
-        provider: _provider,
+        provider: target,
       ));
     }
   }
@@ -376,7 +405,7 @@ class PlaybackQueue {
   }) async {
     final selectedKey = current?.identity ?? _selectedKey;
     final currentTrack = current?.track;
-    cancelLoad();
+    cancelLoad(notify: false);
     final sample = known.isNotEmpty ? known.first : currentTrack;
     final target = provider ??
         (sample == null
@@ -468,10 +497,10 @@ class PlaybackQueue {
       if (!track.isSong || track.id.isEmpty) {
         continue;
       }
-      _resolved[track.key] = track;
       if (track.provider != _provider.wire) {
         continue;
       }
+      _resolved[track.key] = track;
       final key = _keyForId(_provider, track.id);
       if (!_ids.any((id) => _keyForId(_provider, id) == key)) {
         _ids.add(track.id);
@@ -571,11 +600,15 @@ class PlaybackQueue {
 
   /// 取消进行中的补全；迟到响应由 generation 隔离。
   void cancelLoad() {
+    final wasActive = _loading || _loadError != null;
     _generation++;
     _loading = false;
     _loadError = null;
     _resetIdsFromItems();
     _selectedKey = '';
+    if (wasActive) {
+      _notify();
+    }
   }
 
   /// 选择行；非法行返回 false，与当前行相同返回 true 且不重复记历史。
@@ -611,10 +644,9 @@ class PlaybackQueue {
       return moveTo(row);
     }
     _rememberCurrent();
-    final anchor = _items.isEmpty ? null : _items.last;
     final item = QueueItem(track: track);
     _items.add(item);
-    _registerItemId(item, afterItem: anchor);
+    _registerItemId(item);
     _index = _items.length - 1;
     _selectedKey = track.key;
     _notify();
@@ -649,10 +681,13 @@ class PlaybackQueue {
     final safePosition = position < 0
         ? 0
         : (position > _items.length ? _items.length : position);
-    final anchor = safePosition > 0 ? _items[safePosition - 1] : null;
     final item = QueueItem(track: track);
     _items.insert(safePosition, item);
-    _registerItemId(item, afterItem: anchor);
+    _registerItemId(
+      item,
+      afterItem: next && safePosition > 0 ? _items[safePosition - 1] : null,
+      atIndex: next && safePosition == 0 ? 0 : null,
+    );
     _notify();
     return true;
   }
