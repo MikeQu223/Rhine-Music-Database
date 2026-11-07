@@ -24,7 +24,6 @@ import java.util.concurrent.Executors
  * - prepare() -> {root, scriptPath, workerPath, tmpDir, qqStatePath, kugouStatePath, bundleVersion, versionCode, state}
  *   注意：EXITED 是进程内终态，prepare() 会返回 runtime_exited，只能靠系统杀进程恢复。
  * - start({port: Int, token: String}) -> true；其余 env（TMPDIR、device state、edition）由 Dart 组装
- * - start({port: Int, token: String}) -> true；其余 env（TMPDIR、device state、edition）由 Dart 组装
  * - status() -> {state, nativeLoaded, nativeRunning, lastExitCode, ...}
  * - EventChannel: prepare-started / extract-progress / prepare-finished / prepare-failed /
  *   runtime-started / runtime-exited
@@ -358,9 +357,14 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             // 否则会绕过 invalid_arguments 变成通用 error。
             val rawPort = call.argument<Any>("port") as? Number
                 ?: throw IllegalArgumentException("port 必须是非空整数")
+            val port = rawPort.toInt()
+            // Double/Long 的 3.5 或 2^32+3 不能静默截断成合法端口。
+            if (rawPort.toDouble() != port.toDouble()) {
+                throw IllegalArgumentException("port 必须是整数")
+            }
             val token = call.argument<Any>("token") as? String
                 ?: throw IllegalArgumentException("token 必须是非空字符串")
-            NodeStartRequest.parse(rawPort.toInt(), token)
+            NodeStartRequest.parse(port, token)
         } catch (error: IllegalArgumentException) {
             result.error("invalid_arguments", error.message, null)
             return
