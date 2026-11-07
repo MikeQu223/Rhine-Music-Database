@@ -139,9 +139,11 @@ class RhineSystemUiRegion extends StatelessWidget {
 /// * Content never draws under the bars by itself; the shell applies
 ///   [MediaQuery.viewPadding] through [SafeArea] while the modal layer keeps
 ///   its barrier full-bleed.
-/// * Leaving the scope (route popped, theme swapper unmounted) restores the
-///   overlay style that was active before the scope mounted, so a nested
-///   scope never leaks its brightness into the rest of the app.
+/// * Appearance is declared, not owned: the [AnnotatedRegion] below is
+///   re-sampled by [RenderView] on every frame, so when a nested scope leaves
+///   the tree the enclosing region wins again without any restore call. The
+///   scope therefore never reads `SystemChrome.latestStyle` (test-only API)
+///   and never has to remember the style of its host.
 class RhineSystemUiScope extends StatefulWidget {
   const RhineSystemUiScope({
     super.key,
@@ -159,14 +161,10 @@ class RhineSystemUiScope extends StatefulWidget {
 }
 
 class _RhineSystemUiScopeState extends State<RhineSystemUiScope> {
-  /// Overlay style that was in effect before this scope mounted.
-  SystemUiOverlayStyle? _previousStyle;
-
   @override
   void initState() {
     super.initState();
-    _previousStyle = SystemChrome.latestStyle;
-    _applyStyle();
+    _syncChrome();
   }
 
   @override
@@ -174,23 +172,21 @@ class _RhineSystemUiScopeState extends State<RhineSystemUiScope> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.colors != widget.colors ||
         oldWidget.edgeToEdge != widget.edgeToEdge) {
-      _applyStyle();
+      _syncChrome();
     }
   }
 
-  @override
-  void dispose() {
-    // Hand the bars back to whoever owned them before this scope; without this
-    // a dark-themed sub-tree would keep light status-bar icons after it leaves
-    // the tree.
-    final SystemUiOverlayStyle? previous = _previousStyle;
-    if (previous != null) {
-      SystemChrome.setSystemUIOverlayStyle(previous);
-    }
-    super.dispose();
-  }
-
-  void _applyStyle() {
+  /// Requests edge-to-edge (a mode, not an appearance) and pushes the style
+  /// once, so the very first composited frame already matches the theme.
+  ///
+  /// Nothing is restored on dispose on purpose: after the first frame the
+  /// appearance is owned by the [AnnotatedRegion] below, which [RenderView]
+  /// re-samples for the status-bar and navigation-bar sample points on every
+  /// frame. When a nested scope leaves the tree its annotation disappears and
+  /// the enclosing region becomes authoritative again, so remembering the
+  /// host style is both unnecessary and impossible without the test-only
+  /// `SystemChrome.latestStyle`.
+  void _syncChrome() {
     if (widget.edgeToEdge) {
       unawaited(RhineSystemUi.enableEdgeToEdge());
     }
