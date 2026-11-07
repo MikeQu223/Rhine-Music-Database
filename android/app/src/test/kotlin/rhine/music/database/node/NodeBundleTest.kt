@@ -230,6 +230,14 @@ class NodeBundleTest {
     }
 
     @Test
+    fun reservedEntryCoversStampTempFile() {
+        assertTrue(NodeBundle.isReservedEntry(NodeBundle.STAMP_FILE))
+        assertTrue(NodeBundle.isReservedEntry(NodeBundle.STAMP_FILE + ".tmp"))
+        assertTrue(NodeBundle.isReservedEntry("bundle.json"))
+        assertFalse(NodeBundle.isReservedEntry("MusicBridge/worker.cjs"))
+    }
+
+    @Test
     fun copyRejectsReservedEntriesEvenForConstructedManifest() {
         listOf(NodeBundle.STAMP_FILE, "bundle.json").forEach { reserved ->
             val destination = File(tempDir(), "node")

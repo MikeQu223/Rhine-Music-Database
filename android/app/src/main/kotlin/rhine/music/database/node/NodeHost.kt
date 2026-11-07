@@ -21,7 +21,9 @@ import java.util.concurrent.Executors
  * JNI 的 onRuntimeExited 回调都切回主线程。nativeStart 只创建 runtime 线程，不阻塞主线程。
  *
  * 协议（与 Dart 的 NodeHost 客户端对应）：
- * - prepare() -> {root, scriptPath, workerPath, tmpDir, qqStatePath, kugouStatePath, bundleVersion, versionCode}
+ * - prepare() -> {root, scriptPath, workerPath, tmpDir, qqStatePath, kugouStatePath, bundleVersion, versionCode, state}
+ *   注意：EXITED 是进程内终态，prepare() 会返回 runtime_exited，只能靠系统杀进程恢复。
+ * - start({port: Int, token: String}) -> true；其余 env（TMPDIR、device state、edition）由 Dart 组装
  * - start({port: Int, token: String}) -> true；其余 env（TMPDIR、device state、edition）由 Dart 组装
  * - status() -> {state, nativeLoaded, nativeRunning, lastExitCode, ...}
  * - EventChannel: prepare-started / extract-progress / prepare-finished / prepare-failed /
@@ -78,6 +80,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private var messenger: BinaryMessenger? = null
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
+    @Volatile
     private var eventSink: EventChannel.EventSink? = null
     private var state = State.NOT_PREPARED
     private var prepared: PreparedRuntime? = null
@@ -160,13 +163,17 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
                 result.error("busy", "资源解压进行中", null)
                 return
             }
-            State.READY, State.RUNNING, State.EXITED -> {
+            State.READY, State.RUNNING -> {
                 val runtime = prepared
                 if (runtime == null) {
                     result.error("not_prepared", "运行时状态异常", null)
                 } else {
-                    result.success(runtime.toMap())
+                    result.success(runtime.toMap() + ("state" to state.wire))
                 }
+                return
+            }
+            State.EXITED -> {
+                result.error("runtime_exited", "Node 运行时已退出，需重启进程", statusMap())
                 return
             }
             else -> Unit
@@ -347,7 +354,13 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     private fun start(call: MethodCall, result: MethodChannel.Result) {
         val request = try {
-            NodeStartRequest.parse(call.argument<Int>("port"), call.argument<String>("token"))
+            // 先按 Any 取再收敛：Dart 传 Double/Long/String 时不要抛 ClassCastException，
+            // 否则会绕过 invalid_arguments 变成通用 error。
+            val rawPort = call.argument<Any>("port") as? Number
+                ?: throw IllegalArgumentException("port 必须是非空整数")
+            val token = call.argument<Any>("token") as? String
+                ?: throw IllegalArgumentException("token 必须是非空字符串")
+            NodeStartRequest.parse(rawPort.toInt(), token)
         } catch (error: IllegalArgumentException) {
             result.error("invalid_arguments", error.message, null)
             return
@@ -375,8 +388,6 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             else -> Unit
         }
 
-        state = State.RUNNING
-        lastExitCode = null
         val started = try {
             nativeStart(runtime.scriptPath, request.port, request.token)
         } catch (error: UnsatisfiedLinkError) {
@@ -392,6 +403,10 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             result.error("start_failed", "nativeStart 拒绝启动（详见 logcat RhineNodeHost）", null)
             return
         }
+        // 只有 nativeStart 成功后才进入 RUNNING；退出回调经 mainHandler.post，
+        // 必然排在本次 start() 返回之后，不会被这里的赋值覆盖。
+        state = State.RUNNING
+        lastExitCode = null
         lastPort = request.port
         emit(mapOf("type" to "runtime-started", "port" to request.port))
         result.success(true)
