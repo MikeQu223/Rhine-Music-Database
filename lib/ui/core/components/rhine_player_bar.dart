@@ -74,7 +74,12 @@ class RhinePlayerBar extends StatelessWidget {
                     ),
                     child: Row(
                       children: <Widget>[
-                        _Cover(size: full ? 52 : 40, colors: colors),
+                        _Cover(
+                          size: full
+                              ? RhineSizes.coverLarge
+                              : RhineSizes.coverCompact,
+                          colors: colors,
+                        ),
                         const SizedBox(width: RhineSpacing.md),
                         Expanded(
                           child: Column(

@@ -114,7 +114,7 @@ class _RhineTabItem extends StatelessWidget {
                 const SizedBox(height: RhineSpacing.xs),
                 Container(
                   height: RhineSizes.tabIndicator,
-                  width: selected ? 24 : 0,
+                  width: selected ? RhineSizes.tabIndicatorWidth : 0,
                   color: selected ? colors.accent : Colors.transparent,
                 ),
               ],
