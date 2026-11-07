@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../tokens/rhine_spacing.dart';
 import '../tokens/rhine_tokens.dart';
-import 'rhine_progress.dart';
 
 /// Shared centred frame for empty/error/loading states that must survive a
 /// 320x480 viewport and a raised keyboard without overflowing.
@@ -123,6 +122,7 @@ class RhineLoadingState extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       label: label,
+      excludeSemantics: true,
       child: _RhineStatusFrame(
         children: <Widget>[
           SizedBox(
@@ -132,11 +132,6 @@ class RhineLoadingState extends StatelessWidget {
           ),
           const SizedBox(height: RhineSpacing.xl),
           Text(label, textAlign: TextAlign.center, style: type.body.copyWith(color: colors.inkSecondary)),
-          const SizedBox(height: RhineSpacing.md),
-          SizedBox(
-            width: 120,
-            child: RhineProgress(value: null, color: colors.accent, trackColor: colors.rule),
-          ),
         ],
       ),
     );

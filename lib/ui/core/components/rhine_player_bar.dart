@@ -41,7 +41,7 @@ class RhinePlayerBar extends StatelessWidget {
     final RhineTypeScale type = context.rhineType;
     final RhineLayout layout = context.rhineLayout;
     final RhineMetrics metrics = context.rhineMetrics;
-    final bool full = expanded ?? layout.isTablet;
+    final bool full = expanded ?? (layout.isTablet || layout.isLandscape);
 
     return Material(
       color: colors.playerBar,
@@ -97,6 +97,7 @@ class RhinePlayerBar extends StatelessWidget {
                                 Text(
                                   positionLabel + (durationLabel.isEmpty ? '' : ' / ' + durationLabel),
                                   maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: type.micro.copyWith(color: colors.inkTertiary),
                                 ),
                             ],
@@ -114,7 +115,7 @@ class RhinePlayerBar extends StatelessWidget {
                           onPressed: onPlayPause,
                           iconSize: RhineSizes.iconLarge,
                         ),
-                        if (onNext != null)
+                        if (full && onNext != null)
                           RhineIconButton(
                             icon: Icons.skip_next_rounded,
                             semanticLabel: '下一首',

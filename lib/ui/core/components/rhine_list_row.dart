@@ -40,7 +40,10 @@ class RhineListRow extends StatelessWidget {
 
     return Semantics(
       button: onTap != null,
+      enabled: onTap != null,
       selected: selected,
+      onTap: onTap,
+      excludeSemantics: true,
       label: numberLabel + ', ' + title + ', ' + artist + (album.isEmpty ? '' : ', ' + album),
       child: Material(
         color: selected ? colors.accentSoft : Colors.transparent,
@@ -60,10 +63,14 @@ class RhineListRow extends StatelessWidget {
                   const SizedBox(width: RhineSpacing.lg),
                   SizedBox(
                     width: 30,
-                    child: Text(
-                      numberLabel,
-                      maxLines: 1,
-                      style: type.rowNumber.copyWith(color: selected ? colors.accent : colors.inkTertiary),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        numberLabel,
+                        maxLines: 1,
+                        style: type.rowNumber.copyWith(color: selected ? colors.accent : colors.inkTertiary),
+                      ),
                     ),
                   ),
                   const SizedBox(width: RhineSpacing.sm),

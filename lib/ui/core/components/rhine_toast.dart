@@ -101,6 +101,7 @@ class _RhineToastHost extends StatefulWidget {
 
 class _RhineToastHostState extends State<_RhineToastHost> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  late final CurvedAnimation _curved;
   Timer? _timer;
   bool _started = false;
   bool _dismissing = false;
@@ -112,6 +113,11 @@ class _RhineToastHostState extends State<_RhineToastHost> with SingleTickerProvi
       vsync: this,
       duration: const Duration(milliseconds: 180),
       reverseDuration: const Duration(milliseconds: 140),
+    );
+    _curved = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
     );
   }
 
@@ -149,17 +155,13 @@ class _RhineToastHostState extends State<_RhineToastHost> with SingleTickerProvi
   @override
   void dispose() {
     _timer?.cancel();
+    _curved.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Animation<double> curved = CurvedAnimation(
-      parent: _controller,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
     return Positioned.fill(
       child: IgnorePointer(
         child: SafeArea(
@@ -168,12 +170,12 @@ class _RhineToastHostState extends State<_RhineToastHost> with SingleTickerProvi
             child: Padding(
               padding: const EdgeInsets.all(RhineSpacing.xxl),
               child: FadeTransition(
-                opacity: curved,
+                opacity: _curved,
                 child: SlideTransition(
                   position: Tween<Offset>(
                     begin: const Offset(0, 0.12),
                     end: Offset.zero,
-                  ).animate(curved),
+                  ).animate(_curved),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: RhineSizes.toastMaxWidth),
                     child: RhineToast(message: widget.message, icon: widget.icon),
