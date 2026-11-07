@@ -267,7 +267,7 @@ void main() {
 
     queue.cancelLoad();
     expect(queue.loading, isFalse);
-    expect(notifications, greaterThan(beforeCancel));
+    expect(notifications, beforeCancel + 1);
 
     fetcher.completers.single.complete(makeTracks(<String>['1', '2']));
     await future;

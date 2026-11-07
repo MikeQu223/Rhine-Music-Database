@@ -61,7 +61,7 @@ abstract interface class QueueAdvanceStrategy {
 
 /// 默认实现：
 /// - off：只取当前行之后、不跨越末尾，末尾时 stopsAfterCurrent=true；
-/// - all：环形取后续 [lookahead] 行；
+/// - all：环形取后续至多一圈（无当前行时从首行起算）；
 /// - one：只预取当前曲；
 /// - shuffle：只能预取当前曲，后续必须由 handler isolate 决定。
 class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
@@ -88,7 +88,7 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
     if (state.mode == PlaybackMode.off) {
       for (var step = 1; step <= count; step++) {
         final row = index + step;
-        if (row < 0 || row >= size) {
+        if (row >= size) {
           break;
         }
         rows.add(row);
@@ -102,14 +102,12 @@ class LookaheadQueueAdvanceStrategy implements QueueAdvanceStrategy {
     if (size == 1) {
       return const QueueAdvancePlan(rows: <int>[0]);
     }
-    // 环形预取最多覆盖其余 size-1 行，避免长前瞻重复同几行。
-    final steps = count < size - 1 ? count : size - 1;
-    final seen = <int>{};
+    // 环形预取最多覆盖其余行：有当前行时是 size-1 行，
+    // 没有当前行时从首行起算，容量是整圈 size 行。
+    final capacity = index < 0 ? size : size - 1;
+    final steps = count < capacity ? count : capacity;
     for (var step = 1; step <= steps; step++) {
-      final row = (index + step) % size;
-      if (seen.add(row)) {
-        rows.add(row);
-      }
+      rows.add((index + step) % size);
     }
     return QueueAdvancePlan(rows: rows);
   }
