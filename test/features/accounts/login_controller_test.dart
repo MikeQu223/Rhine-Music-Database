@@ -248,4 +248,55 @@ void main() {
       expect(controller.state.canRegenerate, isTrue);
     });
   });
+
+  group('登录结果校验', () {
+    test('上游返回未登录账号时失败且不写缓存', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..fetchedAccount = Account.guest(MusicProvider.netease);
+      final store = newStore();
+      final controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      gateway.pollResults.add(const QrPollResult(code: 803));
+      await controller.startQr(LoginMethod.neteaseQr);
+      await clock.elapse(const Duration(seconds: 1));
+
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.error, LoginFailureMessages.invalidAccount);
+      expect(controller.state.account, isNull);
+      expect(
+        await store.read(AccountScope.forProvider(MusicProvider.netease)),
+        isNull,
+      );
+    });
+
+    test('账号平台与二维码方式不一致时失败且不写缓存', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..fetchedAccount = signedIn(MusicProvider.qq, uid: 'q-1');
+      final store = newStore();
+      final controller = LoginController(
+        gateway: gateway,
+        store: store,
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      gateway.pollResults.add(const QrPollResult(code: 803));
+      await controller.startQr(LoginMethod.neteaseQr);
+      await clock.elapse(const Duration(seconds: 1));
+
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.error, contains('平台'));
+      expect(
+        await store.read(AccountScope.forProvider(MusicProvider.qq)),
+        isNull,
+      );
+    });
+  });
 }
