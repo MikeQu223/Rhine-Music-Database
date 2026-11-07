@@ -138,6 +138,7 @@ void main() {
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'jymaster'), 'lossless');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.qq, 'higher'), 'standard');
       expect(SettingsCatalog.normalizeValue(quality, MusicProvider.netease, 'ape'), 'lossless');
+      expect(SettingsCatalog.normalizeValue(quality, MusicProvider.local, 'best'), 'best');
     });
   });
 
