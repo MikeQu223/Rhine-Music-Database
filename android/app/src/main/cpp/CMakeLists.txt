@@ -19,9 +19,13 @@ set_target_properties(rhine_node PROPERTIES IMPORTED_LOCATION "${RHINE_LIBNODE}"
 
 add_library(nodehost SHARED nodehost.cpp)
 target_compile_options(nodehost PRIVATE -Wall -Wextra)
-# Android 15 的 16 KB 页设备/模拟器要求新 so 按 16 KB 对齐；
-# 预编译 libnode.so 自身是否合规由 scripts/check-libnode-16kb.sh 静态核对。
+# Android 15 的 16 KB 页设备/模拟器要求 so 的 LOAD 段按 16 KB 对齐；
+# 这条只作用于本工程新编的 nodehost。预编译 libnode.so 是否合规需单独运行
+# scripts/check-libnode-16kb.sh（M0 静态预检，不参与 Gradle 构建）。
 target_link_options(nodehost PRIVATE "-Wl,-z,max-page-size=16384")
 
 find_library(rhine_log log)
+if(NOT rhine_log)
+    message(FATAL_ERROR "找不到 Android log 库（NDK toolchain 未提供 liblog）")
+endif()
 target_link_libraries(nodehost rhine_node ${rhine_log})
