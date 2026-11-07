@@ -56,6 +56,14 @@ void main() {
       expect(document.lineIndexAt(const Duration(milliseconds: 5000)), 1);
       expect(document.lineIndexAt(const Duration(seconds: 20)), 1);
     });
+
+    test('lineIndexAt 正向偏移与 Qt 公式一致', () async {
+      final document = LyricDocument.fromJson(await loadFixture('lyric_document'))
+          .withOffset(const Duration(seconds: 3));
+      // 3s 偏移后，0s 已落在第一行（1000ms）之后；减法公式会得到 null。
+      expect(document.lineIndexAt(Duration.zero), 0);
+      expect(document.lineIndexAt(const Duration(seconds: 2)), 1);
+    });
   });
 
   group('PageResult', () {

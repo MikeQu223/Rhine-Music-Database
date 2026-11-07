@@ -133,6 +133,25 @@ void main() {
     expect(controller.cachedKeys, <String>['netease:b', 'netease:a']);
   });
 
+  test('恢复缓存时超出上限保留最新曲目', () {
+    final entries = <Map<String, Object?>>[
+      for (var index = 1; index <= 13; index++)
+        <String, Object?>{
+          'key': 'netease:c' + index.toString(),
+          'source': 'netease',
+          'document': simpleDocument().toJson(),
+        },
+    ];
+    final preferences = MemoryPreferencesStore(<String, Object?>{
+      LyricsController.cacheStorageKey: jsonEncode(entries),
+    });
+    final controller = LyricsController(preferences: preferences);
+
+    expect(controller.cachedKeys, hasLength(12));
+    expect(controller.cachedKeys.first, 'netease:c2');
+    expect(controller.cachedKeys.last, 'netease:c13');
+  });
+
   test('超长缓存裁剪保留最新曲目', () async {
     final preferences = MemoryPreferencesStore();
     final longText = List<String>.filled(30000, 'x').join();
