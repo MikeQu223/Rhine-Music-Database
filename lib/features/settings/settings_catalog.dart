@@ -2,15 +2,12 @@
 library;
 
 import '../../domain/domain.dart';
+import '../playback/playback_quality.dart';
 import 'settings_models.dart';
 
 /// 音质候选；label 与 Qt MusicPlayer::qualityOptions 一致。
-class QualityOption {
-  const QualityOption(this.quality, this.label);
-
-  final AudioQuality quality;
-  final String label;
-}
+/// 类型复用播放层的唯一定义，避免两套同名 QualityOption 在共同 barrel 下撞名。
+export '../playback/playback_quality.dart' show QualityOption;
 
 class SettingsCatalog {
   const SettingsCatalog._();
