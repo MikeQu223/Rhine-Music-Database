@@ -127,6 +127,21 @@ class RhineSystemUiRegion extends StatelessWidget {
 
 /// Installs edge-to-edge once and keeps the overlay style in sync with the
 /// current colour tokens (including live light/dark switches).
+///
+/// System bar policy:
+///
+/// * Both bars are transparent and the app draws edge to edge, so the canvas
+///   continues under the status bar and the gesture area in every orientation.
+/// * Icon brightness follows the colour scheme (light icons on dark canvas),
+///   and both contrast-enforcement flags are disabled: the canvas already
+///   provides the contrast, and the platform scrim would paint a grey band
+///   over the wordmark.
+/// * Content never draws under the bars by itself; the shell applies
+///   [MediaQuery.viewPadding] through [SafeArea] while the modal layer keeps
+///   its barrier full-bleed.
+/// * Leaving the scope (route popped, theme swapper unmounted) restores the
+///   overlay style that was active before the scope mounted, so a nested
+///   scope never leaks its brightness into the rest of the app.
 class RhineSystemUiScope extends StatefulWidget {
   const RhineSystemUiScope({
     super.key,
@@ -144,21 +159,42 @@ class RhineSystemUiScope extends StatefulWidget {
 }
 
 class _RhineSystemUiScopeState extends State<RhineSystemUiScope> {
+  /// Overlay style that was in effect before this scope mounted.
+  SystemUiOverlayStyle? _previousStyle;
+
   @override
   void initState() {
     super.initState();
-    if (widget.edgeToEdge) {
-      unawaited(RhineSystemUi.enableEdgeToEdge());
-    }
-    RhineSystemUi.apply(widget.colors);
+    _previousStyle = SystemChrome.latestStyle;
+    _applyStyle();
   }
 
   @override
   void didUpdateWidget(covariant RhineSystemUiScope oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.colors != widget.colors) {
-      RhineSystemUi.apply(widget.colors);
+    if (oldWidget.colors != widget.colors ||
+        oldWidget.edgeToEdge != widget.edgeToEdge) {
+      _applyStyle();
     }
+  }
+
+  @override
+  void dispose() {
+    // Hand the bars back to whoever owned them before this scope; without this
+    // a dark-themed sub-tree would keep light status-bar icons after it leaves
+    // the tree.
+    final SystemUiOverlayStyle? previous = _previousStyle;
+    if (previous != null) {
+      SystemChrome.setSystemUIOverlayStyle(previous);
+    }
+    super.dispose();
+  }
+
+  void _applyStyle() {
+    if (widget.edgeToEdge) {
+      unawaited(RhineSystemUi.enableEdgeToEdge());
+    }
+    RhineSystemUi.apply(widget.colors);
   }
 
   @override
