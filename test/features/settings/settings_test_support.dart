@@ -13,6 +13,7 @@ class MockPreferenceStore {
   int writes = 0;
   Object? readError;
   Object? writeError;
+  Duration writeDelay = Duration.zero;
 
   Future<String?> read(String key) async {
     reads += 1;
@@ -25,6 +26,9 @@ class MockPreferenceStore {
 
   Future<void> write(String key, String value) async {
     writes += 1;
+    if (writeDelay > Duration.zero) {
+      await Future<void>.delayed(writeDelay);
+    }
     final error = writeError;
     if (error != null) {
       throw error;
@@ -35,6 +39,10 @@ class MockPreferenceStore {
 
 class MockSettingsEffects implements SettingsEffects {
   final List<String> applied = <String>[];
+  void Function(String entry)? onApply;
+  Object? applyError;
+  Object? actionError;
+  Object? replayError;
   Object? cacheError;
   int replays = 0;
   int switches = 0;
@@ -42,8 +50,17 @@ class MockSettingsEffects implements SettingsEffects {
   int logouts = 0;
   int cacheClears = 0;
 
+  void _record(String entry) {
+    final error = applyError;
+    if (error != null) {
+      throw error;
+    }
+    applied.add(entry);
+    onApply?.call(entry);
+  }
+
   @override
-  void applyTheme(String value) => applied.add('theme:' + value);
+  void applyTheme(String value) => _record('theme:' + value);
 
   @override
   void applyMotion(String value) => applied.add('motion:' + value);
@@ -71,6 +88,10 @@ class MockSettingsEffects implements SettingsEffects {
 
   @override
   void replayStartupAnimation() {
+    final error = replayError;
+    if (error != null) {
+      throw error;
+    }
     replays += 1;
   }
 
@@ -85,6 +106,10 @@ class MockSettingsEffects implements SettingsEffects {
 
   @override
   Future<void> switchProvider() async {
+    final error = actionError;
+    if (error != null) {
+      throw error;
+    }
     switches += 1;
   }
 
