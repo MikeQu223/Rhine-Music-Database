@@ -22,10 +22,13 @@ Future<SceneFixture> loadRepoSceneFixture() {
 }
 
 final class FakeVulkanSceneEntry implements VulkanSceneEntry {
-  FakeVulkanSceneEntry({this.engineName = 'fake-vulkan'});
+  FakeVulkanSceneEntry({this.engineName = 'fake-vulkan', this.loadError});
 
   @override
   final String engineName;
+
+  /// 非 null 时 [load] 抛出该错误，用于验证错误归因。
+  final Object? loadError;
 
   int initializeCalls = 0;
   int loadCalls = 0;
@@ -41,6 +44,10 @@ final class FakeVulkanSceneEntry implements VulkanSceneEntry {
   @override
   Future<void> load(SceneFixture fixture) async {
     loadCalls += 1;
+    final error = loadError;
+    if (error != null) {
+      throw error;
+    }
     loadedFixture = fixture;
   }
 

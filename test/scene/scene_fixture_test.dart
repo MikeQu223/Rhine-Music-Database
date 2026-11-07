@@ -63,6 +63,35 @@ void main() {
         throwsA(isA<SceneFixtureException>()),
       );
     });
+
+    test('拒绝重复 JSON chunk 与缺失 BIN chunk', () async {
+      final bytes = await repoSceneAssetSource().read(SceneAssetPaths.assembly);
+      final data = ByteData.sublistView(bytes);
+      final jsonLength = data.getUint32(12, Endian.little);
+      final binHeader = 12 + 8 + jsonLength;
+
+      final duplicateJson = Uint8List.fromList(bytes);
+      ByteData.sublistView(duplicateJson).setUint32(
+            binHeader + 4,
+            0x4E4F534A,
+            Endian.little,
+          );
+      expect(
+        () => SceneGlbDescriptor.parse('duplicate-json.glb', duplicateJson),
+        throwsA(isA<SceneFixtureException>()),
+      );
+
+      final missingBin = Uint8List.fromList(bytes);
+      ByteData.sublistView(missingBin).setUint32(
+            binHeader + 4,
+            0x12345678,
+            Endian.little,
+          );
+      expect(
+        () => SceneGlbDescriptor.parse('missing-bin.glb', missingBin),
+        throwsA(isA<SceneFixtureException>()),
+      );
+    });
   });
 
   group('SceneFixture', () {

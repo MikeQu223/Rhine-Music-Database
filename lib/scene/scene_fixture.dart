@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'scene_asset_source.dart';
-import 'scene_unavailable.dart';
 
 /// 固定资产路径；与计划 §3.6 和 Assets/android-3d/ 的现有文件一致。
 abstract final class SceneAssetPaths {
@@ -380,7 +379,7 @@ final class SceneSlotCatalog {
 ///
 /// [load] 会读取并校验两个 GLB、scene-fixture.json 和 slots.json，不创建
 /// 任何 GPU 资源。设备未就绪、或 pubspec 未注册资产时，调用方应把异常
-/// 转为 [SceneUnavailable]，不能改用 2D 资源。
+/// 转为 SceneUnavailable，不能改用 2D 资源。
 final class SceneFixture {
   const SceneFixture({
     required this.assets,
