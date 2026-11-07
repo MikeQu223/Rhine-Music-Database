@@ -6,5 +6,7 @@
     "sha256": "bd7321eaa1a7602fbe0bb87302df2d79d87835cf4363fbdd17c350dbb485c2af",
     "license": "licenses/nodejs-mobile/LICENSE",
     "abi": "arm64-v8a",
-    "library": "bin/arm64-v8a/libnode.so"
+    "library": "bin/arm64-v8a/libnode.so",
+    "libnodeBytes": 62475584,
+    "libnodeSha256": "7c907316beb6e78e34495926c9ac1befe079369b14650d508ea812929258250c"
 }

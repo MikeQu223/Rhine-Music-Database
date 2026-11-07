@@ -1,3 +1,6 @@
+import groovy.json.JsonSlurper
+import java.io.File
+import java.security.MessageDigest
 import org.gradle.api.GradleException
 
 plugins {
@@ -14,6 +17,114 @@ plugins {
 // CMake 只把它声明为 IMPORTED 目标并链接，绝不重复构建 Node。
 val libnodeFile = file("src/main/jniLibs/arm64-v8a/libnode.so")
 val nodeBundleManifestFile = file("src/main/assets/node/bundle.json")
+// externalNativeBuild 只在配置阶段看到 libnode.so 时注册。release gate 必须记住这个事实：
+// 否则“配置时没有、构建前才补上”的 libnode 会让 gate 误以为 nodehost 也会被构建。
+val cmakeConfigured = libnodeFile.exists()
+
+fun sha256Hex(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) {
+                break
+            }
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { byte ->
+        (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+    }
+}
+
+// 校验 bundle.json 的格式、版本戳，以及每个条目的大小与 SHA-256。
+// 这样 release gate 不只是“文件存在”，而是确认首启解压的输入确实完整且未被替换。
+fun verifyNodeBundleManifest(assetsRoot: File, manifestFile: File, problems: MutableList<String>) {
+    val root = try {
+        JsonSlurper().parse(manifestFile) as? Map<*, *>
+    } catch (error: Exception) {
+        problems.add("${manifestFile.path} 解析失败: ${error.message}")
+        return
+    }
+    if (root == null) {
+        problems.add("${manifestFile.path} 不是 JSON 对象")
+        return
+    }
+    if ((root["format"] as? Number)?.toInt() != 1) {
+        problems.add("${manifestFile.path} 的 format 必须为 1")
+    }
+    if ((root["bundleVersion"] as? String).isNullOrBlank()) {
+        problems.add("${manifestFile.path} 缺少 bundleVersion")
+    }
+    val files = root["files"] as? List<*>
+    if (files == null || files.isEmpty()) {
+        problems.add("${manifestFile.path} 的 files 为空")
+        return
+    }
+
+    val canonicalRoot = assetsRoot.canonicalFile.toPath()
+    val listedPaths = HashSet<String>()
+    files.forEachIndexed { index, rawEntry ->
+        val entry = rawEntry as? Map<*, *>
+        if (entry == null) {
+            problems.add("${manifestFile.path} files[$index] 不是对象")
+            return@forEachIndexed
+        }
+        val path = entry["path"] as? String
+        val expectedSize = (entry["bytes"] as? Number)?.toLong()
+        val expectedSha = (entry["sha256"] as? String)?.lowercase()
+        if (path.isNullOrBlank() || expectedSize == null || expectedSha == null) {
+            problems.add("${manifestFile.path} files[$index] 缺少 path/bytes/sha256")
+            return@forEachIndexed
+        }
+        if (!Regex("[0-9a-f]{64}").matches(expectedSha)) {
+            problems.add("${manifestFile.path} files[$index] 的 sha256 不是 64 位小写十六进制")
+            return@forEachIndexed
+        }
+        val normalized = path.replace('\\', '/')
+        val segments = normalized.split('/')
+        if (normalized.startsWith("/") || segments.any { it.isEmpty() || it == "." || it == ".." }) {
+            problems.add("${manifestFile.path} 含不安全路径: $path")
+            return@forEachIndexed
+        }
+        val file = File(assetsRoot, normalized)
+        val canonicalFile = try {
+            file.canonicalFile
+        } catch (error: Exception) {
+            problems.add("${manifestFile.path} 无法解析路径 $path: ${error.message}")
+            return@forEachIndexed
+        }
+        if (!canonicalFile.toPath().startsWith(canonicalRoot)) {
+            problems.add("${manifestFile.path} 的路径越出 assets/node: $path")
+            return@forEachIndexed
+        }
+        if (!canonicalFile.isFile) {
+            problems.add("${manifestFile.path} 列出的文件不存在: $path")
+            return@forEachIndexed
+        }
+        if (canonicalFile.length() != expectedSize) {
+            problems.add("${manifestFile.path} 文件大小不符: $path")
+            return@forEachIndexed
+        }
+        val actualSha = try {
+            sha256Hex(canonicalFile)
+        } catch (error: Exception) {
+            problems.add("${manifestFile.path} 无法读取 $path: ${error.message}")
+            return@forEachIndexed
+        }
+        if (actualSha != expectedSha) {
+            problems.add("${manifestFile.path} 文件 SHA-256 不符: $path")
+            return@forEachIndexed
+        }
+        listedPaths.add(normalized)
+    }
+    listOf("MusicBridge/ios-runtime.cjs", "MusicBridge/worker.cjs").forEach { required ->
+        if (!listedPaths.contains(required)) {
+            problems.add("${manifestFile.path} 缺少必需条目: $required")
+        }
+    }
+}
 
 android {
     namespace = "rhine.music.database"
@@ -36,7 +147,7 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        if (libnodeFile.exists()) {
+        if (cmakeConfigured) {
             externalNativeBuild {
                 cmake {
                     arguments += listOf("-DANDROID_STL=c++_shared")
@@ -45,7 +156,7 @@ android {
         }
     }
 
-    if (libnodeFile.exists()) {
+    if (cmakeConfigured) {
         externalNativeBuild {
             cmake {
                 path = file("src/main/cpp/CMakeLists.txt")
@@ -80,21 +191,70 @@ if (!libnodeFile.exists()) {
 }
 
 // release 包必须同时具备 libnode.so 与首启资源清单；debug 允许先跑纯 Dart UI。
+// gate 只做静态输入校验，不替代 unzip -l APK / llvm-readelf -d libnode.so 的产物检查。
 val verifyM0NativeInputs = tasks.register("verifyM0NativeInputs") {
     group = "verification"
-    description = "M0 gate: release 构建前确认 libnode.so 与 assets/node 资源已就位。"
+    description = "M0 gate: release 构建前校验 libnode.so、bundle.json 与 assets/node 内容。"
     doLast {
-        val missing = buildList {
-            if (!libnodeFile.exists()) {
-                add("${libnodeFile.path}（运行 node scripts/prepare-flutter-android-bundle.cjs）")
-            }
-            if (!nodeBundleManifestFile.exists()) {
-                add("${nodeBundleManifestFile.path}（运行 node scripts/prepare-flutter-android-bundle.cjs）")
+        val problems = mutableListOf<String>()
+        if (!cmakeConfigured) {
+            problems.add(
+                "配置阶段未注册 externalNativeBuild（libnode.so 当时不存在）；" +
+                    "准备资源后必须重新 sync Gradle，否则 release 包不会有 nodehost",
+            )
+        }
+        if (!libnodeFile.isFile) {
+            problems.add("${libnodeFile.path}（运行 node scripts/prepare-flutter-android-bundle.cjs）")
+        } else {
+            // rootProject 是 android/，vendor 在仓库根目录（android 的上一级）。
+            val sourceFile = rootProject.projectDir.parentFile
+                .resolve("vendor/nodejs-mobile/android-source.json")
+            if (!sourceFile.isFile) {
+                problems.add("缺少 ${sourceFile.path}，无法核对 libnode.so 的 SHA-256")
+            } else {
+                val source = try {
+                    JsonSlurper().parse(sourceFile) as? Map<*, *>
+                } catch (error: Exception) {
+                    problems.add("${sourceFile.path} 解析失败: ${error.message}")
+                    null
+                }
+                val expectedSha = (source?.get("libnodeSha256") as? String)?.lowercase()
+                val expectedBytes = (source?.get("libnodeBytes") as? Number)?.toLong()
+                if (expectedSha.isNullOrBlank() || !Regex("[0-9a-f]{64}").matches(expectedSha)) {
+                    problems.add("${sourceFile.path} 缺少合法的 libnodeSha256（不是压缩包的 sha256）")
+                }
+                if (expectedBytes == null || expectedBytes <= 0) {
+                    problems.add("${sourceFile.path} 缺少合法的 libnodeBytes")
+                } else if (libnodeFile.length() != expectedBytes) {
+                    problems.add(
+                        "${libnodeFile.path} 大小不符：实际 ${libnodeFile.length()}，期望 $expectedBytes",
+                    )
+                }
+                if (!expectedSha.isNullOrBlank()) {
+                    val actualSha = try {
+                        sha256Hex(libnodeFile)
+                    } catch (error: Exception) {
+                        problems.add("无法读取 ${libnodeFile.path}: ${error.message}")
+                        null
+                    }
+                    if (actualSha != null && actualSha != expectedSha) {
+                        problems.add(
+                            "${libnodeFile.path} 的 SHA-256 与 android-source.json 不符：" +
+                                "实际 $actualSha，期望 $expectedSha",
+                        )
+                    }
+                }
             }
         }
-        if (missing.isNotEmpty()) {
+        if (!nodeBundleManifestFile.isFile) {
+            problems.add("${nodeBundleManifestFile.path}（运行 node scripts/prepare-flutter-android-bundle.cjs）")
+        } else {
+            verifyNodeBundleManifest(file("src/main/assets/node"), nodeBundleManifestFile, problems)
+        }
+        if (problems.isNotEmpty()) {
             throw GradleException(
-                "M0 release 构建缺少原生输入：\n" + missing.joinToString("\n"),
+                "M0 release 构建的原生输入校验失败（${problems.size} 项）：\n" +
+                    problems.joinToString("\n"),
             )
         }
     }

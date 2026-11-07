@@ -15,8 +15,13 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 process.chdir(root);
 
-const abi = 'arm64-v8a';
 const nodeMobile = require('../vendor/nodejs-mobile/android-source.json');
+const abi = nodeMobile.abi;
+if (nodeMobile.library !== path.posix.join('bin', abi, 'libnode.so')) {
+    throw new Error(
+        `android-source.json 的 library 与 abi 不一致：${nodeMobile.library} / ${abi}`,
+    );
+}
 const dependencies = path.resolve('output/dependencies/node-mobile');
 const bridgeSource = path.resolve('output/resources/MusicBridge');
 const bridgeOutput = path.resolve('output/flutter-android-bridge-build');
@@ -28,7 +33,7 @@ function run(command, args, options = {}) {
     const result = spawnSync(command, args, { stdio: 'inherit', ...options });
     if (result.error) {
         if (result.error.code === 'ENOENT') {
-            throw new Error(`找不到命令 ${command}；请先安装它（Linux: apt install unzip curl）`);
+            throw new Error(`找不到命令 ${command}；请先安装 curl/unzip（Windows/macOS 请用对应包管理器）`);
         }
         throw result.error;
     }
@@ -38,7 +43,18 @@ function run(command, args, options = {}) {
 }
 
 function sha256File(file) {
-    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const digest = createHash('sha256');
+    const buffer = Buffer.alloc(64 * 1024);
+    const fd = fs.openSync(file, 'r');
+    try {
+        let read;
+        while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+            digest.update(buffer.subarray(0, read));
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return digest.digest('hex');
 }
 
 /** 下载并按 android-source.json 校验 nodejs-mobile 压缩包，然后取出 libnode.so。 */
@@ -62,16 +78,46 @@ function prepareLibnode() {
                 '已删除坏包；重跑会重新下载。',
         );
     }
-    const extracted = path.join(dependencies, nodeMobile.library);
-    if (!fs.existsSync(extracted)) {
-        run('unzip', ['-q', '-o', archive, '-d', dependencies]);
+    // 解压目录按 version+archive sha 分桶：换版本时不会复用上一次的旧 libnode.so。
+    const extractionKey = `${nodeMobile.version}-${nodeMobile.sha256.slice(0, 12)}`;
+    const extractedRoot = path.join(dependencies, 'extracted', extractionKey);
+    const extracted = path.join(extractedRoot, nodeMobile.library);
+    const extractionMarker = path.join(extractedRoot, '.complete');
+    if (
+        !fs.existsSync(extracted) ||
+        fs.statSync(extracted).size === 0 ||
+        !fs.existsSync(extractionMarker)
+    ) {
+        fs.rmSync(extractedRoot, { recursive: true, force: true });
+        run('unzip', ['-q', '-o', archive, '-d', extractedRoot]);
+        fs.writeFileSync(extractionMarker, '');
     }
-    if (!fs.existsSync(extracted)) {
+    if (!fs.existsSync(extracted) || fs.statSync(extracted).size === 0) {
         throw new Error(`压缩包内缺少 ${nodeMobile.library}`);
     }
+    if (!nodeMobile.libnodeSha256 || !/^[0-9a-f]{64}$/.test(nodeMobile.libnodeSha256)) {
+        throw new Error('android-source.json 缺少合法的 libnodeSha256');
+    }
+    const extractedSha = sha256File(extracted);
+    if (extractedSha !== nodeMobile.libnodeSha256) {
+        throw new Error(
+            `解压出的 ${nodeMobile.library} 校验失败：期望 ${nodeMobile.libnodeSha256}，实际 ${extractedSha}`,
+        );
+    }
     fs.mkdirSync(path.dirname(libnodeTarget), { recursive: true });
-    fs.copyFileSync(extracted, libnodeTarget);
-    fs.chmodSync(libnodeTarget, 0o644);
+    // 先写同目录临时文件并校验，再原子 rename；中断时不会留下半个 libnode.so。
+    const tempTarget = `${libnodeTarget}.tmp`;
+    try {
+        fs.copyFileSync(extracted, tempTarget);
+        if (sha256File(tempTarget) !== nodeMobile.libnodeSha256) {
+            throw new Error(`复制后的 ${tempTarget} 校验失败`);
+        }
+        fs.chmodSync(tempTarget, 0o644);
+        fs.renameSync(tempTarget, libnodeTarget);
+    } catch (error) {
+        fs.rmSync(tempTarget, { force: true });
+        throw error;
+    }
     console.log(
         `  libnode.so -> ${path.relative(root, libnodeTarget)} ` +
             `(${(fs.statSync(libnodeTarget).size / 1024 / 1024).toFixed(1)} MB)`,
@@ -82,7 +128,8 @@ function prepareLibnode() {
 function prepareBridge() {
     if (!fs.existsSync(path.join(bridgeSource, 'node_modules'))) {
         throw new Error(
-            `缺少 ${path.relative(root, bridgeSource)}/node_modules：先运行 npm install && npm run build`,
+            `缺少 ${path.relative(root, bridgeSource)}/node_modules：先在仓库根运行 ` +
+                'RHINE_ANDROID_BUILD=1 node scripts/build.cjs --resources-only',
         );
     }
     fs.rmSync(bridgeOutput, { recursive: true, force: true });
@@ -112,33 +159,71 @@ function copyIfExists(source, destination) {
     return true;
 }
 
+function copyRequired(source, destination) {
+    if (!fs.existsSync(source)) {
+        throw new Error(`缺少必需文件 ${path.relative(root, source)}`);
+    }
+    fs.copyFileSync(source, destination);
+}
+
 /** 组装 assets/node，保持 Qt resources 的目录形状：MusicBridge/ 与 data/、modules/ 同级。 */
 function stageAssets() {
-    fs.rmSync(assetsRoot, { recursive: true, force: true });
-    fs.mkdirSync(path.join(assetsRoot, 'MusicBridge'), { recursive: true });
+    // 先在 sibling staging 目录完整组装并写 bundle.json，最后整体 rename；失败不破坏上一次好目录。
+    const stagingRoot = `${assetsRoot}.staging`;
+    fs.rmSync(stagingRoot, { recursive: true, force: true });
+    fs.mkdirSync(path.join(stagingRoot, 'MusicBridge'), { recursive: true });
 
     for (const name of ['worker.cjs', 'xhr-sync-worker.js']) {
         fs.copyFileSync(
             path.join(bridgeOutput, 'MusicBridge', name),
-            path.join(assetsRoot, 'MusicBridge', name),
+            path.join(stagingRoot, 'MusicBridge', name),
         );
     }
     fs.cpSync(
         path.join(bridgeOutput, 'MusicBridge', 'upstream'),
-        path.join(assetsRoot, 'MusicBridge', 'upstream'),
+        path.join(stagingRoot, 'MusicBridge', 'upstream'),
         { recursive: true },
     );
     fs.copyFileSync(
         path.resolve('MusicBridge/ios-runtime.cjs'),
-        path.join(assetsRoot, 'MusicBridge', 'ios-runtime.cjs'),
+        path.join(stagingRoot, 'MusicBridge', 'ios-runtime.cjs'),
     );
-    fs.cpSync(path.join(bridgeOutput, 'data'), path.join(assetsRoot, 'data'), { recursive: true });
-    fs.cpSync(path.join(bridgeOutput, 'modules'), path.join(assetsRoot, 'modules'), { recursive: true });
+    fs.cpSync(path.join(bridgeOutput, 'data'), path.join(stagingRoot, 'data'), { recursive: true });
+    fs.cpSync(path.join(bridgeOutput, 'modules'), path.join(stagingRoot, 'modules'), { recursive: true });
 
     // 许可证与来源元数据：libnode.so 仍然分发，Node 许可证不能省。
-    copyIfExists(path.resolve('licenses/nodejs-mobile/LICENSE'), path.join(assetsRoot, 'MusicBridge', 'NODE-LICENSE'));
-    copyIfExists(path.resolve('MusicBridge/LyricsKit-LICENSE'), path.join(assetsRoot, 'MusicBridge', 'LyricsKit-LICENSE'));
-    copyIfExists(path.resolve('MusicBridge/lyrics-source.json'), path.join(assetsRoot, 'MusicBridge', 'lyrics-source.json'));
+    copyRequired(path.resolve('licenses/nodejs-mobile/LICENSE'), path.join(stagingRoot, 'MusicBridge', 'NODE-LICENSE'));
+    copyIfExists(path.resolve('MusicBridge/LyricsKit-LICENSE'), path.join(stagingRoot, 'MusicBridge', 'LyricsKit-LICENSE'));
+    copyIfExists(path.resolve('MusicBridge/lyrics-source.json'), path.join(stagingRoot, 'MusicBridge', 'lyrics-source.json'));
+
+    try {
+        writeManifest(stagingRoot);
+        replaceAssets(stagingRoot);
+    } finally {
+        fs.rmSync(stagingRoot, { recursive: true, force: true });
+    }
+}
+
+/**
+ * 用 staging 目录整体替换 assetsRoot：先把旧目录 rename 成 backup，再 rename staging，
+ * 失败时把 backup 换回来；成功后才删除 backup。避免旧实现先 rm 再 rename 的窗口。
+ */
+function replaceAssets(stagingRoot) {
+    const backupRoot = `${assetsRoot}.previous`;
+    fs.rmSync(backupRoot, { recursive: true, force: true });
+    const hadPrevious = fs.existsSync(assetsRoot);
+    if (hadPrevious) {
+        fs.renameSync(assetsRoot, backupRoot);
+    }
+    try {
+        fs.renameSync(stagingRoot, assetsRoot);
+    } catch (error) {
+        if (hadPrevious && !fs.existsSync(assetsRoot)) {
+            fs.renameSync(backupRoot, assetsRoot);
+        }
+        throw error;
+    }
+    fs.rmSync(backupRoot, { recursive: true, force: true });
 }
 
 function walkFiles(directory, base = directory) {
@@ -149,17 +234,19 @@ function walkFiles(directory, base = directory) {
             files.push(...walkFiles(absolute, base));
         } else if (entry.isFile()) {
             files.push(path.relative(base, absolute).split(path.sep).join('/'));
+        } else {
+            throw new Error(`assets/node 含不支持的条目类型（如符号链接）：${absolute}`);
         }
     }
     return files.sort();
 }
 
-/** 写 assets/node/bundle.json；manifest 只列内容文件，不列它自己。 */
-function writeManifest() {
-    const files = walkFiles(assetsRoot)
+/** 写目标目录的 bundle.json；manifest 只列内容文件，不列它自己。 */
+function writeManifest(targetRoot) {
+    const files = walkFiles(targetRoot)
         .filter((relative) => relative !== 'bundle.json')
         .map((relative) => {
-            const absolute = path.join(assetsRoot, relative);
+            const absolute = path.join(targetRoot, relative);
             return {
                 path: relative,
                 bytes: fs.statSync(absolute).size,
@@ -173,9 +260,11 @@ function writeManifest() {
     const contentDigest = createHash('sha256')
         .update(files.map((file) => `${file.path}:${file.sha256}`).join('\n'))
         .digest('hex');
-    const bundleVersion = process.env.RHINE_NODE_BUNDLE_VERSION || `bridge-${contentDigest.slice(0, 12)}`;
+    // env 只作为前缀；始终追加内容摘要，避免同一版本号下内容变化却因大小相同被 isCurrent 接受。
+    const versionPrefix = (process.env.RHINE_NODE_BUNDLE_VERSION || 'bridge').trim() || 'bridge';
+    const bundleVersion = `${versionPrefix}-${contentDigest.slice(0, 12)}`;
     const manifest = { format: 1, bundleVersion, files };
-    fs.writeFileSync(path.join(assetsRoot, 'bundle.json'), JSON.stringify(manifest, null, 2) + '\n');
+    fs.writeFileSync(path.join(targetRoot, 'bundle.json'), JSON.stringify(manifest, null, 2) + '\n');
     const total = files.reduce((sum, file) => sum + file.bytes, 0);
     console.log(
         `  assets/node: ${files.length} 个文件，${(total / 1024 / 1024).toFixed(1)} MB，` +
@@ -188,9 +277,8 @@ function main() {
     prepareLibnode();
     prepareBridge();
     stageAssets();
-    writeManifest();
     console.log('完成。下一步（需要设备/构建环境时另行执行）：');
-    console.log('  cd android && ./gradlew :app:assembleDebug');
+    console.log('  flutter build apk --debug');
 }
 
 main();
