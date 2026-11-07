@@ -6,14 +6,14 @@
 - 基线提交：`89493eb`（build: 初始化 Flutter 项目结构并配置 Android 平台）
 - stage1 提交：`aaab398`（build: 注册 Rhine 字体与 Android 3D 场景资源）
 - stage2 提交：`3ab2189`（build: 登记播放与存储依赖占位并补齐资源审计）
-- stage3 提交：`029c4f0` → `7fdca2f` → `ac2e8bf`（文档修订链；后续同类修订可能追加，最终内容以分支 `flutter-config-assets` 的 HEAD 为准）
+- 后续文档修订：`3ab2189..HEAD` 区间内的若干纯 docs 提交（`git log --oneline 3ab2189..HEAD` 可查，SHA 见提交记录；以分支 `flutter-config-assets` 的 HEAD 内容为准）
 - 审查方式：**纯静态**。未运行 `flutter` / `dart` / `pub` / `build` / `test` / `analyze` / `gradle` / `adb` / 真机。
 
 计划依据（行号均指 `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`）：
 
 - §3.3 播放：`:319`（just_audio + audio_service + audio_session）。
 - §3.4 持久化：`:331`（shared_preferences / flutter_secure_storage / 缓存）。
-- §3.8 技术选型表：`:416-427`（`:424` cached_network_image、`:425` 音频栈、`:426` 存储栈）。3D 引擎首选/备选见 `:357-358`，选定插件清单见 `:436`（`flutter_scene` 只是首选，从未选定）。
+- §3.8 技术选型表：`:416-429`（`:424` cached_network_image、`:425` 音频栈、`:426` 存储栈、`:428` 3D 行、`:429` 插件策略行）。3D 引擎首选/备选见 `:357-358`，选定插件清单见 `:436`（`flutter_scene` 只是首选，从未选定）。
 - §3.6 3D 硬要求：`:349-351`（四个固定资产，不重建模、不换相机、禁止 2D 替代）。
 - §4/M0：`:546`（四字重 + NotoSansSymbols2）。
 
@@ -25,9 +25,9 @@
 4. **未解阻塞**：7 个插件的精确版本选择与 lock 重生成需要 owner 审批及一次获准的 `pub get`；本次任务被禁止运行 pub，故只能登记为 blocked。
 5. **字体内部名差异非阻塞**：四个 OTF 的内部 family 是 `"Rhine MiSans"`（有空格），pubspec 声明为 `RhineMiSans`（无空格）；Flutter 以 pubspec family 为准，M2 token 使用的正是 `RhineMiSans`，资产路径逐一匹配。
 6. **全量清点完成**：`Assets/` 共 49 个文件（61,913,310 B / 59.05 MiB），仅 9 个注册（4 个 3D + 5 个字体，合计 35,178,936 B）。其余 40 个为 Qt 遗留参考/角标/图标主图/字形元数据与 2 个重复 GLB；因 `assets:` 逐文件列举、无目录通配，它们不会被分包进 APK（见 §2.4）。
-7. **发布侧阻塞（范围外，R1）**：`android/app/src/main/AndroidManifest.xml` 没有任何 `<uses-permission>`，`INTERNET` 只在 debug/profile manifest 声明；本次登记的联网插件栈（流播放、封面下载）在 release 会静默失败。归属 M0 Android owner，本次只记录不改（见 §4.4）。
+7. **发布侧阻塞（范围外，R1/R2/R8/R9）**：`android/app/src/main/AndroidManifest.xml` 没有任何 `<uses-permission>`，`INTERNET` 只在 debug/profile manifest 声明；没有前台 service / `FOREGROUND_SERVICE` / `POST_NOTIFICATIONS`；没有明文流量策略；release 仍用 debug 签名。本次登记的联网 + 后台播放插件栈在 release 会静默失败。归属 M0 Android owner，本次只记录不改（见 §4.4）。
 
-> 证据文件位置：本工作树（基线 `aaab398`）不含计划与 gate 文档。计划位于仓库主 checkout 的
+> 证据文件位置：本工作树（分支 `flutter-config-assets`）不含计划与 gate 文档。计划位于仓库主 checkout 的
 > `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`，M0.5 gate 位于
 > `.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md`。
 > 下文所有行号均已按这两份文件当前内容逐条核对。
@@ -53,7 +53,7 @@
 - 计划 §3.8 与 M0 要求 family 名为 `RhineMiSans`；文件内部 nameID 1 为 `"Rhine MiSans"`。
 - Flutter 的字体 family 键来自 `pubspec.yaml` 的 `family:`，不是 OpenType nameID 1；因此声明 `RhineMiSans` 是运行时可解析的正确键。
 - 消费端证据：`.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/lib/ui/core/tokens/rhine_typography.dart:14` 为 `static const String family = 'RhineMiSans';`，`:17-21` 的五个资产路径与本登记逐字一致。
-- 符号字体内部名为 `"Noto Sans Symbols 2"`；M2 在 `:15` 声明 `symbolFamily = 'NotoSansSymbols2'`，与本 pubspec 的 family 键一致，主字体可解析。M2 的 `:31-34` fallback 还列了 `'Noto Sans Symbols 2'`，但 pubspec 没有注册这个带空格的 family 键，因此该别名不是本 pack bundled 的 family；设备上是否命中取决于系统是否自带同名字体，不能作为验收依据（非阻塞 N2）；本任务不改 M2 代码。
+- 符号字体内部名为 `"Noto Sans Symbols 2"`；M2 在 `:15` 声明 `symbolFamily = 'NotoSansSymbols2'`，与本 pubspec 的 family 键一致，主字体可解析。M2 的 `:31-34` fallback 还列了 `'Noto Sans Symbols 2'`，但 pubspec 没有注册这个带空格的 family 键，因此该别名不是本 pack bundled 的 family；设备上是否命中取决于系统是否自带同名字体，不能作为验收依据（非阻塞，见 §7 的 N2）；本任务不改 M2 代码。
 - **结论**：不重命名二进制、不修改内部 name 表；以 pubspec family 为准。若未来有代码直接写 `fontFamily: 'Rhine MiSans'`，将匹配不到本注册，需改用 `RhineTypeface.family`；当前 M2 代码没有这种用法。
 
 ### 2.2 3D / fixture 资源
@@ -190,13 +190,14 @@
 | ID | 风险 | 仓库证据 | 影响 | 归属 |
 | --- | --- | --- | --- | --- |
 | R1 | release 缺 `INTERNET` 权限 | `android/app/src/main/AndroidManifest.xml` 全文无 `<uses-permission>`；仅 `android/app/src/debug/AndroidManifest.xml:6` 与 `android/app/src/profile/AndroidManifest.xml:6` 声明 | release APK 无法联网：流播放、`cached_network_image` 封面下载全部失败（debug 正常、release 静默失败） | M0 Android owner |
-| R2 | `audio_service` 需要 Android 前台服务 | main manifest 无 `<service>`、无 `FOREGROUND_SERVICE` 权限 | 后台播放、通知栏/锁屏控制不可用；Android 13+ 还需运行时申请 `POST_NOTIFICATIONS`，否则前台服务通知与媒体控制不可见 | M0 Android owner |
+| R2 | `audio_service` 需要 Android 前台服务与 Activity 基类 | main manifest 无 `<service>`、无 `FOREGROUND_SERVICE` 权限；`android/app/src/main/kotlin/rhine/music/database/MainActivity.kt:5` 为 `class MainActivity : FlutterActivity()` | 后台播放、通知栏/锁屏控制不可用；Android 13+ 还需运行时申请 `POST_NOTIFICATIONS`。接入时需把 Activity 基类换成 `AudioServiceActivity`（或 `AudioServiceFragmentActivity`），并声明 `com.ryanheise.audioservice.AudioService`（`android:foregroundServiceType="mediaPlayback"`）与 `MediaButtonReceiver` | M0 Android owner |
 | R3 | `minSdk` 未显式固定 | `android/app/build.gradle.kts:22` 为 `minSdk = flutter.minSdkVersion`（同理 `:23` `targetSdk`、`:11` `compileSdk` 均继承 Flutter 默认） | 各插件下界本次未核对；版本批准后须按插件 pubspec 复核是否被迫抬高 minSdk | 依赖 owner + Android owner |
 | R4 | `ndkVersion` 同样继承默认 | `android/app/build.gradle.kts:10` 为 `ndkVersion = flutter.ndkVersion` | 若插件带 native 代码，ABI/NDK 需重核 | Android owner |
 | R5 | R8/ProGuard 规则未验证 | 未做 release 构建 | 播放/存储插件若被裁剪会在 release 崩溃 | B4 阶段 |
 | R6 | `any` 会被解析为「当时最新兼容版」 | `pubspec.yaml:48-54` | 任何 `pub get` 都会把最新版写进新 lock；这不是「已决定的版本」 | B1 |
 | R7 | 传递依赖会扩张 lock 清点 | `cached_network_image` 经 `flutter_cache_manager` 引入额外包 | §3 的 27 包清点在 lock 重生成后必然失效，必须重新清点 | B2 |
 | R8 | 明文流量策略未定 | main manifest 无 `usesCleartextTraffic`；`android/app/src/main/res/` 下无 `xml/` 目录，即无 `network_security_config.xml` | 若流播放/封面下载走 `http://` 回环或内网地址，高 targetSdk 默认禁明文，会被系统拦截（debug/profile 同样受影响） | M0 Android owner + 依赖 owner |
+| R9 | release 仍使用 debug 签名 | `android/app/build.gradle.kts:36` 为 `signingConfig = signingConfigs.getByName("debug")` | release 包不能用于发布；签名与 debug 相同，密钥管理尚未建立 | M0 Android owner |
 
 说明：R1 是本范围外、但会被本次登记的插件栈放大成发布阻塞的最严重项——Flutter 模板只在 debug/profile 声明 `INTERNET`，release 直接继承 main 时就没有网络权限。R1/R2 的修法（补权限、补 service 声明）必须由 Android owner 在获准的构建阶段落地并验证，不能靠 pubspec 注释代替。
 
@@ -246,7 +247,8 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 
 - 字体内部 family 与 pubspec family 的空格差异，已按 Flutter 语义处理并在 §2.1 记录。
 - M0.5 G0.5-P3/P4（manifest GPU 开关）不在本工作树范围，未修改。
-- M2 侧 `lib/ui/core/tokens/rhine_typography.dart:8-12` 的注释仍写着「`pubspec.yaml` 尚未声明 `fonts:`」，本次注册后该注释已过时（运行不受影响，family/asset 常量仍正确）。属 M2 owner，本次不改。
+- 发布签名（R9）属 M0 Android owner：`android/app/build.gradle.kts:36` 的 release 仍指向 debug 签名，本次未改，也不构成对本范围（pubspec/资产登记）的阻塞。
+- **N2**：M2 侧 `lib/ui/core/tokens/rhine_typography.dart:8-12` 的注释仍写着「`pubspec.yaml` 尚未声明 `fonts:`」，本次注册后该注释已过时（运行不受影响，family/asset 常量仍正确）；同文件 `:31-34` 的 `'Noto Sans Symbols 2'` 别名非本 pack bundled（见 §2.1）。属 M2 owner，本次不改。
 - `Assets/models/archive-assembly.glb`、`archive-cassette.glb` 与 `Assets/android-3d/` 同哈希（重复 6,908,860 B / 6.59 MiB）。未删除：资产文件不属本次 pubspec 所有权；建议由资产 owner 后续去重。去重前需注意 `docs/ANDROID.md:275` 仍把 `Assets/models` 描述为 Python 打包脚本的默认源路径，需先确认旧管线是否还在使用。
 - `Assets/previews/`（9 个，17,836,292 B）、`Assets/quality/`（18 个，65,469 B）、`Assets/icons/`（8 个，227,324 B）、`Assets/animation/boot-tracks.json`、`Assets/fonts/misans-glyphs.json`、`music-fonts.version` 保留在仓库但未注册，属 Qt 遗留或构建期主图；建议后续迁移/归档，本次不动文件。
 - 体积预算：注册的 35,178,936 B 中字体占 28,235,504 B（4 个 CJK OTF 各约 6.7 MB），本次全部进包、未做子集化评估。建议把「字体子集化 / 按需下发 / APK 体积预算」列入 M1 的输入项；本任务不裁剪字体文件。
@@ -257,7 +259,8 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | --- | --- | --- |
 | stage1 | `aaab398` | 注册 4 个 RhineMiSans 字重、NotoSansSymbols2、4 个 Android 3D 固定输入 |
 | stage2 | `3ab2189` | 登记 7 个插件为 blocked 占位；新增本审计文档；lock 未改 |
-| stage3 | `029c4f0` → `7fdca2f` → `ac2e8bf`（追加以 HEAD 为准） | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）、阻塞 B5、M2 过时注释记录；订正 §5 gate 行号 |
+| stage3 | `3ab2189..HEAD` 间若干 docs 提交（SHA 见 `git log`，以 HEAD 为准） | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）、阻塞 B5、M2 过时注释记录；订正 §5 gate 行号 |
 | stage4 | 追加以 HEAD 为准 | 补 glTF 扩展依赖（KHR_materials_transmission / ior）与引擎验收项；新增 R8 明文流量策略、R2 补 `POST_NOTIFICATIONS`、R3 补 targetSdk/compileSdk 继承；B5 扩为 R1/R2/R8；记 gate 与本文档状态不一致待同步；记字体体积预算输入 |
+| stage5 | 追加以 HEAD 为准 | R2 补 `audio_service` 的 Activity 基类 / service / `MediaButtonReceiver` 要求；新增 R9 release 使用 debug 签名；定义非阻塞编号 N2；修正 §0 的基线标注与提交范围表述；§3.8 范围补到 `:429` |
 
 基线：`89493eb`。
