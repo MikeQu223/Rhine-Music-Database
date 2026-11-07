@@ -5,6 +5,11 @@
 adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。除 §3 #6 已有静态失败证据外，其余
 device-gated 项状态均为「未验证」。
 
+**范围现状**：本 worktree 只完成 M0 的 Android 原生承载（`android/**`、`scripts/**`）。Dart 侧 M0
+（替换 `lib/main.dart` 模板、`MusicGateway`、回环 `ServerSocket`、`just_audio`/`audio_service`、
+应用骨架与字体/令牌、移除模板测试）尚未实现。因此 §3 中依赖 Dart 控制面的条目是**未实现导致的阻塞**，
+不是「代码已就绪、只差真机验证」。
+
 ## 1. 已落地的代码
 
 | 文件 | 作用 |
@@ -32,6 +37,11 @@ device-gated 项状态均为「未验证」。
 - `9db6037` 启用 edge-to-edge 并校正 Impeller 与原生构建配置
 - `e3590f7` 收紧 nodehost 失败路径的日志与回滚顺序
 - `0245c7a` 校验 libnode 指纹并加固 bundle 资源与 16KB 检查
+- `d94a536` 校正 NodeHost 通道重绑定注释
+- `3d2b40b` 更新 M0 原生检查清单与 release 渲染结论
+- `935ce51` 对齐 bundle gate 与运行时的路径规则
+- `6ce7ffe` 修正检查清单中的 16KB 与 attach 结论
+- `f299bc2` 修正 NodeHost 重试与参数类型边界
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -70,11 +80,11 @@ device-gated 项状态均为「未验证」。
 
 | # | 计划要求 | 验证方法（待执行） | 状态 |
 | --- | --- | --- | --- |
-| 1 | arm64 冷启动首启 ≤10s、后续 ≤5s、无 native crash | `adb shell am start` + `adb logcat -s RhineNodeHost flutter`；杀进程复测 | 未验证（无设备） |
-| 2 | 解压完成到 Node 握手 ≤3s、`/native/netease/search` ≥20 条、Worker stderr 进 logcat | 看 Dart 控制面计时与 `stderr` 事件；`stderrLog:true` 时必须由 Dart 转 logcat | 未验证；stderr 落 logcat 属 Dart 控制面职责（见 §4.7） |
-| 3 | 网易云一首 ≥30s 暂停/继续/seek、锁屏媒体控制 | 真机播放 + 锁屏/通知栏操作 | 未验证 |
-| 4 | 锁屏队列自动续播 ≥2 首 | 真机播放队列 + 锁屏等待 | 未验证 |
-| 5 | 竖/横屏保持 + 旋转 10 次不崩 | 真机旋转；Manifest 未固定方向 | 未验证 |
+| 1 | arm64 冷启动首启 ≤10s、后续 ≤5s、无 native crash | `adb shell am start` + `adb logcat -s RhineNodeHost flutter`；杀进程复测 | 阻塞：Dart 尚未调用 `NodeHost.prepare/start`；无设备 |
+| 2 | 解压完成到 Node 握手 ≤3s、`/native/netease/search` ≥20 条、Worker stderr 进 logcat | 看 Dart 控制面计时与 `stderr` 事件；`stderrLog:true` 时必须由 Dart 转 logcat | 阻塞：Dart 控制面未实现；无设备 |
+| 3 | 网易云一首 ≥30s 暂停/继续/seek、锁屏媒体控制 | 真机播放 + 锁屏/通知栏操作 | 阻塞：`just_audio`/`audio_service` 未接入；无设备 |
+| 4 | 锁屏队列自动续播 ≥2 首 | 真机播放队列 + 锁屏等待 | 阻塞：队列/`audio_service` 未实现；无设备 |
+| 5 | 竖/横屏保持 + 旋转 10 次不崩 | 真机旋转；Manifest 未固定方向 | 未验证（无设备）；播放不中断还依赖 #3 |
 | 6 | Android 15 16KB 页模拟器能加载 libnode | 先跑 `bash scripts/check-libnode-16kb.sh` 静态筛查，再在 16KB 页 AVD 安装启动；失败则重编 nodejs-mobile | **静态预检失败**：4 个 LOAD 段 Align=0x1000 < 0x4000（exit 1）；设备验证仍待执行 |
 
 ## 4. 已知风险 / 待办
