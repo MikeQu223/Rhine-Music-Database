@@ -1,6 +1,8 @@
 /// 设置控制器：读取偏好、即时应用效果、持久化并支持恢复默认。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../domain/domain.dart';
@@ -42,11 +44,15 @@ class SettingsController extends ChangeNotifier {
         _writePreference = writePreference,
         _effects = effects,
         _provider = provider,
-        _account = account,
+        _account = account != null && account.provider == provider
+            ? account
+            : null,
         _version = version,
         _commitTitle = commitTitle;
 
   static const String saveFailureStatus = '未能保存设置';
+  static const String effectFailureStatus = '设置未能立即生效，请稍后重试';
+  static const String restoreFailureStatus = '已恢复默认设置，但部分设置未能保存';
 
   final PreferenceReader _readPreference;
   final PreferenceWriter _writePreference;
@@ -59,9 +65,13 @@ class SettingsController extends ChangeNotifier {
   final Map<String, String> _values = <String, String>{};
   bool _loading = true;
   bool _loaded = false;
+  Future<void>? _loadFuture;
   bool _clearingCache = false;
+  bool _restoring = false;
+  bool _disposed = false;
   String _status = '';
   String _cacheMessage = '';
+  final Map<String, Future<void>> _writeQueues = <String, Future<void>>{};
 
   MusicProvider get provider => _provider;
 
@@ -77,6 +87,8 @@ class SettingsController extends ChangeNotifier {
 
   bool get clearingCache => _clearingCache;
 
+  bool get restoring => _restoring;
+
   String get status => _status;
 
   String get cacheMessage => _cacheMessage;
@@ -87,8 +99,8 @@ class SettingsController extends ChangeNotifier {
 
   List<SettingsSection> get sections => SettingsCatalog.sections;
 
-  /// 塞壬没有账号体系，因此不渲染登录/退出按钮。
-  bool get canToggleAccount => _provider != MusicProvider.siren;
+  /// 塞壬与本地来源没有账号体系，因此不渲染登录/退出按钮。
+  bool get canToggleAccount => _provider.supportsLogin;
 
   String get providerTitle => _provider.name.toUpperCase() + ' · ' + _provider.displayName;
 
@@ -109,7 +121,11 @@ class SettingsController extends ChangeNotifier {
       case MusicProvider.siren:
         return '官网曲库 / 无需登录';
       case MusicProvider.qq:
-        switch (_account?.vipLevel) {
+        final account = _account;
+        if (account == null || !account.isSignedIn) {
+          return '各平台账号独立保存';
+        }
+        switch (account.vipLevel) {
           case 'free':
             return '免费账号';
           case 'green':
@@ -160,47 +176,99 @@ class SettingsController extends ChangeNotifier {
     return SettingsCatalog.labelForValue(descriptor, _provider, valueOf(id));
   }
 
-  Future<void> load() async {
+  Future<void> load() {
     if (_loaded) {
-      return;
+      return Future<void>.value();
     }
-    _loading = true;
-    notifyListeners();
-    for (final descriptor in SettingsCatalog.descriptors) {
-      if (!descriptor.persists) {
-        continue;
-      }
-      String? stored;
-      try {
-        stored = await _readPreference(descriptor.preferenceKey);
-      } catch (_) {
-        stored = null;
-      }
-      final fallback = SettingsCatalog.defaultValueFor(descriptor, _provider);
-      _values[descriptor.id] =
-          SettingsCatalog.normalizeValue(descriptor, _provider, stored ?? fallback);
+    final inFlight = _loadFuture;
+    if (inFlight != null) {
+      return inFlight;
     }
-    _loading = false;
-    _loaded = true;
-    notifyListeners();
+    final completer = Completer<void>();
+    _loadFuture = completer.future;
+    unawaited(_runLoad().whenComplete(() {
+      _loadFuture = null;
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }));
+    return completer.future;
   }
 
-  Future<void> setValue(String id, String value) async {
+  Future<void> _runLoad() async {
+    _loading = true;
+    _notify();
+    var readFailed = false;
+    try {
+      for (final descriptor in SettingsCatalog.descriptors) {
+        if (!descriptor.persists) {
+          continue;
+        }
+        String? stored;
+        try {
+          stored = await _readPreference(descriptor.preferenceKey);
+        } catch (_) {
+          stored = null;
+          readFailed = true;
+        }
+        final fallback = SettingsCatalog.defaultValueFor(descriptor, _provider);
+        _values[descriptor.id] = SettingsCatalog.normalizeValue(
+          descriptor,
+          _provider,
+          stored ?? fallback,
+        );
+      }
+    } catch (_) {
+      readFailed = true;
+    } finally {
+      _loading = false;
+      _loaded = true;
+      if (readFailed) {
+        _status = '部分设置读取失败，已使用默认值';
+      }
+      _notify();
+    }
+  }
+
+  Future<void> setValue(String id, String value, {bool force = false}) async {
     final descriptor = descriptorOf(id);
     if (descriptor == null) {
       return;
     }
     final normalized = SettingsCatalog.normalizeValue(descriptor, _provider, value);
+    if (!force && _values[id] == normalized) {
+      return;
+    }
     _values[id] = normalized;
-    notifyListeners();
+    _notify();
     _apply(descriptor, normalized);
     await _persist(descriptor, normalized);
   }
 
-  Future<void> setStepper(String id, int value) => setValue(id, value.toString());
+  /// 拖动滑杆时只预览数值，松手后再应用与写盘。
+  void previewStepper(String id, int value) {
+    final descriptor = descriptorOf(id);
+    if (descriptor == null) {
+      return;
+    }
+    final normalized = SettingsCatalog.normalizeValue(descriptor, _provider, value.toString());
+    if (_values[id] == normalized) {
+      return;
+    }
+    _values[id] = normalized;
+    _notify();
+  }
+
+  Future<void> setStepper(String id, int value) =>
+      setValue(id, value.toString(), force: true);
 
   Future<void> replayStartup() async {
-    _effects.replayStartupAnimation();
+    try {
+      _effects.replayStartupAnimation();
+    } catch (_) {
+      _status = effectFailureStatus;
+      _notify();
+    }
   }
 
   Future<void> clearCache() async {
@@ -209,48 +277,98 @@ class SettingsController extends ChangeNotifier {
     }
     _clearingCache = true;
     _status = '';
-    notifyListeners();
+    _cacheMessage = '';
+    _notify();
     try {
       await _effects.clearCache();
       _cacheMessage = '已清除';
       _status = '缓存已清除';
     } on MusicFailure catch (failure) {
+      _cacheMessage = '';
       _status = '清除缓存失败：' + (failure.message.isEmpty ? failure.kind.name : failure.message);
     } catch (_) {
+      _cacheMessage = '';
       _status = '清除缓存失败';
     } finally {
       _clearingCache = false;
-      notifyListeners();
+      _notify();
     }
   }
 
   /// 10-12：只重置终端偏好；平台、账号、更新状态与自定义区块保持不变。
   Future<void> restoreDefaults() async {
-    for (final descriptor in SettingsCatalog.restorableDescriptors(_provider)) {
-      final value = SettingsCatalog.defaultValueFor(descriptor, _provider);
-      _values[descriptor.id] = value;
-      _apply(descriptor, value);
-      await _persist(descriptor, value);
+    if (_restoring) {
+      return;
     }
-    _status = '已恢复默认设置';
-    notifyListeners();
+    _restoring = true;
+    _status = '';
+    _notify();
+    var persistenceFailed = false;
+    var effectsFailed = false;
+    try {
+      for (final descriptor in SettingsCatalog.restorableDescriptors(_provider)) {
+        final value = SettingsCatalog.defaultValueFor(descriptor, _provider);
+        _values[descriptor.id] = value;
+        if (!_apply(descriptor, value)) {
+          effectsFailed = true;
+        }
+        if (!await _persist(descriptor, value)) {
+          persistenceFailed = true;
+        }
+      }
+    } catch (_) {
+      persistenceFailed = true;
+    } finally {
+      _restoring = false;
+    }
+    if (persistenceFailed) {
+      _status = restoreFailureStatus;
+    } else if (effectsFailed) {
+      _status = effectFailureStatus;
+    } else {
+      _status = '已恢复默认设置';
+    }
+    _notify();
   }
 
-  Future<void> switchProvider() => _effects.switchProvider();
+  Future<void> switchProvider() => _runEffect(_effects.switchProvider);
 
-  Future<void> login() => _effects.login();
+  Future<void> login() => _runEffect(_effects.login);
 
-  Future<void> logout() => _effects.logout();
+  Future<void> logout() => _runEffect(_effects.logout);
 
-  /// 平台切换后按新 provider 重新归一化既有偏好（音质候选会变化）。
-  void updateProvider(MusicProvider provider, {Account? account}) {
-    if (provider == _provider && account == _account) {
+  Future<void> _runEffect(Future<void> Function() effect) async {
+    try {
+      await effect();
+    } catch (_) {
+      _status = effectFailureStatus;
+      _notify();
+    }
+  }
+
+  /// 平台切换后清空或替换账号，并按新 provider 归一化既有偏好（音质候选会变化）。
+  Future<void> updateProvider(MusicProvider provider, {Account? account}) async {
+    final providerChanged = provider != _provider;
+    if (!providerChanged && account == null) {
+      return;
+    }
+    Account? nextAccount;
+    if (account == null) {
+      nextAccount = null;
+    } else if (account.provider == provider) {
+      nextAccount = account;
+    } else if (!providerChanged) {
+      return;
+    } else {
+      nextAccount = null;
+    }
+    if (!providerChanged && nextAccount == _account) {
       return;
     }
     _provider = provider;
-    if (account != null) {
-      _account = account;
-    }
+    _account = nextAccount;
+    _status = '';
+    final pending = <Future<bool>>[];
     for (final descriptor in SettingsCatalog.descriptors) {
       if (!descriptor.persists) {
         continue;
@@ -259,10 +377,18 @@ class SettingsController extends ChangeNotifier {
       if (current == null) {
         continue;
       }
-      _values[descriptor.id] = SettingsCatalog.normalizeValue(descriptor, provider, current);
+      final normalized = SettingsCatalog.normalizeValue(descriptor, provider, current);
+      if (normalized == current) {
+        continue;
+      }
+      _values[descriptor.id] = normalized;
+      if (descriptor.providerScopedChoices) {
+        _apply(descriptor, normalized);
+        pending.add(_persist(descriptor, normalized));
+      }
     }
-    _status = '';
-    notifyListeners();
+    _notify();
+    await Future.wait(pending);
   }
 
   void acknowledgeStatus() {
@@ -270,52 +396,93 @@ class SettingsController extends ChangeNotifier {
       return;
     }
     _status = '';
-    notifyListeners();
+    _notify();
   }
 
-  void _apply(SettingDescriptor descriptor, String value) {
-    switch (descriptor.id) {
-      case 'theme':
-        _effects.applyTheme(value);
-        return;
-      case 'motion':
-        _effects.applyMotion(value);
-        return;
-      case 'startup-animation':
-        _effects.applyStartupAnimation(value);
-        return;
-      case 'detail-autoplay':
-        _effects.applyDetailAutoplay(value);
-        return;
-      case 'single-play-mode':
-        _effects.applySinglePlayMode(value);
-        return;
-      case 'alternative':
-        _effects.applyAlternative(value);
-        return;
-      case 'disc-rotation':
-        _effects.applyDiscRotation(value);
-        return;
-      case 'archive-mask':
-        _effects.applyArchiveMask(int.tryParse(value) ?? 0);
-        return;
-      case 'quality':
-        _effects.applyQuality(AudioQuality.parse(value));
-        return;
-      default:
-        return;
+  /// 应用单项设置；宿主效果异常时给出通用状态并继续完成持久化。
+  bool _apply(SettingDescriptor descriptor, String value) {
+    try {
+      switch (descriptor.id) {
+        case 'theme':
+          _effects.applyTheme(value);
+          return true;
+        case 'motion':
+          _effects.applyMotion(value);
+          final discRotation = _values['disc-rotation'];
+          if (discRotation != null && discRotation.isNotEmpty) {
+            _effects.applyDiscRotation(_effectiveDiscRotation(discRotation));
+          }
+          return true;
+        case 'startup-animation':
+          _effects.applyStartupAnimation(value);
+          return true;
+        case 'detail-autoplay':
+          _effects.applyDetailAutoplay(value);
+          return true;
+        case 'single-play-mode':
+          _effects.applySinglePlayMode(value);
+          return true;
+        case 'alternative':
+          _effects.applyAlternative(value);
+          return true;
+        case 'disc-rotation':
+          _effects.applyDiscRotation(_effectiveDiscRotation(value));
+          return true;
+        case 'archive-mask':
+          _effects.applyArchiveMask(int.tryParse(value) ?? 0);
+          return true;
+        case 'quality':
+          _effects.applyQuality(AudioQuality.parse(value));
+          return true;
+        default:
+          return true;
+      }
+    } catch (_) {
+      _status = effectFailureStatus;
+      _notify();
+      return false;
     }
   }
 
-  Future<void> _persist(SettingDescriptor descriptor, String value) async {
+  /// 减少动效时偏好可以保持 on，但宿主不应旋转（Qt Engine.cpp:1236）。
+  String _effectiveDiscRotation(String stored) {
+    if (stored != settingOn) {
+      return settingOff;
+    }
+    return _values['motion'] == 'reduced' ? settingOff : settingOn;
+  }
+
+  Future<bool> _persist(SettingDescriptor descriptor, String value) {
     if (!descriptor.persists) {
+      return Future<bool>.value(true);
+    }
+    final key = descriptor.preferenceKey;
+    final completer = Completer<bool>();
+    final previous = _writeQueues[key] ?? Future<void>.value();
+    final next = previous.then((_) async {
+      try {
+        await _writePreference(key, value);
+        completer.complete(true);
+      } catch (_) {
+        _status = saveFailureStatus;
+        _notify();
+        completer.complete(false);
+      }
+    });
+    _writeQueues[key] = next;
+    return completer.future;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _notify() {
+    if (_disposed) {
       return;
     }
-    try {
-      await _writePreference(descriptor.preferenceKey, value);
-    } catch (_) {
-      _status = saveFailureStatus;
-      notifyListeners();
-    }
+    notifyListeners();
   }
 }

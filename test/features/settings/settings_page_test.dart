@@ -48,6 +48,26 @@ void main() {
     expect(find.text('恢复默认设置'), findsOneWidget);
   });
 
+  testWidgets('替换控制器后重新读取且不永久加载', (tester) async {
+    final first = buildSettingsController(
+      store: MockPreferenceStore(<String, String>{'theme': 'dark'}),
+      effects: MockSettingsEffects(),
+    );
+    await _pumpSettings(tester, first);
+    expect(find.text('COLOR THEME · 暗色'), findsOneWidget);
+
+    final second = buildSettingsController(
+      store: MockPreferenceStore(<String, String>{'theme': 'system'}),
+      effects: MockSettingsEffects(),
+    );
+    await tester.pumpWidget(MaterialApp(home: SettingsPage(controller: second)));
+    await tester.pumpAndSettle();
+
+    expect(second.loaded, isTrue);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('COLOR THEME · 跟随系统'), findsOneWidget);
+  });
+
   testWidgets('选择主题后立即应用并写入偏好', (tester) async {
     final store = MockPreferenceStore();
     final effects = MockSettingsEffects();
@@ -86,9 +106,13 @@ void main() {
     await _pumpSettings(tester, controller);
 
     await _tapKey(tester, const Key('settings-disc-rotation'));
-    expect(find.text('开启唱片旋转？'), findsOneWidget);
+    expect(find.text('开启前请确认资源与功耗风险'), findsOneWidget);
+    expect(find.textContaining('唱片旋转需要持续刷新画面'), findsOneWidget);
+    expect(find.textContaining('CPU / GPU 占用、耗电和发热'), findsOneWidget);
+    expect(find.textContaining('资源库、暂停和后台均不旋转'), findsOneWidget);
+    expect(find.textContaining('减少动态效果开启时也不会旋转'), findsOneWidget);
 
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.text('保持关闭'));
     await tester.pumpAndSettle();
     expect(controller.isOn('disc-rotation'), isFalse);
     expect(effects.applied, isNot(contains('disc:on')));
@@ -102,8 +126,9 @@ void main() {
 
   testWidgets('右侧遮罩滑杆即时生效', (tester) async {
     final effects = MockSettingsEffects();
+    final store = MockPreferenceStore();
     final controller = buildSettingsController(
-      store: MockPreferenceStore(),
+      store: store,
       effects: effects,
     );
     await _pumpSettings(tester, controller);
@@ -116,6 +141,7 @@ void main() {
     final value = controller.intValueOf('archive-mask');
     expect(value, greaterThan(50));
     expect(effects.applied, contains('mask:' + value.toString()));
+    expect(store.values['archive-mask-strength'], value.toString());
   });
 
   testWidgets('清除缓存显示结果并保留偏好', (tester) async {
@@ -146,8 +172,65 @@ void main() {
 
     expect(controller.valueOf('theme'), 'light');
     expect(controller.valueOf('archive-mask'), '50');
+    expect(find.byKey(const Key('settings-status')), findsOneWidget);
     expect(find.text('已恢复默认设置'), findsOneWidget);
     expect(find.text('仅重置终端偏好，平台、账号与更新状态保持不变。'), findsOneWidget);
+
+    await _tapKey(tester, const Key('settings-status-dismiss'));
+    expect(find.byKey(const Key('settings-status')), findsNothing);
+  });
+
+  testWidgets('恢复默认期间禁用按钮', (tester) async {
+    final store = MockPreferenceStore(<String, String>{'theme': 'dark'});
+    final controller = buildSettingsController(
+      store: store,
+      effects: MockSettingsEffects(),
+    );
+    await _pumpSettings(tester, controller);
+    store.writeDelay = const Duration(milliseconds: 10);
+
+    await tester.tap(find.byKey(const Key('settings-restore-defaults')));
+    await tester.pump();
+
+    expect(find.text('恢复中…'), findsOneWidget);
+    final button = tester.widget<FilledButton>(
+      find.byKey(const Key('settings-restore-defaults')),
+    );
+    expect(button.onPressed, isNull);
+
+    await tester.pumpAndSettle();
+    expect(find.text('恢复默认设置'), findsOneWidget);
+    expect(controller.restoring, isFalse);
+  });
+
+  testWidgets('减少动效时唱片偏好开启但不下发旋转', (tester) async {
+    final effects = MockSettingsEffects();
+    final store = MockPreferenceStore();
+    final controller = buildSettingsController(store: store, effects: effects);
+    await _pumpSettings(tester, controller);
+
+    await _tapKey(tester, const Key('settings-motion'));
+    await _tapKey(tester, const Key('settings-choice-motion-reduced'));
+    await _tapKey(tester, const Key('settings-disc-rotation'));
+    await _tapKey(tester, const Key('settings-disc-rotation-confirm'));
+
+    expect(controller.isOn('disc-rotation'), isTrue);
+    expect(effects.applied.last, 'disc:off');
+    expect(store.values['disc-rotation'], 'on');
+  });
+
+  testWidgets('软件更新只显示一行版本与独立提交标题', (tester) async {
+    final controller = buildSettingsController(
+      store: MockPreferenceStore(),
+      effects: MockSettingsEffects(),
+    );
+    await _pumpSettings(tester, controller);
+
+    expect(find.text('0.1.0 · 开发版'), findsOneWidget);
+    expect(
+      find.text('build: 初始化 Flutter 项目结构并配置 Android 平台'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('平台卡片透传切换与退出动作', (tester) async {

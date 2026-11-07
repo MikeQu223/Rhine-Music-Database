@@ -25,6 +25,18 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _ensureLoaded();
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _ensureLoaded();
+    }
+  }
+
+  void _ensureLoaded() {
     if (!_controller.loaded) {
       unawaited(_controller.load());
     }
@@ -50,27 +62,53 @@ class _SettingsPageState extends State<SettingsPage> {
           if (_controller.loading) {
             return const Center(child: CircularProgressIndicator());
           }
-          return SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                for (final section in _controller.sections) ..._buildSection(theme, section),
-                if (_controller.status.isNotEmpty)
-                  Padding(
-                    key: const Key('settings-status'),
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-                    child: Text(
-                      _controller.status,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (_controller.status.isNotEmpty) _statusBanner(theme),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 32),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      for (final section in _controller.sections)
+                        ..._buildSection(theme, section),
+                    ],
                   ),
-              ],
-            ),
+                ),
+              ),
+            ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _statusBanner(ThemeData theme) {
+    return Material(
+      key: const Key('settings-status'),
+      color: theme.colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                _controller.status,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+            IconButton(
+              key: const Key('settings-status-dismiss'),
+              tooltip: '关闭提示',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: _controller.acknowledgeStatus,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -125,6 +163,14 @@ class _SettingsPageState extends State<SettingsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            Text(
+              'CURRENT PROVIDER / 当前平台',
+              style: theme.textTheme.labelSmall?.copyWith(
+                letterSpacing: 1.5,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+            const SizedBox(height: 4),
             Text(controller.providerTitle, style: theme.textTheme.titleLarge),
             const SizedBox(height: 4),
             Align(
@@ -228,7 +274,9 @@ class _SettingsPageState extends State<SettingsPage> {
             max: descriptor.maximum.toDouble(),
             divisions: divisions <= 0 ? null : divisions,
             label: _controller.labelOf(descriptor.id),
-            onChanged: (next) => unawaited(_controller.setStepper(descriptor.id, next.round())),
+            onChanged: (next) => _controller.previewStepper(descriptor.id, next.round()),
+            onChangeEnd: (next) =>
+                unawaited(_controller.setStepper(descriptor.id, next.round())),
           ),
           Text(
             descriptor.titleEn + ' · ' + _controller.labelOf(descriptor.id),
@@ -304,17 +352,22 @@ class _SettingsPageState extends State<SettingsPage> {
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('开启唱片旋转？'),
-        content: const Text('开启会增加持续渲染、耗电和发热，可随时在同一开关关闭。'),
+        title: const Text('开启前请确认资源与功耗风险'),
+        content: const Text(
+          '唱片旋转需要持续刷新画面。\n'
+          '开启后会增加 CPU / GPU 占用、耗电和发热，可能缩短电池续航。\n'
+          '仅当前歌曲的详情页和歌词页旋转；资源库、暂停和后台均不旋转。\n'
+          '该功能默认关闭，减少动态效果开启时也不会旋转。',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
+            child: const Text('保持关闭'),
           ),
           FilledButton(
             key: const Key('settings-disc-rotation-confirm'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('开启'),
+            child: const Text('了解风险，仍然开启'),
           ),
         ],
       ),
@@ -350,15 +403,20 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   List<Widget> _updateSection() {
+    final version = _controller.version.isEmpty ? '未知' : _controller.version;
+    final channel = _controller.isDevelopmentBuild ? ' · 开发版' : '';
     return <Widget>[
       ListTile(
         title: const Text('当前版本'),
-        subtitle: Text(_controller.version.isEmpty ? '未知' : _controller.version),
+        subtitle: Text(version + channel),
       ),
       if (_controller.commitTitle.isNotEmpty)
-        ListTile(
-          title: const Text('开发版'),
-          subtitle: Text(_controller.commitTitle),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            _controller.commitTitle,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ),
     ];
   }
@@ -384,8 +442,10 @@ class _SettingsPageState extends State<SettingsPage> {
           alignment: Alignment.centerLeft,
           child: FilledButton(
             key: const Key('settings-restore-defaults'),
-            onPressed: () => unawaited(_controller.restoreDefaults()),
-            child: const Text('恢复默认设置'),
+            onPressed: _controller.restoring
+                ? null
+                : () => unawaited(_controller.restoreDefaults()),
+            child: Text(_controller.restoring ? '恢复中…' : '恢复默认设置'),
           ),
         ),
       ),
