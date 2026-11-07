@@ -70,7 +70,10 @@ class SessionStore {
         return null;
       }
       final storedVersion = decoded['version'];
-      if (storedVersion is num && storedVersion.toInt() != expectedVersion) {
+      // 非有限数字（JSON 的 1e401）toInt 会抛 UnsupportedError，若不在此拦下
+      // 会被外层误记为 session.corrupt，把版本不符伪装成整档损坏。
+      if (storedVersion is num &&
+          (!storedVersion.isFinite || storedVersion.toInt() != expectedVersion)) {
         _log?.call('session.version-mismatch ' + storedVersion.toString());
         return null;
       }

@@ -87,6 +87,14 @@ void main() {
     expect(await store.load(), isNull);
   });
 
+  test('版本号非有限时按版本不符丢弃而非损坏', () async {
+    final logs = <String>[];
+    store = SessionStore(document, log: logs.add);
+    await document.write('{"version":1e401,"provider":"qq"}');
+    expect(await store.load(), isNull);
+    expect(logs.single, startsWith('session.version-mismatch'));
+  });
+
   test('损坏 JSON 返回 null 并记录日志', () async {
     final logs = <String>[];
     store = SessionStore(document, log: logs.add);
