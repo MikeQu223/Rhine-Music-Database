@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/scene_backend.dart';
-import 'package:rhine_music/domain/update_service.dart';
+import 'package:rhine_music_database/domain/scene_backend.dart';
+import 'package:rhine_music_database/domain/update_service.dart';
 
 void main() {
   test('GLES 后端首版不可用且不实现加载', () async {

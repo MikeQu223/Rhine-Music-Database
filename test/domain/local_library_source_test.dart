@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/library_source.dart';
-import 'package:rhine_music/domain/models/library_item.dart';
-import 'package:rhine_music/domain/music_failure.dart';
-import 'package:rhine_music/domain/provider.dart';
+import 'package:rhine_music_database/domain/library_source.dart';
+import 'package:rhine_music_database/domain/models/library_item.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
 
 class _RecordingProbe implements LocalFileProbe {
   int scans = 0;

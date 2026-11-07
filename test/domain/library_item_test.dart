@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/models/library_item.dart';
+import 'package:rhine_music_database/domain/models/library_item.dart';
 
 import '../support/fixtures.dart';
 
