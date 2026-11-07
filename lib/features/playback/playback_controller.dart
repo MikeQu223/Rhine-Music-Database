@@ -539,9 +539,20 @@ class PlaybackController extends ChangeNotifier {
     if (queue.mode != saved.mode) {
       queue.setMode(saved.mode);
     }
-    final tracks = saved.queue.map((item) => item.track).toList(growable: false);
-    queue.replace(tracks, selected: saved.current);
-    final track = saved.current;
+    final Track? track;
+    if (saved.queue.isEmpty) {
+      queue.replace(const <Object?>[], selected: saved.current);
+      track = saved.current;
+    } else {
+      // 按持久化索引恢复选中项：current 与 index 不一致时以 index 为准。
+      queue.restore(
+        saved.queue,
+        savedIndex: saved.safeIndex,
+        provider: saved.provider,
+      );
+      // current 为空时只恢复队列（与既有语义一致），不因索引而自动开播。
+      track = saved.current == null ? null : (queue.currentTrack ?? saved.current);
+    }
     if (track == null) {
       // 与 Qt 一致：没有当前曲时只恢复队列，不自动开播。
       _notify();

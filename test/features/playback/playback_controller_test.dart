@@ -397,6 +397,51 @@ void main() {
     expect(controller2.queue.items.length, 2);
   });
 
+  test('会话恢复按保存索引选曲，current 与 index 冲突时以 index 为准', () async {
+    final engine = FakeAudioEngine();
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(),
+    );
+    final a = makeTrack('a');
+    final b = makeTrack('b');
+
+    await controller.restoreSessionState(SessionSnapshot(
+      current: a,
+      queue: <QueueItem>[QueueItem(track: a), QueueItem(track: b)],
+      index: 1,
+      position: const Duration(seconds: 7),
+      requested: true,
+    ));
+
+    expect(controller.current?.id, 'b');
+    expect(controller.queue.index, 1);
+    expect(engine.loads.single.initialPosition, const Duration(seconds: 7));
+    expect(engine.loads.single.startPaused, isFalse);
+  });
+
+  test('越界索引夹取到末曲恢复', () async {
+    final engine = FakeAudioEngine();
+    final controller = PlaybackController(
+      engine: engine,
+      resolver: FakePlaybackResolver(),
+    );
+    final a = makeTrack('a');
+    final b = makeTrack('b');
+
+    await controller.restoreSessionState(SessionSnapshot(
+      current: a,
+      queue: <QueueItem>[QueueItem(track: a), QueueItem(track: b)],
+      index: 99,
+      position: Duration.zero,
+      requested: true,
+    ));
+
+    expect(controller.current?.id, 'b');
+    expect(controller.queue.index, 1);
+    expect(engine.loads.single.startPaused, isFalse);
+  });
+
   test('非法位置不触发恢复', () async {
     final controller = PlaybackController(
       engine: FakeAudioEngine(),
