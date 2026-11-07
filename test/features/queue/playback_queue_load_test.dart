@@ -28,6 +28,17 @@ void main() {
     ]);
   });
 
+  test('batchSize=1 时每轮至少推进一条', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher, batchSize: 1);
+
+    await queue.loadQueue(<String>['1', '2', '3']);
+
+    expect(fetcher.calls.map((batch) => batch.single).toList(),
+        <String>['1', '2', '3']);
+    expect(idsOf(queue), <String>['1', '2', '3']);
+  });
+
   test('按 batchSize 分批补全（100/100/50）', () async {
     final fetcher = FakeQueueTrackFetcher();
     final queue = PlaybackQueue(fetcher: fetcher);
@@ -436,6 +447,78 @@ void main() {
     expect(idsOf(queue), <String>['a', 'b']);
     expect(queue.index, 1);
     expect(queue.currentTrack?.id, 'b');
+  });
+
+  test('restore 接受仅 ID 的 deferred 条目', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.restore(
+      <Object?>[
+        makeTrack('a').toJson(),
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'song',
+          'id': 'b',
+          'deferred': true,
+        },
+      ],
+      savedIndex: 1,
+      hydrate: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['a', 'b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
+    expect(queue.currentTrack?.id, 'b');
+  });
+
+  test('restore 跳过非歌曲 JSON 且不把它的 id 送进补全', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+
+    queue.restore(
+      <Object?>[
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'album',
+          'id': 'al1',
+          'title': '专辑标题',
+        },
+        <String, Object?>{
+          'provider': 'netease',
+          'kind': 'song',
+          'id': 'b',
+          'deferred': true,
+        },
+      ],
+      savedIndex: 0,
+      hydrate: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
+  });
+
+  test('restore 识别 QueueItem 携带的 deferred 标记', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final stub = makeTrack('b').copyWith(
+      extra: <String, Object?>{'deferred': true},
+    );
+
+    queue.restore(<Object?>[makeTrack('a'), stub], hydrate: true);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['a', 'b']);
+    expect(fetcher.calls, <List<String>>[
+      <String>['b'],
+    ]);
   });
 
   test('restore 接受 QueueItem 条目', () {
