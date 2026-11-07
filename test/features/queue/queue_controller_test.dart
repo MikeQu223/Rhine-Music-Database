@@ -129,6 +129,51 @@ void main() {
     expect(notifications, 1);
   });
 
+  test('顺序播放停在末尾时 hasNext 为 false', () {
+    final controller = PlaybackQueueController();
+    controller.setSource(<Object?>[makeTrack('a')], selected: makeTrack('a'));
+
+    expect(controller.hasNext, isTrue);
+    controller.setMode(PlaybackMode.off);
+
+    expect(controller.hasNext, isFalse);
+  });
+
+  test('取消补全后立即结束 loading 且不残留条目', () async {
+    final fetcher = CompleterQueueTrackFetcher();
+    final controller = PlaybackQueueController(fetcher: fetcher);
+    final pending = controller.loadQueue(<String>['1']);
+    expect(controller.loading, isTrue);
+
+    controller.cancelLoad();
+
+    expect(controller.loading, isFalse);
+    expect(controller.items, isEmpty);
+    fetcher.completers.single.complete(<Track>[]);
+    await pending;
+  });
+
+  test('销毁共享队列的拥有者不影响其他控制器', () {
+    final owner = PlaybackQueueController();
+    final queue = owner.queue;
+    final shared = PlaybackQueueController(queue: queue);
+
+    owner.dispose();
+    queue.replace(<Object?>[makeTrack('a')]);
+
+    expect(shared.items, hasLength(1));
+  });
+
+  test('销毁自有队列解除回调且可重复调用', () {
+    final controller = PlaybackQueueController();
+    final queue = controller.queue;
+
+    controller.dispose();
+    expect(queue.onChanged, isNull);
+
+    controller.dispose();
+  });
+
   test('dispose 后队列变化不再通知', () {
     final controller = PlaybackQueueController();
     var notifications = 0;

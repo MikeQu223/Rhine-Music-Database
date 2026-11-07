@@ -60,6 +60,26 @@ void main() {
     expect(plan.stopsAfterCurrent, isFalse);
   });
 
+  test('顺序播放前瞻越界不误报 stops', () {
+    final plan = strategy.plan(
+      stateOf(tracks, selectedIndex: 1, mode: PlaybackMode.off),
+      lookahead: 5,
+    );
+
+    expect(plan.rows, <int>[2, 3]);
+    expect(plan.stopsAfterCurrent, isFalse);
+  });
+
+  test('环形预取超长前瞻不重复', () {
+    final plan = strategy.plan(
+      stateOf(tracks.sublist(0, 3), selectedIndex: 1),
+      lookahead: 10,
+    );
+
+    expect(plan.rows, <int>[2, 0]);
+    expect(plan.rows.toSet(), hasLength(2));
+  });
+
   test('单曲循环只预取当前曲', () {
     final plan = strategy.plan(
       stateOf(tracks, selectedIndex: 2, mode: PlaybackMode.one),
@@ -90,7 +110,7 @@ void main() {
   test('没有选中行时以首行为当前', () {
     final plan = strategy.plan(stateOf(tracks));
 
-    expect(plan.rows, <int>[1, 2]);
+    expect(plan.rows, <int>[0, 1]);
   });
 
   test('QueueAdvancePlan 值相等', () {

@@ -44,9 +44,13 @@ class LibrarySourceTrackFetcher implements QueueTrackFetcher {
     final result = <Track>[];
     for (final id in ids) {
       final track = await source.track(id);
-      if (track != null && track.isSong && track.id.isNotEmpty) {
-        result.add(track);
+      if (track == null || !track.isSong || track.id.isEmpty) {
+        continue;
       }
+      if (track.provider != provider.wire) {
+        continue;
+      }
+      result.add(track);
     }
     return result;
   }
