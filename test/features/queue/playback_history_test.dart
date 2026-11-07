@@ -13,6 +13,28 @@ import 'support/queue_fakes.dart';
 List<String> idsOf(List<Track> tracks) =>
     tracks.map((track) => track.id).toList(growable: false);
 
+/// 写入在事件循环后一拍才生效，用来暴露真正的读-改-写交错。
+class _DelayedSetStore extends MemoryPreferencesStore {
+  @override
+  Future<void> setString(String key, String value) async {
+    await Future<void>.delayed(Duration.zero);
+    await super.setString(key, value);
+  }
+}
+
+class _FlakyStore extends MemoryPreferencesStore {
+  var failNext = false;
+
+  @override
+  Future<void> setString(String key, String value) async {
+    if (failNext) {
+      failNext = false;
+      throw StateError('write failed');
+    }
+    await super.setString(key, value);
+  }
+}
+
 void main() {
   late MemoryPreferencesStore preferences;
   late JsonPlaybackHistoryStore history;
@@ -93,13 +115,28 @@ void main() {
     expect(idsOf(result), <String>['1']);
   });
 
-  test('并发记录串行写入且都不丢失', () async {
-    await Future.wait(<Future<List<Track>>>[
-      history.record(makeTrack('a')),
-      history.record(makeTrack('b')),
+  test('并发记录串行写入且各自返回值正确', () async {
+    final delayed = JsonPlaybackHistoryStore(_DelayedSetStore());
+
+    final results = await Future.wait(<Future<List<Track>>>[
+      delayed.record(makeTrack('a')),
+      delayed.record(makeTrack('b')),
     ]);
 
-    expect(idsOf(history.read()), <String>['b', 'a']);
+    expect(idsOf(results[0]), <String>['a']);
+    expect(idsOf(results[1]), <String>['b', 'a']);
+    expect(idsOf(delayed.read()), <String>['b', 'a']);
+  });
+
+  test('单次写入失败后后续记录仍能落盘', () async {
+    final store = _FlakyStore();
+    final flaky = JsonPlaybackHistoryStore(store);
+    store.failNext = true;
+
+    await expectLater(flaky.record(makeTrack('a')), throwsStateError);
+
+    await flaky.record(makeTrack('b'));
+    expect(idsOf(flaky.read()), <String>['b']);
   });
 
   test('write 清洗非法、重复与超限条目', () async {
@@ -119,6 +156,14 @@ void main() {
     final stored = history.read();
     expect(stored.length, JsonPlaybackHistoryStore.limit);
     expect(stored.first.id, 'w0');
+
+    // 直接看落盘内容，证明 write 在写入时已清洗，而不是靠 read 兜底。
+    final raw = jsonDecode(
+      preferences.getString(JsonPlaybackHistoryStore.storageKey)!,
+    ) as List<Object?>;
+    expect(raw, hasLength(200));
+    expect((raw.first as Map<String, Object?>)['id'], 'w0');
+    expect((raw.last as Map<String, Object?>)['id'], 'w199');
   });
 
   test('clear 写入空数组', () async {

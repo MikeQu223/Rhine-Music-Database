@@ -94,8 +94,11 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
   Future<void> clear() => _enqueue(() => _persist(const <Track>[]));
 
   @override
-  Future<void> write(List<Track> tracks) =>
-      _enqueue(() => _persist(_sanitizeAll(tracks)));
+  Future<void> write(List<Track> tracks) {
+    // 在调用点物化：延迟到队列回合再遍历会被调用方的后续修改影响。
+    final cleaned = _sanitizeAll(tracks);
+    return _enqueue(() => _persist(cleaned));
+  }
 
   Future<void> _persist(List<Track> tracks) async {
     final payload = jsonEncode(
@@ -121,14 +124,22 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
   }
 
   Track? _sanitize(Object? value) {
-    final map = asJsonMap(value);
-    if (map != null) {
-      final kind = asString(map['kind']);
-      if (kind.isNotEmpty && kind != MediaKind.song.wire) {
-        return null;
+    // 接受 Track/MediaItem 与 JSON：codec 只吃 Map，不能直接喂对象。
+    final Track? track;
+    if (value is Track) {
+      track = value;
+    } else if (value is MediaItem) {
+      track = value.isSong ? Track.fromItem(value) : null;
+    } else {
+      final map = asJsonMap(value);
+      if (map != null) {
+        final kind = asString(map['kind']);
+        if (kind.isNotEmpty && kind != MediaKind.song.wire) {
+          return null;
+        }
       }
+      track = MediaItemCodec.track(value);
     }
-    final track = MediaItemCodec.track(value);
     if (track == null || !track.isSong) {
       return null;
     }
