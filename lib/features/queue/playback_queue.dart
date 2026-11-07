@@ -459,13 +459,12 @@ class PlaybackQueue {
     final pendingKey = currentKey.isEmpty ? _selectedKey : '';
     final currentTrack = current?.track;
     cancelLoad(notify: false);
-    // 当前曲的平台优先：补全不能因 known 里混入的外平台曲目而改换解析端口。
-    final sample =
-        currentTrack ?? (known.isNotEmpty ? known.first : null);
+    // 只有当前曲能决定补全端口；known 里可能混入外平台条目，
+    // 用它推断会让整份歌单被带到错误的平台。
     final target = provider ??
-        (sample == null
+        (currentTrack == null
             ? _provider
-            : MusicProvider.parse(sample.provider, fallback: _provider));
+            : MusicProvider.parse(currentTrack.provider, fallback: _provider));
     // 紧随其后的 _publishResolved 必然通知，静音中间态。
     _switchProvider(target, notify: false);
     _ids = <String>[];
