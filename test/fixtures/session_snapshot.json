@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "provider": "netease",
+  "edition": "standard",
+  "uid": "778899",
+  "current": {
+    "provider": "netease",
+    "kind": "song",
+    "id": "1901371647",
+    "title": "晴天",
+    "artist": "周杰伦",
+    "artists": [
+      {
+        "id": "6452",
+        "name": "周杰伦"
+      }
+    ],
+    "albumID": "1899363",
+    "album": "叶惠美",
+    "cover": "https://p1.music.126.net/cover.jpg",
+    "duration": 269000,
+    "trackCount": 0
+  },
+  "queue": [
+    {
+      "provider": "netease",
+      "kind": "song",
+      "id": "1901371647",
+      "title": "晴天",
+      "artist": "周杰伦",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "albumID": "1899363",
+      "album": "叶惠美",
+      "duration": 269000
+    },
+    {
+      "provider": "netease",
+      "kind": "song",
+      "id": "1901371648",
+      "title": "七里香",
+      "artist": "周杰伦",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "albumID": "1899362",
+      "album": "七里香",
+      "duration": 299000
+    }
+  ],
+  "index": 1,
+  "mode": "shuffle",
+  "position": 42000,
+  "requested": true,
+  "preview": false,
+  "browse": {
+    "provider": "netease",
+    "tab": "search",
+    "keyword": "周杰伦",
+    "searchKind": "song",
+    "selectedLane": 2,
+    "laneOffsets": {
+      "1": 30,
+      "2": 15
+    },
+    "discoverTab": "new-songs",
+    "discoverOffset": 20,
+    "discoverCategory": "全部",
+    "newSongArea": "内地",
+    "current": {
+      "provider": "netease",
+      "kind": "album",
+      "id": "1899363",
+      "title": "叶惠美",
+      "albumID": "1899363"
+    }
+  }
+}
