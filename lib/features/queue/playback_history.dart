@@ -4,6 +4,7 @@
 /// 只接受 id 为 [a-zA-Z0-9_-]{1,80} 的歌曲，避免脏数据进入持久层。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import '../../core/json.dart';
@@ -35,6 +36,21 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
 
   final PreferencesStore preferences;
 
+  /// 串行化写链：每次写入接在上一次之后，避免读-改-写交错丢记录。
+  Future<void> _tail = Future<void>.value();
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _tail = _tail.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
+
   @override
   List<Track> read() {
     final raw = preferences.getString(storageKey);
@@ -50,14 +66,50 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
     if (decoded is! List) {
       return const <Track>[];
     }
+    return List<Track>.unmodifiable(_sanitizeAll(decoded));
+  }
+
+  /// 记录一次播放：置顶、去重、截断到 [limit]，返回写入后的历史。
+  @override
+  Future<List<Track>> record(Track track) => _enqueue(() async {
+        final valid = _sanitize(track);
+        if (valid == null) {
+          return read();
+        }
+        final result = <Track>[valid];
+        for (final item in read()) {
+          if (item.key == valid.key) {
+            continue;
+          }
+          result.add(item);
+          if (result.length >= limit) {
+            break;
+          }
+        }
+        await _persist(result);
+        return List<Track>.unmodifiable(result);
+      });
+
+  @override
+  Future<void> clear() => _enqueue(() => _persist(const <Track>[]));
+
+  @override
+  Future<void> write(List<Track> tracks) =>
+      _enqueue(() => _persist(_sanitizeAll(tracks)));
+
+  Future<void> _persist(List<Track> tracks) async {
+    final payload = jsonEncode(
+      tracks.map((track) => track.toJson()).toList(growable: false),
+    );
+    await preferences.setString(storageKey, payload);
+  }
+
+  List<Track> _sanitizeAll(Iterable<Object?> values) {
     final result = <Track>[];
     final seen = <String>{};
-    for (final entry in decoded) {
-      final track = _sanitize(entry);
-      if (track == null) {
-        continue;
-      }
-      if (!seen.add(track.key)) {
+    for (final value in values) {
+      final track = _sanitize(value);
+      if (track == null || !seen.add(track.key)) {
         continue;
       }
       result.add(track);
@@ -65,39 +117,7 @@ class JsonPlaybackHistoryStore implements PlaybackHistoryStore {
         break;
       }
     }
-    return List<Track>.unmodifiable(result);
-  }
-
-  /// 记录一次播放：置顶、去重、截断到 [limit]，返回写入后的历史。
-  @override
-  Future<List<Track>> record(Track track) async {
-    final valid = _sanitize(track);
-    if (valid == null) {
-      return read();
-    }
-    final result = <Track>[valid];
-    for (final item in read()) {
-      if (item.key == valid.key) {
-        continue;
-      }
-      result.add(item);
-      if (result.length >= limit) {
-        break;
-      }
-    }
-    await write(result);
-    return List<Track>.unmodifiable(result);
-  }
-
-  @override
-  Future<void> clear() => write(const <Track>[]);
-
-  @override
-  Future<void> write(List<Track> tracks) async {
-    final payload = jsonEncode(
-      tracks.map((track) => track.toJson()).toList(growable: false),
-    );
-    await preferences.setString(storageKey, payload);
+    return result;
   }
 
   Track? _sanitize(Object? value) {
