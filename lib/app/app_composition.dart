@@ -1,28 +1,19 @@
 /// 组合根：把已提交的 M1/M3/M5 模块接成可运行的最小图。
 ///
-/// 当前只使用内存存储：宿主目录与桥接运行时尚不可用，因此偏好与账号
-/// 不落盘，也不创建真实网关；未接入能力由外壳的「运行状态」页列出。
+/// 只组真实存在的东西：内存偏好、设置控制器与账号会话控制器。桥接运行时、
+/// 播放引擎、3D 渲染和远端账号都只有显式的“未接线”适配器（见
+/// app_adapters.dart 与 node_host_bridge.dart）。组合根不会启动它们，也不会
+/// 伪造成功；未接入能力由外壳的「运行状态」页逐条声明。
 library;
 
+import 'dart:async';
+
 import '../data/key_value_store.dart';
-import '../domain/models/account.dart';
-import '../domain/music_failure.dart';
 import '../features/accounts/accounts.dart';
 import '../features/settings/settings.dart';
+import 'app_adapters.dart';
 import 'app_effects.dart';
-
-/// 尚未接入真实桥接时的账号网关：恢复账号一律按“不支持”上报。
-class AppAccountGateway implements AccountGateway {
-  const AppAccountGateway();
-
-  @override
-  Future<Account> fetchAccount(AccountScope scope) async {
-    throw MusicFailure.unsupported('账号后端尚未接入桥接运行时');
-  }
-
-  @override
-  Future<void> logout(AccountScope scope) async {}
-}
+import 'node_host_bridge.dart';
 
 class AppComposition {
   AppComposition._({
@@ -30,6 +21,10 @@ class AppComposition {
     required this.session,
     required this.settings,
     required this.preferences,
+    required this.account,
+    required this.playback,
+    required this.scene,
+    required this.nodeHost,
   });
 
   factory AppComposition.create() {
@@ -40,16 +35,17 @@ class AppComposition {
       writePreference: preferences.write,
       effects: effects,
     );
+    const UnsupportedAccountGateway account = UnsupportedAccountGateway();
     late final SessionController session;
     session = SessionController(
-      gateway: const AppAccountGateway(),
+      gateway: account,
       store: MemoryAccountStore(),
       preferences: MemorySessionPreferences(),
       onScopeChanged: (AccountScope previous, AccountScope next) {
-        settings.updateProvider(next.provider, account: session.account);
+        unawaited(settings.updateProvider(next.provider, account: session.account));
       },
       onAccountChanged: (AccountScope scope) {
-        settings.updateProvider(scope.provider, account: session.account);
+        unawaited(settings.updateProvider(scope.provider, account: session.account));
       },
     );
     return AppComposition._(
@@ -57,12 +53,28 @@ class AppComposition {
       session: session,
       settings: settings,
       preferences: preferences,
+      account: account,
+      playback: const UnsupportedAudioEngine(),
+      scene: VulkanOnlySceneSelection(),
+      nodeHost: const NodeHostBridgeChannel(),
     );
   }
 
   final AppSettingsEffects effects;
   final SessionController session;
   final SettingsController settings;
+
+  /// 账号能力：当前恒为“不支持”，登录/刷新会返回明确失败。
+  final UnsupportedAccountGateway account;
+
+  /// 播放引擎：当前恒为“不支持”，不产生任何状态事件。
+  final UnsupportedAudioEngine playback;
+
+  /// 3D 选择：只注册 Vulkan，没有 GLES/2D/Qt 回退。
+  final VulkanOnlySceneSelection scene;
+
+  /// NodeHost 通道：契约已对齐原生，传输未接线。
+  final NodeHostBridgeChannel nodeHost;
 
   /// 组合根当前使用的键值存储；内存实现，宿主目录注入后可替换为文件实现。
   final InMemoryKeyValueStore preferences;
@@ -76,7 +88,7 @@ class AppComposition {
     _bootstrapped = true;
     await session.initialize();
     await settings.load();
-    settings.updateProvider(session.provider, account: session.account);
+    await settings.updateProvider(session.provider, account: session.account);
     await _syncVisualPreferences();
   }
 
@@ -92,6 +104,7 @@ class AppComposition {
   }
 
   void dispose() {
+    scene.dispose();
     settings.dispose();
     session.dispose();
     effects.dispose();

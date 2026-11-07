@@ -9,11 +9,9 @@ import 'package:flutter/foundation.dart';
 import '../domain/music_failure.dart';
 import '../domain/provider.dart';
 import '../features/settings/settings_controller.dart';
+import '../features/settings/settings_models.dart';
 
 class AppSettingsEffects implements SettingsEffects {
-  /// 设置值口径与 M5 目录一致：开关为 'on' / 'off'。
-  static const String settingOn = 'on';
-
   final ValueNotifier<String> theme = ValueNotifier<String>('light');
   final ValueNotifier<bool> reducedMotion = ValueNotifier<bool>(false);
   final ValueNotifier<bool> startupAnimation = ValueNotifier<bool>(false);
@@ -84,19 +82,25 @@ class AppSettingsEffects implements SettingsEffects {
     throw MusicFailure.unsupported('缓存目录尚未接入，本机没有可清理的缓存');
   }
 
+  /// 宿主侧动作没有实现：先亮出横幅说明，再抛“不支持”，让调用方无法当成成功。
   @override
   Future<void> switchProvider() async {
-    notice.value = '平台切换尚未接入桥接运行时';
+    throw _notWired('平台切换尚未接入桥接运行时');
   }
 
   @override
   Future<void> login() async {
-    notice.value = '登录尚未接入桥接运行时';
+    throw _notWired('登录尚未接入桥接运行时');
   }
 
   @override
   Future<void> logout() async {
-    notice.value = '退出登录尚未接入桥接运行时';
+    throw _notWired('退出登录尚未接入桥接运行时');
+  }
+
+  MusicFailure _notWired(String message) {
+    notice.value = message;
+    return MusicFailure.unsupported(message);
   }
 
   void dismissNotice() {

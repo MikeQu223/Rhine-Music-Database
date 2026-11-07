@@ -5,16 +5,21 @@
 /// 「运行状态」页声明，宿主未实现的动作通过 SnackBar 如实上报。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../features/accounts/accounts.dart';
 import '../features/content/startup/boot_animation_view.dart';
 import '../features/settings/settings.dart';
+import '../scene/scene.dart';
 import '../ui/core/components/rhine_components.dart';
 import '../ui/core/rhine_core.dart';
 import '../ui/shell/rhine_shell.dart';
+import 'app_adapters.dart';
 import 'app_composition.dart';
 import 'app_effects.dart';
+import 'node_host_bridge.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key, required this.composition});
@@ -122,43 +127,116 @@ class _StatusEntry {
   final String detail;
 }
 
-class _RuntimeStatusPage extends StatelessWidget {
+/// 运行状态页：只陈述组合根真实接入的能力。
+///
+/// 3D 条目来自 [SceneBackendProvider.resolve] 的真实结果；NodeHost 契约条目由
+/// [NodeHostContract.facts] 生成。未接线项一律显示「未接线 / 未接入」，不写
+/// 「通过」「可用」或任何伪造的成功。
+class _RuntimeStatusPage extends StatefulWidget {
   const _RuntimeStatusPage({required this.composition});
 
   final AppComposition composition;
 
-  static const List<_StatusEntry> _entries = <_StatusEntry>[
-    _StatusEntry(
-      '桥接运行时',
-      '未连接',
-      'Dart 侧尚未实现 NodeHost 通道；原生 JNI 与 Node 启动脚本已提交，但没有 Dart 消费者。',
-    ),
-    _StatusEntry(
-      '播放引擎',
-      '未接入',
-      'just_audio / audio_service 只在 pubspec 中登记为占位依赖，未获取版本也未接线。',
-    ),
-    _StatusEntry(
-      '3D 场景',
-      '未接入',
-      'SceneSurface 未组合进外壳；GLB 资源已注册，但没有可用的渲染器实现。',
-    ),
-    _StatusEntry(
-      '账号后端',
-      '未接入',
-      '没有 LoginGateway 实现，登录与刷新会返回“不支持”。',
-    ),
-    _StatusEntry(
-      '偏好与账号存储',
-      '仅内存',
-      '宿主目录未注入，设置与账号在进程结束后丢失。',
-    ),
-    _StatusEntry(
-      '构建与设备验证',
-      '未验证',
-      '本次只做静态装配，未运行 flutter/dart/gradle，也未连接设备。',
-    ),
-  ];
+  @override
+  State<_RuntimeStatusPage> createState() => _RuntimeStatusPageState();
+}
+
+class _RuntimeStatusPageState extends State<_RuntimeStatusPage> {
+  SceneAvailability? _scene;
+  bool _resolvingScene = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_resolveScene());
+  }
+
+  Future<void> _resolveScene() async {
+    SceneAvailability result;
+    try {
+      result = await widget.composition.scene.resolve();
+    } catch (error) {
+      // resolve 自身不应抛出；万一抛出也只如实报告，绝不把页面改成「可用」。
+      result = SceneAvailability.unavailable(
+        SceneUnavailable(
+          SceneUnavailableReason.rendererNotWired,
+          detail: '场景探测抛出异常：' + error.toString(),
+        ),
+      );
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _scene = result;
+      _resolvingScene = false;
+    });
+  }
+
+  String get _sceneStatus {
+    if (_resolvingScene) {
+      return '探测中';
+    }
+    final SceneAvailability? availability = _scene;
+    if (availability == null) {
+      return '未探测';
+    }
+    return availability.isAvailable ? '可用' : SceneUnavailable.userMessage;
+  }
+
+  String get _sceneDetail {
+    final List<SceneBackend> backends = widget.composition.scene.registeredBackends;
+    final String labels =
+        backends.map((SceneBackend backend) => backend.kind.label).join(' / ');
+    final String registered = backends.isEmpty ? '没有注册任何后端' : '仅注册 ' + labels;
+    final SceneAvailability? availability = _scene;
+    final String resolution;
+    if (_resolvingScene) {
+      resolution = '正在解析 Vulkan 入口';
+    } else if (availability == null) {
+      resolution = '尚未解析';
+    } else if (availability.isAvailable) {
+      resolution = '入口已就绪';
+    } else {
+      final SceneUnavailable? reason = availability.reason;
+      resolution = reason == null ? '原因未知' : reason.diagnostic;
+    }
+    return registered +
+        '；' +
+        VulkanOnlySceneSelection.fallbackPolicy +
+        '。' +
+        resolution +
+        '。';
+  }
+
+  List<_StatusEntry> get _entries => <_StatusEntry>[
+        const _StatusEntry(
+          '桥接运行时',
+          NodeHostBridgeChannel.wiring,
+          NodeHostBridgeChannel.reason,
+        ),
+        const _StatusEntry(
+          '播放引擎',
+          '未接入',
+          UnsupportedAudioEngine.reason,
+        ),
+        _StatusEntry('3D 场景', _sceneStatus, _sceneDetail),
+        const _StatusEntry(
+          '账号后端',
+          '未接入',
+          UnsupportedAccountGateway.reason,
+        ),
+        const _StatusEntry(
+          '偏好与账号存储',
+          '仅内存',
+          '宿主目录未注入，设置与账号在进程结束后丢失。',
+        ),
+        const _StatusEntry(
+          '构建与设备验证',
+          '未验证',
+          '本次只做静态装配，未运行 flutter/dart/gradle，也未连接设备。',
+        ),
+      ];
 
   @override
   Widget build(BuildContext context) {
@@ -177,12 +255,26 @@ class _RuntimeStatusPage extends StatelessWidget {
         children: <Widget>[
           Text(
             '当前平台：' +
-                composition.session.platformLabel +
+                widget.composition.session.platformLabel +
                 '。本页只陈述组合根真实接入的能力；未验证项不会标记为通过。',
             style: type.body.copyWith(color: colors.inkSecondary),
           ),
           const SizedBox(height: RhineSpacing.lg),
           for (final _StatusEntry entry in _entries) _StatusRow(entry: entry),
+          const SizedBox(height: RhineSpacing.sm),
+          Text(
+            'NodeHost 契约（与原生逐项对齐，传输未接线）',
+            style: type.bodyStrong.copyWith(color: colors.ink),
+          ),
+          const SizedBox(height: RhineSpacing.xs),
+          for (final NodeHostContractFact fact in NodeHostContract.facts)
+            _FactRow(fact: fact),
+          const SizedBox(height: RhineSpacing.sm),
+          Text(
+            '契约条目只说明原生侧已经提交的方法、事件与环境变量键；'
+            'Dart 侧没有把它们接到任何运行时。',
+            style: type.micro.copyWith(color: colors.inkSecondary, height: 1.5),
+          ),
         ],
       ),
     );
@@ -219,6 +311,32 @@ class _StatusRow extends StatelessWidget {
             entry.detail,
             style: type.micro.copyWith(color: colors.inkSecondary, height: 1.5),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FactRow extends StatelessWidget {
+  const _FactRow({required this.fact});
+
+  final NodeHostContractFact fact;
+
+  @override
+  Widget build(BuildContext context) {
+    final RhineColors colors = context.rhineColors;
+    final RhineTypeScale type = context.rhineType;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: RhineSpacing.xs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(fact.title, style: type.label.copyWith(color: colors.inkSecondary)),
+          Text(
+            fact.value,
+            style: type.micro.copyWith(color: colors.ink, height: 1.5),
+          ),
+          const SizedBox(height: RhineSpacing.xxs),
         ],
       ),
     );
