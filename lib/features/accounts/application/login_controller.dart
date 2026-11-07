@@ -477,11 +477,15 @@ class LoginController extends ChangeNotifier {
   void _handleFailure(Object error) {
     final failure = error is MusicFailure
         ? error
-        : MusicFailure(
+        : const MusicFailure(
             kind: MusicFailureKind.unknown,
-            message: error.toString(),
+            // 不把异常 toString（可能含 socket/堆栈细节）暴露给用户。
+            message: LoginFailureMessages.generic,
           );
-    final message = LoginFailureMessages.forFailure(failure);
+    final message = LoginFailureMessages.forFailure(
+      failure,
+      method: _state.method,
+    );
     final retryAfter = LoginFailureMessages.retryAfter(failure);
     _pollTimer?.cancel();
     _pollTimer = null;

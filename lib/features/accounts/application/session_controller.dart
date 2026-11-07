@@ -283,12 +283,13 @@ class SessionController extends ChangeNotifier {
       _error = LoginFailureMessages.forFailure(failure);
       _status = '网络异常，保留本机账号信息';
       _notify();
-    } catch (error) {
+    } catch (_) {
       if (token != _generation || scope != _scope) {
         return;
       }
       _restoring = false;
-      _error = error.toString();
+      // 未知异常只展示通用文案，避免把内部实现细节泄漏到界面。
+      _error = LoginFailureMessages.generic;
       _status = '网络异常，保留本机账号信息';
       _notify();
     }
@@ -307,7 +308,15 @@ class SessionController extends ChangeNotifier {
     _error = null;
     _status = '正在刷新账号信息…';
     _notify();
-    await _restoreAccount(scope, token);
+    try {
+      await _restoreAccount(scope, token);
+    } finally {
+      // 无论成功、失效还是被更新的请求取代，刷新都必须收敛，避免永久转圈。
+      if (!_disposed && token == _generation && _restoring) {
+        _restoring = false;
+        _notify();
+      }
+    }
   }
 
   /// 登录成功后由 [LoginController] 回调；只接受当前平台的账号。
