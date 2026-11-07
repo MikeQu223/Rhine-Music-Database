@@ -24,8 +24,10 @@ class NodeBundleTest {
     private fun tempDir(): File =
         Files.createTempDirectory("rhine-node-bundle").toFile().also { tempDirs += it }
 
+    // 显式 and 0xFF，与生产的 toHex 保持一致；不依赖 Formatter 对 Byte 符号位的特殊处理。
     private fun sha256(content: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(content)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
     private fun entry(path: String, content: ByteArray): BundleEntry =
         BundleEntry(path, content.size.toLong(), sha256(content))
@@ -46,8 +48,8 @@ class NodeBundleTest {
               "format": 1,
               "bundleVersion": "2026.11.08-1",
               "files": [
-                {"path": "ios-runtime.cjs", "bytes": 3, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-                {"path": "worker.cjs", "bytes": 5, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                {"path": "MusicBridge/ios-runtime.cjs", "bytes": 3, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"path": "MusicBridge/worker.cjs", "bytes": 5, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
               ]
             }
         """.trimIndent()
@@ -56,8 +58,19 @@ class NodeBundleTest {
 
         assertEquals("2026.11.08-1", parsed.bundleVersion)
         assertEquals(2, parsed.entries.size)
-        assertEquals("ios-runtime.cjs", parsed.entries[0].path)
+        assertEquals("MusicBridge/ios-runtime.cjs", parsed.entries[0].path)
         assertEquals(3L, parsed.entries[0].size)
+    }
+
+    @Test
+    fun parseRejectsMissingRequiredRuntimeEntries() {
+        val text = """
+            {"format": 1, "bundleVersion": "v", "files": [
+              {"path": "worker.cjs", "bytes": 1, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            ]}
+        """.trimIndent()
+
+        assertThrows(BundleFormatException::class.java) { BundleManifest.parse(text) }
     }
 
     @Test
@@ -177,6 +190,17 @@ class NodeBundleTest {
     }
 
     @Test
+    fun isCurrentRejectsSameSizeButTamperedContent() {
+        val root = File(tempDir(), "node").apply { mkdirs() }
+        val content = "worker".toByteArray()
+        val manifest = manifest(entry("worker.cjs", content))
+        File(root, "worker.cjs").writeBytes("WORKER".toByteArray())
+        NodeBundle.writeStamp(root, NodeBundle.stampFor(manifest, 7L))
+
+        assertFalse(NodeBundle.isCurrent(root, manifest, 7L))
+    }
+
+    @Test
     fun noStampWhenCopyFails() {
         val destination = File(tempDir(), "node")
         val manifest = manifest(entry("worker.cjs", "x".toByteArray()))
@@ -186,5 +210,35 @@ class NodeBundleTest {
         }
 
         assertNull(NodeBundle.readStamp(destination))
+    }
+
+    @Test
+    fun parseRejectsReservedStampEntry() {
+        val text = """
+            {
+              "format": 1,
+              "bundleVersion": "v",
+              "files": [
+                {"path": ".bundle-stamp.json", "bytes": 1, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"path": "MusicBridge/ios-runtime.cjs", "bytes": 1, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                {"path": "MusicBridge/worker.cjs", "bytes": 1, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+              ]
+            }
+        """.trimIndent()
+
+        assertThrows(BundleFormatException::class.java) { BundleManifest.parse(text) }
+    }
+
+    @Test
+    fun copyRejectsReservedEntriesEvenForConstructedManifest() {
+        listOf(NodeBundle.STAMP_FILE, "bundle.json").forEach { reserved ->
+            val destination = File(tempDir(), "node")
+            val manifest = manifest(entry(reserved, "x".toByteArray()))
+
+            assertThrows(reserved, BundleFormatException::class.java) {
+                NodeBundle.copy(manifest, openFrom(mapOf(reserved to "x".toByteArray())), destination)
+            }
+            assertFalse(File(destination, reserved).exists())
+        }
     }
 }
