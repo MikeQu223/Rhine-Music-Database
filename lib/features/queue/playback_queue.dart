@@ -1,0 +1,599 @@
+/// 播放队列核心：与 Qt PlaybackQueue.cpp 对齐的纯 Dart 状态机。
+///
+/// 只负责队列本身（来源替换、选择、历史、模式导航、按 ID 批量补全），
+/// 播放器、歌词、持久化交给控制器与上层协作，便于单测与替换。
+///
+/// 身份规则沿用 M1 的 [MediaItem.key]（provider:kind:id）；因为队列只收
+/// [MediaKind.song]，与 Qt 的 provider:id 一一对应。
+library;
+
+import 'dart:async';
+import 'dart:math';
+
+import '../../core/json.dart';
+import '../../domain/domain.dart';
+import 'queue_ports.dart';
+
+/// 队列对外可见的不可变快照。
+class QueueState {
+  const QueueState({
+    this.items = const <QueueItem>[],
+    this.index = -1,
+    this.mode = PlaybackMode.all,
+    this.loading = false,
+  });
+
+  final List<QueueItem> items;
+  final int index;
+  final PlaybackMode mode;
+  final bool loading;
+
+  bool get isEmpty => items.isEmpty;
+
+  bool get isNotEmpty => items.isNotEmpty;
+
+  int get length => items.length;
+
+  bool get hasCurrent => index >= 0 && index < items.length;
+
+  QueueItem? get current => hasCurrent ? items[index] : null;
+
+  Track? get currentTrack => current?.track;
+
+  /// 与 Qt remove(row) 一致：正在播放的行不能移除。
+  bool canRemove(int row) => row >= 0 && row < items.length && row != index;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    if (other is! QueueState ||
+        other.index != index ||
+        other.mode != mode ||
+        other.loading != loading ||
+        other.items.length != items.length) {
+      return false;
+    }
+    for (var row = 0; row < items.length; row++) {
+      if (other.items[row] != items[row]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(index, mode, loading, deepHash(items));
+
+  @override
+  String toString() =>
+      'QueueState(items=${items.length}, index=$index, mode=${mode.wire}, loading=$loading)';
+}
+
+/// 队列主体；所有方法同步完成，批量补全通过 [loadQueue] 异步进行。
+class PlaybackQueue {
+  PlaybackQueue({
+    MusicProvider provider = MusicProvider.netease,
+    PlaybackMode mode = PlaybackMode.all,
+    Random? random,
+    QueueTrackFetcher? fetcher,
+    this.batchSize = defaultBatchSize,
+  })  : _provider = provider,
+        _mode = mode,
+        _random = random ?? Random(),
+        _fetcher = fetcher;
+
+  /// 与 Qt FetchBatchSize 一致。
+  static const int defaultBatchSize = 100;
+
+  /// 与 Qt ShuffleHistoryLimit 一致。
+  static const int shuffleHistoryLimit = 200;
+
+  final int batchSize;
+  Random _random;
+  QueueTrackFetcher? _fetcher;
+  MusicProvider _provider;
+  PlaybackMode _mode;
+
+  final List<QueueItem> _items = <QueueItem>[];
+  int _index = -1;
+  bool _loading = false;
+  String _selectedKey = '';
+  final List<String> _history = <String>[];
+  List<String> _ids = <String>[];
+  List<String> _missing = <String>[];
+  final Map<String, Track> _resolved = <String, Track>{};
+  int _generation = 0;
+  Object? _loadError;
+
+  /// 状态变化回调；控制器用它触发重建，纯逻辑测试可留空。
+  void Function(QueueState state)? onChanged;
+
+  MusicProvider get provider => _provider;
+
+  set provider(MusicProvider value) => _provider = value;
+
+  QueueTrackFetcher? get fetcher => _fetcher;
+
+  set fetcher(QueueTrackFetcher? value) => _fetcher = value;
+
+  /// 随机源可注入，测试里固定种子以复现打乱结果。
+  Random get random => _random;
+
+  set random(Random value) => _random = value;
+
+  PlaybackMode get mode => _mode;
+
+  List<QueueItem> get items => List<QueueItem>.unmodifiable(_items);
+
+  int get index => _index;
+
+  bool get loading => _loading;
+
+  bool get isEmpty => _items.isEmpty;
+
+  /// 上次补全失败的原因；成功加载或 [cancelLoad] 后清空。
+  Object? get loadError => _loadError;
+
+  List<String> get shuffleHistory => List<String>.unmodifiable(_history);
+
+  QueueItem? get current {
+    if (_index < 0 || _index >= _items.length) {
+      return null;
+    }
+    return _items[_index];
+  }
+
+  Track? get currentTrack => current?.track;
+
+  QueueState get state => QueueState(
+        items: List<QueueItem>.unmodifiable(_items),
+        index: _index,
+        mode: _mode,
+        loading: _loading,
+      );
+
+  /// 解析「条目」为歌曲：接受 Track、MediaItem 与规范化 JSON。
+  static Track? _asTrack(Object? value) {
+    if (value is Track) {
+      return value;
+    }
+    if (value is MediaItem) {
+      return value.isSong ? Track.fromItem(value) : null;
+    }
+    return MediaItemCodec.track(value);
+  }
+
+  /// 与 Qt sanitized 一致：只收歌曲、去重并保持顺序。
+  List<QueueItem> _sanitize(Iterable<Object?> values) {
+    final seen = <String>{};
+    final result = <QueueItem>[];
+    for (final value in values) {
+      final track = _asTrack(value);
+      if (track == null || !track.isSong || track.id.isEmpty) {
+        continue;
+      }
+      if (!seen.add(track.key)) {
+        continue;
+      }
+      result.add(QueueItem(track: track));
+    }
+    return result;
+  }
+
+  String _selectionKey(Object? item) => _asTrack(item)?.key ?? '';
+
+  int _indexOfKey(String key) {
+    for (var row = 0; row < _items.length; row++) {
+      if (_items[row].identity == key) {
+        return row;
+      }
+    }
+    return -1;
+  }
+
+  /// 队列内查找同一首歌曲的行号；找不到返回 -1。
+  int indexOfIdentity(String identity) => _indexOfKey(identity);
+
+  void _publish(Iterable<QueueItem> values, String selectedKey) {
+    _items
+      ..clear()
+      ..addAll(values);
+    _index = -1;
+    if (selectedKey.isNotEmpty) {
+      final row = _indexOfKey(selectedKey);
+      if (row >= 0) {
+        _index = row;
+      }
+    }
+    _selectedKey = selectedKey;
+    _notify();
+  }
+
+  void _notify() {
+    onChanged?.call(state);
+  }
+
+  /// 来源整体替换；不给 selected 时没有当前曲（与 Qt replace 一致）。
+  void replace(Iterable<Object?> values, {Object? selected}) {
+    cancelLoad();
+    _history.clear();
+    _publish(_sanitize(values), _selectionKey(selected));
+  }
+
+  /// 从会话快照恢复；deferred 项只留 ID，hydrate 时再按 ID 补齐。
+  void restore(
+    Iterable<Object?> saved, {
+    int savedIndex = 0,
+    bool hydrate = false,
+  }) {
+    cancelLoad();
+    final entries = saved.toList(growable: false);
+    final complete = <QueueItem>[];
+    final ids = <String>[];
+    final seen = <String>{};
+    for (final entry in entries) {
+      final map = asJsonMap(entry) ?? const <String, Object?>{};
+      final track = _asTrack(entry);
+      if (track == null || !track.isSong || track.id.isEmpty) {
+        continue;
+      }
+      final deferred = asBool(map['deferred']);
+      if (!seen.add(track.key)) {
+        continue;
+      }
+      ids.add(track.id);
+      if (!deferred) {
+        complete.add(QueueItem(track: track));
+      }
+    }
+    Track? selected;
+    if (savedIndex >= 0 && savedIndex < entries.length) {
+      final map = asJsonMap(entries[savedIndex]) ?? const <String, Object?>{};
+      final track = _asTrack(entries[savedIndex]);
+      if (track != null && track.isSong && !asBool(map['deferred'])) {
+        selected = track;
+      }
+    }
+    _publish(_sanitize(complete), selected?.key ?? '');
+    if (hydrate && ids.isNotEmpty) {
+      unawaited(loadQueue(ids, known: complete.map((item) => item.track)));
+    }
+  }
+
+  /// 按 ID 顺序建立队列并补全缺失歌曲；[known] 里已有的直接复用。
+  ///
+  /// 与 Qt 一致：先发布已知项让其立即可见，再每 [batchSize] 首批量补全；
+  /// 某批失败即整批中止，不生成占位条目。
+  Future<void> loadQueue(
+    List<String> ids, {
+    Iterable<Track> known = const <Track>[],
+    MusicProvider? provider,
+  }) async {
+    cancelLoad();
+    final target = provider ?? _provider;
+    _provider = target;
+    final seenIds = <String>{};
+    for (final id in ids) {
+      if (id.isEmpty) {
+        continue;
+      }
+      if (seenIds.add(_keyForId(target, id))) {
+        _ids.add(id);
+      }
+    }
+    _absorbKnown(_items.map((item) => item.track));
+    _absorbKnown(known);
+    _missing = <String>[];
+    for (final id in _ids) {
+      if (!_resolved.containsKey(_keyForId(target, id))) {
+        _missing.add(id);
+      }
+    }
+    _publishResolved();
+    if (_missing.isEmpty) {
+      _loading = false;
+      return;
+    }
+    final fetcher = _fetcher;
+    if (fetcher == null) {
+      _loading = false;
+      _loadError = const MusicFailure(
+        kind: MusicFailureKind.unsupported,
+        message: '缺少队列补全端口，无法加载歌曲详情',
+      );
+      _notify();
+      return;
+    }
+    _loading = true;
+    _notify();
+    final generation = _generation;
+    await _fetchNext(generation, target);
+  }
+
+  static String _keyForId(MusicProvider provider, String id) =>
+      '${provider.wire}:${MediaKind.song.wire}:$id';
+
+  void _absorbKnown(Iterable<Track> tracks) {
+    for (final track in tracks) {
+      if (!track.isSong || track.id.isEmpty) {
+        continue;
+      }
+      if (_resolved.containsKey(track.key)) {
+        continue;
+      }
+      _resolved[track.key] = track;
+    }
+  }
+
+  void _absorbFetched(Track track) {
+    if (!track.isSong || track.id.isEmpty) {
+      return;
+    }
+    if (_resolved.containsKey(track.key)) {
+      return;
+    }
+    _resolved[track.key] = track;
+    if (!_ids.contains(track.id)) {
+      _ids.add(track.id);
+    }
+  }
+
+  void _publishResolved() {
+    final previous = current;
+    final selected = previous?.identity ?? _selectedKey;
+    final result = <QueueItem>[];
+    final seen = <String>{};
+    for (final id in _ids) {
+      final track = _resolved[_keyForId(_provider, id)];
+      if (track == null) {
+        continue;
+      }
+      if (!seen.add(track.key)) {
+        continue;
+      }
+      result.add(QueueItem(track: track));
+    }
+    _publish(result, selected);
+  }
+
+  Future<void> _fetchNext(int generation, MusicProvider provider) async {
+    final fetcher = _fetcher;
+    while (true) {
+      if (generation != _generation) {
+        return;
+      }
+      if (_missing.isEmpty) {
+        _loading = false;
+        _publishResolved();
+        return;
+      }
+      if (fetcher == null) {
+        _loading = false;
+        _notify();
+        return;
+      }
+      final batch = _missing.take(batchSize).toList(growable: false);
+      _missing = _missing.skip(batch.length).toList(growable: false);
+      List<Track> fetched;
+      try {
+        fetched = await fetcher.fetchTracks(batch, provider: provider);
+      } catch (error) {
+        if (generation != _generation) {
+          return;
+        }
+        _loading = false;
+        _loadError = error;
+        _publishResolved();
+        _notify();
+        return;
+      }
+      if (generation != _generation) {
+        return;
+      }
+      for (final track in fetched) {
+        _absorbFetched(track);
+      }
+      _publishResolved();
+    }
+  }
+
+  /// 取消进行中的补全；迟到响应由 generation 隔离。
+  void cancelLoad() {
+    _generation++;
+    _loading = false;
+    _loadError = null;
+    _ids = <String>[];
+    _missing = <String>[];
+    _resolved.clear();
+    _selectedKey = '';
+  }
+
+  /// 选择行；非法行返回 false，与当前行相同返回 true 且不重复记历史。
+  bool select(int row) => moveTo(row);
+
+  /// 与 Qt moveTo 一致：行相同直接返回（连历史都不记）。
+  bool moveTo(int row, {bool remember = true}) {
+    if (row < 0 || row >= _items.length) {
+      return false;
+    }
+    if (row == _index) {
+      return true;
+    }
+    if (remember) {
+      _rememberCurrent();
+    }
+    _index = row;
+    _selectedKey = _items[row].identity;
+    _notify();
+    return true;
+  }
+
+  /// 选曲：已在队列则移动，否则追加到末尾（Qt selectTrack 语义）。
+  bool selectTrack(Track track) {
+    if (!track.isSong || track.id.isEmpty) {
+      return false;
+    }
+    if (_index >= 0 && _items[_index].identity == track.key) {
+      return true;
+    }
+    final row = _indexOfKey(track.key);
+    if (row >= 0) {
+      return moveTo(row);
+    }
+    _rememberCurrent();
+    _items.add(QueueItem(track: track));
+    _index = _items.length - 1;
+    _selectedKey = track.key;
+    _notify();
+    return true;
+  }
+
+  /// 插入队列：next 为 true 时插到当前曲之后，否则追加到末尾。
+  ///
+  /// 同一首歌已在队列时先移除旧位置（当前曲除外，重复入队当前曲返回 false）；
+  /// 本地与非本地互相隔离（移动端没有本地音乐，守卫保持与 Qt 一致）。
+  bool enqueue(Track track, {bool next = false}) {
+    if (!track.isSong || track.id.isEmpty) {
+      return false;
+    }
+    final isLocalQueue = _provider.isLocal;
+    if (isLocalQueue != (track.provider == MusicProvider.local.wire)) {
+      return false;
+    }
+    final existing = _indexOfKey(track.key);
+    if (existing >= 0) {
+      if (existing == _index) {
+        return false;
+      }
+      _items.removeAt(existing);
+      if (existing < _index) {
+        _index--;
+      }
+    }
+    final position = next ? max(0, _index + 1) : _items.length;
+    final safePosition = position < 0
+        ? 0
+        : (position > _items.length ? _items.length : position);
+    _items.insert(safePosition, QueueItem(track: track));
+    _notify();
+    return true;
+  }
+
+  /// 移除行；当前曲与越界行不可移除（与 Qt 一致）。
+  bool remove(int row) {
+    if (row < 0 || row >= _items.length || row == _index) {
+      return false;
+    }
+    _items.removeAt(row);
+    if (row < _index) {
+      _index--;
+    }
+    _notify();
+    return true;
+  }
+
+  /// 同曲信息刷新（封面、音质等），不改变顺序。
+  bool updateCurrent(Track track) {
+    final item = current;
+    if (item == null || item.identity != track.key) {
+      return false;
+    }
+    _items[_index] = QueueItem(track: track);
+    _notify();
+    return true;
+  }
+
+  /// 清空后续：只保留当前曲（Qt clearUpcoming 语义）。
+  void clearUpcoming() {
+    final item = current;
+    cancelLoad();
+    _history.clear();
+    _items.clear();
+    _index = -1;
+    _selectedKey = '';
+    if (item != null && item.track.isSong) {
+      _items.add(item);
+      _index = 0;
+      _selectedKey = item.identity;
+    }
+    _notify();
+  }
+
+  void clear() {
+    cancelLoad();
+    _history.clear();
+    _items.clear();
+    _index = -1;
+    _selectedKey = '';
+    _notify();
+  }
+
+  bool setMode(PlaybackMode mode) {
+    if (mode == _mode) {
+      return false;
+    }
+    _mode = mode;
+    _notify();
+    return true;
+  }
+
+  void _rememberCurrent() {
+    final item = current;
+    if (item == null) {
+      return;
+    }
+    final key = item.identity;
+    if (_history.isNotEmpty && _history.last == key) {
+      return;
+    }
+    _history.add(key);
+    while (_history.length > shuffleHistoryLimit) {
+      _history.removeAt(0);
+    }
+  }
+
+  int _takeShuffledPrevious() {
+    while (_history.isNotEmpty) {
+      final key = _history.removeLast();
+      final row = _indexOfKey(key);
+      if (row >= 0 && row != _index) {
+        return row;
+      }
+    }
+    return -1;
+  }
+
+  /// 上一首/下一首的行号；返回 -1 表示队列已播完（仅 off 模式）。
+  ///
+  /// 与 Qt 一致：单曲循环下前进后退都停在当前曲；随机后退沿真实播放历史。
+  int navigate(int direction) {
+    if (_items.isEmpty || direction == 0) {
+      return -1;
+    }
+    if (_mode == PlaybackMode.one) {
+      return _index >= 0 ? _index : 0;
+    }
+    if (_mode == PlaybackMode.shuffle && direction < 0) {
+      final previous = _takeShuffledPrevious();
+      if (previous >= 0) {
+        moveTo(previous, remember: false);
+        return previous;
+      }
+    }
+    final count = _items.length;
+    var selected = _index + direction;
+    if (_mode == PlaybackMode.shuffle && direction > 0 && count > 1) {
+      selected = (_index + 1 + _random.nextInt(count - 1)) % count;
+    }
+    if (selected >= count && _mode == PlaybackMode.off) {
+      return -1;
+    }
+    selected = ((selected % count) + count) % count;
+    if (!moveTo(selected)) {
+      return -1;
+    }
+    return selected;
+  }
+}
