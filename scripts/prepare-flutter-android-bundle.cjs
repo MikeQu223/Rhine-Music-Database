@@ -78,27 +78,48 @@ function prepareLibnode() {
                 '已删除坏包；重跑会重新下载。',
         );
     }
-    // 解压目录按 version+archive sha 分桶：换版本时不会复用上一次的旧 libnode.so。
-    const extractionKey = `${nodeMobile.version}-${nodeMobile.sha256.slice(0, 12)}`;
-    const extractedRoot = path.join(dependencies, 'extracted', extractionKey);
-    const extracted = path.join(extractedRoot, nodeMobile.library);
-    const extractionMarker = path.join(extractedRoot, '.complete');
-    if (
-        !fs.existsSync(extracted) ||
-        fs.statSync(extracted).size === 0 ||
-        !fs.existsSync(extractionMarker)
-    ) {
-        fs.rmSync(extractedRoot, { recursive: true, force: true });
-        run('unzip', ['-q', '-o', archive, '-d', extractedRoot]);
-        fs.writeFileSync(extractionMarker, '');
-    }
-    if (!fs.existsSync(extracted) || fs.statSync(extracted).size === 0) {
-        throw new Error(`压缩包内缺少 ${nodeMobile.library}`);
-    }
     if (!nodeMobile.libnodeSha256 || !/^[0-9a-f]{64}$/.test(nodeMobile.libnodeSha256)) {
         throw new Error('android-source.json 缺少合法的 libnodeSha256');
     }
-    const extractedSha = sha256File(extracted);
+    // 解压目录按 version + 压缩包 sha + libnode sha 分桶：换压缩包或换 libnode 指纹时
+    // 都不会复用上一次的旧产物。
+    const extractionKey =
+        `${nodeMobile.version}-${nodeMobile.sha256.slice(0, 12)}-` +
+        nodeMobile.libnodeSha256.slice(0, 12);
+    const extractedRoot = path.join(dependencies, 'extracted', extractionKey);
+    const extracted = path.join(extractedRoot, nodeMobile.library);
+    const extractionMarker = path.join(extractedRoot, '.complete');
+    const extractArchive = () => {
+        fs.rmSync(extractedRoot, { recursive: true, force: true });
+        run('unzip', ['-q', '-o', archive, '-d', extractedRoot]);
+    };
+    let extractedSha = '';
+    // 最多解压两次：已有 bucket 的内容若与指纹不符（例如换过 android-source.json），
+    // 先删掉再解一次；仍不符就报错，避免永久命中坏 bucket。marker 只在校验通过后写。
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const cached =
+            fs.existsSync(extracted) &&
+            fs.statSync(extracted).size > 0 &&
+            fs.existsSync(extractionMarker);
+        if (cached) {
+            extractedSha = sha256File(extracted);
+            if (extractedSha === nodeMobile.libnodeSha256) {
+                break;
+            }
+            console.log(`  libnode.so: 缓存校验不符（${extractedSha.slice(0, 12)}…），重新解压`);
+            fs.rmSync(extractedRoot, { recursive: true, force: true });
+        }
+        extractArchive();
+        if (!fs.existsSync(extracted) || fs.statSync(extracted).size === 0) {
+            throw new Error(`压缩包内缺少 ${nodeMobile.library}`);
+        }
+        extractedSha = sha256File(extracted);
+        if (extractedSha === nodeMobile.libnodeSha256) {
+            fs.writeFileSync(extractionMarker, '');
+            break;
+        }
+        fs.rmSync(extractedRoot, { recursive: true, force: true });
+    }
     if (extractedSha !== nodeMobile.libnodeSha256) {
         throw new Error(
             `解压出的 ${nodeMobile.library} 校验失败：期望 ${nodeMobile.libnodeSha256}，实际 ${extractedSha}`,
@@ -168,9 +189,16 @@ function copyRequired(source, destination) {
 
 /** 组装 assets/node，保持 Qt resources 的目录形状：MusicBridge/ 与 data/、modules/ 同级。 */
 function stageAssets() {
-    // 先在 sibling staging 目录完整组装并写 bundle.json，最后整体 rename；失败不破坏上一次好目录。
-    const stagingRoot = `${assetsRoot}.staging`;
+    // staging/backup 放在 build/tmp 而不是 assets 源集内：AGP 会合并 src/main/assets/**，
+    // 中断残留的 node.staging/node.previous 会被打进 APK。
+    const stagingParent = path.resolve('android/app/build/tmp/node-bundle');
+    const stagingRoot = path.join(stagingParent, 'staging');
+    fs.mkdirSync(stagingParent, { recursive: true });
     fs.rmSync(stagingRoot, { recursive: true, force: true });
+    // 清掉旧版本脚本可能留在 assets 源集里的同前缀目录。
+    for (const stale of [`${assetsRoot}.staging`, `${assetsRoot}.previous`]) {
+        fs.rmSync(stale, { recursive: true, force: true });
+    }
     fs.mkdirSync(path.join(stagingRoot, 'MusicBridge'), { recursive: true });
 
     for (const name of ['worker.cjs', 'xhr-sync-worker.js']) {
@@ -209,7 +237,8 @@ function stageAssets() {
  * 失败时把 backup 换回来；成功后才删除 backup。避免旧实现先 rm 再 rename 的窗口。
  */
 function replaceAssets(stagingRoot) {
-    const backupRoot = `${assetsRoot}.previous`;
+    const backupRoot = path.resolve('android/app/build/tmp/node-bundle/previous');
+    fs.mkdirSync(path.dirname(backupRoot), { recursive: true });
     fs.rmSync(backupRoot, { recursive: true, force: true });
     const hadPrevious = fs.existsSync(assetsRoot);
     if (hadPrevious) {
