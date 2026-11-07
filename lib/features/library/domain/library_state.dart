@@ -3,6 +3,7 @@ library;
 
 import '../../../domain/models/library_item.dart';
 import '../../../domain/provider.dart';
+import 'library_limits.dart';
 import 'library_page.dart';
 import 'library_sorting.dart';
 
@@ -75,8 +76,13 @@ class LibraryState {
             growable: false,
           );
 
-  bool _isMine(Playlist playlist) =>
-      playlist.owned || (uid.isNotEmpty && playlist.creatorId == uid);
+  bool _isMine(Playlist playlist) {
+    if (provider == MusicProvider.siren &&
+        playlist.creatorId == localCollectionsCreatorId(provider)) {
+      return true;
+    }
+    return playlist.owned || (uid.isNotEmpty && playlist.creatorId == uid);
+  }
 
   List<Playlist> get myPlaylists =>
       playlists.where(_isMine).toList(growable: false);
