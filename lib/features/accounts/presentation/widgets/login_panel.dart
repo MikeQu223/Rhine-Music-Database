@@ -108,7 +108,7 @@ class _LoginPanelState extends State<LoginPanel> {
                             if (!value) {
                               return;
                             }
-                            _choose(method);
+                            unawaited(_choose(method));
                           },
                         ),
                     ],
@@ -137,13 +137,19 @@ class _LoginPanelState extends State<LoginPanel> {
     );
   }
 
-  void _choose(LoginMethod method) {
+  Future<void> _choose(LoginMethod method) async {
+    final previous = _selected;
     setState(() => _selected = method);
     final state = widget.session.login.state;
     if (state.method == method && (state.isBusy || state.phase == LoginPhase.idle)) {
       return;
     }
-    unawaited(widget.session.beginLogin(method));
+    final started = await widget.session.beginLogin(method);
+    if (!mounted || started) {
+      return;
+    }
+    // 作用域在点击与开始之间切换：回滚选择，避免面板停在无效方式上。
+    setState(() => _selected = previous);
   }
 }
 

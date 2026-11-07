@@ -73,6 +73,7 @@ class SessionController extends ChangeNotifier {
   bool _loginExpired = false;
   bool _initialized = false;
   int _generation = 0;
+  int _switchIntent = 0;
   int _revision = 0;
   bool _disposed = false;
 
@@ -154,9 +155,15 @@ class SessionController extends ChangeNotifier {
     }
 
     final previous = _scope;
+    // 用户意图在任何 await 之前登记：重叠切换时只有最后一次点击生效，
+    // 否则先发起的调用可能在下游取消/持久化较慢时反而最后落地。
+    final intent = ++_switchIntent;
     await login.reset();
     if (_disposed) {
       return false;
+    }
+    if (intent != _switchIntent) {
+      return true;
     }
     final token = ++_generation;
     ++_revision;
@@ -169,7 +176,7 @@ class SessionController extends ChangeNotifier {
     _notify();
     onScopeChanged?.call(previous, next);
     try {
-      await _persistScope(next);
+      await _persistScope(next, intent);
     } catch (_) {
       // 偏好写入失败不阻塞切换：内存作用域已生效，重启后需重新选择。
     }
@@ -181,16 +188,24 @@ class SessionController extends ChangeNotifier {
   }
 
   /// 串行写入当前平台偏好；失败由调用方决定是否提示。
-  Future<void> _persistScope(AccountScope scope) {
-    final write = _preferenceWrites.then(
-      (_) => _preferences.writeScope(scope),
-      onError: (Object _, StackTrace __) => _preferences.writeScope(scope),
+  Future<void> _persistScope(AccountScope scope, int intent) {
+    Future<void> write() async {
+      if (intent != _switchIntent) {
+        // 已被更新的选择取代：不把过期作用域写进持久化。
+        return;
+      }
+      await _preferences.writeScope(scope);
+    }
+
+    final pending = _preferenceWrites.then(
+      (_) => write(),
+      onError: (Object _, StackTrace __) => write(),
     );
-    _preferenceWrites = write.then<void>(
+    _preferenceWrites = pending.then<void>(
       (_) {},
       onError: (Object _, StackTrace __) {},
     );
-    return write;
+    return pending;
   }
 
   Future<void> _loadScopeAccount(AccountScope scope, int token) async {
@@ -318,15 +333,17 @@ class SessionController extends ChangeNotifier {
     onAccountChanged?.call(scope);
   }
 
-  Future<void> beginLogin(LoginMethod method) async {
+  /// 返回 false 表示方式与当前作用域不匹配、调用方应回滚选择。
+  Future<bool> beginLogin(LoginMethod method) async {
     if (method.provider != _scope.provider || method.edition != _scope.edition) {
-      return;
+      return false;
     }
     if (method.isQr) {
       await login.startQr(method);
     } else {
       await login.startSms(method);
     }
+    return true;
   }
 
   Future<void> cancelLogin() => login.cancel();
@@ -341,7 +358,11 @@ class SessionController extends ChangeNotifier {
     }
     final token = ++_generation;
     await login.reset();
-    await _store.clear(scope);
+    try {
+      await _store.clear(scope);
+    } catch (_) {
+      // 本机缓存清理失败不能阻塞退出：内存会话必须立即失效。
+    }
     try {
       await _gateway.logout(scope);
     } catch (_) {
@@ -377,7 +398,11 @@ class SessionController extends ChangeNotifier {
     if (_disposed || token != _generation || scope != _scope) {
       return;
     }
-    await _store.clear(scope);
+    try {
+      await _store.clear(scope);
+    } catch (_) {
+      // 缓存清理失败仍要标记失效，避免用户继续以旧身份操作。
+    }
     if (_disposed || token != _generation || scope != _scope) {
       return;
     }

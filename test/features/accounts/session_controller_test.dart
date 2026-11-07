@@ -312,9 +312,11 @@ void main() {
     expect(gated.writes, <AccountScope>[
       AccountScope.forProvider(MusicProvider.qq),
     ]);
+    expect(gated.gates, hasLength(1));
     gated.gates.first.complete();
     await clock.flushMicrotasks();
     expect(gated.writes, hasLength(2));
+    expect(gated.gates, hasLength(2));
     gated.gates.last.complete();
     await first;
     await second;
@@ -322,5 +324,83 @@ void main() {
     expect(gated.writes.last, AccountScope.kugou(KugouEdition.concept));
     expect(await gated.readScope(), AccountScope.kugou(KugouEdition.concept));
     expect(session.scope, AccountScope.kugou(KugouEdition.concept));
+  });
+
+  test('反序恢复的并发切换仍以最后一次点击为准', () async {
+    await session.initialize();
+    await session.beginLogin(LoginMethod.neteaseQr);
+    expect(session.login.state.qrKey, 'qr-key');
+
+    gateway.blockCancels = true;
+    final first = session.switchTo(AccountScope.forProvider(MusicProvider.qq));
+    await clock.flushMicrotasks();
+    final second = session.switchTo(AccountScope.kugou(KugouEdition.concept));
+    await clock.flushMicrotasks();
+    expect(gateway.cancelGates, hasLength(2));
+
+    // 后发起的切换先恢复，再放行先发起的那次：旧实现会让 QQ 最终胜出。
+    gateway.cancelGates[1].complete();
+    await clock.flushMicrotasks();
+    gateway.cancelGates[0].complete();
+    await first;
+    await second;
+
+    expect(session.scope, AccountScope.kugou(KugouEdition.concept));
+    expect(await preferences.readScope(), AccountScope.kugou(KugouEdition.concept));
+  });
+
+  test('退出时缓存清理失败仍完成本地登出并通知调用方', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    session.dispose();
+    session = SessionController(
+      gateway: gateway,
+      store: ThrowingAccountStore(backing: store),
+      preferences: preferences,
+      clock: clock,
+      onLogout: (scope) => logouts.add(scope.key),
+    );
+    await session.initialize();
+    expect(session.isSignedIn, isTrue);
+
+    await session.logout();
+
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '已退出登录');
+    expect(logouts, <String>['netease']);
+    expect(gateway.logoutScopes, <AccountScope>[scope]);
+  });
+
+  test('缓存清理失败时标记失效仍然生效', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    session.dispose();
+    session = SessionController(
+      gateway: gateway,
+      store: ThrowingAccountStore(backing: store),
+      preferences: preferences,
+      clock: clock,
+    );
+    await session.initialize();
+    expect(session.isSignedIn, isTrue);
+
+    await session.markLoginExpired();
+
+    expect(session.isLoginExpired, isTrue);
+    expect(session.isSignedIn, isFalse);
+    expect(session.account.displayName, '登录已失效');
+  });
+
+  test('beginLogin 拒绝与当前作用域不匹配的方式并回报成败', () async {
+    await session.initialize();
+
+    final rejected = await session.beginLogin(LoginMethod.qqQr);
+    expect(rejected, isFalse);
+    expect(session.login.state.method, isNull);
+    expect(gateway.createdMethods, isEmpty);
+
+    final started = await session.beginLogin(LoginMethod.neteaseQr);
+    expect(started, isTrue);
+    expect(session.login.state.method, LoginMethod.neteaseQr);
   });
 }

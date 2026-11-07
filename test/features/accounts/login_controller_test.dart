@@ -294,9 +294,101 @@ void main() {
       expect(controller.state.phase, LoginPhase.failed);
       expect(controller.state.error, contains('平台'));
       expect(
-        await store.read(AccountScope.forProvider(MusicProvider.qq)),
+        await store.read(AccountScope.forProvider(MusicProvider.netease)),
         isNull,
       );
+    });
+  });
+
+  group('登录重置与重复提交', () {
+    test('reset 清空面板状态但保留应用侧冷却', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..createError = failure(
+          MusicFailureKind.rateLimited,
+          retryAfter: const Duration(seconds: 30),
+        );
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startQr(LoginMethod.qqQr);
+      expect(controller.state.cooldown, const Duration(seconds: 30));
+
+      await controller.reset();
+
+      expect(controller.state.phase, LoginPhase.idle);
+      expect(controller.state.method, isNull);
+      expect(controller.state.error, isNull);
+      expect(controller.state.cooldown, const Duration(seconds: 30));
+
+      await clock.elapse(const Duration(seconds: 10));
+      expect(controller.state.cooldown, const Duration(seconds: 20));
+    });
+
+    test('冷却期切换二维码方式会同步方式且不再请求新二维码', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway()
+        ..createError = failure(
+          MusicFailureKind.rateLimited,
+          retryAfter: const Duration(seconds: 20),
+        );
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startQr(LoginMethod.qqQr);
+      expect(controller.state.method, LoginMethod.qqQr);
+      expect(gateway.createdMethods, hasLength(1));
+
+      await controller.startQr(LoginMethod.qqWechat);
+
+      expect(controller.state.method, LoginMethod.qqWechat);
+      expect(controller.state.phase, LoginPhase.failed);
+      expect(controller.state.error, LoginFailureMessages.rateLimited);
+      expect(controller.state.qrImage, isEmpty);
+      expect(gateway.createdMethods, hasLength(1));
+    });
+
+    test('确认中重复提交只调用一次短信登录', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway();
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startSms(LoginMethod.neteaseSms);
+      await controller.sendSmsCode('13800138000');
+      expect(controller.state.phase, LoginPhase.idle);
+
+      final gate = Completer<Account>();
+      gateway.smsLoginGate = gate;
+      unawaited(controller.submitSmsCode(
+        phone: '13800138000',
+        captcha: '1234',
+      ));
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.confirming);
+
+      await controller.submitSmsCode(
+        phone: '13800138000',
+        captcha: '1234',
+      );
+      expect(gateway.smsLoginCalls, 1);
+
+      gate.complete(signedIn(MusicProvider.netease, uid: 'sms-9'));
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.success);
+      expect(controller.state.account?.uid, 'sms-9');
     });
   });
 }

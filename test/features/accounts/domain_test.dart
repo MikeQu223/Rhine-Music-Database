@@ -31,6 +31,34 @@ void main() {
       expect(AccountScope.parse('unknown').provider, MusicProvider.netease);
       expect(AccountScope.parse(null).provider, MusicProvider.netease);
     });
+
+    test('parse 同时接受账号存储键与 provider 形式', () {
+      expect(
+        AccountScope.parse('kugou-standard'),
+        AccountScope.kugou(KugouEdition.standard),
+      );
+      expect(
+        AccountScope.parse('kugou-lite'),
+        AccountScope.kugou(KugouEdition.concept),
+      );
+      expect(AccountScope.parse(MusicProvider.qq), const AccountScope(MusicProvider.qq));
+      expect(
+        AccountScope.parse(MusicProvider.kugou),
+        AccountScope.kugou(KugouEdition.standard),
+      );
+      expect(
+        AccountScope.parse(' Kugou:Concept '),
+        AccountScope.kugou(KugouEdition.concept),
+      );
+      // 存储键往返必须落回同一个作用域，避免缓存与页面身份错位。
+      for (final scope in <AccountScope>[
+        AccountScope.kugou(KugouEdition.standard),
+        AccountScope.kugou(KugouEdition.concept),
+      ]) {
+        expect(AccountScope.parse(scope.accountStorageKey), scope);
+        expect(AccountScope.parse(scope.key), scope);
+      }
+    });
   });
 
   group('LoginMethod', () {
