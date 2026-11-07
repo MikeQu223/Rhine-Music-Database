@@ -53,7 +53,7 @@ class ContentDetailController extends ChangeNotifier {
     this.canSubscribe = true,
     this.editablePlaylist = false,
     this.wikiLoading = false,
-    this.directoryLoading = false,
+    bool directoryLoading = false,
     this.actions = const NoopContentDetailActions(),
     this.loadAllTracks,
     this.loadAllAlbumTracks,
@@ -63,6 +63,7 @@ class ContentDetailController extends ChangeNotifier {
     List<Album> moreAlbums = const <Album>[],
   })  : _canLike = canLike,
         _albumsMore = albumsMore,
+        _directoryLoading = directoryLoading,
         _trackCount = trackCount,
         _albumTrackCount = albumTrackCount,
         _tracks = List<Track>.of(tracks),
@@ -102,7 +103,7 @@ class ContentDetailController extends ChangeNotifier {
   String? _sortNotice;
   String? _status;
   String? _currentKey;
-  bool _directoryLoading = false;
+  bool _directoryLoading;
   bool _disposed = false;
   int _sortGeneration = 0;
 
