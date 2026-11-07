@@ -391,4 +391,20 @@ void main() {
     expect(queue.items.single.identity, 'qq:song:q1');
     expect(queue.index, 0);
   });
+
+  test('restore 忽略非歌曲 JSON', () {
+    final queue = PlaybackQueue();
+    queue.restore(<Object?>[
+      <String, Object?>{
+        'provider': 'netease',
+        'kind': 'album',
+        'id': 'al1',
+        'title': '专辑标题',
+      },
+      makeTrack('a').toJson(),
+    ], savedIndex: 0);
+
+    expect(idsOf(queue), <String>['a']);
+    expect(queue.index, -1);
+  });
 }

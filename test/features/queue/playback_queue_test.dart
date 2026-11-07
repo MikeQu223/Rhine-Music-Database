@@ -308,4 +308,9 @@ void main() {
       expect(snapshots.last.items.length, 2);
     });
   });
+
+  test('batchSize 必须大于 0', () {
+    expect(() => PlaybackQueue(batchSize: 0), throwsArgumentError);
+    expect(() => PlaybackQueue(batchSize: -5), throwsArgumentError);
+  });
 }
