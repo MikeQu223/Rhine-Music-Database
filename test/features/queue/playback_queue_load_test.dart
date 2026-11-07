@@ -343,4 +343,52 @@ void main() {
       <String>['q1'],
     ]);
   });
+
+  test('restore 选中 deferred 项时在补全后落位', () async {
+    final fetcher = FakeQueueTrackFetcher();
+    final queue = PlaybackQueue(fetcher: fetcher);
+    final saved = <Object?>[
+      makeTrack('a').toJson(),
+      <String, Object?>{
+        'provider': 'netease',
+        'kind': 'song',
+        'id': 'b',
+        'title': '曲目 b',
+        'deferred': true,
+      },
+    ];
+
+    queue.restore(saved, savedIndex: 1, hydrate: true);
+    expect(queue.index, -1);
+
+    await Future<void>.delayed(Duration.zero);
+
+    expect(idsOf(queue), <String>['a', 'b']);
+    expect(queue.index, 1);
+    expect(queue.currentTrack?.id, 'b');
+  });
+
+  test('restore 接受 QueueItem 条目', () {
+    final queue = PlaybackQueue();
+    queue.restore(
+      <Object?>[QueueItem(track: makeTrack('a'))],
+      savedIndex: 0,
+    );
+
+    expect(idsOf(queue), <String>['a']);
+    expect(queue.index, 0);
+    expect(queue.currentTrack?.id, 'a');
+  });
+
+  test('restore 未指定平台时按首条推断', () {
+    final queue = PlaybackQueue();
+    queue.restore(
+      <Object?>[makeTrack('q1', provider: MusicProvider.qq).toJson()],
+      savedIndex: 0,
+    );
+
+    expect(queue.provider, MusicProvider.qq);
+    expect(queue.items.single.identity, 'qq:song:q1');
+    expect(queue.index, 0);
+  });
 }
