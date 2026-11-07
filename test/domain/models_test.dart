@@ -102,6 +102,7 @@ void main() {
       expect(snapshot.preview, isFalse);
       expect(snapshot.browse.keyword, '周杰伦');
       expect(snapshot.browse.laneOffsets['2'], 15);
+      expect(snapshot.browse.selectedLane, '2');
       expect(snapshot.browse.current?.title, '叶惠美');
 
       final restored = SessionSnapshot.fromJson(snapshot.toJson());

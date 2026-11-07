@@ -127,12 +127,15 @@ class BrowseSnapshot {
   }
 
   /// 兼容旧档的数字车道序号：统一成 laneOffsets 的字符串键。
+  /// 非有限数字（1e401 解码成 Infinity）拒收，避免 toInt 抛错拖垮整档恢复。
   static String _laneKey(Object? value) {
-    final text = asStringOrNull(value);
-    if (text != null) {
-      return text;
+    if (value is String) {
+      return value;
     }
-    return value is num ? value.toInt().toString() : '';
+    if (value is num && value.isFinite) {
+      return value.toInt().toString();
+    }
+    return '';
   }
 
   @override
