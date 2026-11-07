@@ -1,0 +1,527 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'scene_asset_source.dart';
+import 'scene_unavailable.dart';
+
+/// 固定资产路径；与计划 §3.6 和 Assets/android-3d/ 的现有文件一致。
+abstract final class SceneAssetPaths {
+  static const String assembly = 'Assets/android-3d/archive-assembly.glb';
+  static const String cassette = 'Assets/android-3d/archive-cassette.glb';
+  static const String fixture = 'Assets/android-3d/scene-fixture.json';
+  static const String slots = 'Assets/android-3d/slots.json';
+}
+
+/// scene-fixture.json、slots.json 或 GLB 不满足契约时抛出。
+final class SceneFixtureException implements Exception {
+  const SceneFixtureException(this.message, {this.assetPath});
+
+  final String message;
+  final String? assetPath;
+
+  @override
+  String toString() {
+    final path = assetPath;
+    return path == null
+        ? 'SceneFixtureException: $message'
+        : 'SceneFixtureException($path): $message';
+  }
+}
+
+/// 一个已校验的 GLB 容器摘要。
+///
+/// 只解析容器头和 glTF JSON 的计数，不创建 GPU 资源。M0.5 静态阶段用它
+/// 证明资产真实存在且结构可读；设备阶段再由 Vulkan 入口上传。
+final class SceneGlbDescriptor {
+  const SceneGlbDescriptor({
+    required this.assetPath,
+    required this.byteLength,
+    required this.glbVersion,
+    required this.jsonChunkLength,
+    required this.binaryChunkLength,
+    required this.generator,
+    required this.sceneCount,
+    required this.nodeCount,
+    required this.meshCount,
+    required this.materialCount,
+  });
+
+  final String assetPath;
+  final int byteLength;
+  final int glbVersion;
+  final int jsonChunkLength;
+  final int binaryChunkLength;
+  final String generator;
+  final int sceneCount;
+  final int nodeCount;
+  final int meshCount;
+  final int materialCount;
+
+  bool get hasBinaryChunk => binaryChunkLength > 0;
+
+  static const int _magic = 0x46546C67;
+  static const int _jsonChunkType = 0x4E4F534A;
+  static const int _binChunkType = 0x004E4942;
+
+  static SceneGlbDescriptor parse(String assetPath, Uint8List bytes) {
+    if (bytes.length < 12) {
+      throw SceneFixtureException('GLB 文件短于 12 字节', assetPath: assetPath);
+    }
+    final data = ByteData.sublistView(bytes);
+    final magic = data.getUint32(0, Endian.little);
+    if (magic != _magic) {
+      throw SceneFixtureException('GLB magic 不是 glTF', assetPath: assetPath);
+    }
+    final version = data.getUint32(4, Endian.little);
+    if (version != 2) {
+      throw SceneFixtureException('GLB 版本不是 2', assetPath: assetPath);
+    }
+    final declaredLength = data.getUint32(8, Endian.little);
+    if (declaredLength != bytes.length) {
+      throw SceneFixtureException(
+        'GLB 声明长度与文件长度不一致',
+        assetPath: assetPath,
+      );
+    }
+
+    int? jsonChunkLength;
+    int? binaryChunkLength;
+    Uint8List? jsonBytes;
+    var offset = 12;
+    while (offset + 8 <= bytes.length) {
+      final chunkLength = data.getUint32(offset, Endian.little);
+      final chunkType = data.getUint32(offset + 4, Endian.little);
+      final chunkStart = offset + 8;
+      final chunkEnd = chunkStart + chunkLength;
+      if (chunkEnd > bytes.length) {
+        throw SceneFixtureException('GLB chunk 越界', assetPath: assetPath);
+      }
+      if (chunkType == _jsonChunkType) {
+        if (jsonChunkLength != null) {
+          throw SceneFixtureException('GLB 含多个 JSON chunk', assetPath: assetPath);
+        }
+        jsonChunkLength = chunkLength;
+        jsonBytes = Uint8List.sublistView(bytes, chunkStart, chunkEnd);
+      } else if (chunkType == _binChunkType) {
+        if (binaryChunkLength != null) {
+          throw SceneFixtureException('GLB 含多个 BIN chunk', assetPath: assetPath);
+        }
+        binaryChunkLength = chunkLength;
+      }
+      offset = chunkEnd;
+    }
+    final jsonLength = jsonChunkLength;
+    final binLength = binaryChunkLength;
+    final jsonChunk = jsonBytes;
+    if (jsonLength == null || jsonChunk == null) {
+      throw SceneFixtureException('GLB 缺少 JSON chunk', assetPath: assetPath);
+    }
+    if (binLength == null) {
+      throw SceneFixtureException('GLB 缺少 BIN chunk', assetPath: assetPath);
+    }
+
+    final json = _decodeJson(jsonChunk, assetPath);
+    final asset = _asMap(json['asset'], 'asset', assetPath);
+    final assetVersion = asset['version'];
+    if (assetVersion is! String || !assetVersion.startsWith('2.')) {
+      throw SceneFixtureException('glTF asset.version 不是 2.x', assetPath: assetPath);
+    }
+    final meshes = _list(json, 'meshes');
+    final materials = _list(json, 'materials');
+    final nodes = _list(json, 'nodes');
+    final scenes = _list(json, 'scenes');
+    if (meshes.isEmpty) {
+      throw SceneFixtureException('glTF 不含 mesh', assetPath: assetPath);
+    }
+    if (nodes.isEmpty) {
+      throw SceneFixtureException('glTF 不含 node', assetPath: assetPath);
+    }
+    if (scenes.isEmpty) {
+      throw SceneFixtureException('glTF 不含 scene', assetPath: assetPath);
+    }
+
+    return SceneGlbDescriptor(
+      assetPath: assetPath,
+      byteLength: bytes.length,
+      glbVersion: version,
+      jsonChunkLength: jsonLength,
+      binaryChunkLength: binLength,
+      generator: asset['generator'] is String ? asset['generator'] as String : '',
+      sceneCount: scenes.length,
+      nodeCount: nodes.length,
+      meshCount: meshes.length,
+      materialCount: materials.length,
+    );
+  }
+}
+
+/// 同一相机 FOV/位置对应的投影、视图和裁剪参数。
+final class SceneCamera {
+  SceneCamera({
+    required List<double> projection,
+    required List<double> view,
+    required List<double> eye,
+    required this.near,
+    required this.far,
+  })  : projection = List<double>.unmodifiable(projection),
+        view = List<double>.unmodifiable(view),
+        eye = List<double>.unmodifiable(eye) {
+    if (this.projection.length != 16) {
+      throw ArgumentError.value(this.projection.length, 'projection.length');
+    }
+    if (this.view.length != 16) {
+      throw ArgumentError.value(this.view.length, 'view.length');
+    }
+    if (this.eye.length != 3) {
+      throw ArgumentError.value(this.eye.length, 'eye.length');
+    }
+  }
+
+  factory SceneCamera.fromFrame(SceneFrameData frame) {
+    return SceneCamera(
+      projection: frame.projection,
+      view: frame.view,
+      eye: frame.eye,
+      near: frame.near,
+      far: frame.far,
+    );
+  }
+
+  final List<double> projection;
+  final List<double> view;
+  final List<double> eye;
+  final double near;
+  final double far;
+}
+
+/// scene-fixture.json 中与渲染、构图和时序有关的稳定字段。
+final class SceneFrameData {
+  const SceneFrameData({
+    required this.projection,
+    required this.view,
+    required this.eye,
+    required this.aoProjection,
+    required this.background,
+    required this.fogColor,
+    required this.near,
+    required this.far,
+    required this.focus,
+    required this.aperture,
+    required this.detail,
+    required this.discAngle,
+    required this.fogNear,
+    required this.fogFar,
+    required this.time,
+    required this.mode,
+    required this.viewer,
+    required this.viewerReady,
+    required this.reference,
+    required this.drawCount,
+  });
+
+  factory SceneFrameData.fromJson(Map<String, dynamic> json) {
+    final near = _number(json, 'near');
+    final far = _number(json, 'far');
+    if (near <= 0) {
+      throw SceneFixtureException('frame.near 必须大于 0');
+    }
+    if (far <= near) {
+      throw SceneFixtureException('frame.far 必须大于 frame.near');
+    }
+    final mode = _string(json, 'mode');
+    final draws = _list(json, 'draws');
+    return SceneFrameData(
+      projection: _numbers(json, 'projection', 16),
+      view: _numbers(json, 'view', 16),
+      eye: _numbers(json, 'eye', 3),
+      aoProjection: _numbers(json, 'aoProjection', 16),
+      background: _numbers(json, 'background', 3),
+      fogColor: _numbers(json, 'fogColor', 3),
+      near: near,
+      far: far,
+      focus: _number(json, 'focus'),
+      aperture: _number(json, 'aperture'),
+      detail: _number(json, 'detail'),
+      discAngle: _number(json, 'discAngle'),
+      fogNear: _number(json, 'fogNear'),
+      fogFar: _number(json, 'fogFar'),
+      time: _number(json, 'time'),
+      mode: mode,
+      viewer: _boolean(json, 'viewer'),
+      viewerReady: _boolean(json, 'viewerReady'),
+      reference: _boolean(json, 'reference'),
+      drawCount: draws.length,
+    );
+  }
+
+  final List<double> projection;
+  final List<double> view;
+  final List<double> eye;
+  final List<double> aoProjection;
+  final List<double> background;
+  final List<double> fogColor;
+  final double near;
+  final double far;
+  final double focus;
+  final double aperture;
+  final double detail;
+  final double discAngle;
+  final double fogNear;
+  final double fogFar;
+  final double time;
+  final String mode;
+  final bool viewer;
+  final bool viewerReady;
+  final bool reference;
+  final int drawCount;
+}
+
+/// slots.json 的一条记录。
+final class SceneSlot {
+  const SceneSlot({
+    required this.id,
+    required this.title,
+    required this.category,
+  });
+
+  factory SceneSlot.fromJson(Map<String, dynamic> json) {
+    return SceneSlot(
+      id: _string(json, 'id'),
+      title: _string(json, 'title'),
+      category: _string(json, 'category'),
+    );
+  }
+
+  final String id;
+  final String title;
+  final String category;
+}
+
+/// slots.json 的列、分类和记录；不包含任何封面位图。
+final class SceneSlotCatalog {
+  SceneSlotCatalog._({
+    required List<String> columns,
+    required List<String> categories,
+    required List<SceneSlot> records,
+  })  : columns = List<String>.unmodifiable(columns),
+        categories = List<String>.unmodifiable(categories),
+        records = List<SceneSlot>.unmodifiable(records);
+
+  factory SceneSlotCatalog.fromJson(Map<String, dynamic> json) {
+    final columns = _stringList(json, 'columns');
+    final categories = _stringList(json, 'categories');
+    if (columns.isEmpty) {
+      throw SceneFixtureException('slots.columns 不能为空');
+    }
+    if (columns.toSet().length != columns.length) {
+      throw SceneFixtureException('slots.columns 含重复项');
+    }
+    if (categories.toSet().length != categories.length) {
+      throw SceneFixtureException('slots.categories 含重复项');
+    }
+    if (!_sameSet(columns, categories)) {
+      throw SceneFixtureException('slots.columns 与 categories 不一致');
+    }
+
+    final rawRecords = _list(json, 'records');
+    if (rawRecords.isEmpty) {
+      throw SceneFixtureException('slots.records 不能为空');
+    }
+    final records = <SceneSlot>[];
+    final ids = <String>{};
+    for (final raw in rawRecords) {
+      final record = SceneSlot.fromJson(_asMap(raw, 'records[]', SceneAssetPaths.slots));
+      if (!ids.add(record.id)) {
+        throw SceneFixtureException('slots.records 含重复 id: ' + record.id);
+      }
+      if (!categories.contains(record.category)) {
+        throw SceneFixtureException('slots 记录分类不在 categories 中: ' + record.category);
+      }
+      records.add(record);
+    }
+    return SceneSlotCatalog._(
+      columns: columns,
+      categories: categories,
+      records: records,
+    );
+  }
+
+  final List<String> columns;
+  final List<String> categories;
+  final List<SceneSlot> records;
+
+  List<SceneSlot> forCategory(String category) {
+    return List<SceneSlot>.unmodifiable(
+      records.where((record) => record.category == category),
+    );
+  }
+
+  SceneSlot? byId(String id) {
+    for (final record in records) {
+      if (record.id == id) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  Map<String, int> get countsByCategory {
+    final counts = <String, int>{
+      for (final category in categories) category: 0,
+    };
+    for (final record in records) {
+      counts[record.category] = (counts[record.category] ?? 0) + 1;
+    }
+    return Map<String, int>.unmodifiable(counts);
+  }
+}
+
+/// M0.5 的完整静态场景输入。
+///
+/// [load] 会读取并校验两个 GLB、scene-fixture.json 和 slots.json，不创建
+/// 任何 GPU 资源。设备未就绪、或 pubspec 未注册资产时，调用方应把异常
+/// 转为 [SceneUnavailable]，不能改用 2D 资源。
+final class SceneFixture {
+  const SceneFixture({
+    required this.assets,
+    required this.assembly,
+    required this.cassette,
+    required this.frame,
+    required this.slots,
+    required this.rayCount,
+  });
+
+  final SceneAssetSource assets;
+  final SceneGlbDescriptor assembly;
+  final SceneGlbDescriptor cassette;
+  final SceneFrameData frame;
+  final SceneSlotCatalog slots;
+  final int rayCount;
+
+  SceneCamera get camera => SceneCamera.fromFrame(frame);
+
+  static Future<SceneFixture> load(SceneAssetSource assets) async {
+    final fixtureBytes = await assets.read(SceneAssetPaths.fixture);
+    final slotsBytes = await assets.read(SceneAssetPaths.slots);
+    final assemblyBytes = await assets.read(SceneAssetPaths.assembly);
+    final cassetteBytes = await assets.read(SceneAssetPaths.cassette);
+    return SceneFixture.fromBytes(
+      assets: assets,
+      fixtureBytes: fixtureBytes,
+      slotsBytes: slotsBytes,
+      assemblyBytes: assemblyBytes,
+      cassetteBytes: cassetteBytes,
+    );
+  }
+
+  static SceneFixture fromBytes({
+    required SceneAssetSource assets,
+    required Uint8List fixtureBytes,
+    required Uint8List slotsBytes,
+    required Uint8List assemblyBytes,
+    required Uint8List cassetteBytes,
+  }) {
+    final fixtureJson = _decodeJson(fixtureBytes, SceneAssetPaths.fixture);
+    final slotsJson = _decodeJson(slotsBytes, SceneAssetPaths.slots);
+    final frameJson = _asMap(fixtureJson['frame'], 'frame', SceneAssetPaths.fixture);
+    final rays = _list(fixtureJson, 'rays');
+    if (rays.isEmpty) {
+      throw SceneFixtureException('rays 不能为空', assetPath: SceneAssetPaths.fixture);
+    }
+    return SceneFixture(
+      assets: assets,
+      assembly: SceneGlbDescriptor.parse(SceneAssetPaths.assembly, assemblyBytes),
+      cassette: SceneGlbDescriptor.parse(SceneAssetPaths.cassette, cassetteBytes),
+      frame: SceneFrameData.fromJson(frameJson),
+      slots: SceneSlotCatalog.fromJson(slotsJson),
+      rayCount: rays.length,
+    );
+  }
+}
+
+Map<String, dynamic> _decodeJson(Uint8List bytes, String assetPath) {
+  try {
+    final decoded = jsonDecode(utf8.decode(bytes));
+    return _asMap(decoded, 'root', assetPath);
+  } on FormatException catch (error) {
+    throw SceneFixtureException('JSON 解析失败: ' + error.message, assetPath: assetPath);
+  }
+}
+
+Map<String, dynamic> _asMap(Object? value, String what, String? assetPath) {
+  if (value is Map<String, dynamic>) {
+    return value;
+  }
+  if (value is Map) {
+    return value.map<String, dynamic>(
+      (key, item) => MapEntry<String, dynamic>(key.toString(), item),
+    );
+  }
+  throw SceneFixtureException('$what 必须是 JSON 对象', assetPath: assetPath);
+}
+
+List<dynamic> _list(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is List) {
+    return value;
+  }
+  throw SceneFixtureException('字段 $key 必须是数组');
+}
+
+String _string(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is String && value.isNotEmpty) {
+    return value;
+  }
+  throw SceneFixtureException('字段 $key 必须是非空字符串');
+}
+
+double _number(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is num && value.isFinite) {
+    return value.toDouble();
+  }
+  throw SceneFixtureException('字段 $key 必须是有限数字');
+}
+
+bool _boolean(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is bool) {
+    return value;
+  }
+  throw SceneFixtureException('字段 $key 必须是布尔值');
+}
+
+List<double> _numbers(Map<String, dynamic> json, String key, int length) {
+  final values = _list(json, key);
+  if (values.length != length) {
+    throw SceneFixtureException('字段 $key 必须包含 $length 个数字');
+  }
+  final result = <double>[];
+  for (final value in values) {
+    if (value is! num || !value.isFinite) {
+      throw SceneFixtureException('字段 $key 含非有限数字');
+    }
+    result.add(value.toDouble());
+  }
+  return List<double>.unmodifiable(result);
+}
+
+List<String> _stringList(Map<String, dynamic> json, String key) {
+  final values = _list(json, key);
+  final result = <String>[];
+  for (final value in values) {
+    if (value is! String || value.isEmpty) {
+      throw SceneFixtureException('字段 $key 必须是非空字符串数组');
+    }
+    result.add(value);
+  }
+  return List<String>.unmodifiable(result);
+}
+
+bool _sameSet(List<String> left, List<String> right) {
+  if (left.length != right.length) {
+    return false;
+  }
+  return left.toSet().containsAll(right);
+}
