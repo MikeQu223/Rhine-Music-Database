@@ -37,7 +37,8 @@ class QueueItem {
 
   String get artist => track.artistsLabel;
 
-  String get identity => track.key;
+  /// 对齐 Qt PlaybackQueue::identity（provider:id），不含 kind。
+  String get identity => track.provider.wire + ':' + track.id;
 
   Duration get duration => track.duration;
 
