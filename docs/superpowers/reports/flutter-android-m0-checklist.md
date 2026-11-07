@@ -22,7 +22,7 @@ device-gated 项状态均为「未验证」。
 | `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；`attach` 在 messenger 相同且通道已存在时直接返回，仅在 messenger 变化时重绑 |
 | `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳；拒绝把 `bundle.json`/`.bundle-stamp.json` 作为内容条目；必需 `MusicBridge/ios-runtime.cjs`、`MusicBridge/worker.cjs` |
 | `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
-| `.../MainActivity.kt` | `WindowCompat.setDecorFitsSystemWindows(window,false)` 在 `super.onCreate` 之前；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
+| `.../MainActivity.kt` | `super.onCreate` 之后调用 `WindowCompat.setDecorFitsSystemWindows(window,false)`（避免 FlutterActivity 在 super 末尾覆盖 legacy visibility）；API<35 系统栏透明，API 28+ 刘海 `shortEdges`；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
 | `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 24 个 JVM 单测（17 + 7，未执行） |
 | `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha` 分桶解压并校验 `libnodeSha256`；libnode 与 assets 均先 staging 再原子 rename，失败回滚 |
 | `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐 ≥16384；兼容 bash 3.2，可从任意目录调用 |
@@ -43,6 +43,9 @@ device-gated 项状态均为「未验证」。
 - `935ce51` 对齐 bundle gate 与运行时的路径规则
 - `6ce7ffe` 修正检查清单中的 16KB 与 attach 结论
 - `f299bc2` 修正 NodeHost 重试与参数类型边界
+- `5278a00` 补充 M0 未决门禁与跨端契约
+- `56412c8` 拒绝非整数端口入参
+- `6073871` 修正 edge-to-edge 时序与系统栏透明
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -135,9 +138,10 @@ device-gated 项状态均为「未验证」。
 14. **`prepare()` 成功 ≠ native 可用**：`loadNativeLibraries` 失败只置 `nativeLoaded=false`，
     `prepareBlocking` 仍可能解压完成并返回 `READY`；Dart 必须用 `status().nativeLoaded` 判断，
     否则要到 `start()` 才收到 `native_unavailable`。
-15. **edge-to-edge 的 API 差异未验证**：API 24–29 上 `FlutterActivity.onCreate` 会用 `0x500`
-    覆盖 decor 的 legacy visibility，导航栏可能不被内容覆盖；API 30+ 是否复位 fitInsets 也需真机确认。
-    横屏刘海未设 `windowLayoutInDisplayCutoutMode`。这些列为设备 gate，本阶段不做静态改动。
+15. **edge-to-edge 的 API 差异未验证**：已按静态审查把 `WindowCompat.setDecorFitsSystemWindows`
+    挪到 `super.onCreate` 之后，并在 API<35 设系统栏透明、API 28+ 设 `shortEdges`；但 API 24–29
+    的三键导航栏覆盖、API 30+ 的 fitInsets 复位仍需真机确认（设备 gate）。
+    不要在 Dart 使用 legacy `SystemChrome.setEnabledSystemUIMode`，否则会关闭 edge-to-edge。
 
 ## 5. 依赖与边界
 
