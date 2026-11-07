@@ -341,6 +341,11 @@ void main() {
     });
   });
 
+  test('batchSize 默认值合法且可显式下界', () {
+    expect(PlaybackQueue().batchSize, PlaybackQueue.defaultBatchSize);
+    expect(PlaybackQueue(batchSize: 1).batchSize, 1);
+  });
+
   test('batchSize 必须大于 0', () {
     expect(() => PlaybackQueue(batchSize: 0), throwsArgumentError);
     expect(() => PlaybackQueue(batchSize: -5), throwsArgumentError);
