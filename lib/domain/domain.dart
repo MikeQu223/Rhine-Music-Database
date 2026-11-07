@@ -10,6 +10,6 @@ export 'models/playback_source.dart';
 export 'models/session.dart';
 export 'music_failure.dart';
 export 'provider.dart';
-// 场景契约的单一导出面在 lib/scene/scene.dart；domain 不再中转 scene_backend，
-// 否则同时导入两个 barrel 的文件会撞上 SceneBackend/SceneFixture/SceneState 重名。
+// 场景契约只存在于 lib/scene/scene.dart；domain 不再保留副本，
+// 否则任何同时引用两侧的文件都会撞上 SceneBackend/SceneFixture/SceneState 等重名类型。
 export 'update_service.dart';
