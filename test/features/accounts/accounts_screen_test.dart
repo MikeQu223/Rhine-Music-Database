@@ -15,6 +15,9 @@ void main() {
     AccountScope? initialScope,
     FakeLoginGateway? gateway,
   }) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     final clock = FakeLoginClock();
     final session = SessionController(
       gateway: gateway ?? FakeLoginGateway(),
@@ -100,6 +103,7 @@ void main() {
       find.byKey(const ValueKey<String>('accounts.login.phone')),
       '13800138000',
     );
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('accounts.login.send')));
     await tester.pumpAndSettle();
     expect(gateway.sendSmsCalls, 1);
@@ -109,6 +113,7 @@ void main() {
       find.byKey(const ValueKey<String>('accounts.login.captcha')),
       '1234',
     );
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('accounts.login.submit')));
     await tester.pumpAndSettle();
     expect(gateway.smsLoginCalls, 1);
@@ -133,10 +138,12 @@ void main() {
       find.byKey(const ValueKey<String>('accounts.login.phone')),
       '13800138000',
     );
+    await tester.pump();
     await tester.enterText(
       find.byKey(const ValueKey<String>('accounts.login.captcha')),
       '1234',
     );
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('accounts.login.submit')));
     await tester.pumpAndSettle();
     expect(session.isSignedIn, isTrue);
