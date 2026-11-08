@@ -28,7 +28,9 @@ void main() {
       expect(LocalPlaylist.tryParse(json), playlist);
     });
 
-    test('损坏条目返回 null', () {
+    test('损坏条目返回 null，名称会 trim', () {
+      expect(LocalPlaylist.tryParse(<String, Object?>{'id': 'p1', 'name': '  通勤  '})?.name, '通勤');
+      expect(LocalPlaylist.tryParse(<String, Object?>{'id': 'p1', 'name': '   '}), isNull);
       expect(LocalPlaylist.tryParse(null), isNull);
       expect(LocalPlaylist.tryParse('x'), isNull);
       expect(LocalPlaylist.tryParse(<String, Object?>{'id': '', 'name': 'x'}), isNull);
@@ -57,7 +59,7 @@ void main() {
       expect(collections.isLiked('a'), isTrue);
     });
 
-    test('歌单按创建时间倒序，同一时间按 id 升序', () {
+    test('歌单按创建时间倒序，同一时间保持插入顺序', () {
       final collections = LocalCollections(
         provider: MusicProvider.siren,
         playlists: <LocalPlaylist>[

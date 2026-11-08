@@ -33,6 +33,16 @@ void main() {
     );
   });
 
+  test('目录不存在时会递归创建', () async {
+    final nested = Directory('${directory.path}/a/b');
+    final store = FileLocalCollectionsStore(directory: () async => nested);
+
+    await store.save(LocalCollections(provider: MusicProvider.siren));
+
+    expect(await nested.exists(), isTrue);
+    expect(await (await store.fileFor(MusicProvider.siren)).exists(), isTrue);
+  });
+
   test('保存后读取保留收藏与歌单，且不残留 .tmp', () async {
     final store = buildStore();
     final collections = LocalCollections(
@@ -51,7 +61,11 @@ void main() {
 
     final file = await store.fileFor(MusicProvider.siren);
     expect(await file.exists(), isTrue);
-    expect(await File('${file.path}.tmp').exists(), isFalse);
+    final leftovers = await directory
+        .list()
+        .where((entity) => entity.path.endsWith('.tmp'))
+        .toList();
+    expect(leftovers, isEmpty);
 
     final loaded = await store.load(MusicProvider.siren);
     expect(loaded, isNotNull);

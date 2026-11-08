@@ -61,7 +61,7 @@ class LocalPlaylist {
       return null;
     }
     final id = asString(map['id']);
-    final name = asString(map['name']);
+    final name = asString(map['name']).trim();
     if (id.isEmpty || name.isEmpty) {
       return null;
     }
@@ -130,14 +130,19 @@ class LocalCollections {
 
   int get likedCount => _liked.length;
 
-  /// 歌单按创建时间倒序；同一毫秒内用 id 保证顺序稳定。
+  /// 歌单按创建时间倒序；同一毫秒内保持插入顺序（对齐 Qt 的 stable_sort）。
   List<LocalPlaylist> get playlists {
-    final sorted = List<LocalPlaylist>.of(_playlists)
-      ..sort((a, b) {
-        final byTime = b.createdAt.compareTo(a.createdAt);
-        return byTime != 0 ? byTime : a.id.compareTo(b.id);
-      });
-    return List<LocalPlaylist>.unmodifiable(sorted);
+    final decorated = <({int index, LocalPlaylist playlist})>[
+      for (var index = 0; index < _playlists.length; index += 1)
+        (index: index, playlist: _playlists[index]),
+    ];
+    decorated.sort((a, b) {
+      final byTime = b.playlist.createdAt.compareTo(a.playlist.createdAt);
+      return byTime != 0 ? byTime : a.index.compareTo(b.index);
+    });
+    return List<LocalPlaylist>.unmodifiable(
+      decorated.map((entry) => entry.playlist),
+    );
   }
 
   int get playlistCount => _playlists.length;

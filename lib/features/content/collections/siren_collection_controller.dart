@@ -58,7 +58,8 @@ class SirenCollectionController extends ChangeNotifier {
 
   /// 读取收藏；已有收藏时直接返回，避免重复读盘。
   Future<void> load({bool force = false}) async {
-    if (_loading || (_loaded && !force)) {
+    // 写盘期间不读盘，避免旧快照覆盖在途的乐观更新。
+    if (_loading || _saving || (_loaded && !force)) {
       return;
     }
     _loading = true;
@@ -87,7 +88,7 @@ class SirenCollectionController extends ChangeNotifier {
         return;
       }
       _failure = MusicFailure.runtimeUnavailable();
-      _status = '本地收藏读取失败：$error';
+      _status = '本地收藏读取失败';
     } finally {
       if (!_disposed) {
         _loading = false;
@@ -96,13 +97,16 @@ class SirenCollectionController extends ChangeNotifier {
     }
   }
 
-  Future<bool> setLiked(String trackId, bool liked) {
+  Future<bool> setLiked(String trackId, bool liked) async {
     if (trackId.isEmpty) {
-      return Future<bool>.value(false);
+      return false;
+    }
+    if (!await _ensureLoaded()) {
+      return false;
     }
     final next = _collections.setLiked(trackId, liked);
     if (identical(next, _collections)) {
-      return Future<bool>.value(true);
+      return true;
     }
     return _persist(next, liked ? '已收藏' : '已取消收藏');
   }
@@ -119,6 +123,17 @@ class SirenCollectionController extends ChangeNotifier {
     final title = name.trim();
     if (title.isEmpty) {
       _setStatus('歌单名不能为空');
+      return null;
+    }
+    if (!await _ensureLoaded()) {
+      return null;
+    }
+    if (title.runes.length > 100) {
+      _setStatus('歌单名过长');
+      return null;
+    }
+    if (_collections.playlistCount >= 200) {
+      _setStatus('歌单数量已达上限');
       return null;
     }
     final playlistId = (id ?? 'local-${_idGenerator()}').trim();
@@ -139,6 +154,9 @@ class SirenCollectionController extends ChangeNotifier {
   }
 
   Future<bool> renamePlaylist(String playlistId, String name) async {
+    if (!await _ensureLoaded()) {
+      return false;
+    }
     final playlist = _collections.playlistById(playlistId);
     if (playlist == null) {
       _setStatus('歌单不存在');
@@ -147,6 +165,10 @@ class SirenCollectionController extends ChangeNotifier {
     final title = name.trim();
     if (title.isEmpty) {
       _setStatus('歌单名不能为空');
+      return false;
+    }
+    if (title.runes.length > 100) {
+      _setStatus('歌单名过长');
       return false;
     }
     if (title == playlist.name) {
@@ -159,6 +181,9 @@ class SirenCollectionController extends ChangeNotifier {
   }
 
   Future<bool> deletePlaylist(String playlistId) async {
+    if (!await _ensureLoaded()) {
+      return false;
+    }
     if (_collections.playlistById(playlistId) == null) {
       _setStatus('歌单不存在');
       return false;
@@ -167,6 +192,9 @@ class SirenCollectionController extends ChangeNotifier {
   }
 
   Future<bool> addToPlaylist(String playlistId, String trackId) async {
+    if (!await _ensureLoaded()) {
+      return false;
+    }
     final playlist = _collections.playlistById(playlistId);
     if (playlist == null) {
       _setStatus('歌单不存在');
@@ -187,6 +215,12 @@ class SirenCollectionController extends ChangeNotifier {
   }
 
   Future<bool> removeFromPlaylist(String playlistId, String trackId) async {
+    if (trackId.isEmpty) {
+      return false;
+    }
+    if (!await _ensureLoaded()) {
+      return false;
+    }
     final playlist = _collections.playlistById(playlistId);
     if (playlist == null) {
       _setStatus('歌单不存在');
@@ -212,8 +246,24 @@ class SirenCollectionController extends ChangeNotifier {
     _notify();
   }
 
+  /// 写盘前确保已经成功读过一次盘；否则整体覆盖会丢掉磁盘上的旧收藏。
+  Future<bool> _ensureLoaded() async {
+    if (_loaded) {
+      return true;
+    }
+    await load(force: true);
+    return _loaded;
+  }
+
   /// 乐观更新：先切换内存状态并通知，写盘失败时回滚到上一个快照。
   Future<bool> _persist(LocalCollections next, String message) async {
+    if (!_loaded && !await _ensureLoaded()) {
+      return false;
+    }
+    if (_saving) {
+      _setStatus('正在保存，请稍后重试');
+      return false;
+    }
     final previous = _collections;
     _collections = next;
     _saving = true;
@@ -241,7 +291,7 @@ class SirenCollectionController extends ChangeNotifier {
       }
       _collections = previous;
       _failure = MusicFailure.runtimeUnavailable();
-      _status = '本地收藏保存失败：$error';
+      _status = '本地收藏保存失败';
       return false;
     } finally {
       if (!_disposed) {
