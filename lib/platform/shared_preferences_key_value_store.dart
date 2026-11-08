@@ -50,7 +50,8 @@ class _PluginPreferencesBackend implements PreferencesBackend {
 /// - [read]：缺失键返回 `null`；空字符串是合法值，与缺失区分；
 /// - [write]：平台未报失败才完成。平台返回 `false` 时以 [StateError] 失败并
 ///   调用 `reload()` 让插件缓存回到平台真实状态，避免"缓存有值、磁盘没有"；
-///   平台抛出的异常原样传出。
+///   平台抛出的异常原样传出。若 `reload()` 也失败，缓存可能仍留着那个未持久化
+///   的值——已记 `prefs.reload-failed`，且不会替换调用方看到的原始错误。
 /// - [remove]：删除缺失键是合法空操作，失败处理与 [write] 相同。
 /// - 失败分支的日志（便于审计）：`prefs.<write|remove>-failed <key>: <error>`；
 ///   `reload()` 自身失败再记一条 `prefs.reload-failed <key>: <error>`，后者
@@ -133,6 +134,10 @@ class SharedPreferencesKeyValueStore implements KeyValueStore {
       });
 
   /// setter 先改插件内存缓存再落盘，失败时缓存会留下未持久化的值。
+  ///
+  /// 插件的 `reload()` 是先取平台快照、再清空缓存；它自己失败时缓存原样
+  /// 保留。所以 `reload()` 失败只记日志：此时缓存里可能仍有未持久化的值，
+  /// 但调用方拿到的仍是原始错误，不会被这里的二次失败替换。
   Future<void> _resync(String key, String operation, Object error) async {
     _logLine('prefs.$operation-failed $key: $error');
     try {
