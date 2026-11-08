@@ -28,12 +28,26 @@ void main() {
     );
   });
 
-  test('lib/scene 不引入第三方 3D 渲染器或 2D 回退资源', () {
-    final files = Directory('lib/scene')
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((file) => file.path.endsWith('.dart'))
-        .toList();
+  test('pubspec 不引入第三方 3D 渲染器', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(
+      RegExp(r'flutter_scene|three_js|flutter_gl').hasMatch(pubspec),
+      isFalse,
+      reason: 'M0.5 静态阶段不猜测第三方 3D 渲染器依赖',
+    );
+  });
+
+  test('lib/scene 与 test/scene 不引入第三方 3D 渲染器或 2D 回退资源', () {
+    final files = <File>[
+      ...Directory('lib/scene')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart')),
+      ...Directory('test/scene')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart')),
+    ];
     expect(files, isNotEmpty);
 
     final forbiddenAsset = RegExp(
