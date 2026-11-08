@@ -1,6 +1,8 @@
 /// 账号仓储实现：二维码/短信登录、安全存储恢复与退出。
 library;
 
+import 'dart:async';
+
 import '../../bridge/music_gateway.dart';
 import '../../core/json.dart';
 import '../../domain/models/account.dart';
@@ -53,11 +55,28 @@ class GatewayAccountRepository implements AccountRepository {
   /// 操作取代更早的在途操作，避免「启动恢复」覆盖切换后的账号或误删其凭据。
   int _epoch = 0;
 
+  /// 安全存储写/删的串行队列：登录写盘与退出删除必须按发起顺序落盘，
+  /// 否则「删除先完成、在途写入后完成」会把刚退出的记录又写回去。
+  Future<void> _storeTail = Future<void>.value();
+
   MusicProvider get _provider => _gateway.provider;
 
   _AccountScope get _scope => _AccountScope(_gateway.provider, _gateway.edition);
 
   bool _isCurrent(int epoch, _AccountScope scope) => epoch == _epoch && scope == _scope;
+
+  /// 把一次存储变更排到队尾；前序操作失败也继续执行，错误由调用方捕获。
+  Future<void> _serializeStore(Future<void> Function() action) async {
+    final previous = _storeTail;
+    final gate = Completer<void>();
+    _storeTail = gate.future;
+    await previous;
+    try {
+      await action();
+    } finally {
+      gate.complete();
+    }
+  }
 
   /// 从安全存储恢复登录态。
   ///
@@ -153,7 +172,9 @@ class GatewayAccountRepository implements AccountRepository {
       return;
     }
     try {
-      await store.delete(scope.provider, edition: scope.edition);
+      await _serializeStore(
+        () => store.delete(scope.provider, edition: scope.edition),
+      );
     } catch (error) {
       _log?.call('credential.delete-failed ' + scope.label + ' ' + _describe(error));
     }
@@ -295,7 +316,10 @@ class GatewayAccountRepository implements AccountRepository {
     final store = _credentials;
     if (store != null) {
       try {
-        await store.delete(scope.provider, edition: scope.edition);
+        // 排在进行中的登录写盘之后：删除完成时磁盘上不会再有本次登录的旧记录。
+        await _serializeStore(
+          () => store.delete(scope.provider, edition: scope.edition),
+        );
       } catch (error) {
         _log?.call('credential.delete-failed ' + scope.label + ' ' + _describe(error));
         rethrow;
@@ -337,7 +361,7 @@ class GatewayAccountRepository implements AccountRepository {
       updatedAt: _clock(),
     );
     try {
-      await store.write(record);
+      await _serializeStore(() => store.write(record));
     } catch (error) {
       // 安全存储不可用时保持本次登录可用，但明确记录未持久化（不输出异常正文）。
       _log?.call('credential.write-failed ' + scope.label + ' ' + _describe(error));
