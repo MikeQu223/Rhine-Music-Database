@@ -364,6 +364,7 @@ class _CollectionsPanelState extends State<_CollectionsPanel> {
       body: AnimatedBuilder(
         animation: collections,
         builder: (context, _) {
+          final status = collections.status;
           return Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -402,11 +403,11 @@ class _CollectionsPanelState extends State<_CollectionsPanel> {
                   key: const ValueKey<String>('fixture.collections.count'),
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
-                if (collections.status.isNotEmpty)
+                if (status != null && status.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      collections.status,
+                      status,
                       key: const ValueKey<String>(
                         'fixture.collections.status',
                       ),
