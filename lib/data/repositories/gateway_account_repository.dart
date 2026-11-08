@@ -237,6 +237,8 @@ class GatewayAccountRepository implements AccountRepository {
       // 授权成功即开始建立新登录态：作废更早的在途恢复，避免其迟到失败清掉本次会话。
       final epoch = ++_epoch;
       final scope = _scope;
+      // 清掉所有旧 pending；迟到响应因 pending 已移除而不会再吸收其 Set-Cookie。
+      _gateway.cancelAll('新的登录已发起');
       final account = await _gateway.account();
       await _persist(account, epoch: epoch, scope: scope);
       return QrLoginStatus(code: code, message: message, account: account);
@@ -293,6 +295,8 @@ class GatewayAccountRepository implements AccountRepository {
     // 用户已发起登录：旧的在途恢复立即过期，迟到结果不得清掉新会话。
     final epoch = ++_epoch;
     final scope = _scope;
+    // 清掉所有旧 pending；迟到响应因 pending 已移除而不会再吸收其 Set-Cookie。
+    _gateway.cancelAll('新的登录已发起');
     await _gateway.raw(
       '/login/cellphone',
       params: <String, Object?>{'phone': phone, 'captcha': captcha, 'countrycode': '86'},
