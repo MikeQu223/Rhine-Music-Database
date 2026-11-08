@@ -113,7 +113,7 @@ Future<void> expectCaptchaLoginKeepsFreshAfterLateResponse({
     }
     fail('unexpected route ' + route);
   };
-  final gateway = MusicGateway(channel: channel);
+  final gateway = MusicGateway(channel: channel, log: logs.add);
   final repository =
       GatewayAccountRepository(gateway, credentials: store, log: logs.add);
 
@@ -168,7 +168,7 @@ Future<void> expectQrLoginKeepsFreshAfterLateResponse({
     }
     fail('unexpected route ' + route);
   };
-  final gateway = MusicGateway(channel: channel);
+  final gateway = MusicGateway(channel: channel, log: logs.add);
   final repository =
       GatewayAccountRepository(gateway, credentials: store, log: logs.add);
 
