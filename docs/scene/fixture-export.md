@@ -87,7 +87,7 @@ Qt 引擎运行时其实已经把这些数据放在 `Scene::drawBuffers`：
 
 Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotion.cpp:160-176`），`NativeSceneUpdate` 把它压成每实例 4 字节 float32；而 Flutter 候选 `SceneDrawRecord.fromJson` 要求 `themes` 的每个值 `is int`（`lib/scene/scene_fixture.dart:259-327`，candidate worktree）。
 
-导出器**不做四舍五入、不截断、不把 0.5 写成 0 或 1**。只要任一 float32 不等于精确的 0 或 1，整个导出失败，错误包含 draw id、实例下标和实际值。这样过渡帧不会产生“能加载但主题被抹平”的 fixture。注意：`themes` 只是本导出器新增的 per-instance 字段；`frame` 其它字段仍逐字复制，不重新量化。当前候选的 `SceneDrawRecord.fromJson` 还对 `quality`/`subdued`/`order` 等使用 `_int`（candidate `lib/scene/scene_fixture.dart:315/319`，`_int` 在 669-675 要求 `is int`）；现有 fixture 的卡片 `quality` 是 `0.9999999469966433` 这类浮点数，候选会在该字段拒绝。这是 scene owner 需单独处理的解析兼容性问题，不能由本导出器静默改写，也不能仅凭本 artifact 断言候选可解析。
+导出器**不做四舍五入、不截断、不把 0.5 写成 0 或 1**。只要任一 float32 不等于精确的 0 或 1，整个导出失败，错误包含 draw id、实例下标和实际值。这样过渡帧不会产生“能加载但主题被抹平”的 fixture。注意：`themes` 的 per-instance 值只是本导出器新增的内容；字段本身在 frame 中已存在（旧 fixture 的 `themes` 是空数组），`frame` 其它字段仍逐字复制，不重新量化。当前候选的 `SceneDrawRecord.fromJson` 还对 `quality`/`subdued`/`order` 等使用 `_int`（candidate `lib/scene/scene_fixture.dart:314-315/319`，`_int` 在 669-675 要求 `is int`）；现有 fixture 的卡片 `quality` 是 `0.9999999469966433` 这类浮点数，候选会在该字段拒绝。这是 scene owner 需单独处理的解析兼容性问题，不能由本导出器静默改写，也不能仅凭本 artifact 断言候选可解析。
 
 同样，`draw.theme` 必须是整数 0 或 1；非整数或越界直接失败。
 
@@ -112,7 +112,7 @@ Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotio
 - themes 为空但 `count > 1`；themes 非空但字节数不等于 `count * 4`、任一值非有限或不是精确 0/1；
 - ids 非空但条数不等于 count。
 
-`write(path, document, error)` 用 `QSaveFile` 写同目录临时文件，`commit()` 成功才替换目标；写入或 commit 失败会显式 `cancelWriting()` 并返回 false，打开失败不会创建目标文件。`Engine::snapshot` 在构建前移除上一次的 `qt-scene-fixture.json`，所以本次失败时目录里不会留下与当前 `qt-state.json` 不匹配的旧 artifact；失败只写 `qCritical` 日志，不创建半截文件。
+`write(path, document, error)` 用 `QSaveFile` 写同目录临时文件，`commit()` 成功才替换目标；写入或 commit 失败会显式 `cancelWriting()` 并返回 false，打开失败不会创建目标文件。`Engine::snapshot` 在构建前尝试移除上一次的 `qt-scene-fixture.json`；若旧文件存在且移除失败，会写入 `scene fixture stale artifact removal failed:` 的 `qCritical`，旧 artifact 可能残留。因此失败时不能无条件保证目录里没有旧 artifact；请以本次 `qt-scene-fixture.json` 是否成功写入为准。失败只写 `qCritical` 日志，不创建半截文件。
 
 原有 `qt-state.json` 的写入路径和内容不变；新增导出不替代它。
 
@@ -135,8 +135,8 @@ Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotio
    <Qt 应用> --capture <绝对空目录> [archive|detail|viewer|viewer-back]
    ```
    `Qt/src/main.cpp:1310-1346` 会先 `scene.review(mode)`，推进到稳定帧，再调用 `Engine::snapshot(path)`。
-3. 检查退出码和 `<目录>/qt-scene-fixture.json`。若文件不存在，查看 Qt stderr 的 `scene fixture export failed:` 或 `scene fixture write failed:`；按 draw id/实例下标修正捕获条件，**不要**手工补矩阵或降级主题。常见原因是捕获时主题仍在过渡（非 0/1）或 draw 没有 native buffer。
-4. 校验 artifact：`schema` 为 `rhine.qt-scene-fixture/1`；每个 draw 的 `matrices.length == count` 且每项 16 个有限数；`themes` 为空或 `count` 个整数；`instanceIds` 为空或 `count` 个整数；`export.geometry/materials/animation.captured` 均为 false。
+3. 检查 `<目录>/qt-scene-fixture.json` 是否存在且 schema 正确。`Engine::snapshot` 返回 `void`，进程退出码不是导出失败信号；若文件不存在，查看 Qt stderr 的 `scene fixture export failed:`、`scene fixture write failed:` 或 `scene fixture stale artifact removal failed:`；按 draw id/实例下标修正捕获条件，**不要**手工补矩阵或降级主题。常见原因是捕获时主题仍在过渡（非 0/1）或 draw 没有 native buffer。
+4. 校验 artifact：`schema` 为 `rhine.qt-scene-fixture/1`；每个 draw 的 `matrices.length == count` 且每项 16 个有限数；`themes` 为空（仅 `count == 1`）或 `count` 个整数；`instanceIds` 为空或 `count` 个整数；`export.geometry/materials/animation.captured` 均为 false。
 5. 在单独的、获准的改动阶段，把同一帧的 `frame` 合并进现有 fixture，保留原文件的 `rays`。若目标同时有 `Assets/android-3d/scene-fixture.json` 和 `Resources/scene-fixture.json`，按项目资源打包路径分别处理；不要在本导出阶段擅自替换。
 6. 重新核对 GLB/slots 未变、sentinel mesh 仍未映射、材质/动画仍未捕获。不得因为 matrices 已补齐就声称六状态、A/B 或视觉验证通过。
 
