@@ -257,8 +257,8 @@ final class FixtureCamera extends Camera {
 
   static Matrix4 _lookAt(Vector3 eye, Vector3 target, Vector3 up) {
     final forward = (target - eye).normalized();
-    final right = forward.cross(up).normalized();
-    final trueUp = right.cross(forward).normalized();
+    final right = up.cross(forward).normalized();
+    final trueUp = forward.cross(right).normalized();
     final view = Matrix4.identity();
     view.setRow(
       0,
