@@ -317,7 +317,6 @@ void main() {
     expect(decoder.terminalReason, isNull);
   });
 
-
   test('空 chunk 既不解帧也不改变状态', () {
     final decoder = BridgeFrameDecoder(session: 's1');
 
@@ -401,13 +400,14 @@ void main() {
       requireHandshake: false,
       maxFrameBytes: 8,
     );
-    final first = decoder.add(utf8.encode('{"a":1}\n'));
-    expect((first.single as BridgeFrameRejected).terminal, isFalse);
-    expect(decoder.isTerminated, isFalse);
+    // 同一批里先是一条恰好 8 字节的帧、后面跟着 10 字节残帧：残帧的界必须扣掉
+    // 本批已交付的前缀（decoder 里是 length - consumed），consumed == 8 时才会命中。
+    final frames = decoder.add(utf8.encode('{"a":1}\n0123456789'));
 
-    // 残帧的界要扣掉本批已交付的前缀（decoder 里是 length - consumed）。
-    final second = decoder.add(utf8.encode('0123456789'));
-    expect((second.single as BridgeFrameRejected).terminal, isTrue);
+    expect(frames, hasLength(2));
+    expect((frames[0] as BridgeFrameRejected).terminal, isFalse);
+    expect((frames[1] as BridgeFrameRejected).terminal, isTrue);
+    expect(decoder.isTerminated, isTrue);
     expect(decoder.pendingBytes, 0);
   });
 

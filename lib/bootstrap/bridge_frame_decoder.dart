@@ -132,8 +132,8 @@ final class BridgeFinishedFrame extends BridgeRuntimeFrame {
   final int? exitCode;
 }
 
-/// `type=system-trust`：iOS 的系统信任评估请求/结果，原样交付给传输层；唯一不参与
-/// 会话过滤的已知类型（iOS 宿主在会话逻辑之前单独处理它，见 [BridgeRuntimeFrame]）。
+/// `type=system-trust`：iOS 的系统信任评估请求/结果，原样交付给传输层。与 stderr
+/// 同属会话过滤的例外：iOS 宿主在会话逻辑之前单独处理它、也不比较会话（见 [BridgeRuntimeFrame]）。
 final class BridgeSystemTrustFrame extends BridgeRuntimeFrame {
   const BridgeSystemTrustFrame({required this.session, required this.payload});
 
