@@ -1,7 +1,9 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../scene_backend.dart';
 import '../scene_fixture.dart';
+import '../scene_input.dart';
 import '../scene_state.dart';
 import '../scene_unavailable.dart';
 
@@ -200,7 +202,18 @@ class _SceneSurfaceState extends State<SceneSurface> {
         final state = viewport == null
             ? widget.state
             : widget.state.copyWith(viewport: viewport);
-        return backend.build(state);
+        final content = backend.build(state);
+        final SceneInputSink? inputSink = backend is SceneInputTarget
+            ? backend.inputSink
+            : null;
+        if (inputSink == null) {
+          return content;
+        }
+        return _SceneGestureRegion(
+          viewport: viewport ?? widget.state.viewport,
+          sink: inputSink,
+          child: content,
+        );
       },
     );
   }
@@ -223,5 +236,113 @@ class _SceneSurfaceState extends State<SceneSurface> {
       return null;
     }
     return SceneViewport(width: size.width, height: size.height);
+  }
+}
+
+/// 只包住真实 3D 内容的手势层。
+///
+/// [SceneSurface] 只在后端暴露 [SceneInputTarget.inputSink] 时创建本 widget；
+/// Fake、GLES 和不可用状态都不会得到可拖拽的假交互。手势层不消费
+/// pointer cancel 与触点归零后的残帧，避免异常路径把相机留在半途。
+final class _SceneGestureRegion extends StatefulWidget {
+  const _SceneGestureRegion({
+    required this.viewport,
+    required this.sink,
+    required this.child,
+  });
+
+  final SceneViewport viewport;
+  final SceneInputSink sink;
+  final Widget child;
+
+  @override
+  State<_SceneGestureRegion> createState() => _SceneGestureRegionState();
+}
+
+final class _SceneGestureRegionState extends State<_SceneGestureRegion> {
+  final SceneInputMapper _mapper = SceneInputMapper();
+  int _activePointers = 0;
+  bool _gestureActive = false;
+
+  void _reset() {
+    _mapper.reset();
+    _gestureActive = false;
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _activePointers += 1;
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (_activePointers > 0) {
+      _activePointers -= 1;
+    }
+    if (_activePointers == 0) {
+      _reset();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _activePointers = 0;
+    _reset();
+  }
+
+  void _onScaleStart(ScaleStartDetails details) {
+    _reset();
+    _gestureActive = true;
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails details) {
+    if (!_gestureActive || _activePointers == 0) {
+      return;
+    }
+    final pointerCount = details.pointerCount;
+    if (pointerCount < 1) {
+      return;
+    }
+    final dx = details.focalPointDelta.dx;
+    final dy = details.focalPointDelta.dy;
+    if (!dx.isFinite || !dy.isFinite) {
+      return;
+    }
+    final events = _mapper.map(
+      pointerCount: pointerCount,
+      // 单指不使用 scale，避免把识别器的累计值误当成双指缩放。
+      scale: pointerCount >= 2 ? details.scale : 1.0,
+      dx: dx,
+      dy: dy,
+    );
+    for (final event in events) {
+      widget.sink.onSceneInput(event, widget.viewport);
+    }
+  }
+
+  void _onScaleEnd(ScaleEndDetails details) {
+    _reset();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SceneGestureRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.sink, widget.sink)) {
+      _reset();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onScaleStart: _onScaleStart,
+        onScaleUpdate: _onScaleUpdate,
+        onScaleEnd: _onScaleEnd,
+        child: widget.child,
+      ),
+    );
   }
 }

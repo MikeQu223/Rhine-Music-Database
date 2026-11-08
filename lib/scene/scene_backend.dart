@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'scene_fixture.dart';
+import 'scene_input.dart';
 import 'scene_state.dart';
 import 'scene_unavailable.dart';
 
@@ -70,7 +71,10 @@ abstract interface class VulkanSceneEntry {
 }
 
 /// 首版唯一注册的 3D 后端；当前只负责可用性、生命周期和渲染入口 seam。
-final class VulkanSceneBackend implements SceneBackend {
+///
+/// 入口同时实现 [SceneInputSink] 时，本后端暴露 [SceneInputTarget.inputSink]，
+/// 让 `SceneSurface` 只对真正有 3D 消费者的后端安装手势层。
+final class VulkanSceneBackend implements SceneBackend, SceneInputTarget {
   VulkanSceneBackend({
     VulkanSceneEntry? entry,
     SceneVulkanProbe? probe,
@@ -91,6 +95,18 @@ final class VulkanSceneBackend implements SceneBackend {
 
   @override
   SceneBackendKind get kind => SceneBackendKind.vulkan;
+
+  @override
+  SceneInputSink? get inputSink {
+    if (_disposed || !_available || _fixture == null) {
+      return null;
+    }
+    final entry = _entry;
+    if (entry is SceneInputSink) {
+      return entry;
+    }
+    return null;
+  }
 
   /// 诊断入口；在 [isAvailable] 返回 false 后说明具体原因。
   SceneUnavailable? get unavailableReason => _unavailable;
