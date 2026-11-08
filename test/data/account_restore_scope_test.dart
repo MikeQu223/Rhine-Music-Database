@@ -81,6 +81,117 @@ CredentialRecord neteaseRecord({String cookie = 'stored', String uid = '42'}) =>
       cookies: <String, String>{'MUSIC_U': cookie},
     );
 
+/// 登录发起时必须取消更早的 restore account pending；否则其迟到 Set-Cookie
+/// 仍会在 _onEnvelope 里被吸收，清掉或覆盖刚登录的 MUSIC_U。
+Future<void> expectCaptchaLoginKeepsFreshAfterLateResponse({
+  required Map<String, Object?> lateBody,
+  required Map<String, String> lateCookies,
+}) async {
+  final store = ScopedCredentialStore();
+  store.records[scopeKey(MusicProvider.netease, 'standard')] =
+      neteaseRecord(cookie: 'old');
+  final logs = <String>[];
+  final channel = FakeBridgeChannel();
+  int? restoreAccountId;
+  var loginInFlight = false;
+  channel.onSend = (request, ch) {
+    final id = request['id'] as int;
+    final route = request['route'] as String;
+    if (route == '/native/netease/account') {
+      if (loginInFlight) {
+        ch.respond(id, accountValue(), cookies: <String, String>{'MUSIC_U': 'fresh'});
+      } else {
+        restoreAccountId = id;
+      }
+      return;
+    }
+    if (route == '/login/cellphone') {
+      loginInFlight = true;
+      ch.respond(id, <String, Object?>{'code': 200},
+          cookies: <String, String>{'MUSIC_U': 'fresh'});
+      return;
+    }
+    fail('unexpected route ' + route);
+  };
+  final gateway = MusicGateway(channel: channel);
+  final repository =
+      GatewayAccountRepository(gateway, credentials: store, log: logs.add);
+
+  final restoring = repository.restore();
+  await Future<void>.delayed(Duration.zero);
+  expect(restoreAccountId, isNotNull);
+  expect(channel.sent, hasLength(1));
+
+  final account =
+      await repository.loginWithCaptcha(phone: '13800138000', captcha: '1234');
+  expect(account.uid, '42');
+  expect(gateway.cookies['MUSIC_U'], 'fresh');
+  expect(await restoring, isNull);
+
+  channel.respond(restoreAccountId!, lateBody, cookies: lateCookies);
+  await Future<void>.delayed(Duration.zero);
+
+  expect(gateway.cookies['MUSIC_U'], 'fresh');
+  expect(store.records['netease:standard']!.cookies['MUSIC_U'], 'fresh');
+  expect(store.records['netease:standard']!.uid, '42');
+  expect(store.deletes, isEmpty);
+  expect(logs, contains('late response id=' + restoreAccountId.toString()));
+}
+
+/// QR 803 走同一修复路径：先 ++_epoch 与 cancelAll，再请求 account。
+Future<void> expectQrLoginKeepsFreshAfterLateResponse({
+  required Map<String, Object?> lateBody,
+  required Map<String, String> lateCookies,
+}) async {
+  final store = ScopedCredentialStore();
+  store.records[scopeKey(MusicProvider.netease, 'standard')] =
+      neteaseRecord(cookie: 'old');
+  final logs = <String>[];
+  final channel = FakeBridgeChannel();
+  int? restoreAccountId;
+  var qrAccepted = false;
+  channel.onSend = (request, ch) {
+    final id = request['id'] as int;
+    final route = request['route'] as String;
+    if (route == '/native/netease/account') {
+      if (qrAccepted) {
+        ch.respond(id, accountValue(), cookies: <String, String>{'MUSIC_U': 'fresh-qr'});
+      } else {
+        restoreAccountId = id;
+      }
+      return;
+    }
+    if (route == '/login/qr/check') {
+      qrAccepted = true;
+      ch.respond(id, <String, Object?>{'code': 803, 'message': '授权成功'});
+      return;
+    }
+    fail('unexpected route ' + route);
+  };
+  final gateway = MusicGateway(channel: channel);
+  final repository =
+      GatewayAccountRepository(gateway, credentials: store, log: logs.add);
+
+  final restoring = repository.restore();
+  await Future<void>.delayed(Duration.zero);
+  expect(restoreAccountId, isNotNull);
+
+  final status = await repository.pollQrLogin('qr-key');
+  expect(status.code, 803);
+  expect(status.account!.uid, '42');
+  expect(gateway.cookies['MUSIC_U'], 'fresh-qr');
+  expect(await restoring, isNull);
+
+  channel.respond(restoreAccountId!, lateBody, cookies: lateCookies);
+  await Future<void>.delayed(Duration.zero);
+
+  expect(gateway.cookies['MUSIC_U'], 'fresh-qr');
+  expect(store.records['netease:standard']!.cookies['MUSIC_U'], 'fresh-qr');
+  expect(store.records['netease:standard']!.uid, '42');
+  expect(store.deletes, isEmpty);
+  expect(logs, contains('late response id=' + restoreAccountId.toString()));
+}
+
 void main() {
   test('restore 遇到网络错误时保留有效凭据，不退出登录', () async {
     final store = ScopedCredentialStore();
@@ -293,58 +404,40 @@ void main() {
     expect(logs.any((line) => line.contains('credential.restore.superseded netease/standard')), isTrue);
   });
 
-  test('登录成功后迟到的 restore 失效响应不清会话、不删新凭据', () async {
-    final store = ScopedCredentialStore();
-    store.records[scopeKey(MusicProvider.netease, 'standard')] =
-        neteaseRecord(cookie: 'old');
-    final logs = <String>[];
-    final channel = FakeBridgeChannel();
-    int? restoreAccountId;
-    var loginInFlight = false;
-    channel.onSend = (request, ch) {
-      final id = request['id'] as int;
-      final route = request['route'] as String;
-      if (route == '/native/netease/account') {
-        if (loginInFlight) {
-          ch.respond(id, accountValue());
-        } else {
-          restoreAccountId = id;
-        }
-        return;
-      }
-      if (route == '/login/cellphone') {
-        loginInFlight = true;
-        ch.respond(id, <String, Object?>{'code': 200}, cookies: <String, String>{'MUSIC_U': 'fresh'});
-        return;
-      }
-      fail('unexpected route ' + route);
-    };
-    final gateway = MusicGateway(channel: channel);
-    final repository =
-        GatewayAccountRepository(gateway, credentials: store, log: logs.add);
+  test('登录时取消旧 pending：迟到 301 空 MUSIC_U 不清新会话', () async {
+    await expectCaptchaLoginKeepsFreshAfterLateResponse(
+      lateBody: <String, Object?>{
+        'code': 301,
+        'message': '需要登录',
+        'authExpired': true,
+      },
+      lateCookies: <String, String>{'MUSIC_U': ''},
+    );
+  });
 
-    final restoring = repository.restore();
-    await Future<void>.delayed(Duration.zero);
-    expect(restoreAccountId, isNotNull);
-    expect(channel.sent, hasLength(1));
+  test('登录时取消旧 pending：迟到 200 旧 MUSIC_U 不覆盖新会话', () async {
+    await expectCaptchaLoginKeepsFreshAfterLateResponse(
+      lateBody: accountValue(),
+      lateCookies: <String, String>{'MUSIC_U': 'stale'},
+    );
+  });
 
-    final account =
-        await repository.loginWithCaptcha(phone: '13800138000', captcha: '1234');
-    expect(account.uid, '42');
-    expect(store.records['netease:standard']!.cookies['MUSIC_U'], 'fresh');
+  test('二维码 803 取消旧 pending：迟到 301 空 MUSIC_U 不清新会话', () async {
+    await expectQrLoginKeepsFreshAfterLateResponse(
+      lateBody: <String, Object?>{
+        'code': 301,
+        'message': '需要登录',
+        'authExpired': true,
+      },
+      lateCookies: <String, String>{'MUSIC_U': ''},
+    );
+  });
 
-    channel.respond(restoreAccountId!, <String, Object?>{
-      'code': 301,
-      'message': '需要登录',
-      'authExpired': true,
-    });
-    await Future<void>.delayed(Duration.zero);
-
-    expect(await restoring, isNull);
-    expect(gateway.cookies['MUSIC_U'], 'fresh');
-    expect(store.records['netease:standard']!.uid, '42');
-    expect(store.deletes, isEmpty);
-    expect(logs, contains('credential.restore.superseded netease/standard auth-expired/301'));
+  test('二维码 803 取消旧 pending：迟到 200 旧 MUSIC_U 不覆盖新会话', () async {
+    await expectQrLoginKeepsFreshAfterLateResponse(
+      lateBody: accountValue(),
+      lateCookies: <String, String>{'MUSIC_U': 'stale'},
+    );
   });
 
   test('logout 只删除发起时作用域的凭据', () async {
