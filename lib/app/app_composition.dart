@@ -26,6 +26,8 @@ import '../features/queue/queue.dart';
 import '../features/search/search.dart';
 import '../features/settings/settings.dart';
 import '../scene/scene_backend.dart';
+import 'app_audio_notifications.dart';
+import 'app_bridge_lifecycle.dart';
 import 'app_detail_actions.dart';
 import 'app_detail_page_host.dart';
 import 'app_effects.dart';
@@ -34,8 +36,6 @@ import 'app_media_actions.dart';
 import 'app_router.dart';
 import 'app_sheets.dart';
 import 'app_storage.dart';
-
-typedef BridgeChannelFactory = Future<BridgeChannel> Function(AccountScope scope);
 
 enum BootPhase { idle, loading, ready, failed }
 
@@ -47,7 +47,11 @@ class AppComposition extends ChangeNotifier {
     required AudioEngine audioEngine,
     required LocalCollectionsStore collections,
     required BridgeChannel channel,
-    BridgeChannelFactory? channelFactory,
+    KeyValuePreferencesStore? preferencesStore,
+    PlaybackNotificationPort? notifications,
+    Future<void> Function(KugouEdition edition)? setChannelEdition,
+    bool Function()? isChannelFatal,
+    bool disposeAudioEngine = false,
     SceneBackendProvider? scene,
     AccountScope initialScope = const AccountScope(MusicProvider.netease),
     void Function(String message)? log,
@@ -56,11 +60,15 @@ class AppComposition extends ChangeNotifier {
         _audio = audioEngine,
         _collections = collections,
         _channel = channel,
-        _channelFactory = channelFactory,
+        _preferences = preferencesStore,
+        _notificationPort = notifications,
+        _setChannelEdition = setChannelEdition,
+        _isChannelFatal = isChannelFatal,
+        _disposeAudioEngine = disposeAudioEngine,
         _scope = initialScope,
         _log = log,
         scene = scene ?? SceneBackendProvider() {
-    preferences = KeyValuePreferencesStore(_storage, log: log);
+    preferences = _preferences ?? KeyValuePreferencesStore(_storage, log: log);
     settingsStore = SettingsStore(_storage);
     history = JsonPlaybackHistoryStore(preferences);
     _gateway = MusicGateway(
@@ -70,7 +78,7 @@ class AppComposition extends ChangeNotifier {
       log: log,
     );
     _coordinator = BridgeCoordinator(
-      channel: _channel,
+      channel: _lifecycleChannel = LifecycleReplayChannel(_channel),
       gateway: _gateway,
       onHealth: _onHealth,
     );
@@ -111,6 +119,13 @@ class AppComposition extends ChangeNotifier {
       preferences: preferences,
       history: history,
     );
+    playbackNotifications = _notificationPort == null
+        ? null
+        : AppPlaybackNotifications(
+            playback: playback,
+            queue: queue,
+            port: _notificationPort,
+          );
     sirenCollections = SirenCollectionController(store: _collections);
     actions = AppMediaActions(
       playback: playback,
@@ -123,6 +138,7 @@ class AppComposition extends ChangeNotifier {
       router: router,
       onAddToPlaylist: _addToPlaylist,
       clipboard: _copyText,
+      appendOnPlay: () => effects.singlePlayMode.value == 'append',
     );
     detailActions = AppContentDetailActions(actions);
     router.detailBuilder = (MediaItem item) => AppDetailPageHost(
@@ -132,6 +148,7 @@ class AppComposition extends ChangeNotifier {
           actions: detailActions,
           playback: playback,
           router: router,
+          autoplay: () => effects.detailAutoplay.value,
         );
     discover = _buildDiscover();
     search = _buildSearch();
@@ -145,22 +162,20 @@ class AppComposition extends ChangeNotifier {
 
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
-  /// 生产装配的入口由最终阶段实现；当前端口尚缺真实 transport/platform/audio。
-  factory AppComposition.production() {
-    throw UnimplementedError(
-      '生产装配尚未接入：等待 transport/platform/audio 适配器落地后由最终阶段完成。',
-    );
-  }
-
   final KeyValueStore _storage;
   final CredentialStore _credentials;
   final AudioEngine _audio;
   final LocalCollectionsStore _collections;
+  final KeyValuePreferencesStore? _preferences;
+  final PlaybackNotificationPort? _notificationPort;
+  final Future<void> Function(KugouEdition edition)? _setChannelEdition;
+  final bool Function()? _isChannelFatal;
+  final bool _disposeAudioEngine;
   final void Function(String message)? _log;
-  final BridgeChannelFactory? _channelFactory;
   final SceneBackendProvider scene;
 
-  BridgeChannel _channel;
+  final BridgeChannel _channel;
+  late final LifecycleReplayChannel _lifecycleChannel;
   late MusicGateway _gateway;
   late BridgeCoordinator _coordinator;
   AccountScope _scope;
@@ -174,6 +189,7 @@ class AppComposition extends ChangeNotifier {
   late final SettingsController settings;
   late final PlaybackQueueController queue;
   late final PlaybackController playback;
+  late final AppPlaybackNotifications? playbackNotifications;
   late final SirenCollectionController sirenCollections;
   late final AppMediaActions actions;
   late final AppContentDetailActions detailActions;
@@ -187,6 +203,7 @@ class AppComposition extends ChangeNotifier {
   BootPhase _phase = BootPhase.idle;
   Object? _bootError;
   bool _bootRetried = false;
+  bool _coordinatorStarted = false;
   BridgeHealth _health = BridgeHealth.idle;
   String _healthDetail = '';
 
@@ -247,6 +264,12 @@ class AppComposition extends ChangeNotifier {
     if (_phase == BootPhase.loading || _phase == BootPhase.ready) {
       return;
     }
+    if (_isChannelFatalNow()) {
+      _phase = BootPhase.failed;
+      _bootError = _fatalBootFailure();
+      notifyListeners();
+      return;
+    }
     _bootRetried = false;
     await _runBoot();
   }
@@ -257,14 +280,23 @@ class AppComposition extends ChangeNotifier {
     notifyListeners();
     try {
       await preferences.hydrate();
-      await _coordinator.start();
+      // 先亲手启动通道：BridgeCoordinator 会把 channel.start 失败交给 watchdog
+      // 自动重启；若原生 runtime 已经启动失败，那会变成不可恢复并阻断本页重试。
+      await _channel.start();
+      if (!_coordinatorStarted) {
+        // 协调器只启动一次：重复 start 会重新武装 watchdog 的 8s 握手计时器，
+        // 而重试时通道早已 ready，不会再发一次 ready 事件。
+        _coordinatorStarted = true;
+        await _coordinator.start();
+      }
       await session.initialize();
       await settings.load();
       await _syncSettingsEffects();
       _phase = BootPhase.ready;
     } catch (error, stack) {
-      _bootError = error;
-      if (!_bootRetried) {
+      final bool fatal = _isChannelFatalNow();
+      _bootError = fatal ? _fatalBootFailure() : error;
+      if (!fatal && !_bootRetried) {
         _bootRetried = true;
         await _resetForRetry();
         return _runBoot();
@@ -274,6 +306,14 @@ class AppComposition extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  bool _isChannelFatalNow() => _isChannelFatal?.call() ?? false;
+
+  MusicFailure _fatalBootFailure() => const MusicFailure(
+        kind: MusicFailureKind.runtimeUnavailable,
+        message: '原生运行时已退出，请重启应用进程。',
+        retryable: false,
+      );
 
   Future<void> _syncSettingsEffects() async {
     for (final String id in <String>[
@@ -291,7 +331,8 @@ class AppComposition extends ChangeNotifier {
     }
   }
 
-  /// 一次性重试前必须重建协调器/网关：协调器 dispose 会释放网关，复用旧实例会永久拒绝请求。
+  /// 重试只清理业务现场并再次启动同一通道。绝不能 dispose 协调器/网关：
+  /// MusicGateway.dispose 会关闭物理通道并结束唯一的原生 runtime。
   Future<void> _resetForRetry() async {
     unawaited(playback.stop());
     queue.clear();
@@ -299,40 +340,6 @@ class AppComposition extends ChangeNotifier {
     lyrics.clear();
     search.clear();
     session.resetLogin();
-    if (_channelFactory == null) {
-      // 没有通道工厂时无法在 close 后重建物理通道，保留现有运行时重试启动前的失败步骤。
-      _rebindControllers();
-      notifyListeners();
-      return;
-    }
-    BridgeChannel nextChannel;
-    try {
-      nextChannel = await _channelFactory!(_scope);
-    } catch (error) {
-      _log?.call('boot.channel-retry-failed ' + error.toString());
-      _rebindControllers();
-      notifyListeners();
-      return;
-    }
-    await _coordinator.dispose();
-    try {
-      await _channel.close();
-    } catch (error) {
-      _log?.call('boot.channel-close-failed ' + error.toString());
-    }
-    final MusicGateway gateway = MusicGateway(
-      channel: nextChannel,
-      provider: _scope.provider,
-      edition: _scope.edition.wire,
-      log: _log,
-    );
-    _channel = nextChannel;
-    _gateway = gateway;
-    _coordinator = BridgeCoordinator(
-      channel: nextChannel,
-      gateway: gateway,
-      onHealth: _onHealth,
-    );
     _rebindControllers();
     notifyListeners();
   }
@@ -353,34 +360,16 @@ class AppComposition extends ChangeNotifier {
   }
 
   Future<void> _rebind(AccountScope scope) async {
-    final BridgeChannel previousChannel = _channel;
-    final BridgeCoordinator previousCoordinator = _coordinator;
-    final BridgeChannel nextChannel = _channelFactory == null
-        ? previousChannel
-        : await _channelFactory(scope);
-    final MusicGateway nextGateway = MusicGateway(
-      channel: nextChannel,
-      provider: scope.provider,
-      edition: scope.edition.wire,
-      log: _log,
-    );
-    previousCoordinator.dispose();
-    if (_channelFactory != null) {
-      try {
-        await previousChannel.close();
-      } catch (error) {
-        _log?.call('scope.channel-close-failed ' + error.toString());
-      }
+    if (scope.key == _scope.key) {
+      return;
     }
-    _channel = nextChannel;
-    _gateway = nextGateway;
+    if (scope.edition != _scope.edition && _setChannelEdition != null) {
+      // 同一 NodeHostBridgeChannel 内切换 edition：transport 只重启 worker 会话，
+      // 不会再调用 node::Start；失败会向上抛给切换动作，不会留下半新半旧的作用域。
+      await _setChannelEdition!(scope.edition);
+    }
+    _gateway.setProvider(scope.provider, edition: scope.edition.wire);
     _scope = scope;
-    _coordinator = BridgeCoordinator(
-      channel: nextChannel,
-      gateway: nextGateway,
-      onHealth: _onHealth,
-    );
-    await _coordinator.start();
     _rebindControllers();
     notifyListeners();
   }
@@ -500,9 +489,13 @@ class AppComposition extends ChangeNotifier {
     playback.onCurrentTrackChanged = null;
     playback.onPositionChanged = null;
     router.detailBuilder = null;
+    playbackNotifications?.dispose();
     _coordinator.dispose();
-    unawaited(_channel.close());
+    unawaited(_lifecycleChannel.dispose());
     playback.dispose();
+    if (_disposeAudioEngine) {
+      unawaited(_audio.dispose());
+    }
     queue.dispose();
     lyrics.dispose();
     search.dispose();

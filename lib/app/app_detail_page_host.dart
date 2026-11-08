@@ -1,6 +1,8 @@
 /// 详情页宿主：按条目类型拉取真实详情，再把动作接到 AppMediaActions。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../domain/domain.dart';
@@ -22,6 +24,7 @@ class AppDetailPageHost extends StatefulWidget {
     required this.playback,
     required this.router,
     this.liked = false,
+    this.autoplay,
   });
 
   final MediaItem item;
@@ -31,6 +34,9 @@ class AppDetailPageHost extends StatefulWidget {
   final PlaybackController playback;
   final AppRouter router;
   final bool liked;
+
+  /// 进入详情自动播放开关的运行时读取器；为空表示不自动播放。
+  final bool Function()? autoplay;
 
   @override
   State<AppDetailPageHost> createState() => _AppDetailPageHostState();
@@ -69,6 +75,13 @@ class _AppDetailPageHostState extends State<AppDetailPageHost> {
               await widget.playbackRepository().trackPage(item, offset);
           return page.items;
         },
+        fetchMoreAlbums: item.kind == MediaKind.artist
+            ? (int offset) async {
+                final PageResult<MediaItem> page =
+                    await widget.detailRepository().artistAlbums(item.id, offset: offset);
+                return page.items.map(Album.fromItem).toList(growable: false);
+              }
+            : null,
         trackCount: item.trackCount > 0 ? item.trackCount : tracks.length,
       );
       if (!mounted) {
@@ -79,6 +92,11 @@ class _AppDetailPageHostState extends State<AppDetailPageHost> {
         _controller = controller;
         _loading = false;
       });
+      if ((widget.autoplay?.call() ?? false) && tracks.isNotEmpty) {
+        unawaited(
+          widget.actions.playTrack(tracks.first, queue: tracks),
+        );
+      }
     } catch (error) {
       if (!mounted) {
         return;

@@ -1,4 +1,4 @@
-/// 应用根：创建组合根、按 [RhineLayout] 构建主题并安装系统栏样式。
+/// 应用根：接收已装配的组合根，按 [RhineLayout] 构建主题并安装系统栏样式。
 library;
 
 import 'dart:async';
@@ -10,10 +10,21 @@ import 'app_composition.dart';
 import 'app_shell.dart';
 
 class RhineApp extends StatefulWidget {
-  const RhineApp({super.key, this.composition});
+  const RhineApp({
+    super.key,
+    this.composition,
+    this.assemblyError,
+    this.ownsComposition = false,
+  });
 
-  /// 测试或预览可注入共享组合根；为空时由本组件创建并负责释放。
+  /// 测试或预览可注入共享组合根；生产入口在 main 中异步装配后传入。
   final AppComposition? composition;
+
+  /// 生产装配失败时直接展示原因，不再尝试同步创建组合根。
+  final Object? assemblyError;
+
+  /// 为 true 时由本组件释放组合根；main 传入 true，测试注入默认 false。
+  final bool ownsComposition;
 
   @override
   State<RhineApp> createState() => _RhineAppState();
@@ -27,12 +38,11 @@ class _RhineAppState extends State<RhineApp> {
   @override
   void initState() {
     super.initState();
-    try {
-      _ownsComposition = widget.composition == null;
-      _composition = widget.composition ?? AppComposition.production();
+    _composition = widget.composition;
+    _error = widget.assemblyError;
+    _ownsComposition = widget.ownsComposition;
+    if (_composition != null) {
       unawaited(_composition!.bootstrap());
-    } catch (error) {
-      _error = error;
     }
   }
 

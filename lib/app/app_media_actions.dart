@@ -30,6 +30,7 @@ class AppMediaActions implements DetailActionHost {
     required this.router,
     required this.onAddToPlaylist,
     required this.clipboard,
+    this.appendOnPlay,
   });
 
   final PlaybackController playback;
@@ -42,6 +43,9 @@ class AppMediaActions implements DetailActionHost {
   final AppRouter router;
   final PlaylistAddHandler onAddToPlaylist;
   final ClipboardWriter clipboard;
+
+  /// 设置项「点击播放单曲」为 append 时保留当前队列，只把新曲目追加并播它。
+  final bool Function()? appendOnPlay;
 
   Future<void> playItem(MediaItem item, {bool replaceQueue = true}) async {
     if (item.kind == MediaKind.song) {
@@ -60,6 +64,11 @@ class AppMediaActions implements DetailActionHost {
     _ensureProvider(track.provider);
     if (!replaceQueue) {
       queue.enqueue(track);
+      return;
+    }
+    if (appendOnPlay?.call() ?? false) {
+      queue.enqueue(track);
+      await playback.play(track);
       return;
     }
     await playback.play(
