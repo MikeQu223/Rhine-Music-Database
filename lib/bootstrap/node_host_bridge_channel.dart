@@ -91,12 +91,12 @@ final class NodeHostBridgeChannel implements BridgeChannel {
 
   ServerSocket? _server;
   StreamSubscription<Socket>? _serverSubscription;
-  Socket? _candidate;
   Socket? _socket;
   StreamSubscription<Uint8List>? _socketSubscription;
   StreamSubscription<NodeHostRuntimeEvent>? _nativeEvents;
-  BridgeFrameDecoder? _candidateDecoder;
   BridgeFrameDecoder? _frameDecoder;
+  final Map<Socket, _PendingCandidate> _candidates = <Socket, _PendingCandidate>{};
+  static const int _maxCandidates = 8;
 
   Timer? _connectionTimer;
   Timer? _handshakeTimer;
@@ -123,6 +123,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   bool _fatal = false;
   bool _closed = false;
   int _generation = 0;
+  int _attemptId = 0;
 
   @override
   Stream<BridgeEnvelope> get envelopes => _envelopes.stream;
@@ -151,6 +152,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   Future<NodeHostNativeStatus> status() => _platform.status();
 
   /// 启动原生 runtime 与第一个 worker。重复调用共享同一个 Future。
+  @override
   Future<void> start() {
     _throwIfUnavailable();
     final Future<void>? restart = _restartFuture;
@@ -158,7 +160,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       return restart;
     }
     if (_ready) {
-      _emitReady();
+      // 已经 ready 时只返回成功，不重复发 ready 生命周期；否则 watchdog 会误以为发生了一次新启动。
       return Future<void>.value();
     }
     final Future<void>? pending = _startFuture;
@@ -201,13 +203,17 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (!_authenticated || _socket == null) {
       return;
     }
-    if (_workerEdition == edition) {
+    if (_workerEdition == edition && _ready) {
       return;
     }
+    // 在途 restart 可能已经按目标 edition 发过 start 但失败（worker_start_timeout /
+    // worker_exited）；此时不能因为 _workerEdition 已记录就吞掉失败，必须再补一次
+    // worker-only restart，让调用方看到真实结果。
     await restart();
   }
 
   /// 重启 worker；已有认证连接时向同一 runtime 发 stop + 新 start。
+  @override
   Future<void> restart() {
     _throwIfUnavailable();
     final Future<void>? pending = _restartFuture;
@@ -327,6 +333,12 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       final NodeHostBridgeException failure = _normalizeError(error);
       if (!_closed && !_fatal) {
         _setWiring('重启失败', failure.message);
+        if (!_authenticated) {
+          // 与 _runStart 对称：重启在未认证阶段失败时，server/订阅/timer/
+          // connectionCompleter 都属于本次失败尝试，必须立即清理，不能留给
+          // 下一次尝试覆盖，否则陈旧 timer 会误伤新尝试。
+          _cleanupAttempt();
+        }
       }
       if (!done.isCompleted) {
         done.completeError(failure, stackTrace);
@@ -342,8 +354,20 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   }
 
   Future<void> _openNativeAndWorker() async {
+    final int attempt = ++_attemptId;
     _setWiring('启动中', '调用原生 prepare()');
-    final NodeHostNativePrepared prepared = await _platform.prepare();
+    final NodeHostNativePrepared prepared;
+    try {
+      prepared = await _platform.prepare();
+    } on NodeHostPlatformException catch (error) {
+      // NodeHost.kt 只在 State.EXITED 时从 prepare() 返回 runtime_exited；
+      // 这是进程内不可恢复的终态，必须让 lifecycle 收到 runtimeExited。
+      // prepare_failed 是可重试的（Kotlin 会重新进入 PREPARING），不要判 fatal。
+      if (error.code == 'runtime_exited' && !_closed && !_fatal) {
+        _enterFatal('原生 prepare 返回 runtime_exited：' + error.message);
+      }
+      rethrow;
+    }
     _throwIfClosed();
     if (!prepared.isComplete) {
       throw const NodeHostBridgeException('prepare_incomplete', 'prepare() 返回的路径不完整');
@@ -386,7 +410,6 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _session = _nextSession();
     _authenticated = false;
     _ready = false;
-    _candidateDecoder = null;
     _frameDecoder = null;
     _connectionCompleter = _newCompleter();
     _wiringDetail = '等待原生 runtime 连接 127.0.0.1:' + server.port.toString();
@@ -394,15 +417,6 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       _onCandidate,
       onError: _onServerError,
     );
-    _connectionTimer = Timer(connectionTimeout, () {
-      _failConnection(
-        NodeHostBridgeException(
-          'connection_timeout',
-          '等待 Node runtime 连接超时（' + connectionTimeout.toString() + '）',
-        ),
-      );
-    });
-
     _setWiring('启动中', '原生 start(port=' + server.port.toString() + ')');
     bool nativeStarted = false;
     try {
@@ -411,7 +425,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     } on TimeoutException {
       // 方法通道超时不能证明 nativeStart 未执行；按“可能已启动”处理，
       // 避免重试落到 already_running 或重复 node::Start。
-      if (!_closed && !_fatal) {
+      if (!_closed && !_fatal && attempt == _attemptId) {
         _enterFatal('原生 start 超时，无法确认 runtime 是否已启动；本进程不能重试 node::Start');
       }
       throw NodeHostBridgeException(
@@ -422,18 +436,35 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       // 这两种错误说明 runtime 已存在/已终止，本通道无法安全重试。
       if ((error.code == 'already_running' || error.code == 'runtime_exited') &&
           !_closed &&
-          !_fatal) {
+          !_fatal &&
+          attempt == _attemptId) {
         _enterFatal('原生 start 失败（' + error.code + '）：' + error.message);
       }
       rethrow;
     }
     _throwIfClosed();
+    if (!_authenticated &&
+        _connectionCompleter != null &&
+        !_connectionCompleter!.isCompleted) {
+      // native start 返回后才开始计算握手等待窗口：慢启动不再吃掉连接预算。
+      _connectionTimer = Timer(connectionTimeout, () {
+        if (attempt != _attemptId || _authenticated) {
+          return;
+        }
+        _failConnection(
+          NodeHostBridgeException(
+            'connection_timeout',
+            '等待 Node runtime 连接超时（' + connectionTimeout.toString() + '）',
+          ),
+        );
+      });
+    }
     try {
       await _connectionCompleter!.future;
     } on NodeHostBridgeException catch (error) {
       // 原生 runtime 已成功启动后连接/握手失败时，本进程内无法再次 node::Start；
       // 必须进入 fatal，避免重试落到 already_running 而通道半死。
-      if (nativeStarted && !_closed && !_fatal) {
+      if (nativeStarted && !_closed && !_fatal && attempt == _attemptId) {
         _enterFatal('原生 runtime 已启动但握手失败：' + error.message);
       }
       rethrow;
@@ -443,18 +474,23 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   }
 
   void _onCandidate(Socket socket) {
-    if (_closed || _fatal || _authenticated || _candidate != null) {
+    if (_closed || _fatal || _authenticated) {
       socket.destroy();
       return;
+    }
+    if (_candidates.length >= _maxCandidates) {
+      // 有界多候选：本地恶意连接最多占一个槽位，不能把真实 runtime 的唯一
+      // 连接挡在门外；淘汰最老的候选，允许 runtime 继续重连。
+      _dropCandidate(_candidates.keys.first);
     }
     final BridgeFrameDecoder decoder = BridgeFrameDecoder(
       session: _session,
       requireHandshake: true,
     );
-    _candidate = socket;
-    _candidateDecoder = decoder;
+    final _PendingCandidate candidate = _PendingCandidate(socket, decoder);
+    _candidates[socket] = candidate;
     _armHandshakeTimer();
-    _socketSubscription = socket.listen(
+    candidate.subscription = socket.listen(
       (Uint8List data) => _onCandidateData(socket, decoder, data),
       onError: (Object error, StackTrace stackTrace) => _onSocketError(socket, error),
       onDone: () => _onSocketDone(socket),
@@ -469,46 +505,67 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (_closed || _fatal) {
       return;
     }
-    if (!identical(_candidate, socket) && !identical(_socket, socket)) {
+    final bool active = identical(_socket, socket);
+    if (!active && !_candidates.containsKey(socket)) {
       return;
     }
     final List<BridgeRuntimeFrame> frames;
     try {
       frames = decoder.add(data);
     } on StateError {
-      _dropCandidate();
-      _failConnection(const NodeHostBridgeException('protocol_error', '握手帧解码器已终止'));
+      if (active) {
+        _enterFatal('运行时协议解码器已终止');
+      } else {
+        _dropCandidate(socket);
+        _failConnection(const NodeHostBridgeException('protocol_error', '握手帧解码器已终止'));
+      }
       return;
     }
+    bool authenticated = active;
     for (final BridgeRuntimeFrame frame in frames) {
-      if (frame is BridgeHandshakeFrame) {
+      if (!authenticated && frame is BridgeHandshakeFrame) {
         if (!_constantTimeEquals(frame.token, _token ?? '')) {
           _log('nodehost: 拒绝 token 不匹配的回环连接');
-          _dropCandidate();
-          // candidate 已被 destroy；同一批后续帧不能再用于握手或投递。
+          _dropCandidate(socket);
+          // 只丢弃这个候选；真实 runtime 仍可在后续连接中握手。
           return;
         }
-        _acceptCandidate(socket, decoder);
+        final _PendingCandidate? candidate = _candidates[socket];
+        if (candidate == null) {
+          return;
+        }
+        _acceptCandidate(candidate);
+        authenticated = true;
         continue;
       }
-      if (!_authenticated || !identical(_socket, socket)) {
-        _dropCandidate();
+      if (!authenticated || !identical(_socket, socket)) {
+        if (!active) {
+          _dropCandidate(socket);
+        }
         return;
       }
       _handleFrame(frame);
     }
   }
 
-  void _acceptCandidate(Socket socket, BridgeFrameDecoder decoder) {
+  void _acceptCandidate(_PendingCandidate candidate) {
     _handshakeTimer?.cancel();
     _handshakeTimer = null;
     _connectionTimer?.cancel();
     _connectionTimer = null;
     _authenticated = true;
-    _socket = socket;
-    _candidate = null;
-    _candidateDecoder = null;
-    _frameDecoder = decoder;
+    _socket = candidate.socket;
+    _frameDecoder = candidate.decoder;
+    _socketSubscription = candidate.subscription;
+    candidate.subscription = null;
+    _candidates.remove(candidate.socket);
+    final List<_PendingCandidate> others =
+        _candidates.values.toList(growable: false);
+    _candidates.clear();
+    for (final _PendingCandidate other in others) {
+      unawaited(other.subscription?.cancel());
+      other.socket.destroy();
+    }
     _setWiring('握手中', '回环连接已认证，等待 Worker start');
 
     final StreamSubscription<Socket>? serverSubscription = _serverSubscription;
@@ -525,24 +582,39 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
   }
 
-  void _dropCandidate() {
-    final Socket? socket = _candidate;
-    _candidate = null;
-    _candidateDecoder = null;
-    _handshakeTimer?.cancel();
-    _handshakeTimer = null;
-    unawaited(_socketSubscription?.cancel());
-    _socketSubscription = null;
-    socket?.destroy();
+  void _destroyCandidates() {
+    final List<_PendingCandidate> pending =
+        _candidates.values.toList(growable: false);
+    _candidates.clear();
+    for (final _PendingCandidate candidate in pending) {
+      unawaited(candidate.subscription?.cancel());
+      candidate.socket.destroy();
+    }
+  }
+
+  void _dropCandidate(Socket socket) {
+    final _PendingCandidate? candidate = _candidates.remove(socket);
+    if (candidate != null) {
+      unawaited(candidate.subscription?.cancel());
+      candidate.socket.destroy();
+    }
+    if (_candidates.isEmpty) {
+      _handshakeTimer?.cancel();
+      _handshakeTimer = null;
+    }
   }
 
   void _armHandshakeTimer() {
     _handshakeTimer?.cancel();
+    if (_candidates.isEmpty) {
+      _handshakeTimer = null;
+      return;
+    }
+    final int attempt = _attemptId;
     _handshakeTimer = Timer(handshakeTimeout, () {
-      if (_authenticated || _candidate == null) {
+      if (_authenticated || _candidates.isEmpty || attempt != _attemptId) {
         return;
       }
-      _dropCandidate();
       _failConnection(
         NodeHostBridgeException(
           'handshake_timeout',
@@ -558,8 +630,8 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
     if (identical(_socket, socket)) {
       _enterFatal('Node runtime 回环连接已断开');
-    } else if (identical(_candidate, socket)) {
-      _dropCandidate();
+    } else {
+      _dropCandidate(socket);
     }
   }
 
@@ -570,14 +642,22 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _log('nodehost: 回环连接错误: ' + _sanitize(error.toString()));
     if (identical(_socket, socket)) {
       _enterFatal('Node runtime 回环连接错误');
-    } else if (identical(_candidate, socket)) {
-      _dropCandidate();
+    } else {
+      _dropCandidate(socket);
     }
   }
 
   void _onServerError(Object error, StackTrace stackTrace) {
     if (_closed || _fatal) {
       return;
+    }
+    // server 已报错，先关掉监听，避免错误流持续触发或端口泄漏。
+    final ServerSocket? server = _server;
+    _server = null;
+    unawaited(_serverSubscription?.cancel());
+    _serverSubscription = null;
+    if (server != null) {
+      unawaited(server.close().then<void>((_) {}));
     }
     _failConnection(
       NodeHostBridgeException('server_error', '回环 server 错误: ' + _sanitize(error.toString())),
@@ -632,6 +712,15 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       throw const NodeHostBridgeException('not_connected', '缺少 worker session');
     }
 
+    // 新 worker 与旧 worker 共用同一 socket；旧 decoder 可能保留半行，直接换
+    // 一个已认证的新 decoder，避免旧尾部拼到新 worker 的第一行。输出解码器
+    // 同时 flush+reset，保证 timeout 路径也不残留。
+    _flushOutputDecoder();
+    _outputDecoder.reset();
+    _frameDecoder = BridgeFrameDecoder(
+      session: _session!,
+      requireHandshake: false,
+    );
     _ready = false;
     final KugouEdition edition = _edition;
     _setWiring('启动 Worker', '等待 worker started（session=' + _session! + '）');
@@ -678,7 +767,12 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
     final String next = _nextSession();
     _session = next;
-    _frameDecoder?.session = next;
+    // 不复用旧 decoder：BridgeFrameDecoder.reset() 会清掉 handshake 状态，而
+    // 这里已经认证；直接换新 decoder 可清空 _pending/_scanned 且不重做握手。
+    _frameDecoder = BridgeFrameDecoder(
+      session: next,
+      requireHandshake: false,
+    );
     _outputDecoder.reset();
     _ready = false;
     _setWiring('重启 Worker', '旧 session=' + previous + '，新 session=' + next);
@@ -822,6 +916,9 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   }
 
   void _failWorkerStart(Object error) {
+    // worker_start_timeout 可能发生在 partial line 之后、finished 之前；先交付
+    // 尾行并清空 _pending，下一次 start 不会把旧尾部拼到新输出前面。
+    _flushOutputDecoder();
     _workerStartTimer?.cancel();
     _workerStartTimer = null;
     final Completer<void>? completer = _workerStartCompleter;
@@ -895,13 +992,11 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (server != null) {
       unawaited(server.close().then<void>((_) {}));
     }
-    final Socket? candidate = _candidate;
-    _candidate = null;
-    _candidateDecoder = null;
-    candidate?.destroy();
+    _destroyCandidates();
     final Socket? socket = _socket;
     _socket = null;
     _authenticated = false;
+    _workerEdition = null;
     socket?.destroy();
     unawaited(_socketSubscription?.cancel());
     _socketSubscription = null;
@@ -947,13 +1042,11 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (server != null) {
       unawaited(server.close().then<void>((_) {}));
     }
-    final Socket? candidate = _candidate;
-    _candidate = null;
-    _candidateDecoder = null;
-    candidate?.destroy();
+    _destroyCandidates();
     final Socket? socket = _socket;
     _socket = null;
     _authenticated = false;
+    _workerEdition = null;
     unawaited(_socketSubscription?.cancel());
     _socketSubscription = null;
     if (socket != null) {
@@ -990,16 +1083,19 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   }
 
   void _cleanupAttempt() {
+    // 让本次尝试的旧 timer 闭包全部失效。
+    _attemptId += 1;
     _connectionTimer?.cancel();
     _connectionTimer = null;
+    _workerStartTimer?.cancel();
+    _workerStartTimer = null;
+    unawaited(_nativeEvents?.cancel());
+    _nativeEvents = null;
     _handshakeTimer?.cancel();
     _handshakeTimer = null;
-    final Socket? candidate = _candidate;
-    _candidate = null;
-    _candidateDecoder = null;
+    _destroyCandidates();
     unawaited(_socketSubscription?.cancel());
     _socketSubscription = null;
-    candidate?.destroy();
     final ServerSocket? server = _server;
     _server = null;
     unawaited(_serverSubscription?.cancel());
@@ -1009,6 +1105,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
     _connectionCompleter = null;
     _frameDecoder = null;
+    _workerEdition = null;
     _token = null;
     _session = null;
     _authenticated = false;
@@ -1104,4 +1201,12 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   static void _defaultLog(String message) {
     debugPrint('[nodehost] ' + message);
   }
+}
+
+final class _PendingCandidate {
+  _PendingCandidate(this.socket, this.decoder);
+
+  final Socket socket;
+  final BridgeFrameDecoder decoder;
+  StreamSubscription<Uint8List>? subscription;
 }

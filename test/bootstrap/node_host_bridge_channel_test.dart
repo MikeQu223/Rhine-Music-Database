@@ -360,6 +360,166 @@ void main() {
     await editionFuture.timeout(const Duration(seconds: 2));
     expect(channel.generation, 3);
     expect(channel.sessionId, secondSession);
+    expect(platform.startRequests, hasLength(1));
+    await ready.reader.cancel();
+  });
+
+  test('prepare 返回 runtime_exited 时进入 fatal，不再调用原生 start', () async {
+    platform.prepareFailure =
+        const NodeHostPlatformException('runtime_exited', 'libnode 已退出');
+    final Future<BridgeLifecycleEvent> fatalEvent = channel.lifecycle.firstWhere(
+      (BridgeLifecycleEvent event) =>
+          event.kind == BridgeLifecycleKind.runtimeExited,
+    );
+    final Future<void> failed = expectLater(
+      Future<void>.sync(() => channel.start()),
+      throwsA(
+        isA<NodeHostBridgeException>()
+            .having((NodeHostBridgeException error) => error.code, 'code', 'runtime_exited'),
+      ),
+    );
+    await failed.timeout(const Duration(seconds: 2));
+    await fatalEvent.timeout(const Duration(seconds: 2));
+    expect(channel.isFatal, isTrue);
+    expect(platform.startRequests, isEmpty);
+    expect(platform.prepareCalls, 1);
+  });
+
+  test('恶意候选占槽不会阻塞真实 runtime 握手', () async {
+    final Future<void> startFuture = channel.start();
+    final _StartRequest request =
+        await platform.firstStart.future.timeout(const Duration(seconds: 2));
+
+    final Socket rogue = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(rogue.destroy);
+    // 只发半行、不完成握手：旧实现会一直占住唯一 candidate 槽。
+    rogue.add(utf8.encode('{"token":'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final Socket good = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(good.destroy);
+    final _LineReader reader = _LineReader(good);
+    good.add(_frame(<String, Object?>{'token': request.token}));
+    final Map<String, Object?> startFrame = await reader.next();
+    expect(startFrame['type'], 'start');
+    final Object? session = startFrame['session'];
+    expect(session, isA<String>());
+    good.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': session,
+    }));
+    await startFuture.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    await reader.cancel();
+  });
+
+  test('restart 前旧 worker 半行不会污染新 worker 的第一帧', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    // 旧 decoder 持有半行（没有换行）；旧实现只在 restart 时改 session，
+    // 不会清掉 _pending，新 worker 的第一帧会被拼坏。
+    ready.socket.add(utf8.encode(
+      '{"type":"output","session":"' + ready.session + '","data":"',
+    ));
+    // 给事件循环一次机会，让旧 decoder 真正吃到这半行。
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final Future<void> restartFuture = channel.restart();
+    final Map<String, Object?> stopFrame = await ready.reader.next();
+    expect(stopFrame['type'], 'stop');
+    expect(stopFrame['session'], ready.session);
+    final Map<String, Object?> startFrame = await ready.reader.next();
+    expect(startFrame['type'], 'start');
+    final Object? nextSession = startFrame['session'];
+    expect(nextSession, isA<String>());
+    expect(nextSession, isNot(ready.session));
+
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': nextSession,
+    }));
+    await restartFuture.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+
+    final Future<BridgeEnvelope> envelopeFuture = channel.envelopes.first;
+    ready.socket.add(_outputFrame(
+      nextSession! as String,
+      '{"id":88,"body":{"ok":true}}\n',
+    ));
+    final BridgeEnvelope envelope =
+        await envelopeFuture.timeout(const Duration(seconds: 2));
+    expect(envelope.id, 88);
+    await ready.reader.cancel();
+  });
+
+  test('在途 restart 失败后 setEdition 会补一次 restart 并暴露结果', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    final Future<void> restartFuture = channel.restart();
+    final Map<String, Object?> firstStop = await ready.reader.next();
+    expect(firstStop['type'], 'stop');
+    final Map<String, Object?> firstStart = await ready.reader.next();
+    expect(firstStart['type'], 'start');
+    final Object? firstSession = firstStart['session'];
+    expect(firstSession, isA<String>());
+
+    final Future<void> failedRestart = expectLater(
+      restartFuture,
+      throwsA(
+        isA<NodeHostBridgeException>()
+            .having((NodeHostBridgeException error) => error.code, 'code', 'worker_exited'),
+      ),
+    );
+    final Future<void> editionFuture = channel.setEdition(KugouEdition.concept);
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'finished',
+      'session': firstSession,
+      'exitCode': 1,
+    }));
+    await failedRestart.timeout(const Duration(seconds: 2));
+
+    final Map<String, Object?> secondStop = await ready.reader.next();
+    expect(secondStop['type'], 'stop');
+    expect(secondStop['session'], firstSession);
+    final Map<String, Object?> secondStart = await ready.reader.next();
+    expect(secondStart['type'], 'start');
+    expect(
+      _stringMap(secondStart['env'])['RHINE_KUGOU_EDITION'],
+      'lite',
+    );
+    final Object? secondSession = secondStart['session'];
+    expect(secondSession, isA<String>());
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': secondSession,
+    }));
+    await editionFuture.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1));
+    await ready.reader.cancel();
+  });
+
+  test('已 ready 时再次 start 不重复发 ready', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    final List<BridgeLifecycleKind> kinds = <BridgeLifecycleKind>[];
+    final StreamSubscription<BridgeLifecycleEvent> subscription =
+        channel.lifecycle.listen((BridgeLifecycleEvent event) {
+      kinds.add(event.kind);
+    });
+    await channel.start();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      kinds.where((BridgeLifecycleKind kind) => kind == BridgeLifecycleKind.ready),
+      isEmpty,
+    );
+    await subscription.cancel();
     await ready.reader.cancel();
   });
 
@@ -467,7 +627,7 @@ void main() {
       nativeLoaded: true,
     );
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>()
             .having((NodeHostBridgeException error) => error.code, 'code', 'not_prepared'),
@@ -483,7 +643,7 @@ void main() {
       nativeLoaded: true,
     );
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>()
             .having((NodeHostBridgeException error) => error.code, 'code', 'runtime_exited'),
@@ -496,7 +656,7 @@ void main() {
   test('status 已有 runtime 运行：进入 fatal，不调用原生 start', () async {
     platform.status = _status(nativeRunning: true);
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -543,7 +703,7 @@ void main() {
     expect(platform.startRequests, hasLength(1));
 
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -571,7 +731,7 @@ void main() {
           event.kind == BridgeLifecycleKind.runtimeExited,
     );
     final Future<void> failed = expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -587,7 +747,7 @@ void main() {
     expect(platform.startRequests, hasLength(1));
 
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -614,7 +774,7 @@ void main() {
           event.kind == BridgeLifecycleKind.runtimeExited,
     );
     final Future<void> failed = expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -632,7 +792,7 @@ void main() {
     platform.startGate = null;
 
     await expectLater(
-      channel.start(),
+      Future<void>.sync(() => channel.start()),
       throwsA(
         isA<NodeHostBridgeException>().having(
           (NodeHostBridgeException error) => error.code,
@@ -678,6 +838,7 @@ final class _FakeNodeHostPlatform implements NodeHostPlatform {
   final StreamController<NodeHostRuntimeEvent> _events =
       StreamController<NodeHostRuntimeEvent>.broadcast();
   Object? startFailure;
+  Object? prepareFailure;
   Completer<void>? startGate;
 
   int prepareCalls = 0;
@@ -685,6 +846,10 @@ final class _FakeNodeHostPlatform implements NodeHostPlatform {
   @override
   Future<NodeHostNativePrepared> prepare() async {
     prepareCalls += 1;
+    final Object? failure = prepareFailure;
+    if (failure != null) {
+      throw failure;
+    }
     return prepared;
   }
 
