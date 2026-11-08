@@ -509,9 +509,17 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (!active && !_candidates.containsKey(socket)) {
       return;
     }
+    // 已认证 socket 的监听闭包是在 _onCandidate 里创建的，捕获的是候选
+    // decoder；restart 时只替换 _frameDecoder 字段不会改变该闭包。这里对
+    // active 连接显式读取当前 decoder，确保 restart 后新 worker 不会复用旧
+    // 候选 decoder 的 _pending（否则第一帧会被旧半行拼坏）。
+    final BridgeFrameDecoder? activeDecoder = active ? _frameDecoder : decoder;
+    if (activeDecoder == null) {
+      return;
+    }
     final List<BridgeRuntimeFrame> frames;
     try {
-      frames = decoder.add(data);
+      frames = activeDecoder.add(data);
     } on StateError {
       if (active) {
         _enterFatal('运行时协议解码器已终止');
