@@ -244,6 +244,9 @@ function stageAssets() {
  * 失败时把 backup 换回来；成功后才删除 backup。避免旧实现先 rm 再 rename 的窗口。
  */
 function replaceAssets(stagingRoot) {
+    // staging 已移到 build/tmp，干净 checkout 里 assets 父目录可能从未存在；
+    // rename 不会自动创建父目录，必须先建出来。
+    fs.mkdirSync(path.dirname(assetsRoot), { recursive: true });
     const backupRoot = path.resolve('android/app/build/tmp/node-bundle/previous');
     fs.mkdirSync(path.dirname(backupRoot), { recursive: true });
     fs.rmSync(backupRoot, { recursive: true, force: true });
