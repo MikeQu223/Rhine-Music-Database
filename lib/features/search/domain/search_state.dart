@@ -2,6 +2,7 @@
 library;
 
 import '../../../domain/models/library_item.dart';
+import '../../../domain/music_failure.dart';
 import '../../../domain/provider.dart';
 
 const Object _unsetState = Object();
@@ -19,9 +20,11 @@ class SearchState {
     this.loading = false,
     this.loadingMore = false,
     this.searched = false,
+    this.cancelled = false,
     this.pageCount = 0,
     this.error = '',
     this.validationError = '',
+    this.failure,
     this.retryAvailable = false,
   });
 
@@ -42,11 +45,17 @@ class SearchState {
   final bool loading;
   final bool loadingMore;
   final bool searched;
+
+  /// 用户主动取消；不是错误，不显示错误面板，也不阻塞再次加载。
+  final bool cancelled;
   final int pageCount;
   final String error;
 
   /// 关键词校验提示；不进入结果错误面板，也不清空已有结果。
   final String validationError;
+
+  /// 最近一次失败的分类；用于选择图标/登录入口，不把错误降级成纯字符串。
+  final MusicFailure? failure;
   final bool retryAvailable;
 
   bool get hasQuery => keyword.isNotEmpty;
@@ -54,11 +63,16 @@ class SearchState {
   bool get hasResults => items.isNotEmpty;
 
   bool get isInitial =>
-      !searched && !loading && error.isEmpty && validationError.isEmpty;
+      !searched &&
+      !loading &&
+      !cancelled &&
+      error.isEmpty &&
+      validationError.isEmpty;
 
   bool get isEmptyResult =>
       searched &&
       !loading &&
+      !cancelled &&
       error.isEmpty &&
       validationError.isEmpty &&
       items.isEmpty;
@@ -74,6 +88,9 @@ class SearchState {
     }
     if (error.isNotEmpty) {
       return error;
+    }
+    if (cancelled && items.isEmpty) {
+      return '检索已取消';
     }
     if (!searched) {
       return '输入关键词开始搜索';
@@ -96,9 +113,11 @@ class SearchState {
     bool? loading,
     bool? loadingMore,
     bool? searched,
+    bool? cancelled,
     int? pageCount,
     Object? error = _unsetState,
     Object? validationError = _unsetState,
+    Object? failure = _unsetState,
     bool? retryAvailable,
   }) =>
       SearchState(
@@ -113,11 +132,15 @@ class SearchState {
         loading: loading ?? this.loading,
         loadingMore: loadingMore ?? this.loadingMore,
         searched: searched ?? this.searched,
+        cancelled: cancelled ?? this.cancelled,
         pageCount: pageCount ?? this.pageCount,
         error: identical(error, _unsetState) ? this.error : (error as String? ?? ''),
         validationError: identical(validationError, _unsetState)
             ? this.validationError
             : (validationError as String? ?? ''),
+        failure: identical(failure, _unsetState)
+            ? this.failure
+            : failure as MusicFailure?,
         retryAvailable: retryAvailable ?? this.retryAvailable,
       );
 }
