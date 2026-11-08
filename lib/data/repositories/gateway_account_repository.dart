@@ -215,8 +215,9 @@ class GatewayAccountRepository implements AccountRepository {
     if (code == 803) {
       // 授权成功即开始建立新登录态：作废更早的在途恢复，避免其迟到失败清掉本次会话。
       final epoch = ++_epoch;
+      final scope = _scope;
       final account = await _gateway.account();
-      await _persist(account, epoch: epoch);
+      await _persist(account, epoch: epoch, scope: scope);
       return QrLoginStatus(code: code, message: message, account: account);
     }
     return QrLoginStatus(code: code, message: message);
@@ -270,13 +271,14 @@ class GatewayAccountRepository implements AccountRepository {
     }
     // 用户已发起登录：旧的在途恢复立即过期，迟到结果不得清掉新会话。
     final epoch = ++_epoch;
+    final scope = _scope;
     await _gateway.raw(
       '/login/cellphone',
       params: <String, Object?>{'phone': phone, 'captcha': captcha, 'countrycode': '86'},
       dedupe: false,
     );
     final account = await _gateway.account();
-    await _persist(account, epoch: epoch);
+    await _persist(account, epoch: epoch, scope: scope);
     return account;
   }
 
@@ -302,12 +304,15 @@ class GatewayAccountRepository implements AccountRepository {
     _gateway.clearSession();
   }
 
-  Future<void> _persist(Account account, {required int epoch}) async {
+  Future<void> _persist(
+    Account account, {
+    required int epoch,
+    required _AccountScope scope,
+  }) async {
     final store = _credentials;
     if (store == null) {
       return;
     }
-    final scope = _scope;
     if (!_isCurrent(epoch, scope)) {
       // 登录期间又发生了切换/恢复/退出：按「最后发起的操作生效」，放弃这次写入。
       _log?.call('credential.write-skipped ' + scope.label + ' reason=superseded');
