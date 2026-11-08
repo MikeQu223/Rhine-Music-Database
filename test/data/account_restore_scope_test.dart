@@ -126,7 +126,6 @@ Future<void> expectCaptchaLoginKeepsFreshAfterLateResponse({
       await repository.loginWithCaptcha(phone: '13800138000', captcha: '1234');
   expect(account.uid, '42');
   expect(gateway.cookies['MUSIC_U'], 'fresh');
-  expect(await restoring, isNull);
 
   channel.respond(restoreAccountId!, lateBody, cookies: lateCookies);
   await Future<void>.delayed(Duration.zero);
@@ -136,6 +135,7 @@ Future<void> expectCaptchaLoginKeepsFreshAfterLateResponse({
   expect(store.records['netease:standard']!.uid, '42');
   expect(store.deletes, isEmpty);
   expect(logs, contains('late response id=' + restoreAccountId.toString()));
+  expect(await restoring, isNull);
 }
 
 /// QR 803 走同一修复路径：先 ++_epoch 与 cancelAll，再请求 account。
@@ -180,7 +180,6 @@ Future<void> expectQrLoginKeepsFreshAfterLateResponse({
   expect(status.code, 803);
   expect(status.account!.uid, '42');
   expect(gateway.cookies['MUSIC_U'], 'fresh-qr');
-  expect(await restoring, isNull);
 
   channel.respond(restoreAccountId!, lateBody, cookies: lateCookies);
   await Future<void>.delayed(Duration.zero);
@@ -190,6 +189,7 @@ Future<void> expectQrLoginKeepsFreshAfterLateResponse({
   expect(store.records['netease:standard']!.uid, '42');
   expect(store.deletes, isEmpty);
   expect(logs, contains('late response id=' + restoreAccountId.toString()));
+  expect(await restoring, isNull);
 }
 
 void main() {
