@@ -87,6 +87,8 @@ class JustAudioEngine implements AudioEngine {
   Duration _position = Duration.zero;
   // 换源期间忽略旧音源的 position 流，避免把上一首的位置当作新音源起点。
   bool _loadingSource = false;
+  // 每次换源/停止都会自增；旧音源的异步结果凭此判断是否已被取代。
+  int _sourceGeneration = 0;
   Duration? _duration;
   bool _playing = false;
   bool _completed = false;
@@ -156,6 +158,7 @@ class JustAudioEngine implements AudioEngine {
       throw StateError('音频传输层尚未就绪');
     }
 
+    final generation = ++_sourceGeneration;
     _policy.onScopeSwitch();
     _hasSource = true;
     _completed = false;
@@ -182,7 +185,8 @@ class JustAudioEngine implements AudioEngine {
         headers: request.headers,
         initialPosition: startPosition,
       );
-      if (_disposed) {
+      if (_disposed || generation != _sourceGeneration) {
+        // 已被新的 load/stop 取代：旧音源的结果不得覆盖新音源状态。
         return;
       }
       _loadingSource = false;
@@ -190,22 +194,30 @@ class JustAudioEngine implements AudioEngine {
         _duration = duration;
       }
     } catch (error) {
-      if (!_disposed) {
+      if (!_disposed && generation == _sourceGeneration) {
         _loadingSource = false;
         _hasSource = false;
         _playing = false;
+        _completed = false;
+        _duration = null;
         _processingState = ProcessingState.idle;
         _emit(error: error, recoverable: isRetryablePlaybackError(error));
       }
       rethrow;
     }
 
+    // 旧音源在换源窗口内发出的 completed 不能算到新音源头上。
+    _completed = false;
+
     if (request.startPaused) {
       _policy.onExplicitPause();
       await _pausePlayback();
     } else {
       _policy.onExplicitPlay();
-      await _startTransportPlayback();
+      await _startTransportPlayback(generation: generation);
+    }
+    if (_disposed || generation != _sourceGeneration) {
+      return;
     }
     _emit();
     _publishNotificationState();
@@ -260,6 +272,8 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     _policy.onScopeSwitch();
+    _sourceGeneration++;
+    _loadingSource = false;
     _hasSource = false;
     _completed = false;
     _playing = false;
@@ -473,7 +487,8 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onPosition(Duration position) {
-    if (_disposed || _loadingSource) {
+    // 换源期间以及停止后（无音源）都不接受旧音源的位置事件。
+    if (_disposed || _loadingSource || !_hasSource) {
       return;
     }
     _position = _clampPosition(position);
@@ -481,7 +496,11 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onDuration(Duration? duration) {
-    if (_disposed || duration == null || duration <= Duration.zero) {
+    // 换源期间时长以 setAudioSource 的返回值为准，避免沿用旧音源时长。
+    if (_disposed ||
+        _loadingSource ||
+        duration == null ||
+        duration <= Duration.zero) {
       return;
     }
     _duration = duration;
@@ -500,12 +519,12 @@ class JustAudioEngine implements AudioEngine {
     await _startTransportPlayback();
   }
 
-  Future<void> _startTransportPlayback() async {
+  Future<void> _startTransportPlayback({int? generation}) async {
     if (_disposed) {
       return;
     }
     await _applyVolume();
-    if (_disposed) {
+    if (_disposed || (generation != null && generation != _sourceGeneration)) {
       return;
     }
     unawaited(_ensureNotificationPermission());
