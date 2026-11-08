@@ -36,18 +36,19 @@ function usage() {
         '  --debug      构建 debug APK',
         '  --release    构建 release APK（沿用当前 Gradle 的 debug 签名）',
         '  --prepare    先运行 scripts/prepare-flutter-android-bundle.cjs',
-        '  -h, --help   显示本帮助',
+        '  -h, --help   单独使用时显示本帮助',
         '',
         'Flutter 查找顺序: RHINE_FLUTTER 文件 > FLUTTER_ROOT/bin/flutter > PATH。',
         '不会下载 Flutter 或 Android 工具链。',
         '',
-        '退出码: 0 成功；1 前置条件/工具/构建失败；2 参数错误；127 找不到命令。',
+        '构建前需已显式完成 flutter pub get；本脚本传 --no-pub，不隐式解析依赖。',
+        '退出码: 0 成功；1 前置条件/工具/构建失败；2 参数错误；127 启动命令时不存在（spawn ENOENT）。',
         '子进程的非零退出码会原样返回。',
     ].join('\n');
 }
 
 function parseArgs(argv) {
-    if (argv.includes('--help') || argv.includes('-h')) {
+    if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
         return { help: true };
     }
 
@@ -164,19 +165,39 @@ function resolveFlutter() {
     );
 }
 
+/** 按 cmd.exe 规则引用一个参数；批处理命令必须整体交给 cmd，不能依赖 shell:true 的拼接。 */
+function quoteForCmd(value) {
+    if (value === '') {
+        return '""';
+    }
+    if (!/[\s"&|<>^()%!]/.test(value)) {
+        return value;
+    }
+    return `"${value.replace(/"/g, '""')}"`;
+}
+
 /** 串行执行一步；错误分类和退出码保留在 BuildError 里，顶层只负责打印。 */
 function runStep(label, command, args) {
     console.log(`\n[build-flutter-android] ${label}`);
     console.log(`  $ ${[command, ...args].join(' ')}`);
 
-    // Windows 的 flutter.bat 必须交给 cmd.exe；其它平台保持无 shell 的直接调用。
+    // Windows 的 flutter.bat/.cmd 必须交给 cmd.exe；命令行自行引用，避免路径含空格时被拆开。
     const isBatch = process.platform === 'win32' && /\.(?:bat|cmd)$/i.test(command);
-    const result = spawnSync(command, args, {
+    const spawnOptions = {
         cwd: root,
         env: process.env,
         stdio: 'inherit',
-        shell: isBatch,
-    });
+    };
+    let result;
+    if (isBatch) {
+        const commandLine = [command, ...args].map(quoteForCmd).join(' ');
+        result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${commandLine}"`], {
+            ...spawnOptions,
+            windowsVerbatimArguments: true,
+        });
+    } else {
+        result = spawnSync(command, args, spawnOptions);
+    }
 
     if (result.error) {
         if (result.error.code === 'ENOENT') {
@@ -275,9 +296,11 @@ function checkPageSize(native) {
 function buildFlutter(flutter, mode) {
     if (mode === 'release') {
         console.log(
-            '[build-flutter-android] 注意：release 不显式启用或验证 Vulkan。按当前 pinned Flutter 3.47.8 ' +
-                '的源码审查，release 只会走 ImpellerAutoselect 或 Skia OpenGL ES；Manifest 的 ' +
-                'ImpellerBackend=vulkan 仅对 debug/profile 有意义。真机 logcat 与 ro.hardware.egl 门禁仍 PENDING。',
+            '[build-flutter-android] 注意：本脚本不校验 Flutter 版本，也不显式启用或验证 Vulkan。' +
+                '若实际使用仓库 pin 的 Flutter 3.47.8，源码审查显示 release 的 SelectedRenderingAPI ' +
+                '只可能返回 kImpellerAutoselect 或 kSkiaOpenGLES；autoselect 最终选择哪个后端仍需真机 ' +
+                'logcat 验证。Manifest 的 ImpellerBackend=vulkan 仅对 debug/profile 有意义；' +
+                'ro.hardware.egl 门禁仍 PENDING。',
         );
     }
     runStep(
@@ -288,11 +311,12 @@ function buildFlutter(flutter, mode) {
             'apk',
             '--target-platform',
             'android-arm64',
+            '--no-pub',
             mode === 'debug' ? '--debug' : '--release',
         ],
     );
     console.log(
-        '[build-flutter-android] flutter build apk --target-platform android-arm64 退出码 0。' +
+        '[build-flutter-android] flutter build apk --target-platform android-arm64 --no-pub 退出码 0。' +
             '本脚本不解析或验证 APK 内容，不宣称 16KB/Vulkan/设备门禁通过；这些结果仍以实际检查为准。',
     );
 }
