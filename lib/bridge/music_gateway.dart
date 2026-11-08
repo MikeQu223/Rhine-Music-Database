@@ -404,7 +404,7 @@ class MusicGateway {
       }
       _cookies[key] = value;
     });
-    if (envelope.qqSessions.isNotEmpty) {
+    if (envelope.hasQqSessions) {
       _qqSessions = List<Object?>.unmodifiable(envelope.qqSessions);
     }
     final credential = envelope.kugouCredentials;

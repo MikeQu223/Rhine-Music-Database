@@ -53,6 +53,7 @@ class FakeBridgeChannel implements BridgeChannel {
     Map<String, Object?> body, {
     Map<String, String> cookies = const <String, String>{},
     List<Object?> qqSessions = const <Object?>[],
+    bool clearQqSessions = false,
     Map<String, Object?>? kugouCredentials,
     String credentialKey = '',
   }) {
@@ -64,7 +65,7 @@ class FakeBridgeChannel implements BridgeChannel {
       'cookies': cookies.entries
           .map((entry) => entry.key + '=' + entry.value + '; Path=/; HttpOnly')
           .toList(growable: false),
-      'qqSessions': qqSessions,
+      if (qqSessions.isNotEmpty || clearQqSessions) 'qqSessions': qqSessions,
       if (kugouCredentials != null) 'kugouCredentials': kugouCredentials,
       if (credentialKey.isNotEmpty) '_credentialKey': credentialKey,
     };
