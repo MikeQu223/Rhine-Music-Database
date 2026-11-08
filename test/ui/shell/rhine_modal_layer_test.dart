@@ -7,8 +7,10 @@ import 'package:rhine_music_database/ui/core/tokens/rhine_tokens.dart';
 import 'package:rhine_music_database/ui/shell/rhine_modal_layer.dart';
 import 'package:rhine_music_database/ui/shell/rhine_shell_controller.dart';
 
-const Size _portrait = Size(800, 1200);
-const Size _landscape = Size(800, 360);
+// A phone in both orientations: 800x1200 would be a tablet (shortest side
+// >= 600) and tablets always get the dialog presentation.
+const Size _portrait = Size(390, 844);
+const Size _landscape = Size(844, 390);
 
 RhineModalEntry _entry(
   String id, {
@@ -39,7 +41,7 @@ Future<void> _pumpLayer(
   final RhineLayout layout = RhineLayout.fromSize(size);
   await tester.pumpWidget(
     MaterialApp(
-      theme: RhineTheme.data(layout: layout),
+      theme: RhineTheme.data(brightness: Brightness.light, layout: layout),
       home: MediaQuery(
         data: MediaQueryData(size: size),
         child: Scaffold(
@@ -57,17 +59,14 @@ Future<void> _pumpLayer(
   await tester.pumpAndSettle();
 }
 
-/// True when the primary focus lives inside a widget of [type].
-bool _focusInside(Type type) {
-  bool found = false;
-  FocusManager.instance.primaryFocus?.context?.visitAncestorElements((Element element) {
-    if (element.widget.runtimeType == type) {
-      found = true;
-      return false;
-    }
-    return true;
-  });
-  return found;
+/// True when the primary focus lives inside the modal sheet.
+///
+/// The autofocus [Focus] is an ancestor of the sheet, so walking ancestors of
+/// the focused node towards the sheet is the only direction that can match.
+bool _focusInsideSheet() {
+  return FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<RhineModalSheet>() !=
+      null;
 }
 
 void main() {
@@ -149,13 +148,77 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(fieldFocus.hasFocus, isFalse);
-    expect(_focusInside(RhineModalSheet), isTrue);
+    expect(_focusInsideSheet(), isTrue);
 
     controller.closeTopModal();
     await tester.pumpAndSettle();
     await tester.pump();
 
     expect(fieldFocus.hasFocus, isTrue);
+  });
+
+  testWidgets('escape closes the modal even while its text field has focus',
+      (WidgetTester tester) async {
+    final RhineShellController controller = RhineShellController();
+    addTearDown(controller.dispose);
+
+    await _pumpLayer(tester, controller);
+    controller.openModal(
+      RhineModalEntry(
+        id: 'with-field',
+        title: '检索',
+        builder: (BuildContext context) => const TextField(
+          decoration: InputDecoration(hintText: '搜索资料库'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<EditableText>() !=
+        null, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(controller.modalDepth, 0);
+  });
+
+  testWidgets('a stacked modal does not hand focus back to the page',
+      (WidgetTester tester) async {
+    final RhineShellController controller = RhineShellController();
+    addTearDown(controller.dispose);
+    final FocusNode fieldFocus = FocusNode();
+    addTearDown(fieldFocus.dispose);
+
+    await _pumpLayer(
+      tester,
+      controller,
+      opener: Padding(
+        padding: const EdgeInsets.all(RhineSpacing.xxl),
+        child: TextField(focusNode: fieldFocus),
+      ),
+    );
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(fieldFocus.hasFocus, isTrue);
+
+    controller.openModal(_entry('first'));
+    await tester.pumpAndSettle();
+    controller.openModal(_entry('second'));
+    // Settle past the cross-fade so the outgoing first modal is disposed while
+    // the second one stays open.
+    await tester.pumpAndSettle();
+
+    expect(controller.modalDepth, 2);
+    expect(fieldFocus.hasFocus, isFalse);
+    expect(_focusInsideSheet(), isTrue);
+
+    controller.closeAllModals();
+    await tester.pumpAndSettle();
+    expect(controller.modalDepth, 0);
   });
 
   testWidgets('landscape uses a dialog and portrait a sheet', (WidgetTester tester) async {
