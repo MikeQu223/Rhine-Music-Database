@@ -12,7 +12,7 @@ class BridgeWatchdog {
     required Future<void> Function() restartWorker,
     required void Function(MusicFailure failure) failPending,
     void Function(BridgeHealth health, String detail)? onHealth,
-    this.handshakeTimeout = const Duration(seconds: 15),
+    this.handshakeTimeout = const Duration(seconds: 8),
     this.restartWindow = const Duration(seconds: 10),
     this.maxRestarts = 3,
     DateTime Function()? clock,
@@ -95,7 +95,7 @@ class BridgeWatchdog {
     _restarts.add(now);
     if (_restarts.length > maxRestarts) {
       _restarting = false;
-      runtimeExited('重启次数超过上限');
+      _giveUp('Worker 重启次数超过上限');
       return;
     }
     try {
@@ -104,8 +104,18 @@ class BridgeWatchdog {
       start();
     } catch (error) {
       _restarting = false;
-      runtimeExited('Worker 重启失败：' + error.toString());
+      _giveUp('Worker 重启失败：' + error.toString());
     }
+  }
+
+  /// Worker 无法重建只代表桥接不可用，不代表 Node runtime 已退出。
+  /// 因此这里失败的是 workerExited（可重试），且不触发 gateway 的永久 dispose；
+  /// 只有宿主明确报告 runtimeExited 才进入不可恢复的 runtimeUnavailable。
+  void _giveUp(String detail) {
+    _handshakeTimer?.cancel();
+    _handshakeTimer = null;
+    _failPending(MusicFailure.workerExited());
+    _enter(BridgeHealth.unrecoverable, detail);
   }
 
   void _armHandshake() {

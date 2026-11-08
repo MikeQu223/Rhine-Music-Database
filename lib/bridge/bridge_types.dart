@@ -55,15 +55,7 @@ class BridgeEnvelope {
     if (body is! Map) {
       return null;
     }
-    final cookies = <String, String>{};
-    final rawCookies = value['cookies'];
-    if (rawCookies is Map) {
-      rawCookies.forEach((key, cookie) {
-        if (cookie is String) {
-          cookies[key.toString()] = cookie;
-        }
-      });
-    }
+    final cookies = _parseCookies(value['cookies']);
     final sessions = <Object?>[];
     final rawSessions = value['qqSessions'];
     if (rawSessions is List) {
@@ -88,6 +80,38 @@ class BridgeEnvelope {
       credentialKey: value['_credentialKey'] is String ? value['_credentialKey'] as String : '',
       raw: normalizedRaw,
     );
+  }
+
+  /// worker 回传的是 Set-Cookie 字符串数组（如 "MUSIC_U=abc; Path=/; HttpOnly"），
+  /// 也兼容测试/旧宿主使用的 name→value 映射。
+  static Map<String, String> _parseCookies(Object? value) {
+    final cookies = <String, String>{};
+    if (value is Map) {
+      value.forEach((key, cookie) {
+        if (cookie is String) {
+          cookies[key.toString()] = cookie;
+        }
+      });
+      return cookies;
+    }
+    if (value is List) {
+      for (final entry in value) {
+        if (entry is! String) {
+          continue;
+        }
+        final pair = entry.split(';').first.trim();
+        final separator = pair.indexOf('=');
+        if (separator <= 0) {
+          continue;
+        }
+        final name = pair.substring(0, separator).trim();
+        if (name.isEmpty) {
+          continue;
+        }
+        cookies[name] = pair.substring(separator + 1);
+      }
+    }
+    return cookies;
   }
 }
 

@@ -33,22 +33,26 @@ class RouteTtl {
   /// 原始路由按 provider 分组；返回 0 表示不缓存。
   static int forRaw(MusicProvider provider, String route) {
     if (provider == MusicProvider.qq) {
-      if (_qqWrites.contains(route) || route.startsWith('/login/') || route == '/logout' || route == '/getMusicPlay') {
+      final normalized = route.startsWith('/qq/') ? route.substring(3) : route;
+      if (_qqWrites.contains(normalized) ||
+          normalized.startsWith('/login/') ||
+          normalized == '/logout' ||
+          normalized == '/getMusicPlay') {
         return 0;
       }
-      if (route.startsWith('/user/')) {
+      if (normalized.startsWith('/user/')) {
         return 60;
       }
       return 900;
     }
     if (provider == MusicProvider.kugou) {
-      if (route.startsWith('/login/') ||
-          route == '/song/url' ||
-          route == '/register/dev' ||
-          route.startsWith('/register/')) {
+      final normalized = route.startsWith('/kugou/') ? route.substring(6) : route;
+      if (normalized.startsWith('/login/') ||
+          normalized == '/song/url' ||
+          normalized == '/register/dev') {
         return 0;
       }
-      if (route.startsWith('/user/')) {
+      if (normalized.startsWith('/user/')) {
         return 60;
       }
       return 900;
@@ -88,6 +92,8 @@ class RouteTtl {
     }
   }
 
+  /// 前 8 条是 UI 层写语义（走 native mutate），后 8 条是 qq.mjs 实际发出的
+  /// 网络写路由；Qt Host::lifetime 对两者都返回 0，禁止缓存与 in-flight 去重。
   static const Set<String> _qqWrites = <String>{
     '/like',
     '/playlist/create',
@@ -97,6 +103,14 @@ class RouteTtl {
     '/playlist/subscribe',
     '/album/sub',
     '/artist/sub',
+    '/user/song/like',
+    '/user/album/subscribe',
+    '/user/playlist/subscribe',
+    '/user/playlist/tracks',
+    '/user/playlist/create',
+    '/user/playlist/rename',
+    '/user/playlist/delete',
+    '/user/subscription-status',
   };
 
   /// 与 Host::cacheKey 相同：去掉 timestamp 后按稳定顺序生成键。

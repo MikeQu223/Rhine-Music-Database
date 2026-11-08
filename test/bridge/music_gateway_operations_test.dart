@@ -66,8 +66,12 @@ void main() {
         'more': true,
       },
       'catalog': <String, Object?>{
-        'items': [
-          <String, Object?>{'id': 'c1', 'title': '塞壬唱片'},
+        // 塞壬适配层返回双泳道，不是 items 包装。
+        'songs': [
+          <String, Object?>{'provider': 'siren', 'kind': 'song', 'id': 's1', 'title': '塞壬歌曲'},
+        ],
+        'albums': [
+          <String, Object?>{'provider': 'siren', 'kind': 'album', 'id': 'al1', 'title': '塞壬专辑'},
         ],
       },
       'discover': <String, Object?>{
@@ -101,6 +105,8 @@ void main() {
     };
     gateway = MusicGateway(
       channel: channel,
+      // 网易云的 discover/categories 走原始路由，typed 封装用 QQ 验证。
+      provider: MusicProvider.qq,
       log: (message) {},
       clock: () => DateTime(2026, 1, 1),
     );
@@ -116,7 +122,7 @@ void main() {
     String? params,
   }) async {
     await call();
-    expect(channel.lastRoute, '/native/netease/' + operation);
+    expect(channel.lastRoute, '/native/qq/' + operation);
     if (params != null) {
       expect(channel.lastRequest['params'].toString(), contains(params));
     }
@@ -145,7 +151,12 @@ void main() {
     await check('playback', () => gateway.playback(track));
     await check('preview', () => gateway.preview(track));
     await check('trackPage', () => gateway.trackPage(album, 0));
-    await check('catalog', () => gateway.catalog());
+    await check('catalog', () async {
+      final catalog = await gateway.catalog();
+      expect(catalog.items.map((item) => item.kind).toList(), [MediaKind.song, MediaKind.album]);
+      expect(catalog.items.first.provider, 'siren');
+      expect(catalog.items.last.title, '塞壬专辑');
+    });
     await check('discover', () => gateway.discover('playlists'));
     await check('categories', () => gateway.categories());
     await check('lyrics', () => gateway.lyrics(track));
@@ -155,15 +166,23 @@ void main() {
     await check('vip', () => gateway.vip());
   });
 
-  test('search 传 kind 与 offset，discover 传 category', () async {
+  test('search 传 kind 与 offset，discover 按榜单传 category/newSongArea', () async {
     await gateway.search('a', kind: MediaKind.album, offset: 30);
     expect(channel.lastRequest['params'], {
       'args': ['a', 'album', 30],
     });
     channel.onSend!(channel.lastRequest, channel);
-    await gateway.discover('new-songs', offset: 10, category: '华语');
+    await gateway.discover('new-songs', offset: 10);
     expect(channel.lastRequest['params'], {
-      'args': ['new-songs', 10, '华语'],
+      'args': ['new-songs', 10, '5'],
+    });
+    await gateway.discover('new-songs', offset: 10, newSongArea: '内地');
+    expect(channel.lastRequest['params'], {
+      'args': ['new-songs', 10, '内地'],
+    });
+    await gateway.discover('playlists', offset: 10, category: '华语');
+    expect(channel.lastRequest['params'], {
+      'args': ['playlists', 10, '华语'],
     });
   });
 }
