@@ -200,7 +200,12 @@ class _PlayerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: composition.playback,
+      animation: Listenable.merge(<Listenable>[
+        composition.playback,
+        composition.queue,
+        composition.library,
+        composition.sirenCollections,
+      ]),
       builder: (BuildContext context, _) {
         final Track? current = composition.playback.current;
         final Duration duration = composition.playback.duration;
@@ -235,6 +240,23 @@ class _PlayerBar extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.end,
               children: <Widget>[
                 TextButton(
+                  key: const ValueKey<String>('shell.player.mode'),
+                  onPressed: () => composition.queue.setMode(_nextMode(composition.queue.mode)),
+                  child: Text(composition.queue.mode.label),
+                ),
+                TextButton(
+                  key: const ValueKey<String>('shell.player.like'),
+                  onPressed: current == null
+                      ? null
+                      : () => unawaited(_toggleLiked(context, current)),
+                  child: Icon(
+                    current != null && _isLiked(current)
+                        ? Icons.favorite
+                        : Icons.favorite_border,
+                    size: 18,
+                  ),
+                ),
+                TextButton(
                   key: const ValueKey<String>('shell.player.queue'),
                   onPressed: () => unawaited(_openQueue()),
                   child: const Text('队列'),
@@ -259,6 +281,39 @@ class _PlayerBar extends StatelessWidget {
         );
       },
     );
+  }
+
+  PlaybackMode _nextMode(PlaybackMode mode) {
+    final List<PlaybackMode> modes = PlaybackMode.values;
+    return modes[(mode.index + 1) % modes.length];
+  }
+
+  bool _isLiked(Track track) {
+    if (track.provider == MusicProvider.siren.wire) {
+      return composition.sirenCollections.isLiked(track.id);
+    }
+    return composition.library.state.likedStatus(track) ?? false;
+  }
+
+  Future<void> _toggleLiked(BuildContext context, Track track) async {
+    final bool liked = _isLiked(track);
+    try {
+      await composition.actions.toggleLiked(track, liked: liked);
+    } on MusicFailure catch (failure) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(failure.message)));
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('收藏操作失败：' + error.toString())));
+    }
   }
 
   static String _format(Duration value) {
