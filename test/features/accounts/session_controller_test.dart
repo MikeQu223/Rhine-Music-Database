@@ -540,10 +540,54 @@ void main() {
     expect(await store.read(scope), isNull);
   });
 
+  test('退出进行中不启动账号刷新', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    gateway.fetchedScopes.clear();
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+    await session.refreshAccount();
+
+    expect(gateway.fetchedScopes, isEmpty);
+    gate.complete();
+    await loggingOut;
+
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '已退出登录');
+  });
+
+  test('退出进行中拒绝开始新的登录', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+    final started = await session.beginLogin(LoginMethod.neteaseQr);
+
+    expect(started, isFalse);
+    expect(gateway.createdMethods, isEmpty);
+    gate.complete();
+    await loggingOut;
+  });
+
   test('切源后迟到的退出完成不改写新作用域', () async {
     const netease = AccountScope(MusicProvider.netease);
     await store.write(netease, signedIn(MusicProvider.netease, uid: 'n-1'));
     gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'q-1'),
+    );
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
     await session.initialize();
     final gate = Completer<void>();
     gateway.logoutGate = gate;
@@ -571,6 +615,11 @@ void main() {
     const netease = AccountScope(MusicProvider.netease);
     await store.write(netease, signedIn(MusicProvider.netease, uid: 'n-1'));
     gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await store.write(
+      AccountScope.forProvider(MusicProvider.qq),
+      signedIn(MusicProvider.qq, uid: 'q-1'),
+    );
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
     await session.initialize();
     final gate = Completer<void>();
     gateway.logoutGate = gate;

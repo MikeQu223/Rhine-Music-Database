@@ -87,6 +87,10 @@ class SessionController extends ChangeNotifier {
   AccountScope? _logoutScope;
   int? _logoutGeneration;
 
+  /// 当前作用域是否有退出正在进行（含清缓存阶段）。
+  bool _isLogoutPending(AccountScope scope) =>
+      _logoutFuture != null && _logoutScope == scope;
+
   AccountScope get scope => _scope;
 
   MusicProvider get provider => _scope.provider;
@@ -307,7 +311,8 @@ class SessionController extends ChangeNotifier {
     if (_disposed ||
         !scope.supportsLogin ||
         !_account.isSignedIn ||
-        _restoring) {
+        _restoring ||
+        _isLogoutPending(scope)) {
       return;
     }
     final token = _generation;
@@ -354,6 +359,10 @@ class SessionController extends ChangeNotifier {
     if (method.provider != _scope.provider || method.edition != _scope.edition) {
       return false;
     }
+    if (_isLogoutPending(_scope)) {
+      // 退出删除凭据期间不接受新登录，避免随后删除刚写入的凭据。
+      return false;
+    }
     if (method.isQr) {
       await login.startQr(method);
     } else {
@@ -366,7 +375,7 @@ class SessionController extends ChangeNotifier {
 
   Future<void> resetLogin() => login.reset();
 
-  static const String _logoutFailedStatus = '退出登录失败，登录凭据仍保留在本机，请重试';
+  static const String _logoutFailedStatus = '退出登录失败，退出未完成，请重试';
   static const String _logoutRetryMessage = '退出登录失败，请重试';
   static const String _logoutCacheWarning = '本机账号缓存未清理，重启后可能显示旧账号信息';
 
@@ -395,13 +404,15 @@ class SessionController extends ChangeNotifier {
     _logoutScope = scope;
     _logoutGeneration = _generation;
     unawaited(
-      future.whenComplete(() {
-        if (identical(_logoutFuture, future)) {
-          _logoutFuture = null;
-          _logoutScope = null;
-          _logoutGeneration = null;
-        }
-      }),
+      future
+          .whenComplete(() {
+            if (identical(_logoutFuture, future)) {
+              _logoutFuture = null;
+              _logoutScope = null;
+              _logoutGeneration = null;
+            }
+          })
+          .catchError((Object _) {}),
     );
     return future;
   }
