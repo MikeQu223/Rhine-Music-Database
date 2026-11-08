@@ -182,6 +182,23 @@ void main() {
     expect(utf8.decode((frames.last as BridgeOutputFrame).bytes), 'ok');
   });
 
+  test('旧会话的帧在 base64 解码之前就被丢弃', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+    decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
+    final frames = decoder.add(<int>[
+      ...frameOf(<String, Object?>{
+        'type': 'output',
+        'session': 'old',
+        'data': '不是base64',
+      }),
+    ]);
+
+    // 若先解码再过滤，这里会冒出一个「帧不是合法 base64」的拒绝帧；丢弃在前则什么都不交付。
+    expect(frames, isEmpty);
+    expect(decoder.droppedStaleFrames, 1);
+    expect(decoder.isTerminated, isFalse);
+  });
+
   test('单帧上限：恰好等于上限放行，超一字节即终止；未结束帧同样计界', () {
     // 上限按「单帧字节数（不含分隔符）」计，与 Qt 的 48 MiB abort 同向不同口径。
     // 边界帧本身必须是**能解出来的**帧，否则「放行」只证明非法 JSON 被拒，证明不了上限。
