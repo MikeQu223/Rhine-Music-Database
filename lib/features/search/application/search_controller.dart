@@ -54,6 +54,7 @@ class SearchController extends ChangeNotifier {
     _state = _state.copyWith(
       draft: value,
       validationError: '',
+      cancelled: false,
     );
     _notify();
   }
@@ -76,9 +77,11 @@ class SearchController extends ChangeNotifier {
       loading: false,
       loadingMore: false,
       searched: false,
+      cancelled: false,
       pageCount: 0,
       error: '',
       validationError: '',
+      failure: null,
       retryAvailable: false,
     );
     _notify();
@@ -111,6 +114,8 @@ class SearchController extends ChangeNotifier {
         loadingMore: false,
         validationError: validation,
         error: '',
+        cancelled: false,
+        failure: null,
         retryAvailable: false,
       );
       _notify();
@@ -177,9 +182,11 @@ class SearchController extends ChangeNotifier {
       loading: true,
       loadingMore: false,
       searched: true,
+      cancelled: false,
       pageCount: 0,
       error: '',
       validationError: '',
+      failure: null,
       retryAvailable: false,
     );
     _notify();
@@ -221,8 +228,10 @@ class SearchController extends ChangeNotifier {
     final token = ++_generation;
     _state = _state.copyWith(
       loadingMore: true,
+      cancelled: false,
       error: '',
       validationError: '',
+      failure: null,
       retryAvailable: false,
     );
     _notify();
@@ -270,9 +279,11 @@ class SearchController extends ChangeNotifier {
       loading: false,
       loadingMore: false,
       searched: true,
+      cancelled: false,
       pageCount: reset ? 1 : _state.pageCount + 1,
       error: '',
       validationError: '',
+      failure: null,
       retryAvailable: false,
     );
     _notify();
@@ -286,11 +297,15 @@ class SearchController extends ChangeNotifier {
             message: error.toString(),
           );
     if (failure.kind == MusicFailureKind.cancelled) {
+      final hasItems = _state.items.isNotEmpty;
       _state = _state.copyWith(
         loading: false,
         loadingMore: false,
-        error: '检索已取消',
+        searched: hasItems,
+        cancelled: true,
+        error: '',
         validationError: '',
+        failure: null,
         retryAvailable: false,
       );
       _notify();
@@ -306,6 +321,8 @@ class SearchController extends ChangeNotifier {
       loadingMore: false,
       error: authExpired ? '登录已失效，请重新登录' : '检索失败：${failure.message}',
       validationError: '',
+      cancelled: false,
+      failure: failure,
       retryAvailable: authExpired || failure.retryable,
     );
     _notify();
