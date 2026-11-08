@@ -49,6 +49,36 @@ void main() {
     expect(find.text('歌手 · 12 首'), findsOneWidget);
   });
 
+  testWidgets('页面首次挂载自动读取默认 tab', (tester) async {
+    final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
+      buildPage(items: <MediaItem>[buildDiscoverItem(id: 'auto')]),
+    ]);
+    final controller = buildDiscoverController(gateway: gateway);
+
+    await pumpDiscover(tester, controller);
+
+    expect(gateway.requests, hasLength(1));
+    expect(find.byKey(const ValueKey('discover-item-netease:playlist:auto')), findsOneWidget);
+  });
+
+  testWidgets('来源为 QQ 时按 Qt 顺序渲染 guess 与 new-songs', (tester) async {
+    final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
+      buildPage(items: <MediaItem>[buildDiscoverItem(id: 'a', provider: 'qq')]),
+    ]);
+    final controller = buildDiscoverController(provider: MusicProvider.qq, gateway: gateway);
+
+    await pumpDiscover(tester, controller);
+
+    expect(find.byKey(const ValueKey('discover-tab-guess')), findsOneWidget);
+    expect(find.byKey(const ValueKey('discover-tab-new-songs')), findsOneWidget);
+    expect(find.byKey(const ValueKey('discover-tab-artists')), findsNothing);
+    final guessX = tester.getCenter(find.byKey(const ValueKey('discover-tab-guess'))).dx;
+    final newSongsX = tester.getCenter(find.byKey(const ValueKey('discover-tab-new-songs'))).dx;
+    final chartsX = tester.getCenter(find.byKey(const ValueKey('discover-tab-charts'))).dx;
+    expect(guessX, lessThan(newSongsX));
+    expect(newSongsX, lessThan(chartsX));
+  });
+
   testWidgets('点击 tab 切换并按 tab 请求', (tester) async {
     final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
       buildPage(items: <MediaItem>[buildDiscoverItem(id: 'a')]),
@@ -181,5 +211,11 @@ void main() {
 
     expect(gateway.requests.last.args, <Object?>['new-songs', 0, '3']);
     expect(find.byKey(const ValueKey('discover-item-qq:song:b')), findsOneWidget);
+    // 第二次响应没有 areas，地区栏仍可切回默认地区。
+    expect(find.byKey(const ValueKey('discover-area-5')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('discover-area-5')));
+    await tester.pumpAndSettle();
+    expect(gateway.requests.last.args, <Object?>['new-songs', 0, '5']);
   });
 }
