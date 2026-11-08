@@ -22,7 +22,8 @@ import 'rhine_audio_handler.dart';
 /// Lifecycle is explicit:
 /// * construction starts bootstrap; [ready] completes when it has finished;
 /// * [load] auto-starts playback unless [AudioRequest.startPaused] is set,
-///   because `PlaybackController` only calls `load`, never `play` after it;
+///   because `PlaybackController` expects its prepare path to begin playback;
+///   explicit [play]/[pause] during a slow load still override that decision;
 /// * [dispose] makes every later call a no-op (except [load], which throws).
 class JustAudioEngine implements AudioEngine {
   factory JustAudioEngine({
@@ -92,6 +93,8 @@ class JustAudioEngine implements AudioEngine {
   // 换源期间用户主动按下的暂停/播放意图；load 尾部据此覆盖调用时冻结的 startPaused。
   bool _pauseRequestedWhileLoading = false;
   bool _playRequestedWhileLoading = false;
+  // 本次 load 调用时的 startPaused；换源窗口内用于还原“本来是否该起播”。
+  bool _loadingStartPaused = false;
   Duration? _duration;
   bool _playing = false;
   bool _completed = false;
@@ -102,6 +105,23 @@ class JustAudioEngine implements AudioEngine {
   Future<void> Function()? _onPrevious;
   Future<void> Function(int index)? _onSelectQueueItem;
   Future<void> Function()? _onStop;
+
+  /// 当前正在播放，或本次 load 完成后按既有意图应当起播。
+  ///
+  /// 换源窗口内 _playing 已被置 false；若策略只看它，拔耳机/来电就会被
+  /// 当成“未播放”而放过，load 尾部仍会自动起播并可能从扬声器外放。
+  bool get _playbackActiveOrIntended {
+    if (_playing) {
+      return true;
+    }
+    if (!_loadingSource) {
+      return false;
+    }
+    if (_playRequestedWhileLoading) {
+      return true;
+    }
+    return !_loadingStartPaused && !_pauseRequestedWhileLoading;
+  }
 
   /// Same singleton as the factory, but waits for bootstrap and throws when it
   /// failed.
@@ -162,8 +182,12 @@ class JustAudioEngine implements AudioEngine {
     }
 
     final generation = ++_sourceGeneration;
-    _pauseRequestedWhileLoading = false;
+    // 若上一首因来电/其他中断暂停且中断仍未结束，新的 load 也不能自动起播。
+    // 必须在 onScopeSwitch() 清掉 pendingResume 之前读取。
+    final interruptedBeforeLoad = _policy.pendingResume;
+    _pauseRequestedWhileLoading = interruptedBeforeLoad;
     _playRequestedWhileLoading = false;
+    _loadingStartPaused = request.startPaused;
     _policy.onScopeSwitch();
     _hasSource = true;
     _completed = false;
@@ -378,6 +402,11 @@ class JustAudioEngine implements AudioEngine {
   ///
   /// Passing `null` disables that action; this method never creates a queue
   /// or a synthetic next/previous implementation.
+  ///
+  /// [onStop] should call `PlaybackController.stop`, not [stop]: only the
+  /// controller can invalidate its own generation, so binding the engine's
+  /// stop directly leaves an in-flight load looking successful to the
+  /// controller (the engine is already idle by then).
   void bindNotificationCallbacks({
     Future<void> Function()? onNext,
     Future<void> Function()? onPrevious,
@@ -479,9 +508,11 @@ class JustAudioEngine implements AudioEngine {
     if (event.begin) {
       final action = _policy.onInterruptionBegan(
         event.type,
-        playing: _playing,
+        playing: _playbackActiveOrIntended,
       );
       if (action == AudioDuckAction.pause) {
+        // 加载期间来电同样要记成暂停意图，否则 load 尾部仍会自动起播。
+        _recordPauseWhileLoading();
         unawaited(_pausePlayback());
       } else if (action == AudioDuckAction.duck) {
         unawaited(_applyVolume());
@@ -490,7 +521,13 @@ class JustAudioEngine implements AudioEngine {
     }
     final action = _policy.onInterruptionEnded(event.type);
     if (action == AudioResumeAction.resume) {
-      unawaited(_resumeAfterInterruption());
+      if (_loadingSource) {
+        // 新音源还没装好：撤销加载期间的暂停意图，由 load 尾部按原意图起播，
+        // 不能在这里对尚未加载的播放器调用 play()。
+        _pauseRequestedWhileLoading = false;
+      } else {
+        unawaited(_resumeAfterInterruption());
+      }
     } else if (action == AudioResumeAction.unduck) {
       unawaited(_applyVolume());
     }
@@ -500,8 +537,12 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
-    final action = _policy.onBecomingNoisy(playing: _playing);
+    final action = _policy.onBecomingNoisy(
+      playing: _playbackActiveOrIntended,
+    );
     if (action == AudioDuckAction.pause) {
+      // 拔耳机/蓝牙断开时若正在换源，也必须阻止 load 尾部自动外放。
+      _recordPauseWhileLoading();
       unawaited(_pausePlayback());
     }
     unawaited(_applyVolume());
@@ -556,6 +597,14 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     _reportPlaybackError(error);
+  }
+
+  void _recordPauseWhileLoading() {
+    if (!_loadingSource) {
+      return;
+    }
+    _pauseRequestedWhileLoading = true;
+    _playRequestedWhileLoading = false;
   }
 
   Future<void> _resumeAfterInterruption() async {
@@ -709,8 +758,8 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _publishNotificationError(Object error) {
-    // PlayerException.code 是 int?；error 态断言要求 errorCode 非空。
-    final code = error is PlayerException ? (error.code ?? -1) : -1;
+    // just_audio 的 PlayerException.code 是非空 int；非 PlayerException 用 -1 兜底。
+    final code = error is PlayerException ? error.code : -1;
     final message = error is PlayerException
         ? (error.message ?? error.toString())
         : error.toString();
