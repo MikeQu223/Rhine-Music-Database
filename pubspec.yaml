@@ -40,16 +40,25 @@ dependencies:
   # (shared_preferences) and cache paths (path_provider).
   # M0 §3.8: cached cover images (cached_network_image).
   #
-  # BLOCKING: none of these packages exists in pubspec.lock, so there is no
-  # version+sha256 evidence to copy. `any` below is a registration placeholder,
-  # not an approved constraint; exact versions and lock regeneration require
-  # owner approval. Do not run pub get against this manifest until then.
+  # BLOCKING: the remaining `any` entries below are absent from pubspec.lock, so
+  # there is no version+sha256 evidence to copy; they stay registration
+  # placeholders until owner approval and lock regeneration.
+  #
+  # shared_preferences is pinned to the only artifact the local toolchain has
+  # already resolved: ~/.pub-cache/hosted/pub.dev/shared_preferences-2.5.6. Its
+  # own pubspec declares sdk ^3.11.0 / flutter >=3.41.0; this machine runs
+  # Flutter 3.47.8 (bin/cache/flutter.version.json) with Dart 3.13.7, so both
+  # bounds are satisfied, and every platform package it depends on is cached
+  # (android 2.5.4, foundation 2.6.1, linux 2.4.1, platform_interface 2.4.2,
+  # web 2.4.3, windows 2.4.1, plugin_platform_interface 2.1.8). pubspec.lock is
+  # intentionally NOT regenerated in this stage; resolution still requires an
+  # owner-approved `flutter pub get`.
   # See docs/superpowers/reports/2026-11-08-flutter-config-assets.md.
   just_audio: any # BLOCKED: version pending approval + lock regeneration
   audio_service: any # BLOCKED: version pending approval + lock regeneration
   audio_session: any # BLOCKED: version pending approval + lock regeneration
   flutter_secure_storage: any # BLOCKED: version pending approval + lock regeneration
-  shared_preferences: any # BLOCKED: version pending approval + lock regeneration
+  shared_preferences: ^2.5.6 # evidence: cached 2.5.6 artifact, see note above
   path_provider: any # BLOCKED: version pending approval + lock regeneration
   cached_network_image: any # BLOCKED: version pending approval + lock regeneration
 
