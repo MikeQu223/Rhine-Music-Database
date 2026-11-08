@@ -311,7 +311,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-earlier'),
                 tooltip: '歌词提前 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
                     : null,
                 icon: const Icon(Icons.remove_circle_outline),
               ),
@@ -320,7 +320,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-later'),
                 tooltip: '歌词延后 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
                     : null,
                 icon: const Icon(Icons.add_circle_outline),
               ),
