@@ -63,13 +63,14 @@ final class SceneDrawBinding {
 final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink {
   FlutterSceneVulkanEntry({
     SceneVulkanProbe? probe,
-    this.rejectIncompleteFixture = false,
+    this.rejectIncompleteFixture = true,
   }) : _probe = probe ?? const FlutterGpuVulkanProbe();
 
   final SceneVulkanProbe _probe;
 
-  /// 为 true 时，fixture 缺少实例矩阵或 draw 几何映射会在 load 明确失败；
-  /// 默认 false 保留候选检查视图，但 build 会持续显示不完整数据提示。
+  /// 为 true（默认，fail-closed）时，fixture 缺少实例矩阵或 draw 几何
+  /// 映射会在 load 明确失败；只有显式传 false 才进入候选检查视图，
+  /// 且 build 会持续显示不完整数据提示，生产组合根不得使用该模式。
   final bool rejectIncompleteFixture;
 
   Future<void>? _initializeFuture;

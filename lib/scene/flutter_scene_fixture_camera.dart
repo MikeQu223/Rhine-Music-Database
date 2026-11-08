@@ -21,7 +21,9 @@ final class FixtureProjection extends CameraProjection {
       throw const SceneFixtureException('fixture projection 必须包含 16 个数字');
     }
     final matrix = Matrix4.identity();
-    matrix.setEntry(0, 0, raw[0]);
+    // 引擎是前向 +z 的左手观察系；原始 Qt/OpenGL 视图需要同时翻转
+    // 行 0 与行 2。为了保持同一屏幕 NDC，投影的 x 缩放也必须取反。
+    matrix.setEntry(0, 0, -raw[0]);
     matrix.setEntry(1, 1, raw[5]);
     // 原始矩阵 w = -z；engine 使用 w = +z，因此 x/y 的第三列取反。
     matrix.setEntry(0, 2, -raw[8]);
@@ -242,7 +244,9 @@ final class FixtureCamera extends Camera {
     final eye = target + offset;
     _target = target;
     _eye = eye;
-    _view = _lookAt(eye, target, Vector3(0.0, 1.0, 0.0));
+    // 用 fixture 相机自身的 up 重建，避免首次输入从精确 base view
+    // 跳到世界 up 导致的滚转/基点跳变；baseUp 与 baseForward 正交。
+    _view = _lookAt(eye, target, _baseUp);
   }
 
   static Matrix4 _engineView(List<double> raw) {
@@ -250,7 +254,11 @@ final class FixtureCamera extends Camera {
       throw const SceneFixtureException('fixture view 必须包含 16 个数字');
     }
     final view = Matrix4.fromList(raw);
-    // Qt/OpenGL 相机看向 -z；engine 的 Camera 约定前方为 +z。
+    // Qt/OpenGL 相机看向 -z；engine 的 Camera 约定前方为 +z，且
+    // right = up × forward。只翻 row2 会留下反射（det=-1）并让
+    // Camera.right 与 view row0 相反；row0 必须一起翻转才得到
+    // det=+1 的引擎左手基，投影 m00 已同步取反以保持画面。
+    view.setRow(0, view.getRow(0).scaled(-1.0));
     view.setRow(2, view.getRow(2).scaled(-1.0));
     return view;
   }
