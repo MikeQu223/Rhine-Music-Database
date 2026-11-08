@@ -18,11 +18,9 @@ class MainActivity : FlutterActivity() {
         // systemUiVisibility（API 24-29 上会清掉 LAYOUT_HIDE_NAVIGATION），
         // 提前调用会让三键导航栏不进入 edge-to-edge。
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            // API 35+ 已强制 edge-to-edge；低版本要把系统栏画透明，否则内容会压在默认
-            // 不透明导航栏下面。对比度遮罩交给系统默认策略。
-            @Suppress("DEPRECATION")
-            window.statusBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // 仅 API 29+ 的导航栏有系统对比度兜底；低版本保留主题色，避免三键导航
+            // 按钮在浅色内容上不可见。状态栏保留 Flutter 默认的半透明遮罩。
             @Suppress("DEPRECATION")
             window.navigationBarColor = Color.TRANSPARENT
         }
