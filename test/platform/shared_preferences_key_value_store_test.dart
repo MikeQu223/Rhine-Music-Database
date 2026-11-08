@@ -94,7 +94,7 @@ void main() {
   // 下列用例覆盖 InMemory 平台实现永远造不出来的失败分支：setValue/remove
   // 返回 false、平台抛异常、失败后的 reload() 也失败。
   group('平台失败分支（注入后端）', () {
-    test('write 平台返回 false：抛 StateError、请求 reload、不留幻值', () async {
+    test('write 平台返回 false：抛 StateError、reload 冲掉缓存里的幻值', () async {
       final backend = _FakePreferencesBackend()..setStringResult = false;
       final logs = <String>[];
       final store = SharedPreferencesKeyValueStore.withBackend(
@@ -169,6 +169,8 @@ void main() {
       expect(logs[0], contains('disk-full'));
       expect(logs[1], contains('prefs.reload-failed theme'));
       expect(logs[1], contains('reload down'));
+      // reload 取平台快照失败时缓存不动，幻值仍在；这是已记录的后果。
+      expect(await store.read('theme'), 'dark');
     });
 
     test('reload 失败时原始 StateError 仍是失败原因', () async {
@@ -188,6 +190,7 @@ void main() {
         ),
       );
       expect(backend.reloadCalls, 1);
+      expect(await store.read('theme'), 'dark');
     });
 
     test('日志回调抛错不影响结果，也不跳过 reload', () async {
@@ -221,12 +224,21 @@ void main() {
   });
 }
 
-/// 平台后端替身：只实现适配器依赖的四个操作，便于逐个注入失败。
+/// 平台后端替身：复刻 shared_preferences 的两层结构——插件内存缓存
+/// （`get` 读它）与平台真实值，操作顺序也照插件来：
+/// `setString` 先写缓存再落盘、`remove` 先删缓存再落盘、`reload` 先取
+/// 平台快照再重建缓存（取快照失败时缓存原样保留）。这样失败分支里的
+/// "缓存留下幻值 / reload 把它冲掉"才真的可观察，而不是恒真的断言。
 class _FakePreferencesBackend implements PreferencesBackend {
-  _FakePreferencesBackend([Map<String, Object>? values])
-      : _values = <String, Object>{...?values};
+  _FakePreferencesBackend([Map<String, Object>? platformValues])
+      : _platform = <String, Object>{...?platformValues},
+        _cache = <String, Object>{...?platformValues};
 
-  final Map<String, Object> _values;
+  /// 平台真实值（相当于磁盘）。
+  final Map<String, Object> _platform;
+
+  /// 插件内存缓存，也就是 `SharedPreferences.get` 读到的值。
+  final Map<String, Object> _cache;
 
   int reloadCalls = 0;
   bool setStringResult = true;
@@ -236,16 +248,18 @@ class _FakePreferencesBackend implements PreferencesBackend {
   Object? reloadError;
 
   @override
-  Object? get(String key) => _values[key];
+  Object? get(String key) => _cache[key];
 
   @override
   Future<bool> setString(String key, String value) {
     final Object? failure = setStringError;
+    // 插件先改缓存，所以落盘失败时缓存里已经留下这个值。
+    _cache[key] = value;
     if (failure != null) {
       return Future<bool>.error(failure);
     }
     if (setStringResult) {
-      _values[key] = value;
+      _platform[key] = value;
     }
     return Future<bool>.value(setStringResult);
   }
@@ -253,11 +267,13 @@ class _FakePreferencesBackend implements PreferencesBackend {
   @override
   Future<bool> remove(String key) {
     final Object? failure = removeError;
+    // 插件先删缓存，再调平台；平台失败时磁盘上仍留着旧值。
+    _cache.remove(key);
     if (failure != null) {
       return Future<bool>.error(failure);
     }
     if (removeResult) {
-      _values.remove(key);
+      _platform.remove(key);
     }
     return Future<bool>.value(removeResult);
   }
@@ -267,9 +283,12 @@ class _FakePreferencesBackend implements PreferencesBackend {
     reloadCalls += 1;
     final Object? failure = reloadError;
     if (failure != null) {
+      // 插件先取平台快照，取不到就直接失败，缓存不动。
       return Future<void>.error(failure);
     }
-    // 真实插件会先用平台值重建缓存；替身的 get 就是平台真实状态，无需重建。
+    _cache
+      ..clear()
+      ..addAll(_platform);
     return Future<void>.value();
   }
 }
