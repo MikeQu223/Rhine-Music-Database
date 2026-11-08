@@ -143,6 +143,24 @@ void main() {
     });
   });
 
+  test('混合暂存中已存在的跨平台行可选中并迁移平台', () {
+    final queue = PlaybackQueue()
+      ..replace(
+        <Object?>[
+          makeTrack('n1'),
+          makeTrack('q1', provider: MusicProvider.qq),
+          makeTrack('q2', provider: MusicProvider.qq),
+        ],
+        selected: makeTrack('q2', provider: MusicProvider.qq),
+      );
+
+    expect(queue.selectTrack(makeTrack('q1', provider: MusicProvider.qq)),
+        isTrue);
+    expect(queue.provider, MusicProvider.qq);
+    expect(queue.currentTrack?.id, 'q1');
+    expect(idsOf(queue), <String>['q1', 'q2']);
+  });
+
   test('跨平台曲目不能入队或选中', () {
     final queue = PlaybackQueue()
       ..replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));

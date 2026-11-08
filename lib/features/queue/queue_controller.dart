@@ -21,15 +21,13 @@ class PlaybackQueueController extends ChangeNotifier {
         _ownsQueue = queue == null,
         _history = history {
     _queue.fetcher = fetcher ?? _queue.fetcher;
-    _previousOnChanged = _queue.onChanged;
-    _queue.onChanged = _handleQueueChanged;
+    _queue.addStateListener(_handleQueueChanged);
     _state = _queue.state;
   }
 
   final PlaybackQueue _queue;
   final bool _ownsQueue;
   final PlaybackHistoryStore? _history;
-  void Function(QueueState state)? _previousOnChanged;
   late QueueState _state;
   MusicFailure? _loadFailure;
   bool _disposed = false;
@@ -57,6 +55,9 @@ class PlaybackQueueController extends ChangeNotifier {
   bool get hasNext => _queue.hasNext;
 
   void _handleQueueChanged(QueueState state) {
+    if (_disposed) {
+      return;
+    }
     _state = state;
     _syncLoadFailure();
     _notify();
@@ -152,14 +153,11 @@ class PlaybackQueueController extends ChangeNotifier {
       return;
     }
     _disposed = true;
-    // 只有仍挂在队列上时才解除/恢复；共享队列可能已被另一个控制器接管。
-    if (_queue.onChanged == _handleQueueChanged) {
-      if (_ownsQueue) {
-        _queue.cancelLoad();
-        _queue.onChanged = null;
-      } else {
-        _queue.onChanged = _previousOnChanged;
-      }
+    _queue.removeStateListener(_handleQueueChanged);
+    // 最后一个监听者恰好是队列所有者时，顺带取消在途补全；
+    // 还有共享者时保留请求，避免撤掉别人依赖的结果。
+    if (_ownsQueue && !_queue.hasStateListeners) {
+      _queue.cancelLoad();
     }
     super.dispose();
   }
