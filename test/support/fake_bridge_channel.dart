@@ -52,7 +52,8 @@ class FakeBridgeChannel implements BridgeChannel {
     int id,
     Map<String, Object?> body, {
     Map<String, String> cookies = const <String, String>{},
-    List<Object?> qqSessions = const <Object?>[],
+    // null 表示响应里没有 qqSessions 键；显式传 [] 才表达「清空会话」。
+    List<Object?>? qqSessions,
     Map<String, Object?>? kugouCredentials,
     String credentialKey = '',
   }) {
@@ -64,7 +65,7 @@ class FakeBridgeChannel implements BridgeChannel {
       'cookies': cookies.entries
           .map((entry) => entry.key + '=' + entry.value + '; Path=/; HttpOnly')
           .toList(growable: false),
-      'qqSessions': qqSessions,
+      if (qqSessions != null) 'qqSessions': qqSessions,
       if (kugouCredentials != null) 'kugouCredentials': kugouCredentials,
       if (credentialKey.isNotEmpty) '_credentialKey': credentialKey,
     };
