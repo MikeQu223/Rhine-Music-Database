@@ -88,11 +88,28 @@ class JustAudioEngine implements AudioEngine {
   Duration _position = Duration.zero;
   // 换源期间忽略旧音源的 position 流，避免把上一首的位置当作新音源起点。
   bool _loadingSource = false;
+  // load 已受理但还在等 bootstrap/transport 就绪；此时还没有音源，但中断/拔耳机
+  // 已应被视为作用于本次加载意图，否则初始化窗口内的事件会被漏掉。
+  bool _loadRequested = false;
   // 每次换源/停止都会自增；旧音源的异步结果凭此判断是否已被取代。
   int _sourceGeneration = 0;
   // 换源期间用户主动按下的暂停/播放意图；load 尾部据此覆盖调用时冻结的 startPaused。
   bool _pauseRequestedWhileLoading = false;
   bool _playRequestedWhileLoading = false;
+  // 中断开始前的显式播放意图；中断在 load 结束前结束时用它恢复，避免用户
+  // 在来电前按下的播放被 _recordPauseWhileLoading 永久吞掉。
+  bool _playIntentBeforeInterruption = false;
+  // 引擎侧的中断状态：来电/未知中断开始即置位，结束才清除。
+  // 它不随 onScopeSwitch 清除，因此 stop() 之后的新 load 仍知道中断尚未结束。
+  bool _interruptionActive = false;
+  // 起播请求已发出但播放器尚未确认 playing=true 的窗口。此窗口内
+  // _loadingSource 已为 false、_playing 仍为 false，必须靠它让拔耳机/来电
+  // 仍能取消起播，而不是等到声音已经送出。
+  bool _startPending = false;
+  // transport.play() 已经调用；用于区分“起播前的 paused 事件”和起播后的暂停/失败。
+  bool _startPlayRequested = false;
+  // 起播令牌：暂停/停止/新的起播都会自增，异步 setVolume 返回后据此取消过期起播。
+  int _startEpoch = 0;
   // 本次 load 调用时的 startPaused；换源窗口内用于还原“本来是否该起播”。
   bool _loadingStartPaused = false;
   Duration? _duration;
@@ -111,10 +128,15 @@ class JustAudioEngine implements AudioEngine {
   /// 换源窗口内 _playing 已被置 false；若策略只看它，拔耳机/来电就会被
   /// 当成“未播放”而放过，load 尾部仍会自动起播并可能从扬声器外放。
   bool get _playbackActiveOrIntended {
-    if (_playing) {
+    // 播放完成后的 _playing 仍为 true（just_audio 语义），但此时不应再触发
+    // 中断暂停/恢复；真正的下一次起播会在 play() 里清掉 _completed。
+    if (_playing && !_completed) {
       return true;
     }
-    if (!_loadingSource) {
+    if (_startPending || _startPlayRequested) {
+      return true;
+    }
+    if (!_loadingSource && !_loadRequested) {
       return false;
     }
     if (_playRequestedWhileLoading) {
@@ -168,26 +190,40 @@ class JustAudioEngine implements AudioEngine {
         '仅支持 http/https 音频地址',
       );
     }
+    final generation = ++_sourceGeneration;
+    _cancelStart();
+    _playIntentBeforeInterruption = false;
+    // 若上一首因来电/其他中断暂停且中断仍未结束，新的 load 也不能自动起播。
+    // _interruptionActive 不随 onScopeSwitch 清除，因为控制器在 play() 里先
+    // engine.stop()（会清 pendingResume），再 load()；只看 policy 会永远漏掉。
+    final interruptedBeforeLoad =
+        _policy.pendingResume || _interruptionActive;
+    _pauseRequestedWhileLoading = interruptedBeforeLoad;
+    _playRequestedWhileLoading = false;
+    _loadingStartPaused = request.startPaused;
+    _loadRequested = true;
+
     await _ready;
     if (_disposed) {
+      _loadRequested = false;
       throw StateError('JustAudioEngine 已释放，无法加载音频');
+    }
+    if (generation != _sourceGeneration) {
+      // 本次 load 已被 stop 或更新的 load 取代；新请求拥有 _loadRequested，
+      // 这里不能清掉它，也不能继续装载旧音源。
+      return;
     }
     final bootstrapError = _bootstrapError;
     if (bootstrapError != null) {
+      _loadRequested = false;
       throw StateError('音频服务初始化失败：$bootstrapError');
     }
     final transport = _transport;
     if (transport == null) {
+      _loadRequested = false;
       throw StateError('音频传输层尚未就绪');
     }
 
-    final generation = ++_sourceGeneration;
-    // 若上一首因来电/其他中断暂停且中断仍未结束，新的 load 也不能自动起播。
-    // 必须在 onScopeSwitch() 清掉 pendingResume 之前读取。
-    final interruptedBeforeLoad = _policy.pendingResume;
-    _pauseRequestedWhileLoading = interruptedBeforeLoad;
-    _playRequestedWhileLoading = false;
-    _loadingStartPaused = request.startPaused;
     _policy.onScopeSwitch();
     _hasSource = true;
     _completed = false;
@@ -201,6 +237,7 @@ class JustAudioEngine implements AudioEngine {
     // 若继续使用 _position，新音源会被 seek 到上一首的位置。
     final startPosition = _position;
     _loadingSource = true;
+    _loadRequested = false;
     _emit();
     _publishNotificationState();
 
@@ -232,10 +269,13 @@ class JustAudioEngine implements AudioEngine {
         return;
       }
       _loadingSource = false;
+      _loadRequested = false;
       _hasSource = false;
       _playing = false;
       _completed = false;
       _duration = null;
+      _cancelStart();
+      _playIntentBeforeInterruption = false;
       _processingState = ProcessingState.idle;
       _emit(error: error, recoverable: isRetryablePlaybackError(error));
       // 加载失败时通知不能停留在 loading；否则媒体通知/前台服务会一直显示加载中。
@@ -252,7 +292,11 @@ class JustAudioEngine implements AudioEngine {
         : _pauseRequestedWhileLoading;
     _pauseRequestedWhileLoading = false;
     _playRequestedWhileLoading = false;
+    _playIntentBeforeInterruption = false;
     if (shouldPause) {
+      // 安全取舍：若来电/拔耳机跨越 load 结束，这里把隐式中断暂停固化为显式
+      // 暂停（suppressAutoResume=true），通话结束后宁可保持暂停也不自动外放。
+      // 若产品要求通话结束自动续播，应新增 onImplicitPause()，不能复用本分支。
       _policy.onExplicitPause();
       await _pausePlayback();
     } else {
@@ -289,6 +333,8 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
+    // 起播可能还卡在 setVolume 的异步窗口里；先取消令牌，避免暂停后又被拉起。
+    _cancelStart();
     _policy.onExplicitPause();
     if (_loadingSource) {
       // 慢速加载中用户按了暂停：记录意图，load 尾部不得再自动起播。
@@ -330,9 +376,11 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
+    _cancelStart();
     _policy.onScopeSwitch();
     _sourceGeneration++;
     _loadingSource = false;
+    _loadRequested = false;
     _hasSource = false;
     _completed = false;
     _playing = false;
@@ -357,6 +405,9 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     _disposed = true;
+    _cancelStart();
+    _loadRequested = false;
+    _playIntentBeforeInterruption = false;
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
@@ -506,12 +557,20 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     if (event.begin) {
+      if (event.type == AudioInterruptionType.pause ||
+          event.type == AudioInterruptionType.unknown) {
+        // 独立于 AudioSessionPolicy 记录“中断仍 active”。控制器的 play() 会先
+        // stop() 清掉 policy.pendingResume，只有引擎自己的标记能跨换源保留。
+        _interruptionActive = true;
+      }
       final action = _policy.onInterruptionBegan(
         event.type,
         playing: _playbackActiveOrIntended,
       );
       if (action == AudioDuckAction.pause) {
-        // 加载期间来电同样要记成暂停意图，否则 load 尾部仍会自动起播。
+        // 加载/起播窗口内来电：先保存用户此前的播放意图，再记录暂停并取消起播。
+        _playIntentBeforeInterruption = _playRequestedWhileLoading;
+        _cancelStart();
         _recordPauseWhileLoading();
         unawaited(_pausePlayback());
       } else if (action == AudioDuckAction.duck) {
@@ -519,18 +578,26 @@ class JustAudioEngine implements AudioEngine {
       }
       return;
     }
+    if (event.type == AudioInterruptionType.pause ||
+        event.type == AudioInterruptionType.unknown) {
+      _interruptionActive = false;
+    }
     final action = _policy.onInterruptionEnded(event.type);
     if (action == AudioResumeAction.resume) {
-      if (_loadingSource) {
-        // 新音源还没装好：撤销加载期间的暂停意图，由 load 尾部按原意图起播，
+      if (_loadingSource || _loadRequested) {
+        // 新音源还没装好：恢复用户显式播放意图，由 load 尾部决定是否起播，
         // 不能在这里对尚未加载的播放器调用 play()。
         _pauseRequestedWhileLoading = false;
+        if (_playIntentBeforeInterruption) {
+          _playRequestedWhileLoading = true;
+        }
       } else {
         unawaited(_resumeAfterInterruption());
       }
     } else if (action == AudioResumeAction.unduck) {
       unawaited(_applyVolume());
     }
+    _playIntentBeforeInterruption = false;
   }
 
   void _onBecomingNoisy() {
@@ -541,8 +608,15 @@ class JustAudioEngine implements AudioEngine {
       playing: _playbackActiveOrIntended,
     );
     if (action == AudioDuckAction.pause) {
-      // 拔耳机/蓝牙断开时若正在换源，也必须阻止 load 尾部自动外放。
+      // 拔耳机/蓝牙断开时若正在换源或起播尚未确认，也必须阻止自动外放。
+      _playIntentBeforeInterruption = false;
+      _cancelStart();
       _recordPauseWhileLoading();
+      unawaited(_pausePlayback());
+    } else if (_startPending || _startPlayRequested) {
+      // 兜底：起播窗口内即便策略因播放器状态滞后返回 none，也取消起播并暂停。
+      _playIntentBeforeInterruption = false;
+      _cancelStart();
       unawaited(_pausePlayback());
     }
     unawaited(_applyVolume());
@@ -556,6 +630,11 @@ class JustAudioEngine implements AudioEngine {
     // 换源窗口内旧音源的 completed 不得写进新音源；新音源完成后由后续事件正常上报。
     if (_loadingSource && state.processingState == ProcessingState.completed) {
       return;
+    }
+    if (state.playing) {
+      // 播放器已确认起播，起播窗口结束；之后的拔耳机/来电走正常 playing 分支。
+      _startPending = false;
+      _startPlayRequested = false;
     }
     _playing = state.playing;
     _processingState = state.processingState;
@@ -599,8 +678,28 @@ class JustAudioEngine implements AudioEngine {
     _reportPlaybackError(error);
   }
 
+  void _beginStart() {
+    _startEpoch++;
+    _startPending = true;
+    _startPlayRequested = false;
+  }
+
+  void _cancelStart() {
+    _startEpoch++;
+    _startPending = false;
+    _startPlayRequested = false;
+  }
+
+  void _finishStart(int epoch) {
+    if (epoch != _startEpoch) {
+      return;
+    }
+    _startPending = false;
+    _startPlayRequested = false;
+  }
+
   void _recordPauseWhileLoading() {
-    if (!_loadingSource) {
+    if (!_loadingSource && !_loadRequested) {
       return;
     }
     _pauseRequestedWhileLoading = true;
@@ -618,8 +717,14 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
+    _beginStart();
+    final startEpoch = _startEpoch;
     await _applyVolume();
+    // 音量设置是平台通道异步调用；期间拔耳机/来电/用户暂停都会 _cancelStart()，
+    // 因而这里必须先验令牌再调用 transport.play()，不能只依赖 getter。
     if (_disposed ||
+        startEpoch != _startEpoch ||
+        !_startPending ||
         (generation != null && generation != _sourceGeneration) ||
         (generation == null && !_hasSource)) {
       return;
@@ -627,14 +732,21 @@ class JustAudioEngine implements AudioEngine {
     unawaited(_ensureNotificationPermission());
     final transport = _transport;
     if (transport == null) {
+      _cancelStart();
       return;
     }
-    unawaited(_playTransport(transport, generation: generation));
+    _startPlayRequested = true;
+    unawaited(_playTransport(
+      transport,
+      generation: generation,
+      startEpoch: startEpoch,
+    ));
   }
 
   Future<void> _playTransport(
     JustAudioTransport transport, {
     int? generation,
+    int? startEpoch,
   }) async {
     try {
       // `play()` only completes when playback is paused, stopped or finished,
@@ -648,6 +760,10 @@ class JustAudioEngine implements AudioEngine {
         return;
       }
       _reportPlaybackError(error);
+    } finally {
+      if (startEpoch != null) {
+        _finishStart(startEpoch);
+      }
     }
   }
 
@@ -736,6 +852,7 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
+    _cancelStart();
     _playing = false;
     _completed = false;
     _processingState = ProcessingState.idle;
