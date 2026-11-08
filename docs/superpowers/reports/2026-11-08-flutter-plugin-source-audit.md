@@ -121,9 +121,9 @@ Navigator.of(context).push(
 
 补充：`MusicBridge/upstream/source.json` 记录 YesPlayMusic 的 repo/commit 与 `auth.js`、`user.js`、`LICENSE` 的哈希；`MusicBridge/lyrics-source.json` 记录 LyricsKit 的 rev 与 adapted Files。二者是来源证据，不是许可证替代品。
 
-## 6. 打包文本校验值
+## 6. 打包许可证文件校验值
 
-以下为当前工作树的精确字节数/sha256；在当前工作树内，源文件与副本逐字节一致。仓库文本行尾规范为 LF：QQ LICENSE 与 ATTRIBUTION 的源文件为 CRLF。Git 提交后的 LF blob 为 1057 B（Git blob id `8b23445f4a55ae5f9e38055dec94b27ef2b14150`，内容 sha256 `feb87a2e0c305de3464cc44077da5393c52d8ca6362d37427157d04ec6f4510d`）与 1025 B（Git blob id `17ffa6c1833090755140d9b87e645f6d9decf913`，内容 sha256 `a6ca466071633cf0d640d23c9acecad7947a6de960bae2bb5d8f453a9f9482e6`）；检出后文案不变，仅行尾不同。`git diff --check cee8dab..86faeae` 还会报告 `LICENSE-noto-sans-symbols-2.txt:21` 与 `LICENSE-qq-music-api.txt:3` 的 trailing whitespace；两处均为上游原文，按字节保真保留，未 trim。
+以下为当前工作树的精确字节数/sha256；在当前工作树内，源文件与副本逐字节一致。仓库文本行尾规范为 LF：QQ LICENSE 与 ATTRIBUTION 的源文件为 CRLF。Git 提交后的 LF blob 为 1057 B（Git blob id `8b23445f4a55ae5f9e38055dec94b27ef2b14150`，内容 sha256 `feb87a2e0c305de3464cc44077da5393c52d8ca6362d37427157d04ec6f4510d`）与 1025 B（Git blob id `17ffa6c1833090755140d9b87e645f6d9decf913`，内容 sha256 `a6ca466071633cf0d640d23c9acecad7947a6de960bae2bb5d8f453a9f9482e6`）；检出后文案不变，仅行尾不同。MiSans PDF 为二进制，Git 不做行尾转换，打包副本的 Git blob id 与源文件同为 `1fe2a6fb53f35da55fe3bf93b14ce2f37bbc2c53`。`git diff --check cee8dab..86faeae` 还会报告 `LICENSE-noto-sans-symbols-2.txt:21` 与 `LICENSE-qq-music-api.txt:3` 的 trailing whitespace；两处均为上游原文，按字节保真保留，未 trim。
 
 | 文件（当前工作树） | 字节 | sha256 |
 |---|---:|---|
@@ -137,6 +137,7 @@ Navigator.of(context).push(
 | LICENSE-lyrics-kit.txt | 16725 | `1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5` |
 | LICENSE-noto-sans-symbols-2.txt | 4383 | `b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0` |
 | STATUS-3d-engine.txt | 905 | `4ef9d73a41d1f317a9b6c9c404486b855ffcdcf1922d89ad1653f18ac2c8b8ac` |
+| LICENSE-misans.pdf | 79535 | `4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86` |
 
 ## 7. 3D 引擎
 
@@ -148,7 +149,7 @@ Navigator.of(context).push(
 ## 8. 字体、旧桌面组件与其他边界
 
 - **Noto Sans Symbols 2**：OFL 文本已打包为 `LICENSE-noto-sans-symbols-2.txt`；对应字体在 `Assets/fonts/NotoSansSymbols2-Regular.ttf`。
-- **RhineMiSans**：仓库只有 `licenses/MiSans-license.pdf`（79535 B 的 PDF），没有可注册的文本形式；本阶段未把它转写、未伪造文本，也未把它注册到 LicenseRegistry。MiSans 许可证展示仍是 PENDING。
+- **RhineMiSans**：源文件 `licenses/MiSans-license.pdf`（79535 B）已按原始字节复制为 `assets/legal/LICENSE-misans.pdf`，`cmp` 逐字节一致，sha256 `4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86`（§6）；`assets/legal/` 目录注册已覆盖该文件。Flutter `LicensePage` 不能渲染 PDF，因此本阶段没有把它注册为文本 `LicenseEntry`、没有转写或伪造文本；原始 PDF 许可证已随包，运行时包内存在性、权利与发布审计仍为 PENDING。
 - **Flutter 引擎**：Flutter 的 `services/binding.dart:191` 自动注册 `NOTICES` 收集器，依赖包的 LICENSE 由 Flutter 工具生成的 `NOTICES` 提供；本阶段没有手工复制 Flutter 引擎许可证，也没有用 Three.js 文本冒充它。
 - **旧桌面/Android 组件**：Qt、FFmpeg、Microsoft Clarity、Bugly 等属于旧包或桌面构建，不是当前 Flutter 包的依赖；它们的文本仍在仓库 `licenses/` 与 `NOTICE` 中。不能据此宣称新 Flutter 包已覆盖 Qt/FFmpeg 许可证，也不能宣称全量无遥测。
 - **NOTICE 缺陷**：`NOTICE:113` 声称 Node 许可证在 `MusicBridge/NODE-LICENSE`，该路径不存在；实际完整文本是 `licenses/nodejs-mobile/LICENSE`，本阶段已按实际路径打包。该 NOTICE 修正不属于本 scope，留给文档/法务 owner。
@@ -158,6 +159,7 @@ Navigator.of(context).push(
 已做（只读静态检查）：
 
 - 在当前工作树内逐字节复制并比对源文件 sha256（§6；Git 行尾规范化说明同节）。
+- 复制 MiSans 原始 PDF 并用 `cmp`/sha256 验证字节一致（§6）；未转写、未执行、未渲染 PDF。
 - 读取包归档的 pubspec、LICENSE、原生目录、Android manifest 与 example 接入要求。
 - 读取 pub.dev metadata 的版本、发布日期、SDK 约束与 `archive_sha256`。
 - 静态检查直接导入：qr_flutter、flutter_secure_storage、shared_preferences、path_provider 有实际导入；just_audio、audio_service、audio_session、cached_network_image 无导入。
@@ -173,7 +175,7 @@ Navigator.of(context).push(
 
 ## 10. 结论
 
-本阶段把 §7 已能证实的许可证文本真实打包，并提供了不侵入 app 的窄注册 API 与可复用页面。八个声明插件的用途/许可证/原生代码/可替换性/维护代理已逐项记录；但八个包尚未被 lock 解析，shared_preferences 平台子包未锁，MiSans 仍是 PDF-only，3D 引擎未选型，旧包遥测声明不能被新包继承。因此本报告只声明“源码与许可证打包阶段完成”，不声明构建、测试、发布或全量无遥测通过。
+本阶段把 §7 已能证实的许可证文本与 MiSans 原始 PDF 真实打包，并提供了不侵入 app 的窄注册 API 与可复用页面。八个声明插件的用途/许可证/原生代码/可替换性/维护代理已逐项记录；但八个包尚未被 lock 解析，shared_preferences 平台子包未锁，MiSans 原始 PDF 已随包但 LicensePage 不能渲染（运行时存在性/权利/发布审计仍 PENDING），3D 引擎未选型，旧包遥测声明不能被新包继承。因此本报告只声明“源码与许可证打包阶段完成”，不声明构建、测试、发布或全量无遥测通过。
 
 ## 11. 引用
 
