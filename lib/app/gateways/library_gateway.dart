@@ -4,6 +4,7 @@
 /// 找回账号实际所属版本；查不到时明确失败，绝不默认写进标准版。
 library;
 
+import '../../bridge/music_gateway.dart';
 import '../../core/json.dart';
 import '../../data/repositories/gateway_repositories.dart';
 import '../../domain/domain.dart';
@@ -26,6 +27,7 @@ class BridgeLibraryGateway implements LibraryGateway {
   final AccountScope? _preferredScope;
 
   static const int _artistPageSize = 30;
+  static const int _trackPageSize = 100;
 
   @override
   Future<PageResult<MediaItem>> likedTracks(
@@ -34,6 +36,11 @@ class BridgeLibraryGateway implements LibraryGateway {
   }) {
     final scope = _scopeOf(account);
     return _runtime.withGateway(scope, (gateway) async {
+      if (gateway.provider == MusicProvider.netease) {
+        // 网易云客户端只暴露 likedIDs + songs，没有 likedSongs。
+        final ids = await gateway.likedIDs(account.uid);
+        return _songsPage(gateway, ids, offset);
+      }
       final page = await gateway.likedSongs(offset: offset);
       return PageResult<MediaItem>(
         items: page.items,
@@ -47,10 +54,22 @@ class BridgeLibraryGateway implements LibraryGateway {
   @override
   Future<PageResult<MediaItem>> playlists(Account account, {int offset = 0}) {
     final scope = _scopeOf(account);
-    return _runtime.withGateway(
-      scope,
-      (gateway) => gateway.userPlaylists(account.uid),
-    );
+    return _runtime.withGateway(scope, (gateway) async {
+      // 三个来源的 userPlaylists 都返回完整列表且不接受 offset；这里在完整
+      // 结果上切页，保证端口调用方拿到的 offset 不被静默丢弃。
+      final page = await gateway.userPlaylists(account.uid);
+      if (offset <= 0) {
+        return page;
+      }
+      final start = offset < page.items.length ? offset : page.items.length;
+      final items = page.items.sublist(start);
+      return PageResult<MediaItem>(
+        items: items,
+        total: page.total > 0 ? page.total : page.items.length,
+        rawCount: items.length,
+        more: false,
+      );
+    });
   }
 
   @override
@@ -59,6 +78,15 @@ class BridgeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final scope = _scopeOf(account);
+    if (account.provider == MusicProvider.kugou) {
+      // 酷狗 worker 的 likedAlbums 明确抛出不支持，这里提前给出可读文案。
+      return Future<PageResult<MediaItem>>.error(
+        const MusicFailure(
+          kind: MusicFailureKind.unsupported,
+          message: '酷狗 API 未提供收藏专辑读取，请从搜索或歌单浏览专辑',
+        ),
+      );
+    }
     return _runtime.withGateway(
       scope,
       (gateway) => gateway.likedAlbums(offset: offset),
@@ -71,6 +99,14 @@ class BridgeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final scope = _scopeOf(account);
+    if (account.provider != MusicProvider.netease) {
+      return Future<PageResult<MediaItem>>.error(
+        const MusicFailure(
+          kind: MusicFailureKind.unsupported,
+          message: '当前来源暂不支持收藏歌手',
+        ),
+      );
+    }
     return _runtime.withGateway(scope, (gateway) async {
       final body = await gateway.raw(
         '/artist/sublist',
@@ -93,6 +129,37 @@ class BridgeLibraryGateway implements LibraryGateway {
   }) {
     final scope = _scopeOf(account);
     return _runtime.withGateway(scope, (gateway) async {
+      if (gateway.provider == MusicProvider.netease) {
+        // 网易云客户端没有 trackPage；详情返回全量 trackIds，按 100 分页取歌。
+        final body = await gateway.raw(
+          '/playlist/detail',
+          params: <String, Object?>{'id': playlist.id},
+          dedupe: false,
+        );
+        final info = asJsonMap(body['playlist']);
+        final ids = _ids(info?['trackIds']);
+        return _songsPage(gateway, ids, offset);
+      }
+      if (gateway.provider == MusicProvider.qq) {
+        // QQ 客户端没有 trackPage；detail 会按真实歌单路由分页。
+        final detail = await gateway.detail(playlist);
+        final start = offset < 0 ? 0 : offset;
+        final end = start + _trackPageSize < detail.tracks.length
+            ? start + _trackPageSize
+            : detail.tracks.length;
+        final items = start < detail.tracks.length
+            ? detail.tracks.sublist(start, end)
+            : const <Track>[];
+        final total = playlist.trackCount > 0
+            ? playlist.trackCount
+            : start + items.length;
+        return PageResult<MediaItem>(
+          items: items,
+          total: total,
+          rawCount: items.length,
+          more: start + items.length < total,
+        );
+      }
       final page = await gateway.trackPage(playlist, offset);
       return PageResult<MediaItem>(
         items: page.items,
@@ -149,7 +216,7 @@ class BridgeLibraryGateway implements LibraryGateway {
     final scope = _scopeOf(account);
     return _runtime.withGateway(scope, (gateway) async {
       await GatewayLibraryRepository(gateway).mutate(
-        '/playlist/name',
+        '/playlist/name/update',
         <String, Object?>{
           'id': playlist.id,
           'name': name,
@@ -205,6 +272,48 @@ class BridgeLibraryGateway implements LibraryGateway {
         },
       );
     });
+  }
+
+  /// 把一组歌曲 id 按 100 条分页，并调用各来源都实际存在的 songs 接口。
+  Future<PageResult<MediaItem>> _songsPage(
+    MusicGateway gateway,
+    List<String> ids,
+    int offset,
+  ) async {
+    final start = offset < 0 ? 0 : offset;
+    if (start >= ids.length) {
+      return PageResult<MediaItem>(total: ids.length);
+    }
+    final end = start + _trackPageSize < ids.length
+        ? start + _trackPageSize
+        : ids.length;
+    final pageIds = ids.sublist(start, end);
+    final tracks = await gateway.songs(pageIds);
+    return PageResult<MediaItem>(
+      items: tracks,
+      total: ids.length,
+      rawCount: pageIds.length,
+      more: end < ids.length,
+    );
+  }
+
+  List<String> _ids(Object? value) {
+    final result = <String>[];
+    for (final entry in asJsonList(value)) {
+      if (entry is String && entry.isNotEmpty) {
+        result.add(entry);
+      } else if (entry is num) {
+        result.add(entry.toString());
+      } else {
+        final id = asJsonMap(entry)?['id'];
+        if (id is String && id.isNotEmpty) {
+          result.add(id);
+        } else if (id is num) {
+          result.add(id.toString());
+        }
+      }
+    }
+    return result;
   }
 
   AccountScope _scopeOf(Account account) {
