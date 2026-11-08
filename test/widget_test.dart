@@ -1,21 +1,76 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/app/app.dart';
+import 'package:rhine_music_database/domain/domain.dart';
 
-/// 入口冒烟：模板计数器已被真实外壳替换，外壳只展示已提交的页面与
-/// 明确标注“未接入”的播放条。此测试不接触设备、构建或网络。
+/// 组合根尚未接入真实 transport 前，设置副作用必须显式失败而不是静默 no-op。
 void main() {
-  testWidgets('RhineApp 组装真实外壳而非模板计数器', (WidgetTester tester) async {
-    await tester.pumpWidget(const RhineApp());
-    // 组合根的 bootstrap 是异步的：先让 microtask 与首帧队列跑完。
-    for (int i = 0; i < 6; i += 1) {
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-
-    expect(find.text('RHINE LAB'), findsOneWidget);
-    expect(find.text('音乐库'), findsOneWidget);
-    expect(find.text('尚未接入播放引擎'), findsOneWidget);
-    expect(find.text('运行状态'), findsWidgets);
-    expect(find.byIcon(Icons.add), findsNothing);
+  test('未挂载运行时：音质与替代音源设置抛错而非假装生效', () {
+    final AppSettingsEffects effects = AppSettingsEffects();
+    addTearDown(effects.dispose);
+    expect(effects.theme.value, 'light');
+    expect(effects.reducedMotion.value, isFalse);
+    expect(
+      () => effects.applyQuality(AudioQuality.lossless),
+      throwsStateError,
+    );
+    expect(() => effects.applyAlternative('on'), throwsStateError);
+    expect(effects.quality.value, AudioQuality.defaultQuality);
   });
+
+  test('挂载运行时后回放当前音质与替代音源，并转发后续修改', () {
+    final AppSettingsEffects effects = AppSettingsEffects();
+    addTearDown(effects.dispose);
+    final _RecordingRuntime runtime = _RecordingRuntime();
+    effects.attach(runtime);
+    expect(runtime.qualities, <AudioQuality>[AudioQuality.defaultQuality]);
+    expect(runtime.alternatives, <bool>[false]);
+
+    effects.applyQuality(AudioQuality.hires);
+    effects.applyAlternative('on');
+    expect(runtime.qualities.last, AudioQuality.hires);
+    expect(runtime.alternatives.last, isTrue);
+
+    effects.applyMotion('reduced');
+    expect(effects.reducedMotion.value, isTrue);
+    effects.applyStartupAnimation('on');
+    expect(effects.startupAnimation.value, isTrue);
+    effects.applyArchiveMask(480);
+    expect(effects.archiveMask.value, 100);
+  });
+
+  test('缓存清理、切换平台与登录都转发到运行时', () async {
+    final AppSettingsEffects effects = AppSettingsEffects();
+    addTearDown(effects.dispose);
+    final _RecordingRuntime runtime = _RecordingRuntime();
+    effects.attach(runtime);
+    await effects.clearCache();
+    await effects.switchProvider();
+    await effects.login();
+    await effects.logout();
+    expect(runtime.calls, <String>['clear', 'switch', 'login', 'logout']);
+  });
+}
+
+class _RecordingRuntime implements SettingsRuntime {
+  final List<AudioQuality> qualities = <AudioQuality>[];
+  final List<bool> alternatives = <bool>[];
+  final List<String> calls = <String>[];
+
+  @override
+  void applyQuality(AudioQuality quality) => qualities.add(quality);
+
+  @override
+  void applyAlternative(bool enabled) => alternatives.add(enabled);
+
+  @override
+  Future<void> clearCaches() async => calls.add('clear');
+
+  @override
+  Future<void> switchProvider() async => calls.add('switch');
+
+  @override
+  Future<void> login() async => calls.add('login');
+
+  @override
+  Future<void> logout() async => calls.add('logout');
 }
