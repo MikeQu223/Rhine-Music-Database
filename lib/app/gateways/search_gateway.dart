@@ -1,9 +1,10 @@
-/// 搜索端口的生产适配器：先按平台限制校验关键词，再取该平台独占的网关执行。
+/// 搜索端口的生产适配器：先按平台限制校验关键词，再在目标作用域的租约内搜索。
 library;
 
+import '../../data/repositories/gateway_repositories.dart';
 import '../../domain/models/library_item.dart';
-import '../../domain/music_failure.dart';
 import '../../domain/models/page_result.dart';
+import '../../domain/music_failure.dart';
 import '../../domain/provider.dart';
 import '../../features/accounts/domain/account_scope.dart';
 import '../../features/search/domain/search_gateway.dart';
@@ -13,7 +14,7 @@ import 'gateway_runtime.dart';
 /// 把 `SearchGateway` 接到桥接运行时。
 ///
 /// 校验顺序与 UI 层一致：空串/超长先失败，不触碰桥接通道；本地来源直接拒绝。
-/// 每个平台用 `AccountScope.forProvider` 取网关（酷狗固定标准版），
+/// 搜索在 [GatewayRuntime.withGateway] 的租约内执行，酷狗固定标准版，
 /// 保证请求不会落到别的账号或别的酷狗版本上。
 class BridgeSearchGateway implements SearchGateway {
   BridgeSearchGateway(this._runtime);
@@ -41,7 +42,13 @@ class BridgeSearchGateway implements SearchGateway {
         message: '搜索起始位置无效',
       );
     }
-    final gateway = await _runtime.ready(AccountScope.forProvider(provider));
-    return gateway.search(normalized, kind: kind, offset: offset);
+    return _runtime.withGateway(
+      AccountScope.forProvider(provider),
+      (gateway) => GatewaySearchRepository(gateway).search(
+        normalized,
+        kind: kind,
+        offset: offset,
+      ),
+    );
   }
 }
