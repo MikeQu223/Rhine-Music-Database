@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../bridge/bridge_types.dart';
 import '../bridge/music_gateway.dart';
+import '../cache/scoped_response_cache.dart';
 import '../data/cache_store.dart';
 import '../data/credential_store.dart';
 import '../data/key_value_store.dart';
@@ -28,6 +29,7 @@ import '../features/queue/queue.dart';
 import '../features/search/search.dart';
 import '../features/settings/settings.dart';
 import '../scene/scene_backend.dart';
+import '../ui/core/images/rhine_cover_cache.dart';
 import 'app_audio_notifications.dart';
 import 'app_bridge_lifecycle.dart';
 import 'app_detail_actions.dart';
@@ -35,6 +37,7 @@ import 'app_detail_page_host.dart';
 import 'app_effects.dart';
 import 'app_gateways.dart';
 import 'app_media_actions.dart';
+import 'app_response_cache.dart';
 import 'app_router.dart';
 import 'app_sheets.dart';
 import 'app_storage.dart';
@@ -59,6 +62,8 @@ class AppComposition extends ChangeNotifier {
     AccountScope initialScope = const AccountScope(MusicProvider.netease),
     SessionStore? sessionStore,
     JsonCacheStore? cacheStore,
+    ScopedResponseCache? responseCache,
+    RhineCoverCache? coverCache,
     Future<void> Function()? clearPersistedCaches,
     void Function(String message)? log,
   })  : _storage = storage,
@@ -73,6 +78,7 @@ class AppComposition extends ChangeNotifier {
         _disposeAudioEngine = disposeAudioEngine,
         _sessionStore = sessionStore,
         _cacheStore = cacheStore,
+        _coverCache = coverCache,
         _clearPersistedCaches = clearPersistedCaches,
         _scope = initialScope,
         _log = log,
@@ -80,6 +86,22 @@ class AppComposition extends ChangeNotifier {
     preferences = _preferences ?? KeyValuePreferencesStore(_storage, log: log);
     settingsStore = SettingsStore(_storage);
     history = JsonPlaybackHistoryStore(preferences);
+    final ScopedResponseCache? scopedResponseCache = responseCache;
+    _responseCache = scopedResponseCache == null
+        ? null
+        : ResponseCacheClient(
+            cache: scopedResponseCache,
+            // 延迟读取 session：作用域键只在真实请求发生时求值。
+            // 仅当账号属于该缓存作用域的 provider 时才写入 uid；跨平台条目
+            // 必须用匿名键，不能把当前平台的账号 uid 记到别的 provider 下。
+            scopeKeyOf: (AccountScope scope) => responseCacheScopeKey(
+              scope,
+              uid: session.account.provider == scope.provider
+                  ? session.account.uid
+                  : '',
+            ),
+            log: log,
+          );
     // 唯一的热通道包装：GatewayRuntime 的协调器与网关都看到同一份 lifecycle，
     // 不会因为订阅晚到而丢掉首个 ready/exit 事件。
     _lifecycleChannel = LifecycleReplayChannel(_channel);
@@ -90,22 +112,36 @@ class AppComposition extends ChangeNotifier {
       onHealth: _onHealth,
       log: log,
     );
-    _detailRepository = RuntimeDetailRepository(_runtime, () => _scope);
-    _playbackRepository = RuntimePlaybackRepository(_runtime, () => _scope);
+    _detailRepository = RuntimeDetailRepository(
+      _runtime,
+      () => _scope,
+      responseCache: _responseCache,
+    );
+    _playbackRepository = RuntimePlaybackRepository(
+      _runtime,
+      () => _scope,
+      responseCache: _responseCache,
+    );
     _lyricsRepository = RuntimeLyricsRepository(
       _runtime,
       () => _scope,
       cacheStore: _cacheStore,
       log: log,
     );
-    _libraryGateway = RuntimeLibraryGateway(_runtime, () => _scope);
+    _libraryGateway = RuntimeLibraryGateway(
+      _runtime,
+      () => _scope,
+      responseCache: _responseCache,
+    );
     _discoverGateway = RuntimeDiscoverGateway(
       runtime: _runtime,
       scopeOf: () => _scope,
       history: history,
+      responseCache: _responseCache,
     );
     effects = AppSettingsEffects();
     router = AppRouter(navigatorKey: navigatorKey);
+    router.coverProvider = _coverImage;
     session = SessionController(
       gateway: BridgeLoginGateway(_runtime),
       store: KeyValueAccountStore(_storage, log: log),
@@ -165,6 +201,7 @@ class AppComposition extends ChangeNotifier {
           playback: playback,
           router: router,
           autoplay: () => effects.detailAutoplay.value,
+          coverProvider: _coverImage,
         );
     discover = _buildDiscover();
     search = _buildSearch();
@@ -203,6 +240,8 @@ class AppComposition extends ChangeNotifier {
   final bool _disposeAudioEngine;
   final SessionStore? _sessionStore;
   final JsonCacheStore? _cacheStore;
+  late final ResponseCacheClient? _responseCache;
+  final RhineCoverCache? _coverCache;
   final Future<void> Function()? _clearPersistedCaches;
   final void Function(String message)? _log;
   final SceneBackendProvider scene;
@@ -264,7 +303,11 @@ class AppComposition extends ChangeNotifier {
       );
 
   SearchController _buildSearch() => SearchController(
-        gateway: BridgeSearchGateway(_runtime),
+        gateway: CachedSearchGateway(
+          inner: BridgeSearchGateway(_runtime),
+          responseCache: _responseCache,
+          scopeOf: () => _scope,
+        ),
         provider: _scope.provider,
         onAuthExpired: session.markLoginExpired,
       );
@@ -651,6 +694,33 @@ class AppComposition extends ChangeNotifier {
       return;
     }
     unawaited(lyrics.load(track));
+    _prefetchCover(track.cover);
+  }
+
+  ImageProvider<Object>? _coverImage(String url) {
+    if (url.isEmpty) {
+      return null;
+    }
+    final RhineCoverCache? covers = _coverCache;
+    return covers == null ? NetworkImage(url) : covers.provider(url);
+  }
+
+  void _prefetchCover(String url) {
+    final RhineCoverCache? covers = _coverCache;
+    if (covers == null ||
+        !(url.startsWith('https://') || url.startsWith('http://'))) {
+      return;
+    }
+    try {
+      unawaited(
+        covers.prefetch(url).catchError((Object error, StackTrace stack) {
+          _log?.call('cover.prefetch-failed ' + error.toString());
+        }),
+      );
+    } catch (error) {
+      // 参数校验失败是同步抛出的；封面预取不能影响已开始的播放。
+      _log?.call('cover.prefetch-rejected ' + url + ': ' + error.toString());
+    }
   }
 
   void _onPosition(Duration position) {
@@ -698,6 +768,8 @@ class AppComposition extends ChangeNotifier {
     final AccountScope scope = _scope;
     // 先清本组合根拥有的文件缓存与搜索历史；失败原样上抛，不能谎报清理成功。
     await _clearPersistedCaches?.call();
+    await _responseCache?.clear();
+    await _coverCache?.clear();
     await _lyricsRepository.clearCache();
     await _runtime.withGateway<void>(
       scope,
@@ -738,6 +810,8 @@ class AppComposition extends ChangeNotifier {
     playback.onCurrentTrackChanged = null;
     playback.onPositionChanged = null;
     router.detailBuilder = null;
+    router.coverProvider = null;
+    unawaited(_coverCache?.dispose() ?? Future<void>.value());
     playbackNotifications?.dispose();
     playback.dispose();
     if (_disposeAudioEngine) {
