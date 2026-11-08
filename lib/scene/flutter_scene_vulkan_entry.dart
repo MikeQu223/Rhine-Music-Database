@@ -85,6 +85,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
   Node? _assemblyOther;
   final List<SceneDrawBinding> _bindings = <SceneDrawBinding>[];
   final List<SceneDrawRecord> _unmappedDraws = <SceneDrawRecord>[];
+  final List<SceneDrawRecord> _incompleteDraws = <SceneDrawRecord>[];
   String? _selectedSlotId;
   int _loadGeneration = 0;
   bool _disposed = false;
@@ -99,13 +100,9 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
   /// 只有每条 draw 都有几何映射、且要求的实例矩阵都存在时才为 true。
   bool get isFixtureComplete => _loaded && _fixtureComplete;
 
-  /// 仍被映射但没有输入实例矩阵的 draw；build 不会把它说成完整 fixture。
-  List<SceneDrawBinding> get missingInstanceMatrixDraws =>
-      List<SceneDrawBinding>.unmodifiable(
-        _bindings.where(
-          (binding) => binding.draw.instanced && binding.matrixCount == 0,
-        ),
-      );
+  /// 标记为 instanced 但没有输入实例矩阵的 draw；不生成 identity 伪节点。
+  List<SceneDrawRecord> get missingInstanceMatrixDraws =>
+      List<SceneDrawRecord>.unmodifiable(_incompleteDraws);
 
   String get fixtureDiagnostic {
     if (!_loaded) {
@@ -114,9 +111,13 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     if (isFixtureComplete) {
       return 'fixture draw 映射完整';
     }
-    return '候选检查视图：'
-        '${missingInstanceMatrixDraws.length} 条 draw 缺少实例矩阵，'
-        '${_unmappedDraws.length} 条 draw 缺少几何映射；不是正式 fixture 渲染';
+    final issues = <String>[
+      if (_incompleteDraws.isNotEmpty)
+        '${_incompleteDraws.length} 条 draw 缺少实例矩阵',
+      if (_unmappedDraws.isNotEmpty)
+        '${_unmappedDraws.length} 条 draw 缺少几何映射',
+    ];
+    return '候选检查视图：${issues.join('，')}；不是正式 fixture 渲染';
   }
 
   /// 已映射到真实 Scene node 的 draw；不包含 sentinel/其他 asset 条目。
@@ -220,6 +221,8 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
       cassetteBytes,
       SceneAssetPaths.cassette,
     );
+    _requireFlatLayout(assemblyLayout);
+    _requireFlatLayout(cassetteLayout);
     if (rejectIncompleteFixture) {
       _rejectIncompleteBeforeImport(fixture, cassetteLayout);
     }
@@ -240,6 +243,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
 
     final bindings = <SceneDrawBinding>[];
     final unmapped = <SceneDrawRecord>[];
+    final incomplete = <SceneDrawRecord>[];
     final cassetteRoot = Node(name: 'fixture-cassette');
     final assemblyRoot = Node(name: 'fixture-assembly');
     final coverPivot = Node(name: 'fixture-cover');
@@ -270,6 +274,10 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
         unmapped.add(draw);
         continue;
       }
+      if (draw.instanced && draw.matrices.isEmpty) {
+        incomplete.add(draw);
+        continue;
+      }
       final node = _buildDrawNode(draw, source);
       cassetteRoot.add(node);
       bindings.add(
@@ -283,15 +291,12 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
       );
     }
 
-    final fixtureComplete = unmapped.isEmpty &&
-        bindings.every(
-          (binding) => !binding.draw.instanced || binding.matrixCount > 0,
-        );
+    final fixtureComplete = unmapped.isEmpty && incomplete.isEmpty;
     if (rejectIncompleteFixture && !fixtureComplete) {
       throw SceneUnavailable(
         SceneUnavailableReason.fixtureInvalid,
         detail: 'fixture 缺少 draw 实例矩阵或几何映射：'
-            '${bindings.where((binding) => binding.draw.instanced && binding.matrixCount == 0).length} 条实例矩阵缺失，'
+            '${incomplete.length} 条实例矩阵缺失，'
             '${unmapped.length} 条无映射；拒绝把 identity 当正式布局',
       );
     }
@@ -318,6 +323,9 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     _unmappedDraws
       ..clear()
       ..addAll(unmapped);
+    _incompleteDraws
+      ..clear()
+      ..addAll(incomplete);
     _camera = camera;
     _view = SceneView(scene, camera: camera);
     _selectedSlotId = null;
@@ -433,6 +441,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     _assemblyOther = null;
     _bindings.clear();
     _unmappedDraws.clear();
+    _incompleteDraws.clear();
     final pendingLoad = _loadFuture;
     if (pendingLoad == null) {
       _disposeScene();
@@ -560,9 +569,12 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
       localTransform: _glbRootMirror * sourceNode.localTransform,
     );
     node.renderOrder = draw.order.toDouble();
-    node.castsShadows = draw.castShadow;
-    node.visible = !draw.shadowOnly;
-    if (draw.matrices.isNotEmpty) {
+    node.shadowCastingMode = draw.shadowOnly
+        ? ShadowCastingMode.shadowsOnly
+        : (draw.castShadow
+            ? ShadowCastingMode.on
+            : ShadowCastingMode.off);
+    if (draw.instanced) {
       if (sourceMesh.primitives.length != 1) {
         throw const SceneUnavailable(
           SceneUnavailableReason.fixtureInvalid,
@@ -576,11 +588,16 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
       }
       node.addComponent(InstancedMeshComponent(instanced));
     } else {
+      if (draw.matrices.isNotEmpty) {
+        throw const SceneUnavailable(
+          SceneUnavailableReason.fixtureInvalid,
+          detail: '非实例化 draw 不允许携带实例矩阵',
+        );
+      }
       node.mesh = Mesh.primitives(
         primitives: [
           for (final primitive in sourceMesh.primitives)
             MeshPrimitive(primitive.geometry, material)
-              ..visible = !draw.shadowOnly
               ..castsShadow = draw.castShadow,
         ],
       );
@@ -658,6 +675,9 @@ final class _GlbLayout {
     if (jsonLength == 0 || 20 + jsonLength > declaredLength) {
       throw SceneFixtureException('GLB JSON chunk 越界', assetPath: assetPath);
     }
+    if (jsonLength % 4 != 0) {
+      throw SceneFixtureException('GLB JSON chunk 未按 4 字节对齐', assetPath: assetPath);
+    }
     final jsonBytes = Uint8List.sublistView(bytes, 20, 20 + jsonLength);
     final decoded = jsonDecode(utf8.decode(jsonBytes));
     if (decoded is! Map) {
@@ -667,6 +687,8 @@ final class _GlbLayout {
     if (nodes is! List) {
       throw SceneFixtureException('GLB 缺少 nodes', assetPath: assetPath);
     }
+    final rawMeshes = decoded['meshes'];
+    final meshCount = rawMeshes is List ? rawMeshes.length : 0;
     final meshes = <int?>[];
     final parts = <String?>[];
     final childCounts = <int>[];
@@ -675,7 +697,16 @@ final class _GlbLayout {
         throw SceneFixtureException('GLB node 不是对象', assetPath: assetPath);
       }
       final rawMesh = rawNode['mesh'];
-      meshes.add(rawMesh is int ? rawMesh : null);
+      if (rawMesh == null) {
+        meshes.add(null);
+      } else if (rawMesh is int && rawMesh >= 0 && rawMesh < meshCount) {
+        meshes.add(rawMesh);
+      } else {
+        throw SceneFixtureException(
+          'GLB node.mesh 越界或不是整数',
+          assetPath: assetPath,
+        );
+      }
       final extras = rawNode['extras'];
       final rawPart = extras is Map ? extras['assemblyPart'] : null;
       parts.add(rawPart is String ? rawPart : null);
@@ -684,12 +715,24 @@ final class _GlbLayout {
     }
     final sceneRoots = <int>[];
     final scenes = decoded['scenes'];
-    if (scenes is List && scenes.isNotEmpty && scenes.first is Map) {
-      final rawRoots = (scenes.first as Map)['nodes'];
+    if (scenes is List && scenes.isNotEmpty) {
+      final rawScene = decoded['scene'];
+      final sceneIndex = rawScene is int ? rawScene : 0;
+      if (rawScene != null && rawScene is! int) {
+        throw SceneFixtureException('GLB scene 不是整数', assetPath: assetPath);
+      }
+      if (sceneIndex < 0 || sceneIndex >= scenes.length) {
+        throw SceneFixtureException('GLB 默认 scene 越界', assetPath: assetPath);
+      }
+      final scene = scenes[sceneIndex];
+      if (scene is! Map) {
+        throw SceneFixtureException('GLB scene 不是对象', assetPath: assetPath);
+      }
+      final rawRoots = scene['nodes'];
       if (rawRoots is List) {
         for (final rawRoot in rawRoots) {
-          if (rawRoot is! int) {
-            throw SceneFixtureException('GLB scene.nodes 必须是整数', assetPath: assetPath);
+          if (rawRoot is! int || rawRoot < 0 || rawRoot >= nodes.length) {
+            throw SceneFixtureException('GLB scene.nodes 越界或不是整数', assetPath: assetPath);
           }
           sceneRoots.add(rawRoot);
         }
