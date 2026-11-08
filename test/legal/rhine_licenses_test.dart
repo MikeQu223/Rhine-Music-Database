@@ -7,13 +7,21 @@ import 'package:rhine_music_database/legal/rhine_licenses.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(resetRhineLicenseRegistrationForTest);
-  tearDown(resetRhineLicenseRegistrationForTest);
+  void resetLicenseState() {
+    // LicenseRegistry.reset is @visibleForTesting; this test file is the
+    // allowed caller. The library helper only resets its own flag.
+    resetRhineLicenseRegistrationForTest();
+    LicenseRegistry.reset();
+  }
 
-  test('documents cover every packaged legal asset exactly once', () {
+  setUp(resetLicenseState);
+  tearDown(resetLicenseState);
+
+  test('declared documents are unique and complete', () {
     final paths =
         rhineLicenseDocuments.map((document) => document.assetPath).toList();
 
+    expect(paths, hasLength(10));
     expect(paths.toSet(), hasLength(paths.length));
     for (final path in paths) {
       expect(path, startsWith('assets/legal/'));
