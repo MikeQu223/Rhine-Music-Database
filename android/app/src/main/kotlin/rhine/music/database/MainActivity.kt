@@ -1,17 +1,21 @@
 package rhine.music.database
 
-import android.content.Context
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.FlutterEngineCache
 import rhine.music.database.node.NodeHost
 
-class MainActivity : FlutterActivity() {
+/**
+ * 播放通知与 UI 必须共用同一个 FlutterEngine：audio_service 的 Service 通过
+ * AudioServicePlugin 缓存的 audio_service_engine 找 Dart isolate，Activity 若自己
+ * provideFlutterEngine，插件会再建一个 engine 并因 messenger 不一致拒绝所有调用。
+ * 因此这里继承 AudioServiceActivity，且刻意不覆盖 provideFlutterEngine。
+ */
+class MainActivity : AudioServiceActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 必须放在 super.onCreate 之后：FlutterActivity 会在 super 末尾重设
@@ -35,27 +39,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * Activity 重建（返回后重进等；旋转/分屏由 manifest 的 configChanges 处理，不会重建）
-     * 时复用同一个 FlutterEngine：旧实现每次新建 engine，Dart isolate 与 loopback server
-     * 随旧 engine 销毁，而 libnode 不能在同一进程内重启，运行中的 Node 就会变成孤儿。
-     */
-    override fun provideFlutterEngine(context: Context): FlutterEngine? =
-        FlutterEngineCache.getInstance().get(ENGINE_ID)
-
-    /** engine 由缓存持有，不能随 Activity 销毁；否则下一次重建会拿到已 destroy 的实例。 */
+    /** engine 由 audio_service 的缓存持有，不能随 Activity 销毁；否则通知服务会拿到失效实例。 */
     override fun shouldDestroyEngineWithHost(): Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // 首次创建时缓存为空，引擎由 FlutterActivity 新建；重建时 provideFlutterEngine
-        // 返回的就是同一个实例。这里只登记，绝不能 destroy 缓存里的 engine。
-        FlutterEngineCache.getInstance().put(ENGINE_ID, flutterEngine)
-        // 在 Dart entrypoint 之前挂上 MethodChannel/EventChannel；不做 Activity 方向的任何固定。
+        // AudioServiceActivity.provideFlutterEngine 返回 AudioServicePlugin 缓存的同一个
+        // engine（首次由插件新建并登记在 audio_service_engine 下），Activity 重建也复用它，
+        // 所以这里不再新建或另存 engine；NodeHost 的 native 句柄因此不会随 Activity 重建而
+        // 变成孤儿。NodeHost.attach 对同一 messenger 是幂等的。
         NodeHost.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
-    }
-
-    companion object {
-        private const val ENGINE_ID = "rhine-main-engine"
     }
 }
