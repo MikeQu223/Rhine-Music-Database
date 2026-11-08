@@ -282,6 +282,7 @@ void main() {
 
     expect(controller.status, '队列已播放完');
     expect(controller.current?.id, 'a');
+    expect(controller.sessionState().requested, isFalse);
     expect(engine.loads.length, 1);
   });
 
@@ -631,6 +632,7 @@ void main() {
 
     expect(controller.trial, isTrue);
     expect(controller.current?.id, 'a');
+    expect(controller.sessionState().requested, isFalse);
     expect(controller.status, '试听结束，请打开官方客户端播放完整版');
     expect(engine.loads, hasLength(1));
   });
