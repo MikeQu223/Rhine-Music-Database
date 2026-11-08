@@ -44,6 +44,11 @@ class KeyValueAccountStore implements AccountStore {
       _log?.call('account.provider-mismatch ' + scope.key + ' ' + account.provider.wire);
       return null;
     }
+    if (!account.isSignedIn) {
+      // 缓存只保存可恢复的已登录账号；{} 或未登录记录一律视为无效。
+      _log?.call('account.unsigned ' + scope.key);
+      return null;
+    }
     return account;
   }
 
@@ -53,6 +58,12 @@ class KeyValueAccountStore implements AccountStore {
       throw MusicFailure(
         kind: MusicFailureKind.provider,
         message: '账号平台与作用域不一致：' + scope.key + ' / ' + account.provider.wire,
+      );
+    }
+    if (!account.isSignedIn) {
+      throw MusicFailure(
+        kind: MusicFailureKind.provider,
+        message: '不能缓存未登录账号：' + scope.key,
       );
     }
     await _store.write(keyFor(scope), jsonEncode(account.toJson()));
@@ -70,13 +81,31 @@ class KeyValueSessionPreferences implements SessionPreferences {
 
   static const String storageKey = 'session.scope';
 
+  /// 与 [AccountScope.parse] 接受的写法保持一致；未知值视为没有偏好，
+  /// 不静默退回网易云作用域（否则用户会以为账号被换掉了）。
+  static const Set<String> _scopeKeys = <String>{
+    'netease',
+    'qq',
+    'siren',
+    'kugou',
+    'kugou:standard',
+    'kugou-standard',
+    'kugou:lite',
+    'kugou:concept',
+    'kugou-lite',
+  };
+
   @override
   Future<AccountScope?> readScope() async {
     final raw = await _store.read(storageKey);
     if (raw == null || raw.trim().isEmpty) {
       return null;
     }
-    return AccountScope.parse(raw);
+    final key = raw.trim();
+    if (!_scopeKeys.contains(key)) {
+      return null;
+    }
+    return AccountScope.parse(key);
   }
 
   @override
