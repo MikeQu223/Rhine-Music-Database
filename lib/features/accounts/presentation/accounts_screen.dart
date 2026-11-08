@@ -70,7 +70,13 @@ class AccountsScreen extends StatelessWidget {
                           const SizedBox(height: 16),
                           AccountCard(
                             session: session,
-                            onLogout: () => _confirmLogout(context),
+                            onLogout: () {
+                              // 退出失败由 session.status/error 呈现；兜底避免
+                              // VoidCallback 丢弃的 Future 成为未处理异常。
+                              unawaited(
+                                _confirmLogout(context).catchError((Object _) {}),
+                              );
+                            },
                           ),
                           if (session.provider != MusicProvider.siren) ...<Widget>[
                             const SizedBox(height: 16),

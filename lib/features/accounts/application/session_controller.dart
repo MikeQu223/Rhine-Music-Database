@@ -6,6 +6,8 @@
 /// - 登录失效只更新账号与提示，不清除本机歌单等用户数据。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../../domain/models/account.dart';
@@ -79,6 +81,11 @@ class SessionController extends ChangeNotifier {
 
   /// 偏好写入串行化：并发切换时，后发起的作用域必须最后落盘。
   Future<void> _preferenceWrites = Future<void>.value();
+
+  /// 同一作用域的并发退出共享一次权威凭据删除。
+  Future<void>? _logoutFuture;
+  AccountScope? _logoutScope;
+  int? _logoutGeneration;
 
   AccountScope get scope => _scope;
 
@@ -359,37 +366,102 @@ class SessionController extends ChangeNotifier {
 
   Future<void> resetLogin() => login.reset();
 
-  /// 退出登录：清账号缓存、停止播放、清最近播放（由 onLogout 承担）。
-  Future<void> logout() async {
+  static const String _logoutFailedStatus = '退出登录失败，登录凭据仍保留在本机，请重试';
+  static const String _logoutRetryMessage = '退出登录失败，请重试';
+  static const String _logoutCacheWarning = '本机账号缓存未清理，重启后可能显示旧账号信息';
+
+  /// 退出登录：先删除权威凭据，再清本机账号缓存。
+  ///
+  /// 公共签名保持 [Future<void>]；结果通过 [status] 与 [error] 表达。权威凭据
+  /// 删除失败时不抛异常，保留账号与登录态，界面应显示退出未完成并允许重试。
+  Future<void> logout() {
+    if (_disposed) {
+      return Future<void>.value();
+    }
     final scope = _scope;
     if (!scope.supportsLogin) {
-      return;
+      return Future<void>.value();
     }
+    final pending = _logoutFuture;
+    if (pending != null &&
+        _logoutScope == scope &&
+        _logoutGeneration == _generation) {
+      // 同一作用域、同一代的重复点击共享一次权威删除与一次回调；切走再切回
+      // 会推进 generation，必须允许新的退出而不是复用已失效的 Future。
+      return pending;
+    }
+    final future = _performLogout(scope);
+    _logoutFuture = future;
+    _logoutScope = scope;
+    _logoutGeneration = _generation;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_logoutFuture, future)) {
+          _logoutFuture = null;
+          _logoutScope = null;
+          _logoutGeneration = null;
+        }
+      }),
+    );
+    return future;
+  }
+
+  Future<void> _performLogout(AccountScope scope) async {
     final token = ++_generation;
     await login.reset();
+    if (_disposed || token != _generation || scope != _scope) {
+      return;
+    }
+    try {
+      // 权威凭据删除失败时必须保留账号，绝不假报退出成功。
+      await _gateway.logout(scope);
+    } catch (error) {
+      if (_disposed || token != _generation || scope != _scope) {
+        return;
+      }
+      _restoring = false;
+      _status = _logoutFailedStatus;
+      _error = _logoutFailureDetail(error);
+      _notify();
+      return;
+    }
+    if (_disposed || token != _generation || scope != _scope) {
+      // 切源/重新登录/释放之后的迟到成功不得改写新作用域状态。
+      return;
+    }
+    var cacheCleared = true;
     try {
       await _store.clear(scope);
     } catch (_) {
-      // 本机缓存清理失败不能阻塞退出：内存会话必须立即失效。
+      // 本机元数据缓存与权威凭据是两回事：失败单独提示，不影响登出结论。
+      cacheCleared = false;
     }
-    try {
-      await _gateway.logout(scope);
-    } catch (_) {
-      // 本地退出优先；上游会话失效不应阻止用户退出。
-    }
-    if (_disposed) {
+    if (_disposed || token != _generation || scope != _scope) {
       return;
     }
-    if (token == _generation && scope == _scope) {
-      ++_revision;
-      _account = Account.guest(scope.provider);
-      _restoring = false;
-      _loginExpired = false;
-      _error = null;
-      _status = '已退出登录';
-      _notify();
+    ++_revision;
+    _account = Account.guest(scope.provider);
+    _restoring = false;
+    _loginExpired = false;
+    _status = '已退出登录';
+    _error = cacheCleared ? null : _logoutCacheWarning;
+    _notify();
+    try {
+      // 已登出后停止播放/清最近播放由调用方承担；回调异常不改变登出结论。
+      onLogout?.call(scope);
+    } catch (_) {}
+    return;
+  }
+
+  static String _logoutFailureDetail(Object error) {
+    if (error is MusicFailure) {
+      final message = error.message.trim();
+      if (message.isNotEmpty) {
+        return message;
+      }
     }
-    onLogout?.call(scope);
+    // 未知异常不向界面泄漏内部实现细节。
+    return _logoutRetryMessage;
   }
 
   /// 下游接口返回 301/401/800 时调用：只失效账号，不清本机歌单缓存。
