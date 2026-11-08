@@ -3,26 +3,28 @@ library;
 
 import 'package:flutter/material.dart';
 
-import '../data/repositories/gateway_repositories.dart';
 import '../domain/domain.dart';
 import '../domain/repositories/repositories.dart';
 import '../features/content/content.dart';
 import '../features/library/domain/library_gateway.dart';
 import '../features/playback/playback_controller.dart';
 import '../features/queue/queue.dart';
-import '../bridge/music_gateway.dart';
 import 'app_detail_actions.dart';
 import 'app_router.dart';
 
 typedef PlaylistAddHandler = Future<void> Function(MediaItem item, Track track);
 typedef ClipboardWriter = Future<void> Function(String text);
 typedef AccountSupplier = Account Function();
+typedef SubscriptionWriter = Future<void> Function(
+  String kind,
+  String id,
+  bool subscribed,
+);
 
 class AppMediaActions implements DetailActionHost {
   AppMediaActions({
     required this.playback,
     required this.queue,
-    required this.gateway,
     required this.detailRepository,
     required this.library,
     required this.siren,
@@ -30,12 +32,12 @@ class AppMediaActions implements DetailActionHost {
     required this.router,
     required this.onAddToPlaylist,
     required this.clipboard,
+    required this.setSubscribed,
     this.appendOnPlay,
   });
 
   final PlaybackController playback;
   final PlaybackQueueController queue;
-  final MusicGateway Function() gateway;
   final DetailRepository Function() detailRepository;
   final LibraryGateway Function() library;
   final SirenCollectionController siren;
@@ -43,6 +45,7 @@ class AppMediaActions implements DetailActionHost {
   final AppRouter router;
   final PlaylistAddHandler onAddToPlaylist;
   final ClipboardWriter clipboard;
+  final SubscriptionWriter setSubscribed;
 
   /// 设置项「点击播放单曲」为 append 时保留当前队列，只把新曲目追加并播它。
   final bool Function()? appendOnPlay;
@@ -135,14 +138,27 @@ class AppMediaActions implements DetailActionHost {
 
   Future<void> toggleLiked(Track track, {required bool liked}) async {
     if (track.provider == MusicProvider.siren.wire) {
-      await siren.setLiked(track.id, liked);
+      final bool saved = await siren.setLiked(track.id, liked);
+      if (!saved) {
+        throw siren.failure ??
+            const MusicFailure(
+              kind: MusicFailureKind.runtimeUnavailable,
+              message: '本地收藏保存失败',
+            );
+      }
       return;
     }
     final Account current = account();
     if (!current.isSignedIn) {
       throw const MusicFailure(kind: MusicFailureKind.authExpired, message: '请先登录后收藏');
     }
-    await library().setLiked(current, track, liked);
+    final bool saved = await library().setLiked(current, track, liked);
+    if (!saved) {
+      throw const MusicFailure(
+        kind: MusicFailureKind.provider,
+        message: '收藏状态未保存，请稍后重试',
+      );
+    }
   }
 
   void _ensureProvider(String provider) {
@@ -200,13 +216,8 @@ class AppMediaActions implements DetailActionHost {
   Future<void> copyDetailLink(MediaItem item) => clipboard(linkOf(item));
 
   @override
-  Future<void> setDetailSubscribed(MediaItem item, {required bool subscribed}) async {
-    await GatewayLibraryRepository(gateway()).setSubscribed(
-      item.kind.wire,
-      item.id,
-      subscribed,
-    );
-  }
+  Future<void> setDetailSubscribed(MediaItem item, {required bool subscribed}) =>
+      setSubscribed(item.kind.wire, item.id, subscribed);
 
   @override
   Future<void> removeDetailFromPlaylist(MediaItem item) async {

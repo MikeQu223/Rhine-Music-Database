@@ -9,7 +9,7 @@ export 'app_composition.dart';
 export 'app_detail_actions.dart';
 export 'app_detail_page_host.dart';
 export 'app_effects.dart';
-export 'app_gateways.dart';
+export 'app_lease_adapters.dart';
 export 'app_media_actions.dart';
 export 'app_pages.dart';
 export 'app_production.dart';

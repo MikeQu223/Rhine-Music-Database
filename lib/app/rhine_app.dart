@@ -57,15 +57,25 @@ class _RhineAppState extends State<RhineApp> {
   @override
   Widget build(BuildContext context) {
     final AppComposition? composition = _composition;
+    final MediaQueryData base = MediaQuery.maybeOf(context) ??
+        MediaQueryData.fromView(View.of(context));
     if (composition == null) {
+      final RhineLayout layout = RhineLayout.fromMediaQuery(base);
+      final String message = (_error?.toString() ?? '应用未能装配').trim();
       return MaterialApp(
+        theme: RhineTheme.light(layout),
+        darkTheme: RhineTheme.dark(layout),
+        themeMode: ThemeMode.system,
         home: Scaffold(
-          body: Center(child: Text(_error?.toString() ?? '应用未能装配')),
+          body: Center(
+            child: RhineErrorState(
+              title: '应用装配失败',
+              message: message + '\n请重启应用进程。',
+            ),
+          ),
         ),
       );
     }
-    final MediaQueryData base = MediaQuery.maybeOf(context) ??
-        MediaQueryData.fromView(View.of(context));
     return MediaQuery(
       data: base,
       child: Builder(
