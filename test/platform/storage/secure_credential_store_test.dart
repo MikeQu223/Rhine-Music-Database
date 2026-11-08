@@ -9,6 +9,7 @@ import 'package:rhine_music_database/platform/storage/secure_vault.dart';
 class _FakeVault implements SecureVault {
   final Map<String, String> values = <String, String>{};
   int deleteAllCalls = 0;
+  int deleteCalls = 0;
   int writeCalls = 0;
   Object? readError;
   Object? writeError;
@@ -35,6 +36,7 @@ class _FakeVault implements SecureVault {
 
   @override
   Future<void> delete(String key) async {
+    deleteCalls++;
     final error = deleteError;
     if (error != null) {
       throw error;
@@ -231,7 +233,30 @@ void main() {
       store.write(_record(edition: '..')),
       throwsArgumentError,
     );
+    await expectLater(
+      store.delete(MusicProvider.qq, edition: '../escape'),
+      throwsArgumentError,
+    );
     expect(vault.values, isEmpty);
+    expect(vault.deleteCalls, 0);
+  });
+
+  test('日志 sink 抛错不影响凭据读写删清', () async {
+    final vault = _FakeVault();
+    final store = FlutterSecureCredentialStore(
+      vault: vault,
+      log: (message) => throw StateError('sink failed'),
+    );
+
+    await store.write(_record());
+    expect((await store.read(MusicProvider.netease))!.uid, 'uid-1');
+    await store.delete(MusicProvider.netease);
+    expect(await store.read(MusicProvider.netease), isNull);
+
+    await store.write(_record(provider: MusicProvider.qq));
+    await store.clear();
+    expect(vault.values, isEmpty);
+    expect(vault.deleteAllCalls, 1);
   });
 
   test('storageKeyFor 稳定且包含 provider/edition', () {
