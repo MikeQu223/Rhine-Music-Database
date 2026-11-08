@@ -40,21 +40,15 @@ void main() {
   Map<String, Object?> paramsAt(int index) =>
       channel.sent[index]['params']! as Map<String, Object?>;
 
-  test('网易云二维码走仓储的真实两步路由', () async {
+  test('网易云二维码只取 key，图片由本地 QR 渲染', () async {
     channel.onSend = (request, reply) {
       final id = request['id']! as int;
       final route = request['route']! as String;
-      if (route == '/login/qr/key') {
-        reply.respond(id, <String, Object?>{
-          'code': 200,
-          'data': <String, Object?>{'unikey': 'k1'},
-        });
-      } else {
-        reply.respond(id, <String, Object?>{
-          'code': 200,
-          'data': <String, Object?>{'qrimg': 'data:image/png;base64,AAA'},
-        });
-      }
+      expect(route, '/login/qr/key');
+      reply.respond(id, <String, Object?>{
+        'code': 200,
+        'data': <String, Object?>{'unikey': 'k1'},
+      });
     };
 
     final ticket = await login.createQr(
@@ -63,13 +57,10 @@ void main() {
     );
 
     expect(ticket.key, 'k1');
-    expect(ticket.image, 'data:image/png;base64,AAA');
+    expect(ticket.image, isEmpty);
     expect(channel.sent.map((request) => request['route']), <String>[
       '/login/qr/key',
-      '/login/qr/create',
     ]);
-    expect(paramsAt(1)['key'], 'k1');
-    expect(paramsAt(1)['qrimg'], isTrue);
   });
 
   test('QQ 微信扫码只在 key 请求带 channel=wechat，create 不带', () async {
