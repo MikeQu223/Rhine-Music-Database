@@ -44,15 +44,25 @@ abstract class DiscoverRouteSeam {
 
 /// 非网易云来源：统一走 Bridge 的 `discover` / `categories` 操作。
 ///
-/// 塞壬也走这条接缝；官网没有发现流，桥接会返回空页，页面因此显示“暂无内容”。
+/// 塞壬也走这条接缝；官网没有发现流，页面入口由 providerHasDiscover 关闭。
 class ApiDiscoverRouteSeam extends DiscoverRouteSeam {
+  // 注：适配器负责把原始 id 字符串化，并用解析前数组长度作为 rawCount。
   const ApiDiscoverRouteSeam(this.provider);
 
   @override
   final MusicProvider provider;
 
+  /// 网易云专属 tab 不开放；猜你喜欢与新歌速递只有 QQ 有对应路由。
   @override
-  bool supports(DiscoverTab tab) => !tab.neteaseOnly;
+  bool supports(DiscoverTab tab) {
+    if (tab.neteaseOnly) {
+      return false;
+    }
+    if (tab == DiscoverTab.guess || tab == DiscoverTab.newSongs) {
+      return provider == MusicProvider.qq;
+    }
+    return true;
+  }
 
   @override
   DiscoverRequest page(

@@ -181,6 +181,31 @@ void main() {
       expect(controller.failure, isNull);
     });
 
+    test('加载更多失败后重试保留已有内容并从当前偏移继续', () async {
+      final gateway = FakeDiscoverGateway(
+        pages: <PageResult<MediaItem>>[
+          buildPage(
+            items: <MediaItem>[buildDiscoverItem(id: 'a')],
+            more: true,
+          ),
+          buildPage(items: <MediaItem>[buildDiscoverItem(id: 'b')]),
+          buildPage(items: <MediaItem>[buildDiscoverItem(id: 'c')]),
+        ],
+        failures: <Object>[MusicFailure.network('分页失败')],
+      );
+      final controller = buildDiscoverController(gateway: gateway);
+
+      await controller.selectTab(DiscoverTab.playlists);
+      await controller.loadMore();
+      expect(controller.failure?.kind, MusicFailureKind.network);
+
+      await controller.retry();
+
+      expect(gateway.requests.map((request) => request.offset), <int>[0, 1, 1]);
+      expect(controller.items.map((item) => item.id), <String>['a', 'b']);
+      expect(controller.failure, isNull);
+    });
+
     test('非 MusicFailure 错误归一为运行时不可用', () async {
       final gateway = FakeDiscoverGateway(failures: <Object>[StateError('boom')]);
       final controller = buildDiscoverController(gateway: gateway);

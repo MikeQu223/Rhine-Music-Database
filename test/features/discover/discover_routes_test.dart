@@ -32,8 +32,22 @@ void main() {
 
       final qq = DiscoverRouteSeam.of(MusicProvider.qq);
       expect(qq.supports(DiscoverTab.artists), isFalse);
-      expect(qq.tabs.contains(DiscoverTab.newSongs), isTrue);
-      expect(qq.tabs.contains(DiscoverTab.artists), isFalse);
+      expect(qq.supports(DiscoverTab.guess), isTrue);
+      expect(qq.tabs, <DiscoverTab>[
+        DiscoverTab.playlists,
+        DiscoverTab.daily,
+        DiscoverTab.guess,
+        DiscoverTab.newSongs,
+        DiscoverTab.charts,
+        DiscoverTab.albums,
+        DiscoverTab.categories,
+        DiscoverTab.history,
+      ]);
+
+      final kugou = DiscoverRouteSeam.of(MusicProvider.kugou);
+      expect(kugou.supports(DiscoverTab.guess), isFalse);
+      expect(kugou.supports(DiscoverTab.newSongs), isFalse);
+      expect(kugou.tabs.contains(DiscoverTab.guess), isFalse);
 
       expect(DiscoverRouteSeam.of(MusicProvider.local).tabs, <DiscoverTab>[DiscoverTab.history]);
     });
