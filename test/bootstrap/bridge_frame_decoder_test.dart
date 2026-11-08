@@ -18,7 +18,7 @@ void main() {
       frameOf(<String, Object?>{'type': 'started', 'session': 's1'}),
     );
 
-    // Qt 侧对应「第一条消息不是令牌就 abort」（BridgeProcessAndroid.cpp:81–87）。
+    // Qt 侧对应「第一条消息不是令牌就 abort」（BridgeProcessAndroid.cpp:81–86）。
     expect(frames, hasLength(1));
     final rejected = frames.single as BridgeFrameRejected;
     expect(rejected.terminal, isTrue);
@@ -246,8 +246,16 @@ void main() {
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
     final frames = decoder.add(<int>[
-      ...frameOf(<String, Object?>{'type': 'trace', 'session': 'old', 'seq': 7}),
-      ...frameOf(<String, Object?>{'type': 'trace', 'session': 's1', 'seq': 8}),
+      ...frameOf(<String, Object?>{
+        'type': 'trace',
+        'session': 'old',
+        'seq': 7,
+      }),
+      ...frameOf(<String, Object?>{
+        'type': 'trace',
+        'session': 's1',
+        'seq': 8,
+      }),
     ]);
 
     final unsupported = frames.single as BridgeUnsupportedFrame;
@@ -257,9 +265,9 @@ void main() {
   });
 
   test('system-trust 的整帧内容原样交付给传输层', () {
-    // 线上字段就是 worker 那条消息加 session（ios-runtime.cjs:53–55 的 {...message, session}）：
+    // 线上字段即 worker 那条消息加 session（ios-runtime.cjs:53–55）：
     // ios-system-trust.cjs:26 postMessage({type, id, hostname, certificates})。
-    // 宿主回包必须带 id（BridgeProcessIOS.cpp:74–79 只读 message["id"]）。
+    // 宿主回包必须带 id（BridgeProcessIOS.cpp:72 读 message["id"]）。
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
     final frames = decoder.add(
@@ -283,7 +291,9 @@ void main() {
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
     // 先制造一次旧会话丢弃，好让 reset 之后 droppedStaleFrames == 0 不是空转断言。
-    decoder.add(frameOf(<String, Object?>{'type': 'started', 'session': 'old'}));
+    decoder.add(
+      frameOf(<String, Object?>{'type': 'started', 'session': 'old'}),
+    );
     expect(decoder.droppedStaleFrames, 1);
     decoder.add(utf8.encode('{"type":"out'));
     expect(decoder.handshakeComplete, isTrue);
