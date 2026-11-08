@@ -87,9 +87,22 @@ final class SceneGlbDescriptor {
     int? binaryChunkLength;
     Uint8List? jsonBytes;
     var offset = 12;
+    var chunkIndex = 0;
     while (offset + 8 <= bytes.length) {
       final chunkLength = data.getUint32(offset, Endian.little);
       final chunkType = data.getUint32(offset + 4, Endian.little);
+      if (chunkIndex == 0 && chunkType != _jsonChunkType) {
+        throw SceneFixtureException(
+          'GLB 第一个 chunk 必须是 JSON',
+          assetPath: assetPath,
+        );
+      }
+      if (chunkLength % 4 != 0) {
+        throw SceneFixtureException(
+          'GLB chunk 长度不是 4 字节对齐',
+          assetPath: assetPath,
+        );
+      }
       final chunkStart = offset + 8;
       final chunkEnd = chunkStart + chunkLength;
       if (chunkEnd > bytes.length) {
@@ -108,6 +121,13 @@ final class SceneGlbDescriptor {
         binaryChunkLength = chunkLength;
       }
       offset = chunkEnd;
+      chunkIndex += 1;
+    }
+    if (offset != bytes.length) {
+      throw SceneFixtureException(
+        'GLB 末尾有多余字节或 chunk 不完整',
+        assetPath: assetPath,
+      );
     }
     final jsonLength = jsonChunkLength;
     final binLength = binaryChunkLength;

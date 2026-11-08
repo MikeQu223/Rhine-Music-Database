@@ -28,12 +28,34 @@ void main() {
     );
   });
 
-  test('lib/scene 不引入第三方 3D 渲染器或 2D 回退资源', () {
-    final files = Directory('lib/scene')
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where((file) => file.path.endsWith('.dart'))
-        .toList();
+  test('pubspec 不引入第三方 3D 渲染器依赖（注释不计）', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    // 注释里讨论候选引擎（例如 M0 owner 的 3D 选型说明）不算引入依赖；
+    // 只有真正声明为依赖才算违规。
+    final declared = pubspec
+        .split('\n')
+        .where((line) => !line.trimLeft().startsWith('#'))
+        .join('\n');
+    expect(
+      RegExp(r'\b(?:flutter_scene|three_js|flutter_gl)\b').hasMatch(declared),
+      isFalse,
+      reason: 'M0.5 静态阶段不猜测第三方 3D 渲染器依赖',
+    );
+  });
+
+  test('lib/scene 与 test/scene 不引入第三方 3D 渲染器或 2D 回退资源', () {
+    final files = <File>[
+      ...Directory('lib/scene')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart')),
+      ...Directory('test/scene')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'))
+          // 本文件用字面量定义上面的禁用词正则与样例字符串，扫描自身必然命中。
+          .where((file) => !file.path.endsWith('scene_contract_test.dart')),
+    ];
     expect(files, isNotEmpty);
 
     final forbiddenAsset = RegExp(
