@@ -25,7 +25,7 @@
 4. **未解阻塞**：7 个插件的精确版本选择与 lock 重生成需要 owner 审批及一次获准的 `pub get`；本次任务被禁止运行 pub，故只能登记为 blocked。
 5. **字体内部名差异非阻塞**：四个 OTF 的内部 family 是 `"Rhine MiSans"`（有空格），pubspec 声明为 `RhineMiSans`（无空格）；Flutter 以 pubspec family 为准，M2 token 使用的正是 `RhineMiSans`，资产路径逐一匹配。
 6. **全量清点完成**：`Assets/` 共 49 个文件（61,913,310 B / 59.05 MiB），仅 9 个注册（4 个 3D + 5 个字体，合计 35,178,936 B）。其余 40 个为 Qt 遗留参考/角标/图标主图/字形元数据与 2 个重复 GLB；因 `assets:` 逐文件列举、无目录通配，它们不会被分包进 APK（见 §2.4）。
-7. **发布侧阻塞（范围外，R1/R2/R8/R9）**：`android/app/src/main/AndroidManifest.xml` 没有任何 `<uses-permission>`，`INTERNET` 只在 debug/profile manifest 声明；没有前台 service / `FOREGROUND_SERVICE` / `POST_NOTIFICATIONS`；没有明文流量策略；release 仍用 debug 签名。本次登记的联网 + 后台播放插件栈在 release 会静默失败。归属 M0 Android owner，本次只记录不改（见 §4.4）。
+7. **发布侧阻塞（范围外，R1/R2/R8/R9/R10）**：`android/app/src/main/AndroidManifest.xml` 没有任何 `<uses-permission>`，`INTERNET` 只在 debug/profile manifest 声明；没有前台 service / `FOREGROUND_SERVICE` / `POST_NOTIFICATIONS`；没有明文流量策略；`android:allowBackup` 未关闭（R10，缺省 `true`，与 `flutter_secure_storage` 的换机恢复冲突）；release 仍用 debug 签名。本次登记的联网 + 后台播放插件栈在 release 会静默失败。归属 M0 Android owner，本次只记录不改（见 §4.4）。
 
 > 证据文件位置：本工作树（分支 `flutter-config-assets`）不含计划与 gate 文档。计划位于仓库主 checkout 的
 > `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`，M0.5 gate 位于
@@ -53,7 +53,7 @@
 - 计划 §3.8 与 M0 要求 family 名为 `RhineMiSans`；文件内部 nameID 1 为 `"Rhine MiSans"`。
 - Flutter 的字体 family 键来自 `pubspec.yaml` 的 `family:`，不是 OpenType nameID 1；因此声明 `RhineMiSans` 是运行时可解析的正确键。
 - 消费端证据：`.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/lib/ui/core/tokens/rhine_typography.dart:14` 为 `static const String family = 'RhineMiSans';`，`:17-21` 的五个资产路径与本登记逐字一致。
-- 符号字体内部名为 `"Noto Sans Symbols 2"`；M2 在 `:15` 声明 `symbolFamily = 'NotoSansSymbols2'`，与本 pubspec 的 family 键一致，主字体可解析。M2 的 `:31-34` fallback 还列了 `'Noto Sans Symbols 2'`，但 pubspec 没有注册这个带空格的 family 键，因此该别名不是本 pack bundled 的 family；设备上是否命中取决于系统是否自带同名字体，不能作为验收依据（非阻塞，见 §7 的 N2）；本任务不改 M2 代码。
+- 符号字体内部名为 `"Noto Sans Symbols 2"`；M2 在 `:15` 声明 `symbolFamily = 'NotoSansSymbols2'`，与本 pubspec 的 family 键一致，主字体可解析。M2 的 `:31-34` fallback 还列了 `'Noto Sans Symbols 2'`，但 pubspec 没有注册这个带空格的 family 键，因此该别名不是本 pack bundled 的 family；设备上是否命中取决于系统是否自带同名字体，不能作为验收依据（非阻塞，见 §7 的 N1）；本任务不改 M2 代码。
 - **结论**：不重命名二进制、不修改内部 name 表；以 pubspec family 为准。若未来有代码直接写 `fontFamily: 'Rhine MiSans'`，将匹配不到本注册，需改用 `RhineTypeface.family`；当前 M2 代码没有这种用法。
 
 ### 2.2 3D / fixture 资源
@@ -70,7 +70,7 @@
 - 计划 `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md:349-351`：直接使用上述四个文件，不重新建模、不换相机；禁止预烘 PNG、2D `Transform`、视频或截面贴图替代 3D。
 - M0.5 gate `.agents/worktrees/flutter-m0-android/.agents/worktrees/flutter-m1-domain/.agents/worktrees/flutter-m2-shell/.agents/worktrees/flutter-m05-scene/docs/scene/M0.5-3d-gate.md:97` 的 G0.5-P2 明确：`pubspec.yaml` 注册 `Assets/android-3d/**` 属 M0 owner；本次已由 config-assets owner 完成。
 - `Assets/android-3d/` 目录当前恰好只有这 4 个文件，无多余预烘图或替代资源。
-- glTF 内容（只读解析 GLB JSON chunk）：两文件均 `magic=glTF`、`version=2`、头内声明长度与实际字节相等；`extensionsUsed = ["KHR_materials_transmission", "KHR_materials_ior"]`，无 `extensionsRequired`；assembly 22 mesh / 16 material / 0 image / 0 texture，cassette 17 mesh / 17 material / 0 image / 0 texture，二者均无 animations。透光外壳与折射率是这两个资产的核心视觉：不支持该扩展的引擎会把外壳渲染成不透明，且 0 贴图 + transmission 需要环境/背景才可见。带扩展的材质每文件各 3 个（assembly：`Frosted_Polymer.026` / `Ivory_Edges.026` / `Optical_Edges.026`；cassette 为同名 `.025`），即 3/16 与 3/17 个材质；两文件均 `cameras: 0`，相机只能来自 `scene-fixture.json` 的 `frame.aoProjection` / `frame.view`。该 fixture 只有 `frame.background`（平坦色）与 `frame.aoProjection` 矩阵，**仓库内没有 IBL/环境贴图资产**，因此 transmission 是否可见取决于引擎侧的环境来源。以上三项（扩展支持、环境来源、三组材质可见性）直接进入 §5 的引擎验收条件。
+- glTF 内容（只读解析 GLB JSON chunk）：两文件均 `magic=glTF`、`version=2`、头内声明长度与实际字节相等；`extensionsUsed = ["KHR_materials_transmission", "KHR_materials_ior"]`，无 `extensionsRequired`；assembly 22 mesh / 16 material / 0 image / 0 texture，cassette 17 mesh / 17 material / 0 image / 0 texture，二者均无 animations。透光外壳与折射率是这两个资产的核心视觉：不支持该扩展的引擎会把外壳渲染成不透明，且 0 贴图 + transmission 需要环境/背景才可见。带扩展的材质每文件各 3 个（assembly：`Frosted_Polymer.026` / `Ivory_Edges.026` / `Optical_Edges.026`；cassette 为同名 `.025`），即 3/16 与 3/17 个材质；两文件均无 `cameras` 数组（该字段缺省即无相机），相机数据来自 `scene-fixture.json` 的 `frame.projection`（16 元素透视矩阵，对角 21.486245059300984 / 38.19776899431286）、`frame.view`（16 元素）与 `frame.eye`（3 元素）；`frame.aoProjection` 是同形态但缩放约 1/11.68 的正交矩阵（对角 1.8398545978973289 / 3.2708526184841404），属 AO 而非渲染相机，M0.5 的 `lib/scene/scene_fixture.dart:199-206`（`SceneCamera.fromFrame`）也只取 `projection` / `view` / `eye`。该 fixture 的 `frame` 共 33 个键（含 `background` 平坦色、`fogColor` 与雾参数、绘制表、viewer 状态），**仓库内与 fixture 中都没有 IBL/环境贴图**（无 `.hdr` / `.exr` / `.ktx` / `.env` 资产），因此 transmission 是否可见取决于引擎侧的环境来源。以上三项（扩展支持、环境来源、三组材质可见性）直接进入 §5 第 4 条的引擎验收条件。
 
 ### 2.3 pubspec 注册位置
 
@@ -219,7 +219,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 1. **不添加** `flutter_scene`、`just_graphics_engine`、`glint_engine`、`flutter3d` 或任何其他 3D renderer。
 2. 仅注册 3D 资产，不实现 scene seam、不写渲染代码。
 3. 等 M0.5 完成同六状态、同阈值设备实测并选定引擎后，再由对应 owner 以新的 lock 证据添加依赖；不得用“候选 A 是首选”替代实测结论。
-4. 引擎验收必须包含 glTF 扩展支持与环境来源：候选引擎需支持 `KHR_materials_transmission` 与 `KHR_materials_ior`（见 §2.2），否则透光外壳会渲染成不透明；同时 `Assets/` 内没有 IBL/环境贴图，须明确环境来源（程序化生成，或以 `scene-fixture.json` 的 `frame.background` 作常量环境）并实测三组 transmission 材质（`Frosted_Polymer` / `Ivory_Edges` / `Optical_Edges`）的可见性。两项都通过才算还原了计划 `:349-351` 指定的资产，不能判为“能跑”。
+4. 引擎验收必须包含 glTF 扩展支持与环境来源：候选引擎需支持 `KHR_materials_transmission` 与 `KHR_materials_ior`（见 §2.2），否则透光外壳会渲染成不透明；同时 `Assets/` 内没有 IBL/环境贴图，须明确环境来源（程序化生成，或以 `scene-fixture.json` 的 `frame.background` 作常量环境）并实测三组 transmission 材质（`Frosted_Polymer` / `Ivory_Edges` / `Optical_Edges`）的可见性。三项都通过才算还原了计划 `:349-351` 指定的资产，不能判为“能跑”。
 
 ## 6. 未执行 / 未验证
 
@@ -242,15 +242,15 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | B2 | `pubspec.lock` 未包含 7 个插件，且本任务禁止运行 pub | lock 与 manifest 不一致；`pub get` 会重写 lock | 获准执行 `pub get` 并审查新 lock 的 version+sha256 |
 | B3 | M0.5 3D 引擎 A/B 未实测、未选定、无设备 | 不能添加任何 3D renderer 依赖 | M0.5 gate 完成设备实测并给出选择 |
 | B4 | 运行时/构建验证未做 | 字体加载、原生插件配置、资源打包均未验证 | 后续 CI/设备构建阶段执行 |
-| B5 | release 缺权限与前台服务声明，明文与备份策略未定（R1/R2/R8/R10） | 联网播放/封面、后台播放与通知控制、明文回环地址、加密凭据的换机恢复在 release 均不可用或不安全 | Android owner 在获准构建阶段按计划 `:552` 落地：`minSdk 24`、`INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`（manifest 声明 + 运行时请求）、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`、`WAKE_LOCK`、前台 service（`foregroundServiceType="mediaPlayback"`）、明文策略、`android:allowBackup="false"`，并逐项验证 |
-| B6 | gate 与本文档对 G0.5-P2 的描述不一致 | gate `:97` 仍写「当前未注册 / BLOCKED」，本文档记录为已由 config-assets owner 完成注册 | M0.5/M0 owner 同步 gate 行（gate 属 M0.5 owner，本工作树不可改） |
+| B5 | release 缺权限与前台服务声明，明文与备份策略未定（R1/R2/R8/R10） | 联网播放/封面、后台播放与通知控制、明文回环地址、加密凭据的换机恢复在 release 均不可用或不安全 | Android owner 在获准构建阶段按计划 `:552` 落地权限集与备份策略：`minSdk 24`、`INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`（manifest 声明 + 运行时请求）、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`、`WAKE_LOCK`、`android:allowBackup="false"`；另按 R2 补前台 service 声明（`foregroundServiceType="mediaPlayback"`）、按 R8 定明文流量策略，并逐项验证 |
+| B6 | gate 与本文档对 G0.5-P2 的描述不一致 | gate `:97`（G0.5-P2，按 eb7418e 核对）仍写「当前未注册 / BLOCKED」，本文档记录为已由 config-assets owner 完成注册 | M0.5/M0 owner 同步 gate 行（gate 属 M0.5 owner，本工作树不可改） |
 
 非阻塞记录：
 
 - 字体内部 family 与 pubspec family 的空格差异，已按 Flutter 语义处理并在 §2.1 记录。
 - M0.5 G0.5-P3/P4（manifest GPU 开关）不在本工作树范围，未修改。
 - 发布签名（R9）属 M0 Android owner：`android/app/build.gradle.kts:36` 的 release 仍指向 debug 签名，本次未改，也不构成对本范围（pubspec/资产登记）的阻塞。
-- **N2**：M2 侧 `lib/ui/core/tokens/rhine_typography.dart:8-12` 的注释仍写着「`pubspec.yaml` 尚未声明 `fonts:`」，本次注册后该注释已过时（运行不受影响，family/asset 常量仍正确）；同文件 `:31-34` 的 `'Noto Sans Symbols 2'` 别名非本 pack bundled（见 §2.1）。属 M2 owner，本次不改。
+- **N1**：M2 侧 `lib/ui/core/tokens/rhine_typography.dart:8-12` 的注释仍写着「`pubspec.yaml` 尚未声明 `fonts:`」，本次注册后该注释已过时（运行不受影响，family/asset 常量仍正确）；同文件 `:31-34` 的 `'Noto Sans Symbols 2'` 别名非本 pack bundled（见 §2.1）。属 M2 owner，本次不改。
 - `Assets/models/archive-assembly.glb`、`archive-cassette.glb` 与 `Assets/android-3d/` 同哈希（重复 6,908,860 B / 6.59 MiB）。未删除：资产文件不属本次 pubspec 所有权；建议由资产 owner 后续去重。去重前需注意 `docs/ANDROID.md:275` 仍把 `Assets/models` 描述为 Python 打包脚本的默认源路径，需先确认旧管线是否还在使用。
 - `Assets/previews/`（9 个，17,836,292 B）、`Assets/quality/`（18 个，65,469 B）、`Assets/icons/`（8 个，227,324 B）、`Assets/animation/boot-tracks.json`、`Assets/fonts/misans-glyphs.json`、`music-fonts.version` 保留在仓库但未注册，属 Qt 遗留或构建期主图；建议后续迁移/归档，本次不动文件。
 - 体积预算：注册的 35,178,936 B 中字体占 28,235,504 B（4 个 CJK OTF 各约 6.7 MB），本次全部进包、未做子集化评估。建议把「字体子集化 / 按需下发 / APK 体积预算」列入 M1 的输入项；本任务不裁剪字体文件。
@@ -262,9 +262,10 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | --- | --- | --- |
 | stage1 | `aaab398` | 注册 4 个 RhineMiSans 字重、NotoSansSymbols2、4 个 Android 3D 固定输入 |
 | stage2 | `3ab2189` | 登记 7 个插件为 blocked 占位；新增本审计文档；lock 未改 |
-| stage3 | `3ab2189..HEAD` 间若干 docs 提交（SHA 见 `git log`，以 HEAD 为准） | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）、阻塞 B5、M2 过时注释记录；订正 §5 gate 行号 |
-| stage4 | `434c743` | 补 glTF 扩展依赖（KHR_materials_transmission / ior）与引擎验收项；新增 R8 明文流量策略、R2 补 `POST_NOTIFICATIONS`、R3 补 targetSdk/compileSdk 继承；B5 扩为 R1/R2/R8；记 gate 与本文档状态不一致待同步；记字体体积预算输入；§2.1 的 N2 措辞收敛 |
-| stage5 | `4623ccf` | R2 补 `audio_service` 的 Activity 基类 / service / `MediaButtonReceiver` 要求；新增 R9 release 使用 debug 签名；定义非阻塞编号 N2；修正 §0 的基线标注与提交范围表述；§3.8 范围补到 `:429` |
-| stage6 | 本条所在提交（追加以 HEAD 为准） | 修 R3 的 compileSdk 行号 `:11`→`:9` 并按计划 `:552` 补 `minSdk 24`；重写 R8 拦截机制（平台 HTTP 栈受约束、`dart:io` 不受）；新增 R10 `allowBackup`、B6 gate 同步项；B5 补齐权限集并把 `POST_NOTIFICATIONS` 拆为声明+运行时请求；§2.2/§5.4 补 transmission 材质清单与环境/IBL 验收；回填 stage4/stage5 SHA |
+| stage3 | `3ab2189..b8bf4e2`（029c4f0、7fdca2f、ac2e8bf、b5100dd、b8bf4e2） | 校正 §2.4 逐目录体积为精确字节；新增 §4.4 插件原生集成风险（R1-R7）、阻塞 B5、M2 过时注释记录；订正 §5 gate 行号 |
+| stage4 | `434c743` | 补 glTF 扩展依赖（KHR_materials_transmission / ior）与引擎验收项；新增 R8 明文流量策略、R2 补 `POST_NOTIFICATIONS`、R3 补 targetSdk/compileSdk 继承；B5 扩为 R1/R2/R8；记 gate 与本文档状态不一致待同步；记字体体积预算输入；§2.1 的 fallback 别名措辞收敛 |
+| stage5 | `4623ccf` | R2 补 `audio_service` 的 Activity 基类 / service / `MediaButtonReceiver` 要求；新增 R9 release 使用 debug 签名；定义非阻塞编号 N1；修正 §0 的基线标注与提交范围表述；§3.8 范围补到 `:429` |
+| stage6 | `d69283b` | 修 R3 的 compileSdk 行号 `:11`→`:9` 并按计划 `:552` 补 `minSdk 24`；重写 R8 拦截机制（平台 HTTP 栈受约束、`dart:io` 不受）；新增 R10 `allowBackup`、B6 gate 同步项；B5 补齐权限集并把 `POST_NOTIFICATIONS` 拆为声明+运行时请求；§2.2 与 §5 第 4 条补 transmission 材质清单与环境/IBL 验收；回填 stage4/stage5 SHA |
+| stage7 | 本条所在提交（追加以 HEAD 为准） | 修正 §2.2 的 fixture 结构与相机来源（`frame.projection` / `view` / `eye`，`aoProjection` 为 AO 矩阵）；§1 第 7 条补 R10 与 allowBackup；§5 第 4 条改「三项」；B5 把 service 声明与明文策略归到 R2/R8、与计划 `:552` 清单拆开；非阻塞编号 N2→N1；§8 stage3 区间改为 `3ab2189..b8bf4e2` 并回填 stage6 SHA |
 
 基线：`89493eb`。
