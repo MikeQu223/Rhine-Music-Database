@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../domain/models/account.dart';
 import '../../../domain/music_failure.dart';
+import '../../../domain/provider.dart';
 import '../domain/account_scope.dart';
 import '../domain/account_store.dart';
 import '../domain/login_clock.dart';
@@ -67,6 +68,7 @@ class LoginController extends ChangeNotifier {
         status: LoginFailureMessages.rateLimited,
         error: LoginFailureMessages.rateLimited,
         qrImage: '',
+        qrPayload: '',
         qrKey: '',
         pollCount: 0,
       );
@@ -99,15 +101,23 @@ class LoginController extends ChangeNotifier {
         _fail('二维码读取失败');
         return;
       }
-      if (!ticket.image.startsWith('data:image/') ||
-          !ticket.image.contains(';base64,')) {
+      // 网易云上游只返回 unikey（image 为空），二维码内容必须由本地按
+      // Qt/src/Host.cpp:848 的固定前缀拼出；即使上游误带图片也不采用，
+      // 保证展示的二维码与 key 严格一致。QQ/酷狗仍要求上游 data:image。
+      final localPayload = method.provider == MusicProvider.netease
+          ? QrLocalPayload.neteaseLogin(ticket.key)
+          : null;
+      if (localPayload == null &&
+          (!ticket.image.startsWith('data:image/') ||
+              !ticket.image.contains(';base64,'))) {
         _fail('二维码格式无效，请重新生成');
         return;
       }
       _state = _state.copyWith(
         phase: LoginPhase.waiting,
         qrKey: ticket.key,
-        qrImage: ticket.image,
+        qrImage: localPayload == null ? ticket.image : '',
+        qrPayload: localPayload?.value ?? '',
         status: method.scanHint,
         error: null,
         pollCount: 0,
@@ -289,6 +299,7 @@ class LoginController extends ChangeNotifier {
       error: null,
       account: null,
       qrImage: '',
+      qrPayload: '',
       qrKey: '',
       pollCount: 0,
     );
@@ -476,6 +487,7 @@ class LoginController extends ChangeNotifier {
       status: '已登录：${account.displayName}',
       error: null,
       qrImage: '',
+      qrPayload: '',
       qrKey: '',
       cooldown: Duration.zero,
       smsCooldown: Duration.zero,
@@ -504,6 +516,7 @@ class LoginController extends ChangeNotifier {
       error: message,
       status: message,
       qrImage: '',
+      qrPayload: '',
       qrKey: '',
       cooldown: retryAfter > Duration.zero ? retryAfter : _state.cooldown,
       smsCooldown: retryAfter > Duration.zero && _state.isSms
@@ -525,6 +538,7 @@ class LoginController extends ChangeNotifier {
       status: message,
       error: message,
       qrImage: '',
+      qrPayload: '',
       qrKey: '',
     );
     _notify();
@@ -539,6 +553,7 @@ class LoginController extends ChangeNotifier {
       error: message,
       account: null,
       qrImage: '',
+      qrPayload: '',
       qrKey: '',
     );
     _notify();

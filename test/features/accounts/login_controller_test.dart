@@ -51,10 +51,15 @@ void main() {
         },
       );
 
+      gateway.ticket = const QrTicket(key: 'qr-key', image: '');
       await controller.startQr(LoginMethod.neteaseQr);
       expect(controller.state.phase, LoginPhase.waiting);
       expect(controller.state.qrKey, 'qr-key');
-      expect(controller.state.qrImage, qrDataUri);
+      expect(controller.state.qrImage, isEmpty);
+      expect(
+        controller.state.qrPayload,
+        'https://music.163.com/login?codekey=qr-key',
+      );
 
       await clock.elapse(const Duration(seconds: 1));
       expect(controller.state.phase, LoginPhase.waiting);
@@ -68,6 +73,7 @@ void main() {
       expect(controller.state.phase, LoginPhase.success);
       expect(controller.state.pollCount, 3);
       expect(controller.state.qrKey, isEmpty);
+      expect(controller.state.qrPayload, isEmpty);
       expect(controller.state.status, contains('已登录'));
       expect(authenticated?.provider, MusicProvider.netease);
       expect(gateway.fetchedScopes.single.key, 'netease');
@@ -115,15 +121,18 @@ void main() {
       expect(gateway.cancelKeys, <String>['qr-key']);
       expect(controller.state.phase, LoginPhase.cancelled);
       expect(controller.state.qrKey, isEmpty);
+      expect(controller.state.qrPayload, isEmpty);
       await clock.elapse(const Duration(seconds: 5));
       expect(gateway.checkCalls, callsBefore);
     });
 
     test('二维码格式非法时失败且不开始轮询', () async {
+      // 网易云改用本地载荷后，图片校验只对 QQ/酷狗生效。
       gateway.ticket = const QrTicket(key: 'bad', image: 'not-a-data-uri');
-      await controller.startQr(LoginMethod.neteaseQr);
+      await controller.startQr(LoginMethod.qqQr);
       expect(controller.state.phase, LoginPhase.failed);
       expect(controller.state.status, contains('格式无效'));
+      expect(controller.state.qrPayload, isEmpty);
       expect(gateway.checkCalls, 0);
     });
 

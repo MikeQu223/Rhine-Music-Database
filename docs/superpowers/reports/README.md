@@ -14,7 +14,7 @@
 - **M0.5（Gate 0.5）未完成**。候选 A（`flutter_scene`）与候选 B（`just_graphics_engine` / `glint_engine` / `flutter3d`）尚未选定；6 状态保真度、ΔE2000/SSIM、debug/release、Vulkan 均未执行。
 - **M6（Gate 6）未完成**。三张矩阵、11 条异常、设备/方向/字体矩阵、登录额度、静态无遥测、差异判定均未执行；本目录只有模板。
 - **V-23 与 M5 的 3D 主视觉接入未完成**。二者依赖 M0.5 的 A/B 结论；当前不能判定通过，也不能按「已对齐」处理。
-- **已知静态阻塞（不依赖设备）**：集成源的 `pubspec.lock` 未重生成（7 个插件 0 条）；现有 `libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000` 且 `scripts/check-libnode-16kb.sh` 仍失败；release 强 Vulkan 未证实（pinned Flutter 3.47.8 走 `kImpellerAutoselect`）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成。详见 §4 `B-04…B-07`；这些事实不构成通过证据。
+- **已知静态阻塞（不依赖设备）**：集成源的 `pubspec.lock` 未重生成（8 个直接依赖 0 条：7 个已审计插件 + `qr_flutter`）；现有 `libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000` 且 `scripts/check-libnode-16kb.sh` 仍失败；release 强 Vulkan 未证实（pinned Flutter 3.47.8 走 `kImpellerAutoselect`）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成。详见 §4 `B-04…B-07`；这些事实不构成通过证据。
 - **整体对齐状态：未完成（NOT ALIGNED）**。在 V-01…V-23 与 V-P1-1…V-P1-4 全部有证据通过、§5.5 全部勾选之前，**禁止**使用「功能对齐完成」「已对齐」「全量对齐完成」「Gate 6 通过」等表述。
 
 > 「未验证」是模板初始值，表示**没有执行或没有证据**，既不是通过，也不是失败。只有按步骤执行、记录观察结果并登记证据后，才能改为「通过」或「失败」。
@@ -77,7 +77,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | B-01 | **Android 设备未连接**（无真机/模拟器） | M0、M0.5、M6 真机门禁；所有需真机/抓包的 V/EX/DEV 项（V-05/V-06 真机 0 次，接口/fixture 可离线；V-21 静态部分可离线，抓包需设备） | 连接可用 arm64 设备（Android 12+）与 Android 15 16 KB 页设备/模拟器，记录设备信息 | 未解除 |
 | B-02 | **M0.5 A/B 未定**（`flutter_scene` vs 备选 Flutter GPU 引擎） | V-23、M5 的 3D 主视觉接入、§5.5 第 6 项 | 完成 M0.5 六状态比对并写明选定引擎；若 A/B 全不达阈值，按 §1.6 #15 暂停 3D 并保持整体不宣告完成 | 未解除 |
 | B-03 | **M0–M5 Gate 记录未汇入本 worktree** | M6 的进入条件 | 将 M0–M5 各 Gate 的退出标准证据与结论链接到本目录 | 未解除 |
-| B-04 | **集成源 `pubspec.lock` 未重生成**：7 个插件在 lock 中 0 条（config 快照已声明依赖，但尚无锁定版本/sha256） | BG-01、BG-02、TG-01、N-11；依赖树/插件审计无法按实际解析导出 | 按实际解析重生成 `pubspec.lock`，核对 7 个插件均有版本/来源；不改 `pubspec.yaml` 取值，不伪造哈希 | 未解除 |
+| B-04 | **集成源 `pubspec.lock` 未重生成**：8 个直接依赖在 lock 中 0 条（config 快照与 QR 集成已声明依赖，但尚无锁定版本/sha256） | BG-01、BG-02、TG-01、N-11；依赖树/插件审计无法按实际解析导出 | 按实际解析重生成 `pubspec.lock`，核对 8 个直接依赖均有版本/来源；不改 `pubspec.yaml` 取值，不伪造哈希 | 未解除 |
 | B-05 | **`libnode.so` 16 KB 对齐静态失败**：nodejs-mobile v18.20.4 现有预编译 4 个 LOAD 段 `Align=0x1000 < 0x4000`，未重编；`scripts/check-libnode-16kb.sh` 仍失败 | M0 第 6 条、DEV-02、DEV-G7、N-06；Android 15 16 KB 设备无法加载 | 重编/替换为 `Align=0x4000` 的 libnode，`readelf -lW` 与 `zipalign -c -P 16` 通过；在此之前 DEV-02/DEV-G7 不得判通过 | 未解除 |
 | B-06 | **release 强 Vulkan 未证实**：pinned Flutter 3.47.8 release 走 `kImpellerAutoselect`，manifest `ImpellerBackend=vulkan` 不能强制 | BG-02、V-23、VIS-02、N-10；release 的 3D 路径与 Vulkan-only 无法判定 | release 构建实测确认 Vulkan 生效（启动日志/GPU 信息/截图）；若确认无法强制，记录为 release 未达标并重判 V-23，不得以 manifest 文本代替 | 未解除 |
 | B-07 | **bundle 输入缺失**：`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成，release gate 不能执行 | BG-01、BG-02、DEV-G7、N-09；构建/首启/桥接产物核对缺输入 | 生成并核对 bundle 产物清单/哈希（含 libnode、assets/node），再执行构建门禁 | 未解除 |

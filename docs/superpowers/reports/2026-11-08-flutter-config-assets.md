@@ -23,7 +23,7 @@
 ## 1. 结论摘要
 
 1. **stage1 已完成**：`pubspec.yaml` 注册 4 个 RhineMiSans 字重（300/400/600/700）、NotoSansSymbols2，以及计划 §3.6 要求的 4 个 `Assets/android-3d/` 固定输入；没有引入任何 2D 替代或预烘资源。
-2. **约束已定，lock 仍未解析（stage7）**：7 个插件已写入 `dependencies`，6 个改为精确已检视版本（§4.5），`shared_preferences` 保持 `>=2.5.6 <2.5.7`；`pubspec.lock` **一字未改**（SHA-256 `624a3733…` 不变），这 7 个包在 lock 中仍为 0 条。版本来自归档元数据 + 归档 sha256 + 归档内 Android 构建文件，不是解析结果。
+2. **约束已定，lock 仍未解析（stage7）**：7 个插件已写入 `dependencies`，6 个改为精确已检视版本（§4.5），`shared_preferences` 保持 `>=2.5.6 <2.5.7`；QR 集成另加 `qr_flutter: 4.1.0`，当前共 8 个未锁直接依赖。`pubspec.lock` **一字未改**（SHA-256 `624a3733…` 不变），这 8 个直接依赖在 lock 中仍为 0 条。7 个插件的版本证据来自归档元数据 + 归档 sha256 + 归档内 Android 构建文件，不是解析结果；`qr_flutter` 的归档与传递依赖尚未在本报告审计，不声称已检视。
 3. **3D 引擎未引入**：M0.5 候选 A/B 尚未实测、无设备、无选定引擎；因此没有加入 `flutter_scene` 或任何其他 3D renderer。另需注意：两个 GLB 依赖 `KHR_materials_transmission` / `KHR_materials_ior`，引擎是否支持该扩展必须进验收条件（§2.2 / §5）。
 4. **仍未解阻塞**：lock 重生成（一次获准的 `pub get`）与随后的构建/运行验证未做。版本约束由本提交作者作出决策（证据见 §4.5；仓内没有独立的 owner 批准工件），但“能解析、能构建、能运行”一律未验证，不得据本文档声称兼容通过。
 5. **字体内部名差异非阻塞**：四个 OTF 的内部 family 是 `"Rhine MiSans"`（有空格），pubspec 声明为 `RhineMiSans`（无空格）；Flutter 以 pubspec family 为准，M2 token 使用的正是 `RhineMiSans`，资产路径逐一匹配。
@@ -167,6 +167,8 @@
 
 ### 3.3 与 7 个目标插件的集合比对
 
+> QR 集成的 `qr_flutter` 不在本次 7 个插件审计范围；本节交集结论只对这 7 个插件成立。
+
 对上述 27 个包名与目标集合 `{just_audio, audio_service, audio_session, flutter_secure_storage, shared_preferences, path_provider, cached_network_image}` 做精确比对：**交集为空**。因此 lock 中不存在可复用的 `package + version + sha256` 证据。stage7 的版本证据改由 pub.dev 归档元数据 + 归档 sha256 + 归档内 Android 构建文件提供（§4.5）；lock 本身仍未重生成。
 
 ## 4. 插件依赖登记（stage2）
@@ -183,7 +185,7 @@
 | `path_provider` | §3.4 / §3.8 | 缓存/数据目录 | 无（0/27） | `2.1.6`（精确） | 约束已定，lock 未解析 |
 | `cached_network_image` | §3.8 | 封面图磁盘/内存缓存 | 无（0/27） | `3.4.1`（精确） | 约束已定，lock 未解析 |
 
-对应 `pubspec.yaml:78-84`（版本、environment 与归档 sha256 见 §4.5）。“约束已定”只表示版本决策已作出并附静态证据，**不表示已解析、已安装或已兼容**：lock 内这 7 个包仍是 0 条记录。
+对应 `pubspec.yaml:83-89`（版本、environment 与归档 sha256 见 §4.5）。“约束已定”只表示版本决策已作出并附静态证据，**不表示已解析、已安装或已兼容**：lock 内这 7 个已审计插件与新增的 `qr_flutter` 仍是 0 条记录（共 8 个直接依赖）。
 
 ### 4.2 约束声明已定，lock 为什么仍是原样
 
@@ -196,8 +198,8 @@
 
 | 决策项 | 结论 | 依据 |
 | --- | --- | --- |
-| 7 个包的版本约束 | **已确定**：6 个精确版本 + `shared_preferences` 区间 | §4.5 |
-| `qr_flutter` | **不引入** | §3.7：登录二维码由服务端下发 data URI，`lib/features/accounts/presentation/widgets/login_panel.dart:183` / `:259` 用 `Image.memory` 渲染 |
+| 7 个已审计插件的版本约束 | **已确定**：6 个精确版本 + `shared_preferences` 区间 | §4.5 |
+| `qr_flutter` | **已引入 4.1.0**（原“不引入”决策被 QR 固定授权取代） | 网易云只返回 unikey，需本地编码 `https://music.163.com/login?codekey=<unikey>`；QQ/酷狗仍用上游 data URI |
 | `cached_network_image` 主版本 | **3.4.1**，不取 4.0.x | §3.8：4.0.6 需 `sdk ^3.12.0` / `flutter >=3.44.0`，且引入未检视的 `material_ui ^1.3.0` |
 | lock 重生成 | **仍开放**：未执行 | 需一次获准的 `pub get`（B2） |
 | 3D renderer | **仍开放**：未加入 | §5：M0.5 gate 未选定、无设备实测 |
@@ -243,12 +245,12 @@
 
 1. 六个包用**精确版本**（无 `^`）：把解析落点钉在已检视归档上，避免上游放宽后漂移到未审版本；代价是每次升级必须显式改 `pubspec.yaml` 并重跑审计（R6）。
 2. `shared_preferences` 留区间：只检视过 2.5.6（sdk `^3.11.0` / flutter `>=3.41.0`）。注意该区间**不约束平台包**：2.5.6 依赖 `shared_preferences_foundation ^2.5.0`，而 foundation 2.6.1（sdk `^3.13.0` / flutter `>=3.47.0`）会引入 `objective_c ^9.6.2`，因此解析仍可能拉到 objective_c 并要求 Flutter 3.47.0。若要把 foundation 钉在已检视版本，需要 `dependency_overrides`，本次未添加。
-3. `cached_network_image` 不取 4.0.x（§4.3）；不引入 `qr_flutter`（§4.3）。
-4. 数值比对（**只是约束下界与工具链的比较，不是解析/兼容结论**）：六个精确 pin 中最高 Flutter 地板是 path_provider 2.1.6 的 `>=3.38.0`；计入 `shared_preferences 2.5.6` 后为 `>=3.41.0`，若解析取到 `shared_preferences_android 2.5.4` 则为 `>=3.44.0`，若再取到 `shared_preferences_foundation 2.6.1` 则为 `>=3.47.0`（工具链 3.47.8 仅余 0.0.8；平台包细节见第 5 条）；各包 `sdk` 上界均 `<4.0.0`，Dart 3.13.7 满足。
+3. `cached_network_image` 不取 4.0.x（§4.3）；`qr_flutter` 按 QR 集成固定 4.1.0（§4.3，原“不引入”决策已被取代）。
+4. 数值比对（**只是约束下界与工具链的比较，不是解析/兼容结论**）：六个已审计精确 pin 中最高 Flutter 地板是 path_provider 2.1.6 的 `>=3.38.0`；计入 `shared_preferences 2.5.6` 后为 `>=3.41.0`，若解析取到 `shared_preferences_android 2.5.4` 则为 `>=3.44.0`，若再取到 `shared_preferences_foundation 2.6.1` 则为 `>=3.47.0`（工具链 3.47.8 仅余 0.0.8；平台包细节见第 5 条）；各包 `sdk` 上界均 `<4.0.0`，Dart 3.13.7 满足。
 5. `shared_preferences 2.5.6` 的平台包地板（pub.dev 最新元数据，2026-11-08 只读复核）：`shared_preferences_android 2.5.4` 要求 sdk `^3.12.0` / flutter `>=3.44.0`，依赖 `jni ^1.1.0`；`shared_preferences_foundation 2.6.1` 要求 sdk `^3.13.0` / flutter `>=3.47.0`，依赖 `objective_c ^9.6.2`；`jni` 最新 `1.1.2` 要求 sdk `>=3.3.0 <4.0.0` / flutter `>=3.35.6`。主包固定 2.5.6 并不能约束平台包：解析仍可能把 Flutter 地板抬到 3.47.0（工具链 3.47.8），并把 `jni` / `objective_c` 带入 lock。以上均为版本元数据事实，不是解析结果。
 6. 归档内 Android 构建事实（只读阅读，未构建）：`audio_session 0.2.4` 与 `flutter_secure_storage 11.2.0` 的 `minSdk` 均为 24（与本树 `minSdk = 24` 一致）；`flutter_secure_storage 11.2.0` 依赖 `tink-android 1.23.0`；`path_provider_android` 经 `jni` 1.1.1（本机 cache 版本；pub.dev 最新 1.1.2，见第 5 条）带 CMake 产物 `libdartjni.so`；`audio_service 0.18.19` 要求宿主声明 `AudioService` 前台服务与 `MediaButtonReceiver`（R2）。
 
-**不能据此声称**：7 个包能一起解析成功、AGP 9.1.0 配置期能通过、Dart/Kotlin 能编译、设备上能播放。这些都属 B2/B4 的获准执行阶段。
+**不能据此声称**：8 个直接依赖（7 个已审计插件 + `qr_flutter`）能一起解析成功、AGP 9.1.0 配置期能通过、Dart/Kotlin 能编译、设备上能播放。这些都属 B2/B4 的获准执行阶段。
 
 ## 5. 3D 引擎决策
 
@@ -287,8 +289,8 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 
 | ID | 阻塞 | 影响 | 解除条件 |
 | --- | --- | --- | --- |
-| B1 | lock 未解析：7 个插件在 lock 中 0 条记录 | manifest 与 lock 不一致，不能用于可复现构建；版本约束本身已定（§4.5） | 获准执行 `pub get` 并审查新 lock 的 version+sha256（B2） |
-| B2 | `pubspec.lock` 未包含 7 个插件，本任务禁止运行 pub | 任何 `pub get` 都会重写 lock（预计新增约 20 条，并改写现有 `meta 1.18.3` 等条目） | 获准执行 `pub get`，逐条审查新 lock 的 version+sha256 |
+| B1 | lock 未解析：8 个直接依赖（7 个已审计插件 + `qr_flutter`）在 lock 中 0 条记录 | manifest 与 lock 不一致，不能用于可复现构建；版本约束本身已定（§4.5） | 获准执行 `pub get` 并审查新 lock 的 version+sha256（B2） |
+| B2 | `pubspec.lock` 未包含 8 个直接依赖，本任务禁止运行 pub | 任何 `pub get` 都会重写 lock（预计新增约 20 条，并改写现有 `meta 1.18.3` 等条目） | 获准执行 `pub get`，逐条审查新 lock 的 version+sha256 |
 | B3 | M0.5 3D 引擎 A/B 未实测、未选定、无设备 | 不能添加任何 3D renderer 依赖 | M0.5 gate 完成设备实测并给出选择 |
 | B4 | 运行时/构建验证未做 | 字体加载、原生插件配置、资源打包均未验证 | 后续 CI/设备构建阶段执行 |
 | B5 | release 仍缺 audio_service service/receiver 与明文策略（R2/R8；R9 为既定策略） | 后台播放与通知/锁屏控制不可用；回环或内网明文可能被平台 HTTP 栈拦截；release 包不能发布 | audio/Android owner 在获准构建阶段补齐 `AudioService` service（`foregroundServiceType="mediaPlayback"`）、`MediaButtonReceiver`、Activity 基类方案与 `res/xml/network_security_config.xml`（仅 localhost/127.0.0.1）并逐项验证；权限集、`minSdk 24`、`allowBackup="false"` 本树已就绪 |

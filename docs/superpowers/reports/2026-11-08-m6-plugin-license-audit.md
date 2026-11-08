@@ -81,7 +81,7 @@
 
 - **判定边界**：N-01…N-13（`N-05` 拆为 `N-05`/`N-05b`，共 14 项）属于依赖/原生交付门禁，不替代 V-21 抓包，也不替代功能验收；`能编译`、`CI 绿` 均不能判通过。
 
-> 已知静态事实（不替代执行，见 README §4）：`libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000`，`scripts/check-libnode-16kb.sh` 仍失败（B-05）；7 个插件在 `pubspec.lock` 中 0 条（B-04）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成（B-07）；release 强 Vulkan 未证实（B-06）。N-06/N-09/N-10/N-11 在对应阻塞解除前不得判通过。
+> 已知静态事实（不替代执行，见 README §4）：`libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000`，`scripts/check-libnode-16kb.sh` 仍失败（B-05）；8 个直接依赖在 `pubspec.lock` 中 0 条（B-04；7 个已审计插件 + `qr_flutter`）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成（B-07）；release 强 Vulkan 未证实（B-06）。N-06/N-09/N-10/N-11 在对应阻塞解除前不得判通过。
 
 ## 4. 第三方许可证展示
 

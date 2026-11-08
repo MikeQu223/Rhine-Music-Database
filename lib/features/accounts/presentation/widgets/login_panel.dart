@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../application/session_controller.dart';
 import '../../domain/account_scope.dart';
@@ -179,6 +180,8 @@ class _QrSection extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: 24),
             child: Center(child: CircularProgressIndicator()),
           )
+        else if (state.phase.isQrVisible && state.qrPayload.isNotEmpty)
+          _QrPayload(payload: state.qrPayload)
         else if (state.qrImage.isNotEmpty && state.phase.isQrVisible)
           _QrImage(dataUri: state.qrImage)
         else if (state.phase == LoginPhase.success)
@@ -281,6 +284,40 @@ class _QrImage extends StatelessWidget {
     } catch (_) {
       return null;
     }
+  }
+}
+
+/// 本地渲染二维码（网易云）：内容来自 QrLocalPayload，不请求任何图片服务。
+class _QrPayload extends StatelessWidget {
+  const _QrPayload({required this.payload});
+
+  final String payload;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        key: const ValueKey<String>('accounts.login.qr'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
+        child: QrImageView(
+          data: payload,
+          size: 220,
+          padding: EdgeInsets.zero,
+          backgroundColor: Colors.white,
+          semanticsLabel: '网易云登录二维码',
+          errorStateBuilder: (context, error) => const SizedBox(
+            width: 220,
+            height: 220,
+            child: Center(child: Text('二维码生成失败')),
+          ),
+        ),
+      ),
+    );
   }
 }
 

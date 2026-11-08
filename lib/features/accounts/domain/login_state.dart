@@ -39,6 +39,7 @@ class LoginState {
     this.method,
     this.phase = LoginPhase.idle,
     this.qrImage = '',
+    this.qrPayload = '',
     this.qrKey = '',
     this.status = '',
     this.error,
@@ -52,8 +53,12 @@ class LoginState {
   final LoginMethod? method;
   final LoginPhase phase;
 
-  /// 二维码图片：上游返回的 `data:image/...;base64,...` 原样保存。
+  /// 二维码图片：上游返回的 `data:image/...;base64,...` 原样保存；
+  /// 网易云为空（由 [qrPayload] 本地渲染）。
   final String qrImage;
+
+  /// 本地二维码载荷（网易云扫码）：完整 URL，由面板本地编码成二维码。
+  final String qrPayload;
   final String qrKey;
   final String status;
   final String? error;
@@ -115,6 +120,7 @@ class LoginState {
     Object? method = _unset,
     LoginPhase? phase,
     String? qrImage,
+    String? qrPayload,
     String? qrKey,
     String? status,
     Object? error = _unset,
@@ -128,6 +134,7 @@ class LoginState {
         method: identical(method, _unset) ? this.method : method as LoginMethod?,
         phase: phase ?? this.phase,
         qrImage: qrImage ?? this.qrImage,
+        qrPayload: qrPayload ?? this.qrPayload,
         qrKey: qrKey ?? this.qrKey,
         status: status ?? this.status,
         error: identical(error, _unset) ? this.error : error as String?,
