@@ -20,6 +20,7 @@ import '../platform/storage/secure_credential_store.dart';
 import '../ui/core/images/rhine_cover_cache.dart';
 import 'app_audio_notifications.dart';
 import 'app_composition.dart';
+import 'app_scene.dart';
 import 'app_storage.dart';
 
 /// 装配生产应用图。
@@ -104,6 +105,7 @@ Future<AppComposition> createProductionComposition({
       isChannelFatal: () => channel.isFatal,
       disposeAudioEngine: true,
       initialScope: initialScope,
+      scene: createProductionSceneBackendProvider(),
       sessionStore: sessionStore,
       cacheStore: cacheStore,
       responseCache: responseCache,
