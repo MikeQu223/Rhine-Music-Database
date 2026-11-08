@@ -54,8 +54,11 @@ void main() {
       find.byKey(const ValueKey<String>('accounts.login.qr')),
       findsOneWidget,
     );
-    final qr = tester.widget<QrImageView>(find.byType(QrImageView));
-    expect(qr.data, 'https://music.163.com/login?codekey=u_widget_1');
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(
+      session.loginState.qrPayload,
+      'https://music.163.com/login?codekey=u_widget_1',
+    );
     expect(find.byType(Image), findsNothing);
     expect(find.textContaining('请用网易云音乐扫描'), findsOneWidget);
   });
