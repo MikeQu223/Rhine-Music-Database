@@ -85,6 +85,8 @@ class JustAudioEngine implements AudioEngine {
   bool _notificationPermissionRequested = false;
 
   Duration _position = Duration.zero;
+  // 换源期间忽略旧音源的 position 流，避免把上一首的位置当作新音源起点。
+  bool _loadingSource = false;
   Duration? _duration;
   bool _playing = false;
   bool _completed = false;
@@ -163,6 +165,10 @@ class JustAudioEngine implements AudioEngine {
         : request.initialPosition;
     _duration = null;
     _processingState = ProcessingState.loading;
+    // 先冻结本次换源的起点：pause() 会同步发出旧音源的 position 事件，
+    // 若继续使用 _position，新音源会被 seek 到上一首的位置。
+    final startPosition = _position;
+    _loadingSource = true;
     _emit();
     _publishNotificationState();
 
@@ -174,16 +180,18 @@ class JustAudioEngine implements AudioEngine {
       final duration = await transport.load(
         uri,
         headers: request.headers,
-        initialPosition: _position,
+        initialPosition: startPosition,
       );
       if (_disposed) {
         return;
       }
+      _loadingSource = false;
       if (duration != null && duration > Duration.zero) {
         _duration = duration;
       }
     } catch (error) {
       if (!_disposed) {
+        _loadingSource = false;
         _hasSource = false;
         _playing = false;
         _processingState = ProcessingState.idle;
@@ -465,7 +473,7 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onPosition(Duration position) {
-    if (_disposed) {
+    if (_disposed || _loadingSource) {
       return;
     }
     _position = _clampPosition(position);
