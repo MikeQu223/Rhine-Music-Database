@@ -128,6 +128,11 @@ class SessionPersistenceController {
   int _userIntentGeneration = 0;
   SessionScope? _lastCaptureScope;
   String? _discardedPlaybackKey;
+  bool _playbackPoisoned = false;
+  bool _restoring = false;
+  bool _saveDeferredDuringRestore = false;
+  final List<Completer<void>> _deferredSaveWaiters = <Completer<void>>[];
+  Future<SessionRestoreResult>? _restoreInFlight;
 
   SessionPersistenceError? get lastError => _lastError;
 
@@ -138,8 +143,9 @@ class SessionPersistenceController {
   /// 读取当前 scope、播放快照与浏览快照，补上归属字段。
   ///
   /// 若 scope 在两次 capture 之间变化，而播放器仍是旧账号/旧版本的内容，则
-  /// 本次快照丢弃播放部分，避免把旧队列写到新账号名下。内容指纹用于防止
-  /// 连续 capture 时旧播放内容被第二次 capture 误放行。
+  /// 本次快照丢弃播放部分，避免把旧队列写到新账号名下。一旦进入保守丢弃，
+  /// 该状态会粘滞到 noteUserIntent(playbackChanged: true) 或 restore 成功，
+  /// 避免旧队列自动切歌后因内容指纹变化被误放行。
   SessionSnapshot capture() {
     final scope = _readScope();
     final playback = _capturePlayback();
@@ -150,15 +156,23 @@ class SessionPersistenceController {
     final restoreRejected = _discardedPlaybackKey == _discardRestoreKey;
     final stalePlayback =
         _discardedPlaybackKey != null && _discardedPlaybackKey == playbackKey;
-    final discard =
-        changed || providerMismatch || restoreRejected || stalePlayback;
+    final discard = _playbackPoisoned ||
+        changed ||
+        providerMismatch ||
+        restoreRejected ||
+        stalePlayback;
 
     SessionSnapshot snapshot;
     if (discard) {
+      // 一旦无法证明播放内容属于当前 scope，就保持保守丢弃，直到用户显式
+      // 切歌（noteUserIntent(playbackChanged: true)）或 restore 成功。旧队列
+      // 自动切歌/恢复时内容指纹会变化，不能仅凭指纹变化就放行。
       snapshot = SessionSnapshot.empty(scope.provider);
+      _playbackPoisoned = true;
       _discardedPlaybackKey = playbackKey;
     } else {
       snapshot = playback;
+      _playbackPoisoned = false;
       _discardedPlaybackKey = null;
     }
 
@@ -186,7 +200,23 @@ class SessionPersistenceController {
   }
 
   /// 请求保存当前快照。多次请求会合并为最后一次；保存严格串行。
+  ///
+  /// restore 执行期间不抓取半应用状态：请求会合并为 restore 结束后的一次
+  /// 保存，返回的 future 在该保存完成后结束。
   Future<void> requestSave() {
+    if (_disposed) {
+      return Future<void>.value();
+    }
+    if (_restoring) {
+      _saveDeferredDuringRestore = true;
+      final Completer<void> waiter = Completer<void>();
+      _deferredSaveWaiters.add(waiter);
+      return waiter.future;
+    }
+    return _requestSaveNow();
+  }
+
+  Future<void> _requestSaveNow() {
     if (_disposed) {
       return Future<void>.value();
     }
@@ -231,11 +261,18 @@ class SessionPersistenceController {
   /// 通知 helper 用户已经产生新的播放/账号意图，使迟到 restore 失效。
   ///
   /// [playbackChanged] 为 true 表示用户实际切换了播放内容（而不仅是账号/版本），
-  /// 用于解除对旧内容指纹的保守丢弃；切号时应保持 false。
+  /// 用于解除对旧内容指纹的保守丢弃；切号时应保持 false。该调用也会刷新
+  /// 最后一次作用域标记，因此在切号后、首次 capture 前调用同样有效。
   void noteUserIntent({bool playbackChanged = false}) {
     _userIntentGeneration++;
     if (playbackChanged) {
       _discardedPlaybackKey = null;
+      _playbackPoisoned = false;
+      try {
+        _lastCaptureScope = _readScope();
+      } catch (_) {
+        // 读不到当前作用域时保留旧标记，capture 会按 changed 保守丢弃。
+      }
     }
   }
 
@@ -251,9 +288,43 @@ class SessionPersistenceController {
   /// restore 与用户播放操作串行化；否则依赖 PlaybackController 自己的 generation
   /// 让迟到的异步加载失效，并在 restore 返回 staleUserIntent 时清理/重放用户意图。
   ///
-  /// restore 开始时会 flush 既有保存链；执行期间调用方不应再 requestSave 旧播放
-  /// 快照，否则该快照可能在 apply 之后落盘。用户新播放意图应在 apply 之后保存。
+  /// restore 开始时会 flush 既有保存链；执行期间 requestSave 不会抓取半应用
+  /// 状态，而是合并为 restore 结束后的一次保存。用户新播放意图应在 apply 之后
+  /// 保存。并发 restore 共享同一个 future，后到调用不会重复 load/apply。
   Future<SessionRestoreResult> restore({
+    required Future<void> Function(SessionSnapshot snapshot) apply,
+  }) async {
+    final Future<SessionRestoreResult>? pending = _restoreInFlight;
+    if (pending != null) {
+      return pending;
+    }
+    final Future<SessionRestoreResult> future = _restoreOnce(apply: apply);
+    _restoreInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_restoreInFlight, future)) {
+        _restoreInFlight = null;
+      }
+    }
+  }
+
+  Future<SessionRestoreResult> _restoreOnce({
+    required Future<void> Function(SessionSnapshot snapshot) apply,
+  }) async {
+    if (_disposed) {
+      return const SessionRestoreResult(SessionRestoreOutcome.disposed);
+    }
+    _restoring = true;
+    try {
+      return await _restoreCore(apply: apply);
+    } finally {
+      _restoring = false;
+      unawaited(_flushDeferredSave());
+    }
+  }
+
+  Future<SessionRestoreResult> _restoreCore({
     required Future<void> Function(SessionSnapshot snapshot) apply,
   }) async {
     if (_disposed) {
@@ -342,6 +413,9 @@ class SessionPersistenceController {
     try {
       await apply(snapshot);
     } catch (error, stackTrace) {
+      // apply 可能已同步替换 provider/queue 后才抛错；下一次 capture 不能把
+      // 半应用状态归到当前账号。
+      _markPlaybackForDiscard(current);
       return SessionRestoreResult(
         SessionRestoreOutcome.applyFailed,
         snapshot: snapshot,
@@ -357,6 +431,7 @@ class SessionPersistenceController {
     try {
       appliedScope = _readScope();
     } catch (error, stackTrace) {
+      _markPlaybackForDiscard(current);
       return SessionRestoreResult(
         SessionRestoreOutcome.readFailed,
         snapshot: snapshot,
@@ -376,6 +451,7 @@ class SessionPersistenceController {
     }
     _lastCaptureScope = appliedScope;
     _discardedPlaybackKey = null;
+    _playbackPoisoned = false;
 
     if (_userIntentGeneration != intent) {
       return SessionRestoreResult(
@@ -458,12 +534,34 @@ class SessionPersistenceController {
     }
   }
 
+  /// restore 期间收到的保存请求在 restore 结束后合并为一次保存；调用方的
+  /// future 等这次保存真正完成后再结束。
+  Future<void> _flushDeferredSave() async {
+    if (!_saveDeferredDuringRestore) {
+      return;
+    }
+    _saveDeferredDuringRestore = false;
+    final List<Completer<void>> waiters =
+        List<Completer<void>>.of(_deferredSaveWaiters);
+    _deferredSaveWaiters.clear();
+    try {
+      await _requestSaveNow();
+    } finally {
+      for (final Completer<void> waiter in waiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete();
+        }
+      }
+    }
+  }
+
   static const String _discardRestoreKey = '!restore-rejected!';
 
   /// 恢复被拒绝或作用域变化时，下一次 capture 必须丢弃当前播放，避免旧账号
   /// 或旧版本内容被归到新 scope。使用哨兵键，不依赖 capturePlayback 成败。
   void _markPlaybackForDiscard(SessionScope scope) {
     _lastCaptureScope = scope;
+    _playbackPoisoned = true;
     _discardedPlaybackKey = _discardRestoreKey;
   }
 
