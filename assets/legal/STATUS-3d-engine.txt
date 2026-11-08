@@ -1,0 +1,10 @@
+3D 引擎许可证状态
+==================
+
+状态：未选型 / 待审（PENDING）
+
+当前 Flutter Android 重写没有选择或引入任何第三方 3D 引擎、渲染器或 3D 运行时依赖。pubspec.yaml 中的 3D 说明明确标记渲染器 A/B 未执行、未选型；Assets/android-3d/ 下的 *.glb 是随应用打包的场景资产，不是 3D 引擎，其许可证不能替代 3D 引擎许可证。
+
+Flutter 自带渲染引擎的许可证由 Flutter SDK 的 NOTICES 条目提供，不在本文件重复。flutter_scene、just_graphics_engine/glint_engine、flutter3d 等候选均未选定；在选定并完成许可证审查前，不得把任何候选的许可证（包括 licenses/Three.js-LICENSE）当作本应用 3D 引擎的许可证。
+
+因此 §7 的“3D 引擎许可证随包或关于页展示”要求保持 PENDING；本文件只报告未选型状态，不构成许可证声明。
