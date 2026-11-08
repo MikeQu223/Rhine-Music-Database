@@ -96,7 +96,7 @@ void main() {
   // 下列用例覆盖 InMemory 平台实现永远造不出来的失败分支：setValue/remove
   // 返回 false、平台抛异常、失败后的 reload() 也失败。
   group('平台失败分支（注入后端）', () {
-    test('write 平台返回 false：抛 StateError、reload 冲掉缓存里的幻值', () async {
+    test('write 平台返回 false：抛 StateError、reload 让缓存回到平台状态', () async {
       final backend = _FakePreferencesBackend()..setStringResult = false;
       final logs = <String>[];
       final store = SharedPreferencesKeyValueStore.withBackend(
@@ -133,12 +133,20 @@ void main() {
         log: logs.add,
       );
 
-      await expectLater(store.remove('theme'), throwsStateError);
+      await expectLater(
+        store.remove('theme'),
+        throwsA(
+          isA<StateError>().having(
+            (StateError error) => error.message,
+            'message',
+            contains('rejected remove: theme'),
+          ),
+        ),
+      );
 
       expect(backend.reloadCalls, 1);
       expect(await store.read('theme'), 'dark');
       expect(logs.single, contains('prefs.remove-failed theme'));
-      expect(logs.single, contains('rejected remove: theme'));
     });
 
     test('remove 平台抛异常：异常原样传出且仍请求 reload', () async {

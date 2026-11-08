@@ -55,14 +55,15 @@ class _PluginPreferencesBackend implements PreferencesBackend {
 ///   那个未持久化的值——已记 `prefs.reload-failed`，且不会替换调用方看到的
 ///   原始错误。
 /// - [remove]：删除缺失键是合法空操作，失败处理与 [write] 相同。
-/// - 失败分支的日志（便于审计）：`prefs.<write|remove>-failed <key>: <error>`；
-///   `reload()` 自身失败再记一条 `prefs.reload-failed <key>: <error>`，后者
-///   不会替换原始错误，调用方拿到的始终是原始的失败原因。
+/// - 失败分支的日志（便于审计）：`prefs.write-failed` / `prefs.remove-failed`
+///   后面跟键名与错误；`reload()` 自身失败再记一条 `prefs.reload-failed`，
+///   同样带键名与错误，且不会替换原始错误——调用方拿到的始终是原始的失败原因。
 /// - 日志回调由宿主提供，它抛错既不会改变结果，也不会跳过 `reload()`。
 /// - 读写在本实例内串行化：同一实例上先发起的调用先完成，一次调用失败不会
-///   中断后续排队调用。多个实例之间不保证顺序——Linux/Windows 的 setValue
-///   是"读整文件、改内存、写回整文件"，跨实例并发写同一键会互相覆盖，宿主
-///   应复用同一个实例。
+///   中断后续排队调用；串行区里的 `reload()` 是直接 await 的、没有超时，
+///   平台侧若一直不返回，后续调用会一起等待。多个实例之间不保证顺序——
+///   Linux/Windows 的 setValue 是"读整文件、改内存、写回整文件"，跨实例
+///   并发写同一键会互相覆盖，宿主应复用同一个实例。
 ///
 /// 注意：legacy API 的 `true` 只表示"平台没有报错"，不等于"已落盘"（web 实现
 /// 写 localStorage 后恒返回 true）；这里只能保证"平台未报失败"。
