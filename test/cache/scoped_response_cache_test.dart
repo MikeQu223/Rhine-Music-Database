@@ -485,6 +485,132 @@ void main() {
       expect(value, 'ok');
       expect(store.writes, isEmpty);
     });
+
+    test('encode 为 null 时不同 T 的等待者独立回源，不 decode null', () async {
+      final store = _FakeStore();
+      final cache = ScopedResponseCache(store);
+      final gate = Completer<String>();
+      var loads = 0;
+      final stringFuture = cache.readThrough<String>(
+        scopeKey: _scope,
+        key: 'k',
+        ttl: _ttl,
+        decode: (json) => json as String,
+        encode: (value) => null,
+        load: () {
+          loads++;
+          return gate.future;
+        },
+      );
+      final intFuture = cache.readThrough<int>(
+        scopeKey: _scope,
+        key: 'k',
+        ttl: _ttl,
+        decode: (json) => json == null ? -1 : (json as int),
+        encode: (value) => value,
+        load: () async {
+          loads++;
+          return 42;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(loads, 1);
+      gate.complete('abcd');
+      expect(await stringFuture, 'abcd');
+      expect(await intFuture, 42);
+      expect(loads, 2);
+      expect(store.values.values.single, 42);
+    });
+
+    test('clear 后旧调用的 decoder collision 回源不写回', () async {
+      final store = _FakeStore();
+      final cache = ScopedResponseCache(store);
+      final gate = Completer<String>();
+      var loads = 0;
+      final stringFuture = cache.readThrough<String>(
+        scopeKey: _scope,
+        key: 'k',
+        ttl: _ttl,
+        decode: (json) => json as String,
+        encode: (value) => null,
+        load: () {
+          loads++;
+          return gate.future;
+        },
+      );
+      final intFuture = cache.readThrough<int>(
+        scopeKey: _scope,
+        key: 'k',
+        ttl: _ttl,
+        decode: (json) => json as int,
+        encode: (value) => value,
+        load: () async {
+          loads++;
+          return 42;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      final clearing = cache.clear();
+      gate.complete('abcd');
+      expect(await stringFuture, 'abcd');
+      expect(await intFuture, 42);
+      await clearing;
+      expect(loads, 2);
+      expect(store.writes, isEmpty);
+      expect(store.values, isEmpty);
+    });
+
+    test('invalidate 使在途 load 不能写回', () async {
+      final store = _FakeStore();
+      final cache = ScopedResponseCache(store);
+      final gate = Completer<String>();
+      final pending = cache.readThrough<String>(
+        scopeKey: _scope,
+        key: 'k',
+        ttl: _ttl,
+        decode: (json) => json as String,
+        encode: (value) => value,
+        load: () => gate.future,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await cache.invalidate(scopeKey: _scope, key: 'k');
+      gate.complete('old');
+      expect(await pending, 'old');
+      expect(store.writes, isEmpty);
+    });
+
+    test('invalidate 删除失败上抛', () async {
+      final store = _FakeStore();
+      final cache = ScopedResponseCache(store);
+      final error = StateError('remove failed');
+      store.removeError = error;
+      await expectLater(
+        cache.invalidate(scopeKey: _scope, key: 'k'),
+        throwsA(same(error)),
+      );
+    });
+
+    test('长度前缀避免 scope 与 key 的分隔符歧义', () async {
+      final store = _FakeStore();
+      final cache = ScopedResponseCache(store);
+      var loads = 0;
+      Future<String> read(String scope, String key, String value) =>
+          cache.readThrough<String>(
+            scopeKey: scope,
+            key: key,
+            ttl: _ttl,
+            decode: (json) => json as String,
+            encode: (encoded) => encoded,
+            load: () async {
+              loads++;
+              return value;
+            },
+          );
+      expect(await read('ab', 'c', 'one'), 'one');
+      expect(await read('a', 'bc', 'two'), 'two');
+      expect(await read('ab', 'c', 'unused'), 'one');
+      expect(loads, 2);
+    });
   });
 }
 
