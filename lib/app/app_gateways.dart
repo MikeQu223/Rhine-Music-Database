@@ -364,9 +364,6 @@ class RuntimeLibraryGateway implements LibraryGateway {
   final DateTime Function()? _clock;
   final ResponseCacheClient? _responseCache;
 
-  /// 本进程已发出的缓存键，按作用域分组；写操作只失效这些键。
-  final Map<String, Set<String>> _issuedKeys = <String, Set<String>>{};
-
   BridgeLibraryGateway? _bridge;
   String? _bridgeScopeKey;
 
@@ -382,14 +379,6 @@ class RuntimeLibraryGateway implements LibraryGateway {
     return _bridge!;
   }
 
-  String _rememberKey(AccountScope scope, String key) {
-    final ResponseCacheClient? cache = _responseCache;
-    if (cache != null) {
-      _issuedKeys.putIfAbsent(cache.scopeKeyOf(scope), () => <String>{}).add(key);
-    }
-    return key;
-  }
-
   Future<void> _invalidatePrefixes(
     AccountScope scope,
     List<String> prefixes,
@@ -398,17 +387,8 @@ class RuntimeLibraryGateway implements LibraryGateway {
     if (cache == null) {
       return;
     }
-    final Set<String>? keys = _issuedKeys[cache.scopeKeyOf(scope)];
-    if (keys == null || keys.isEmpty) {
-      return;
-    }
-    final List<String> matched = keys
-        .where((String key) =>
-            prefixes.any((String prefix) => key.startsWith(prefix)))
-        .toList(growable: false);
-    for (final String key in matched) {
-      keys.remove(key);
-      await cache.invalidate(scope, key);
+    for (final String prefix in prefixes) {
+      await cache.invalidatePrefix(scope, prefix);
     }
   }
 
@@ -437,7 +417,7 @@ class RuntimeLibraryGateway implements LibraryGateway {
     }
     return cache.readThrough<PageResult<MediaItem>>(
       scope: scope,
-      key: _rememberKey(scope, key),
+      key: key,
       ttl: ttl,
       decode: decode,
       encode: encodeMediaPage,
@@ -530,7 +510,7 @@ class RuntimeLibraryGateway implements LibraryGateway {
     final AccountScope scope = _scopeOf();
     final bool result =
         await _bridgeFor(scope).setLiked(account, track, liked);
-    await _invalidatePrefixes(scope, <String>['library|liked|']);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.likedPrefix]);
     return result;
   }
 
@@ -539,7 +519,7 @@ class RuntimeLibraryGateway implements LibraryGateway {
     final AccountScope scope = _scopeOf();
     final Playlist playlist =
         await _bridgeFor(scope).createPlaylist(account, name);
-    await _invalidatePrefixes(scope, <String>['library|playlists|']);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.playlistsPrefix]);
     return playlist;
   }
 
@@ -552,7 +532,7 @@ class RuntimeLibraryGateway implements LibraryGateway {
     final AccountScope scope = _scopeOf();
     final Playlist renamed =
         await _bridgeFor(scope).renamePlaylist(account, playlist, name);
-    await _invalidatePrefixes(scope, <String>['library|playlists|']);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.playlistsPrefix]);
     await _invalidateItemDetail(scope, renamed);
     return renamed;
   }
@@ -563,7 +543,11 @@ class RuntimeLibraryGateway implements LibraryGateway {
     await _bridgeFor(scope).deletePlaylist(account, playlist);
     await _invalidatePrefixes(
       scope,
-      <String>['library|playlists|', 'library|playlist|' + playlist.id + '|'],
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+        ResponseCacheKeys.trackPagePrefix(playlist),
+      ],
     );
     await _invalidateItemDetail(scope, playlist);
   }
@@ -574,7 +558,11 @@ class RuntimeLibraryGateway implements LibraryGateway {
     await _bridgeFor(scope).addTrack(account, playlist, track);
     await _invalidatePrefixes(
       scope,
-      <String>['library|playlists|', 'library|playlist|' + playlist.id + '|'],
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+        ResponseCacheKeys.trackPagePrefix(playlist),
+      ],
     );
     await _invalidateItemDetail(scope, playlist);
   }
@@ -585,7 +573,11 @@ class RuntimeLibraryGateway implements LibraryGateway {
     await _bridgeFor(scope).removeTrack(account, playlist, track);
     await _invalidatePrefixes(
       scope,
-      <String>['library|playlists|', 'library|playlist|' + playlist.id + '|'],
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+        ResponseCacheKeys.trackPagePrefix(playlist),
+      ],
     );
     await _invalidateItemDetail(scope, playlist);
   }
@@ -602,10 +594,10 @@ class RuntimeLibraryGateway implements LibraryGateway {
       ),
     );
     final List<String> prefixes = switch (item.kind) {
-      MediaKind.album => <String>['library|albums|'],
-      MediaKind.artist => <String>['library|artists|'],
-      MediaKind.playlist => <String>['library|playlists|'],
-      MediaKind.song => <String>['library|liked|'],
+      MediaKind.album => <String>[ResponseCacheKeys.albumsPrefix],
+      MediaKind.artist => <String>[ResponseCacheKeys.artistsPrefix],
+      MediaKind.playlist => <String>[ResponseCacheKeys.playlistsPrefix],
+      MediaKind.song => <String>[ResponseCacheKeys.likedPrefix],
     };
     await _invalidatePrefixes(scope, prefixes);
     await _invalidateItemDetail(scope, item);
@@ -716,9 +708,13 @@ class CachedSearchGateway implements SearchGateway {
       );
     }
     final String normalized = query.trim();
-    // 作用域沿用组合根当前状态，酷狗版本与登录 uid 都会进入缓存键。
-    final AccountScope scope =
+    // 只有当前作用域与搜索 provider 一致时才沿用其酷狗版本；跨 provider 搜索
+    // 必须用该 provider 自己的作用域，不能把结果写到当前账号的键下。
+    final AccountScope current =
         _scopeOf?.call() ?? AccountScope.forProvider(provider);
+    final AccountScope scope = current.provider == provider
+        ? current
+        : AccountScope.forProvider(provider);
     return cache.readThrough<PageResult<MediaItem>>(
       scope: scope,
       key: ResponseCacheKeys.search(provider, kind, normalized, offset),
