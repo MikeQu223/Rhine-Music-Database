@@ -40,40 +40,44 @@ dependencies:
   # (shared_preferences) and cache paths (path_provider).
   # M0 §3.8: cached cover images (cached_network_image).
   #
-  # BLOCKING: the remaining `any` entries below are absent from pubspec.lock, so
-  # there is no version+sha256 evidence to copy; they stay registration
-  # placeholders until owner approval and lock regeneration.
+  # These are constraint declarations taken from inspected artifacts, not a
+  # resolution result: pubspec.lock has not been regenerated, so none of these
+  # packages has a locked version or sha256 entry yet. No pub get, Gradle
+  # configuration, build, analyze, test or device run has been performed, and
+  # no compatibility claim is made here. Archive evidence (pub.dev metadata,
+  # archive sha256, Android build file per version) is recorded in
+  # docs/superpowers/reports/2026-11-08-flutter-config-assets.md §4.5.
   #
-  # shared_preferences: explicit range instead of `any`, required by this
-  # stage. Only one artifact has been inspected:
-  # ~/.pub-cache/hosted/pub.dev/shared_preferences-2.5.6, whose pubspec declares
-  # sdk ^3.11.0 / flutter >=3.41.0. This checkout has Flutter 3.47.8 and Dart
-  # 3.13.7, so both bounds hold, and its six direct platform packages are
-  # cached at versions its own pubspec allows (android 2.5.4, foundation 2.6.1,
-  # linux 2.4.1, platform_interface 2.4.2, web 2.4.3, windows 2.4.1), as is the
-  # transitive plugin_platform_interface 2.1.8 (needs ^2.1.7).
-  # The <2.5.7 upper bound keeps resolution on the inspected artifact: 2.5.7
-  # moves the SDK floors, and 2.6.1 (sdk ^3.13.0 / flutter >=3.47.0) pulls in
-  # objective_c; neither has been verified here.
+  # Exact versions (no `^`) keep resolution on the inspected archives:
+  #   just_audio 0.10.6             sdk ^3.6.0  / flutter >=3.27.0
+  #   audio_service 0.18.19         sdk ^3.6.0  / flutter >=3.27.0
+  #   audio_session 0.2.4           sdk ^3.6.0  / flutter >=3.27.0
+  #   flutter_secure_storage 11.2.0 sdk >=3.8.0 <4.0.0 / flutter >=3.19.0
+  #   path_provider 2.1.6           sdk ^3.10.0 / flutter >=3.38.0
+  #   cached_network_image 3.4.1    sdk ^3.0.0  / flutter >=3.10.0
+  # Those declared floors compare numerically against the intended toolchain
+  # (Dart 3.13.7 / Flutter 3.47.8, environment below): the highest Flutter
+  # floor is 3.38.0. That is a bound check, not a resolution or runtime result.
+  # cached_network_image stays on 3.4.1 on purpose: 4.0.x requires
+  # flutter >=3.44.0 and adds a material_ui dependency that was not inspected.
   #
-  # Still pending, deliberately NOT done in this stage: `flutter pub get` and
-  # lock regeneration. That resolution adds roughly 20 lock entries (jni,
-  # objective_c, ffi, hooks, record_use, crypto, yaml, ...), may take jni 1.1.2
-  # (only 1.1.1 is cached), and is expected to raise the locked meta 1.18.3 to
-  # >=1.19.0, rewriting existing lock sha256 entries. The config-assets audit
-  # (docs/superpowers/reports/2026-11-08-flutter-config-assets.md, §4.1/§4.2,
-  # R6) therefore still lists shared_preferences as BLOCKED; its line anchors
-  # (pubspec.yaml:38-54 / :48-54) are stale now that this comment block grew.
-  # path_provider also has cached artifacts but stays `any`: it is outside this
-  # stage, has no adapter or test here, so its BLOCKED marker is not lifted.
-  # See docs/superpowers/reports/2026-11-08-flutter-config-assets.md.
-  just_audio: any # BLOCKED: version pending approval + lock regeneration
-  audio_service: any # BLOCKED: version pending approval + lock regeneration
-  audio_session: any # BLOCKED: version pending approval + lock regeneration
-  flutter_secure_storage: any # BLOCKED: version pending approval + lock regeneration
-  shared_preferences: ">=2.5.6 <2.5.7" # evidence: cached 2.5.6 only, see note
-  path_provider: any # BLOCKED: version pending approval + lock regeneration
-  cached_network_image: any # BLOCKED: version pending approval + lock regeneration
+  # shared_preferences stays a range because only the 2.5.6 artifact was
+  # inspected (sdk ^3.11.0 / flutter >=3.41.0); <2.5.7 keeps resolution there,
+  # while 2.5.7 moves the SDK floors and 2.6.1 (sdk ^3.13.0 / flutter >=3.47.0)
+  # pulls in objective_c.
+  #
+  # Still pending and deliberately not done here: `flutter pub get` and lock
+  # regeneration, which would add the plugin closure (jni, objective_c,
+  # sqflite, rxdart, http, uuid, ...) and rewrite existing lock entries such as
+  # meta 1.18.3. Until that runs, pubspec.lock still describes only the
+  # pre-existing package set.
+  just_audio: 0.10.6
+  audio_service: 0.18.19
+  audio_session: 0.2.4
+  flutter_secure_storage: 11.2.0
+  shared_preferences: ">=2.5.6 <2.5.7"
+  path_provider: 2.1.6
+  cached_network_image: 3.4.1
 
 dev_dependencies:
   flutter_test:
@@ -108,6 +112,15 @@ flutter:
     - Assets/android-3d/archive-cassette.glb
     - Assets/android-3d/scene-fixture.json
     - Assets/android-3d/slots.json
+    # 2D boot lettering: per-scene SVG glyph paths shared with the desktop
+    # build, registered from its repository location so the Flutter boot
+    # sequence can read the real local art instead of a pre-baked substitute.
+    # Evidence: NOTICE:5 (Novecento glyph notice), docs/ANDROID.md:272,
+    # licenses/source-manifest.json (src/boot-lettering-art.json ->
+    # Resources/boot-lettering-art.json), scripts/package-resources.cjs:45.
+    # No Flutter code reads this key yet; the consumer belongs to the boot/app
+    # owner. Registration only affects bundling.
+    - Resources/boot-lettering-art.json
 
   # M0 §3.8 / M2 tokens: offline MiSans pack + symbol fallback.
   # Declared family is the pubspec key (authoritative in Flutter), while the
