@@ -40,18 +40,48 @@ dependencies:
   # (shared_preferences) and cache paths (path_provider).
   # M0 §3.8: cached cover images (cached_network_image).
   #
-  # BLOCKING: none of these packages exists in pubspec.lock, so there is no
-  # version+sha256 evidence to copy. `any` below is a registration placeholder,
-  # not an approved constraint; exact versions and lock regeneration require
-  # owner approval. Do not run pub get against this manifest until then.
-  # See docs/superpowers/reports/2026-11-08-flutter-config-assets.md.
-  just_audio: any # BLOCKED: version pending approval + lock regeneration
-  audio_service: any # BLOCKED: version pending approval + lock regeneration
-  audio_session: any # BLOCKED: version pending approval + lock regeneration
-  flutter_secure_storage: any # BLOCKED: version pending approval + lock regeneration
-  shared_preferences: any # BLOCKED: version pending approval + lock regeneration
-  path_provider: any # BLOCKED: version pending approval + lock regeneration
-  cached_network_image: any # BLOCKED: version pending approval + lock regeneration
+  # These are constraint declarations taken from inspected artifacts, not a
+  # resolution result: pubspec.lock has not been regenerated, so none of these
+  # packages has a locked version or sha256 entry yet. No pub get, Gradle
+  # configuration, build, analyze, test or device run has been performed, and
+  # no compatibility claim is made here. Archive evidence (pub.dev metadata,
+  # archive sha256, Android build file per version) is recorded in
+  # docs/superpowers/reports/2026-11-08-flutter-config-assets.md §4.5.
+  #
+  # Exact versions (no `^`) keep resolution on the inspected archives:
+  #   just_audio 0.10.6             sdk ^3.6.0  / flutter >=3.27.0
+  #   audio_service 0.18.19         sdk ^3.6.0  / flutter >=3.27.0
+  #   audio_session 0.2.4           sdk ^3.6.0  / flutter >=3.27.0
+  #   flutter_secure_storage 11.2.0 sdk >=3.8.0 <4.0.0 / flutter >=3.19.0
+  #   path_provider 2.1.6           sdk ^3.10.0 / flutter >=3.38.0
+  #   cached_network_image 3.4.1    sdk ^3.0.0  / flutter >=3.10.0
+  # Those six declared floors compare numerically against the intended
+  # toolchain (Dart 3.13.7 / Flutter 3.47.8, environment below): the highest
+  # floor among them is 3.38.0. That is a bound check on the manifest, not a
+  # resolution or runtime result.
+  # cached_network_image stays on 3.4.1 on purpose: 4.0.x requires
+  # flutter >=3.44.0 and adds a material_ui dependency that was not inspected.
+  #
+  # shared_preferences stays a range because only the 2.5.6 artifact was
+  # inspected (sdk ^3.11.0 / flutter >=3.41.0). The range does NOT constrain
+  # its platform packages: 2.5.6 depends on shared_preferences_foundation
+  # ^2.5.0, and foundation 2.6.1 (sdk ^3.13.0 / flutter >=3.47.0) adds
+  # objective_c ^9.6.2. So resolution can still pull objective_c and demand
+  # flutter 3.47.0, leaving only a 0.0.8 margin. Pinning foundation would
+  # require a dependency_overrides entry, which is not added here.
+  #
+  # Still pending and deliberately not done here: `flutter pub get` and lock
+  # regeneration, which would add the plugin closure (jni, objective_c,
+  # sqflite, rxdart, http, uuid, ...) and rewrite existing lock entries such as
+  # meta 1.18.3. Until that runs, pubspec.lock still describes only the
+  # pre-existing package set.
+  just_audio: 0.10.6
+  audio_service: 0.18.19
+  audio_session: 0.2.4
+  flutter_secure_storage: 11.2.0
+  shared_preferences: ">=2.5.6 <2.5.7"
+  path_provider: 2.1.6
+  cached_network_image: 3.4.1
 
 dev_dependencies:
   flutter_test:
@@ -86,6 +116,15 @@ flutter:
     - Assets/android-3d/archive-cassette.glb
     - Assets/android-3d/scene-fixture.json
     - Assets/android-3d/slots.json
+    # 2D boot lettering: per-scene SVG glyph paths shared with the desktop
+    # build, registered from its repository location so the Flutter boot
+    # sequence can read the real local art instead of a pre-baked substitute.
+    # Evidence: NOTICE:5 (Novecento glyph notice), docs/ANDROID.md:272,
+    # licenses/source-manifest.json (src/boot-lettering-art.json ->
+    # Resources/boot-lettering-art.json), scripts/package-resources.cjs:45.
+    # No Flutter code reads this key yet; the consumer belongs to the boot/app
+    # owner. Registration only affects bundling.
+    - Resources/boot-lettering-art.json
 
   # M0 §3.8 / M2 tokens: offline MiSans pack + symbol fallback.
   # Declared family is the pubspec key (authoritative in Flutter), while the
