@@ -31,9 +31,9 @@ void main() {
         'scriptPath': '/data/user/0/rhine/files/node/ios-runtime.cjs',
       };
 
-  group('NodeHostPrepared', () {
+  group('NodeHostNativePrepared', () {
     test('parses every native field', () {
-      final NodeHostPrepared prepared = NodeHostPrepared.fromMap(preparedMap());
+      final NodeHostNativePrepared prepared = NodeHostNativePrepared.fromMap(preparedMap());
       expect(prepared.root, '/data/user/0/rhine/files/node');
       expect(prepared.scriptPath, endsWith('ios-runtime.cjs'));
       expect(prepared.workerPath, endsWith('worker.cjs'));
@@ -42,22 +42,23 @@ void main() {
       expect(prepared.kugouStatePath, endsWith('kugou-device-state.json'));
       expect(prepared.bundleVersion, '1.2.3');
       expect(prepared.versionCode, 42);
+      expect(prepared.state, NodeHostNativeState.ready);
       expect(prepared.isComplete, isTrue);
     });
 
     test('rejects a missing or blank path instead of inventing one', () {
       final Map<String, Object?> missing = preparedMap()..remove('workerPath');
       expect(
-        () => NodeHostPrepared.fromMap(missing),
+        () => NodeHostNativePrepared.fromMap(missing),
         throwsA(isA<NodeHostPlatformException>()
             .having((NodeHostPlatformException e) => e.code, 'code', 'invalid_response')),
       );
       final Map<String, Object?> blank = preparedMap()..['tmpDir'] = '   ';
-      expect(() => NodeHostPrepared.fromMap(blank), throwsA(isA<NodeHostPlatformException>()));
+      expect(() => NodeHostNativePrepared.fromMap(blank), throwsA(isA<NodeHostPlatformException>()));
     });
 
     test('isComplete is false when a path is empty', () {
-      const NodeHostPrepared prepared = NodeHostPrepared(
+      const NodeHostNativePrepared prepared = NodeHostNativePrepared(
         root: '/r',
         scriptPath: '/r/ios-runtime.cjs',
         workerPath: '',
@@ -70,16 +71,32 @@ void main() {
       expect(prepared.isComplete, isFalse);
     });
 
-    test('toMap round-trips the native fields', () {
-      final NodeHostPrepared prepared = NodeHostPrepared.fromMap(preparedMap());
-      expect(prepared.toMap(), preparedMap()..remove('state'));
+    test('toMap round-trips the native fields including the optional state', () {
+      final NodeHostNativePrepared prepared = NodeHostNativePrepared.fromMap(preparedMap());
+      expect(prepared.toMap(), preparedMap());
+    });
+
+    test('first successful prepare has no state and is still complete', () {
+      final Map<String, Object?> first = preparedMap()..remove('state');
+      final NodeHostNativePrepared prepared = NodeHostNativePrepared.fromMap(first);
+      expect(prepared.state, isNull);
+      expect(prepared.isComplete, isTrue);
+      expect(prepared.toMap().containsKey('state'), isFalse);
+    });
+
+    test('rejects an unknown optional state', () {
+      final Map<String, Object?> bad = preparedMap()..['state'] = 'zombie';
+      expect(
+        () => NodeHostNativePrepared.fromMap(bad),
+        throwsA(isA<NodeHostPlatformException>()),
+      );
     });
   });
 
-  group('NodeHostStatus', () {
+  group('NodeHostNativeStatus', () {
     test('parses running status', () {
-      final NodeHostStatus status = NodeHostStatus.fromMap(statusMap());
-      expect(status.state, NodeHostState.running);
+      final NodeHostNativeStatus status = NodeHostNativeStatus.fromMap(statusMap());
+      expect(status.state, NodeHostNativeState.running);
       expect(status.nativeLoaded, isTrue);
       expect(status.nativeRunning, isTrue);
       expect(status.lastExitCode, 7);
@@ -90,15 +107,44 @@ void main() {
       expect(status.isTerminal, isFalse);
     });
 
+    test('canStart is true only for READY with native loaded and not running', () {
+      NodeHostNativeStatus statusOf(String state) => NodeHostNativeStatus.fromMap(<String, Object?>{
+            'state': state,
+            'nativeLoaded': true,
+            'nativeRunning': false,
+          });
+      expect(statusOf('ready').canStart, isTrue);
+      expect(statusOf('preparing').canStart, isFalse);
+      expect(statusOf('not_prepared').canStart, isFalse);
+      expect(statusOf('failed').canStart, isFalse);
+      expect(statusOf('exited').canStart, isFalse);
+      expect(
+        NodeHostNativeStatus.fromMap(<String, Object?>{
+          'state': 'running',
+          'nativeLoaded': true,
+          'nativeRunning': true,
+        }).canStart,
+        isFalse,
+      );
+      expect(
+        NodeHostNativeStatus.fromMap(<String, Object?>{
+          'state': 'ready',
+          'nativeLoaded': false,
+          'nativeRunning': false,
+        }).canStart,
+        isFalse,
+      );
+    });
+
     test('accepts the sparse status native returns before prepare', () {
-      final NodeHostStatus status = NodeHostStatus.fromMap(<String, Object?>{
+      final NodeHostNativeStatus status = NodeHostNativeStatus.fromMap(<String, Object?>{
         'state': 'not_prepared',
         'nativeLoaded': false,
         'nativeRunning': false,
         'lastExitCode': null,
         'port': null,
       });
-      expect(status.state, NodeHostState.notPrepared);
+      expect(status.state, NodeHostNativeState.notPrepared);
       expect(status.bundleVersion, '');
       expect(status.root, '');
       expect(status.lastExitCode, isNull);
@@ -106,7 +152,7 @@ void main() {
     });
 
     test('exited is terminal and cannot start in-process', () {
-      final NodeHostStatus status = NodeHostStatus.fromMap(<String, Object?>{
+      final NodeHostNativeStatus status = NodeHostNativeStatus.fromMap(<String, Object?>{
         'state': 'exited',
         'nativeLoaded': true,
         'nativeRunning': false,
@@ -117,11 +163,11 @@ void main() {
 
     test('rejects unknown states and missing booleans', () {
       expect(
-        () => NodeHostStatus.fromMap(<String, Object?>{'state': 'zombie'}),
+        () => NodeHostNativeStatus.fromMap(<String, Object?>{'state': 'zombie'}),
         throwsA(isA<NodeHostPlatformException>()),
       );
       expect(
-        () => NodeHostStatus.fromMap(<String, Object?>{
+        () => NodeHostNativeStatus.fromMap(<String, Object?>{
           'state': 'ready',
           'nativeRunning': false,
         }),
@@ -155,35 +201,48 @@ void main() {
     });
   });
 
-  group('NodeHostToken', () {
+  group('NodeHostNativeToken', () {
     test('generates base64url tokens accepted by the Kotlin rules', () {
-      final String token = NodeHostToken.generate();
+      final String token = NodeHostNativeToken.generate();
       expect(token.length, 43);
       expect(token.contains('='), isFalse);
-      expect(NodeHostToken.isValid(token), isTrue);
+      expect(NodeHostNativeToken.isValid(token), isTrue);
     });
 
     test('generates distinct tokens', () {
       final Set<String> tokens = <String>{
-        for (int i = 0; i < 16; i++) NodeHostToken.generate(),
+        for (int i = 0; i < 16; i++) NodeHostNativeToken.generate(),
       };
       expect(tokens.length, 16);
     });
 
     test('enforces length 16..512 and printable ASCII 0x21..0x7E', () {
-      expect(NodeHostToken.isValid(List<String>.filled(15, 'a').join()), isFalse);
-      expect(NodeHostToken.isValid(List<String>.filled(16, 'a').join()), isTrue);
-      expect(NodeHostToken.isValid(List<String>.filled(512, 'a').join()), isTrue);
-      expect(NodeHostToken.isValid(List<String>.filled(513, 'a').join()), isFalse);
-      expect(NodeHostToken.isValid('bad token'), isFalse);
-      expect(NodeHostToken.isValid('bad\ntoken'), isFalse);
-      expect(NodeHostToken.isValid('令牌令牌令牌令牌'), isFalse);
-      expect(NodeHostToken.isValid(List<String>.filled(16, '~').join()), isTrue);
-      expect(() => NodeHostToken.generate(bytes: 0), throwsArgumentError);
+      expect(NodeHostNativeToken.isValid(List<String>.filled(15, 'a').join()), isFalse);
+      expect(NodeHostNativeToken.isValid(List<String>.filled(16, 'a').join()), isTrue);
+      expect(NodeHostNativeToken.isValid(List<String>.filled(512, 'a').join()), isTrue);
+      expect(NodeHostNativeToken.isValid(List<String>.filled(513, 'a').join()), isFalse);
+      final String fifteen = List<String>.filled(15, 'a').join();
+      expect(NodeHostNativeToken.isValid('${fifteen} '), isFalse);
+      expect(NodeHostNativeToken.isValid('${fifteen}\x7f'), isFalse);
+      expect(NodeHostNativeToken.isValid('${fifteen}\u0080'), isFalse);
+      expect(NodeHostNativeToken.isValid(List<String>.filled(16, '~').join()), isTrue);
+      expect(() => NodeHostNativeToken.generate(bytes: 0), throwsArgumentError);
+      final String largest = NodeHostNativeToken.generate(bytes: NodeHostNativeToken.maxBytes);
+      expect(largest.length, 512);
+      expect(NodeHostNativeToken.isValid(largest), isTrue);
+      expect(() => NodeHostNativeToken.generate(bytes: 385), throwsArgumentError);
     });
   });
 
   group('MethodChannelNodeHostPlatform', () {
+    test('uses the Kotlin channel and method names verbatim', () {
+      expect(MethodChannelNodeHostPlatform.methodChannelName, 'rhine.music.database/nodehost');
+      expect(MethodChannelNodeHostPlatform.eventChannelName, 'rhine.music.database/nodehost/events');
+      expect(MethodChannelNodeHostPlatform.prepareMethod, 'prepare');
+      expect(MethodChannelNodeHostPlatform.startMethod, 'start');
+      expect(MethodChannelNodeHostPlatform.statusMethod, 'status');
+    });
+
     const MethodChannel channel = MethodChannel('test/nodehost');
     final TestDefaultBinaryMessenger messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -194,12 +253,12 @@ void main() {
 
     test('prepare maps the native payload', () async {
       messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
-        expect(call.method, MethodChannelNodeHostPlatform.prepareMethod);
+        expect(call.method, 'prepare');
         return preparedMap();
       });
       final MethodChannelNodeHostPlatform platform =
           MethodChannelNodeHostPlatform(methodChannel: channel);
-      final NodeHostPrepared prepared = await platform.prepare();
+      final NodeHostNativePrepared prepared = await platform.prepare();
       expect(prepared.workerPath, endsWith('worker.cjs'));
     });
 
@@ -207,7 +266,7 @@ void main() {
       int? seenPort;
       String? seenToken;
       messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
-        if (call.method == MethodChannelNodeHostPlatform.startMethod) {
+        if (call.method == 'start') {
           final Map<Object?, Object?> arguments = call.arguments as Map<Object?, Object?>;
           seenPort = arguments['port'] as int?;
           seenToken = arguments['token'] as String?;
@@ -224,13 +283,13 @@ void main() {
 
     test('status maps the native payload', () async {
       messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
-        expect(call.method, MethodChannelNodeHostPlatform.statusMethod);
+        expect(call.method, 'status');
         return statusMap();
       });
       final MethodChannelNodeHostPlatform platform =
           MethodChannelNodeHostPlatform(methodChannel: channel);
-      final NodeHostStatus status = await platform.status();
-      expect(status.state, NodeHostState.running);
+      final NodeHostNativeStatus status = await platform.status();
+      expect(status.state, NodeHostNativeState.running);
       expect(status.port, 32123);
     });
 
@@ -244,6 +303,28 @@ void main() {
         platform.start(port: 39321, token: 'abcdefghijklmnop'),
         throwsA(isA<NodeHostPlatformException>()
             .having((NodeHostPlatformException e) => e.code, 'code', 'already_running')),
+      );
+    });
+
+    test('maps EventChannel errors to the typed platform exception', () async {
+      const EventChannel eventChannel = EventChannel('test/nodehost/events');
+      messenger.setMockStreamHandler(
+        eventChannel,
+        MockStreamHandler.inline(
+          onListen: (Object? arguments, MockStreamHandlerEventSink events) {
+            events.error(code: 'native_unavailable', message: 'libnode missing');
+          },
+        ),
+      );
+      addTearDown(() => messenger.setMockStreamHandler(eventChannel, null));
+      final MethodChannelNodeHostPlatform platform = MethodChannelNodeHostPlatform(
+        methodChannel: channel,
+        eventChannel: eventChannel,
+      );
+      await expectLater(
+        platform.events.first,
+        throwsA(isA<NodeHostPlatformException>()
+            .having((NodeHostPlatformException e) => e.code, 'code', 'native_unavailable')),
       );
     });
 
