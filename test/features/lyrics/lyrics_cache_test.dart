@@ -133,6 +133,37 @@ void main() {
     expect(controller.cachedKeys, <String>['netease:b', 'netease:a']);
   });
 
+  test('恢复缓存时以文档真实来源为准，不信任旧请求源', () async {
+    final preferences = MemoryPreferencesStore(<String, Object?>{
+      LyricsController.cacheStorageKey: jsonEncode(<Object?>[
+        <String, Object?>{
+          'key': 'netease:s1',
+          // 旧版本可能把请求源误存为文档源。
+          'source': 'qq',
+          'document': simpleDocument().toJson(),
+        },
+      ]),
+    });
+    final repository = FakeLyricsRepository();
+    final controller = LyricsController(
+      repository: repository,
+      preferences: preferences,
+    );
+
+    await controller.load(makeTrack('s1'));
+    expect(repository.calls, 0);
+
+    // 选择 qq 会触发一次重载；缓存里仍是 netease 文档。
+    await controller.selectSource('qq');
+    expect(repository.calls, 1);
+
+    controller.clear();
+    await controller.load(makeTrack('s1'));
+
+    // 若恢复时信任旧请求源 qq，这里会误命中缓存而不发请求。
+    expect(repository.calls, 2);
+  });
+
   test('恢复缓存时超出上限保留最新曲目', () {
     final entries = <Map<String, Object?>>[
       for (var index = 1; index <= 13; index++)
