@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../domain/domain.dart';
 import '../domain/repositories/repositories.dart';
 import '../features/content/content.dart';
+import '../features/library/application/library_controller.dart';
 import '../features/library/domain/library_gateway.dart';
 import '../features/playback/playback_controller.dart';
 import '../features/queue/queue.dart';
@@ -22,6 +23,7 @@ class AppMediaActions implements DetailActionHost {
     required this.queue,
     required this.detailRepository,
     required this.library,
+    required this.libraryController,
     required this.siren,
     required this.account,
     required this.router,
@@ -36,6 +38,10 @@ class AppMediaActions implements DetailActionHost {
   final PlaybackQueueController queue;
   final DetailRepository Function() detailRepository;
   final LibraryGateway Function() library;
+
+  /// 红心写路径必须回到组合根唯一的 [LibraryController]，
+  /// 由它统一负责乐观更新、串行与失败回滚。
+  final LibraryController Function() libraryController;
   final SirenCollectionController siren;
   final AccountSupplier account;
   final AppRouter router;
@@ -156,7 +162,28 @@ class AppMediaActions implements DetailActionHost {
     if (!current.isSignedIn) {
       throw const MusicFailure(kind: MusicFailureKind.authExpired, message: '请先登录后收藏');
     }
-    await library().setLiked(current, track, liked);
+    final LibraryController controller = libraryController();
+    final bool? known = controller.state.likedStatus(track);
+    if (known == null) {
+      throw const MusicFailure(
+        kind: MusicFailureKind.runtimeUnavailable,
+        message: '喜欢状态尚未同步，请稍后重试',
+      );
+    }
+    if (known == liked) {
+      return;
+    }
+    final bool saved = await controller.like(track);
+    if (saved) {
+      return;
+    }
+    final String message = controller.state.error.isNotEmpty
+        ? controller.state.error
+        : controller.state.status;
+    throw MusicFailure(
+      kind: MusicFailureKind.runtimeUnavailable,
+      message: message.isEmpty ? '红心操作失败，请重试' : message,
+    );
   }
 
   void _ensureProvider(String provider) {
