@@ -22,6 +22,9 @@ class AppRouter {
   final GlobalKey<NavigatorState> navigatorKey;
   DetailPageBuilder? detailBuilder;
 
+  /// 封面解码入口：生产组合根注入磁盘缓存 provider，缺失时退化为网络 provider。
+  ImageProvider<Object> Function(String url)? coverProvider;
+
   NavigatorState? get _navigator => navigatorKey.currentState;
   BuildContext? get context => navigatorKey.currentContext;
 
@@ -55,7 +58,7 @@ class AppRouter {
       CoverViewerPage(
         title: item.title,
         subtitle: item.artistsLabel,
-        image: NetworkImage(item.cover),
+        image: coverProvider?.call(item.cover) ?? NetworkImage(item.cover),
       ),
     );
   }
