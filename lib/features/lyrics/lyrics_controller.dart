@@ -286,6 +286,15 @@ class LyricsController extends ChangeNotifier {
     _notify();
   }
 
+  /// 对齐 Qt LyricsController::applyGlobalOffset：把当前单曲偏移提升为全局。
+  ///
+  /// 提升后本曲偏移已包含在全局基线里，因此清除“本曲被单独调整”的标记，
+  /// 让后续全局变更重新同步到本曲。
+  Future<void> promoteOffsetToGlobal() async {
+    await applyGlobalOffset(_offset);
+    _offsetAdjusted = false;
+  }
+
   Future<void> applyGlobalOffset(Duration value) async {
     final clamped = _clampOffset(value);
     if (clamped == _globalOffset) {
