@@ -319,6 +319,23 @@ void main() {
     expect(channel.sent, isEmpty);
   });
 
+  test('租约结束后，租约内创建的迟到回调仍可正常登出', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    final done = Completer<void>();
+    await runtime.withGateway(scope, (gateway) async {
+      Timer(const Duration(milliseconds: 10), () async {
+        try {
+          await runtime.forget(scope);
+          done.complete();
+        } catch (error, stack) {
+          done.completeError(error, stack);
+        }
+      });
+    });
+    await done.future;
+    expect(store.deletes, 1);
+  });
+
   test('删除凭据失败如实抛出，并保持抑制避免旧凭据复活', () async {
     final scope = AccountScope.forProvider(MusicProvider.netease);
     store.records['netease:standard'] = _record(

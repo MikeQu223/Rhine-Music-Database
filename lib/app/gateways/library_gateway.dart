@@ -150,11 +150,9 @@ class BridgeLibraryGateway implements LibraryGateway {
         final items = start < detail.tracks.length
             ? detail.tracks.sublist(start, end)
             : const <Track>[];
-        // detail 返回完整歌单；trackCount 缺失时不能只拿当前页长度当总数，
-        // 否则超过一页的歌单会被误判为没有下一页。
-        final total = playlist.trackCount > detail.tracks.length
-            ? playlist.trackCount
-            : detail.tracks.length;
+        // detail 已返回当前来源能播放的完整歌曲列表；trackCount 可能包含
+        // 不可用曲目，拿它当分页总数会在末尾反复请求空页。
+        final total = detail.tracks.length;
         return PageResult<MediaItem>(
           items: items,
           total: total,
