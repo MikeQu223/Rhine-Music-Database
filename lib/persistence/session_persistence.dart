@@ -130,9 +130,12 @@ class SessionPersistenceController {
   String? _discardedPlaybackKey;
   bool _playbackPoisoned = false;
   bool _restoring = false;
+  bool _applying = false;
   bool _saveDeferredDuringRestore = false;
   final List<Completer<void>> _deferredSaveWaiters = <Completer<void>>[];
   Future<SessionRestoreResult>? _restoreInFlight;
+  Future<void> Function(SessionSnapshot snapshot)? _restoreApply;
+  SessionScope? _restoreEntryScope;
 
   SessionPersistenceError? get lastError => _lastError;
 
@@ -202,13 +205,18 @@ class SessionPersistenceController {
   /// 请求保存当前快照。多次请求会合并为最后一次；保存严格串行。
   ///
   /// restore 执行期间不抓取半应用状态：请求会合并为 restore 结束后的一次
-  /// 保存，返回的 future 在该保存完成后结束。
+  /// 保存，返回的 future 在该保存完成后结束。若请求来自 apply 内部，则立即
+  /// 返回，避免等待一个只能等 apply 返回后才执行的保存而死锁；实际保存仍会
+  /// 在 restore 结束后进行。
   Future<void> requestSave() {
     if (_disposed) {
       return Future<void>.value();
     }
     if (_restoring) {
       _saveDeferredDuringRestore = true;
+      if (_applying) {
+        return Future<void>.value();
+      }
       final Completer<void> waiter = Completer<void>();
       _deferredSaveWaiters.add(waiter);
       return waiter.future;
@@ -290,34 +298,72 @@ class SessionPersistenceController {
   ///
   /// restore 开始时会 flush 既有保存链；执行期间 requestSave 不会抓取半应用
   /// 状态，而是合并为 restore 结束后的一次保存。用户新播放意图应在 apply 之后
-  /// 保存。并发 restore 共享同一个 future，后到调用不会重复 load/apply。
+  /// 保存。并发 restore 只有在同一个 apply 实例且当前 scope 未变时才共享同一个
+  /// future；不同 apply 或不同 scope 的请求会串行执行，避免后到的 apply 被
+  /// 静默丢弃。
   Future<SessionRestoreResult> restore({
     required Future<void> Function(SessionSnapshot snapshot) apply,
   }) async {
     final Future<SessionRestoreResult>? pending = _restoreInFlight;
     if (pending != null) {
-      return pending;
+      if (_isSameRestoreRequest(apply)) {
+        return pending;
+      }
+      // 不同作用域或不同 apply 的恢复不能共用 future，否则后到的 apply 会被
+      // 静默丢弃。等当前恢复结束后再按自己的作用域重新执行。
+      try {
+        await pending;
+      } catch (_) {
+        // 当前恢复的异常由它的调用方处理；后到请求仍需按自己的作用域执行。
+      }
+      return restore(apply: apply);
     }
-    final Future<SessionRestoreResult> future = _restoreOnce(apply: apply);
+    final SessionScope? entryScope = _tryReadScope();
+    _restoreApply = apply;
+    _restoreEntryScope = entryScope;
+    final Future<SessionRestoreResult> future =
+        _restoreOnce(apply: apply, entryScope: entryScope);
     _restoreInFlight = future;
     try {
       return await future;
     } finally {
       if (identical(_restoreInFlight, future)) {
         _restoreInFlight = null;
+        _restoreApply = null;
+        _restoreEntryScope = null;
       }
+    }
+  }
+
+  bool _isSameRestoreRequest(Future<void> Function(SessionSnapshot) apply) {
+    if (!identical(_restoreApply, apply)) {
+      return false;
+    }
+    final SessionScope? entryScope = _restoreEntryScope;
+    final SessionScope? currentScope = _tryReadScope();
+    return entryScope != null &&
+        currentScope != null &&
+        currentScope.sameOwner(entryScope);
+  }
+
+  SessionScope? _tryReadScope() {
+    try {
+      return _readScope();
+    } catch (_) {
+      return null;
     }
   }
 
   Future<SessionRestoreResult> _restoreOnce({
     required Future<void> Function(SessionSnapshot snapshot) apply,
+    SessionScope? entryScope,
   }) async {
     if (_disposed) {
       return const SessionRestoreResult(SessionRestoreOutcome.disposed);
     }
     _restoring = true;
     try {
-      return await _restoreCore(apply: apply);
+      return await _restoreCore(apply: apply, entryScope: entryScope);
     } finally {
       _restoring = false;
       unawaited(_flushDeferredSave());
@@ -326,6 +372,7 @@ class SessionPersistenceController {
 
   Future<SessionRestoreResult> _restoreCore({
     required Future<void> Function(SessionSnapshot snapshot) apply,
+    SessionScope? entryScope,
   }) async {
     if (_disposed) {
       return const SessionRestoreResult(SessionRestoreOutcome.disposed);
@@ -342,18 +389,23 @@ class SessionPersistenceController {
     }
 
     final SessionScope expected;
-    try {
-      expected = _readScope();
-    } catch (error, stackTrace) {
-      return SessionRestoreResult(
-        SessionRestoreOutcome.readFailed,
-        error: SessionPersistenceError(
-          'session.restore-scope-failed',
-          cause: error,
-          stackTrace: stackTrace,
-        ),
-      );
+    if (entryScope != null) {
+      expected = entryScope;
+    } else {
+      try {
+        expected = _readScope();
+      } catch (error, stackTrace) {
+        return SessionRestoreResult(
+          SessionRestoreOutcome.readFailed,
+          error: SessionPersistenceError(
+            'session.restore-scope-failed',
+            cause: error,
+            stackTrace: stackTrace,
+          ),
+        );
+      }
     }
+    _restoreEntryScope ??= expected;
     // 不预写 _lastCaptureScope：restore 被拒绝时播放器仍可能属于旧 scope，
     // 预写会让后续 capture 把旧播放错误归到新账号。
     final SessionSnapshot? snapshot;
@@ -410,6 +462,7 @@ class SessionPersistenceController {
       return const SessionRestoreResult(SessionRestoreOutcome.staleUserIntent);
     }
 
+    _applying = true;
     try {
       await apply(snapshot);
     } catch (error, stackTrace) {
@@ -425,6 +478,8 @@ class SessionPersistenceController {
           stackTrace: stackTrace,
         ),
       );
+    } finally {
+      _applying = false;
     }
 
     final SessionScope appliedScope;
