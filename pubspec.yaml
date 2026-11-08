@@ -95,6 +95,12 @@ dependencies:
   # cached_network_image's flutter_cache_manager ^3.4.1 constraint.
   flutter_cache_manager: 3.5.0
 
+  # R1537 候选 A 静态依赖：版本已核实；未 pub get/build/设备验证，不构成引擎选定。
+  flutter_scene: 0.24.3
+  flutter_gpu:
+    sdk: flutter
+  vector_math: 2.4.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -122,9 +128,8 @@ flutter:
   # M0 §3.6: fixed 3D scene inputs. Runtime paths are resolved by the M0.5
   # scene seam (flutter-m05-scene worktree); no fallback 2D assets.
   #
-  # BLOCKED: no 3D renderer dependency is declared. The M0.5 engine A/B
-  # (flutter_scene vs just_graphics_engine/glint_engine/flutter3d) is untested
-  # on device and no engine is selected; see the config-assets audit.
+  # 候选 A 的 flutter_scene 依赖仅服务隔离候选文件；引擎 A/B 未实测、未选定，
+  # 默认 fail-closed，不构成运行时 3D 可用或视觉通过声明。
   assets:
     - assets/legal/
     - Assets/android-3d/archive-assembly.glb
