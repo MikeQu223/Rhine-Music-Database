@@ -301,9 +301,27 @@ int main()
     }
     {
         Fixture broken = validFixture();
+        setFloat(broken.buffers[10].matrices, 3, std::numeric_limits<float>::infinity());
+        expectFailure(QStringLiteral("矩阵含 Inf"), broken.frame, broken.buffers,
+                      QStringLiteral("not finite"));
+    }
+    {
+        Fixture broken = validFixture();
         setFloat(broken.buffers[10].themes, 1, 0.5f);
         expectFailure(QStringLiteral("主题非整数"), broken.frame, broken.buffers,
                       QStringLiteral("not an exact 0/1 integer"));
+    }
+    {
+        Fixture broken = validFixture();
+        setFloat(broken.buffers[10].themes, 1, 2.0f);
+        expectFailure(QStringLiteral("主题超出 0/1"), broken.frame, broken.buffers,
+                      QStringLiteral("not an exact 0/1 integer"));
+    }
+    {
+        Fixture broken = validFixture();
+        broken.buffers[10].themes.clear();
+        expectFailure(QStringLiteral("多实例缺少 per-instance themes"), broken.frame, broken.buffers,
+                      QStringLiteral("no per-instance theme bytes"));
     }
     {
         Fixture broken = validFixture();
@@ -354,12 +372,13 @@ int main()
               boolText(directory.isValid()));
         const QString path = directory.filePath(QStringLiteral("qt-scene-fixture.json"));
         QString error = QStringLiteral("stale");
-        check(SceneFixtureExport::write(path, document, &error),
-              QStringLiteral("QSaveFile 写入成功"), QStringLiteral("true"), error);
+        const bool wrote = SceneFixtureExport::write(path, document, &error);
+        check(wrote, QStringLiteral("QSaveFile 写入成功"), QStringLiteral("true"), boolText(wrote));
         check(error.isEmpty(), QStringLiteral("成功写入后 error 为空"), QStringLiteral("empty"), error);
         QFile file(path);
-        check(file.open(QIODevice::ReadOnly), QStringLiteral("写入文件可读"), QStringLiteral("true"),
-              file.errorString());
+        const bool opened = file.open(QIODevice::ReadOnly);
+        check(opened, QStringLiteral("写入文件可读"), QStringLiteral("true"),
+              opened ? QStringLiteral("true") : file.errorString());
         const QJsonDocument parsed = QJsonDocument::fromJson(file.readAll());
         check(!parsed.isNull() && parsed.object().value("schema").toString() ==
                                       QStringLiteral("rhine.qt-scene-fixture/1"),
