@@ -192,15 +192,90 @@ void main() {
     await tester.pumpWidget(_build(controller: first, inset: 300));
     await tester.pumpAndSettle();
     expect(first.offset, greaterThan(0.0));
+    final double before = first.offset;
 
-    // Same inset, new controller: re-syncing must not look like a growth.
+    // Same inset, new controller: the subtree is reused, so the same
+    // ScrollPosition (and offset) is retained. Re-syncing must not treat the
+    // already open keyboard as a growth and scroll again.
     await tester.pumpWidget(_build(controller: second, inset: 300));
     await tester.pumpAndSettle();
-    expect(second.offset, 0.0);
+    expect(second.offset, closeTo(before, 0.5));
 
     await tester.pumpWidget(_build(controller: second, inset: 600));
     await tester.pumpAndSettle();
     expect(second.offset, closeTo(second.position.maxScrollExtent, 1.0));
+  });
+
+  testWidgets('frame-by-frame growth keeps the focused field visible',
+      (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+    final FocusNode revealFocus = FocusNode();
+    addTearDown(revealFocus.dispose);
+
+    await tester.pumpWidget(
+      _build(controller: controller, inset: 0, revealFocus: revealFocus),
+    );
+    revealFocus.requestFocus();
+    await tester.pump();
+
+    for (final double inset in <double>[40, 120, 200, 300]) {
+      await tester.pumpWidget(
+        _build(
+          controller: controller,
+          inset: inset,
+          revealFocus: revealFocus,
+        ),
+      );
+    }
+    await tester.pumpAndSettle();
+
+    final Rect field =
+        tester.getRect(find.byKey(const ValueKey<String>('focused-field')));
+    final Rect viewport = tester.getRect(find.byType(SingleChildScrollView));
+    expect(field.bottom, lessThanOrEqualTo(viewport.bottom + 0.5));
+  });
+
+  testWidgets('reopening the keyboard after a close reveals again',
+      (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+    final FocusNode revealFocus = FocusNode();
+    addTearDown(revealFocus.dispose);
+
+    await tester.pumpWidget(
+      _build(controller: controller, inset: 0, revealFocus: revealFocus),
+    );
+    revealFocus.requestFocus();
+    await tester.pump();
+
+    await tester.pumpWidget(
+      _build(controller: controller, inset: 300, revealFocus: revealFocus),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(0.0));
+
+    // Close, then simulate the reader scrolling back to the top.
+    await tester.pumpWidget(
+      _build(controller: controller, inset: 0, revealFocus: revealFocus),
+    );
+    await tester.pumpAndSettle();
+    controller.jumpTo(0.0);
+
+    // A second opening must re-arm the reveal instead of being swallowed by
+    // the baseline recorded when the keyboard closed.
+    await tester.pumpWidget(
+      _build(controller: controller, inset: 300, revealFocus: revealFocus),
+    );
+    await tester.pumpAndSettle();
+
+    final Rect field =
+        tester.getRect(find.byKey(const ValueKey<String>('focused-field')));
+    final Rect viewport = tester.getRect(find.byType(SingleChildScrollView));
+    expect(controller.offset, greaterThan(0.0));
+    expect(field.bottom, lessThanOrEqualTo(viewport.bottom + 0.5));
   });
 
   testWidgets('growth of 8 dp is noise, 9 dp reveals once', (WidgetTester tester) async {
