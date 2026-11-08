@@ -286,14 +286,25 @@ class LyricsController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> applyGlobalOffset(Duration value) async {
+  Future<void> applyGlobalOffset(
+    Duration value, {
+    bool markTrackSynced = false,
+  }) async {
     final clamped = _clampOffset(value);
     if (clamped == _globalOffset) {
+      if (markTrackSynced) {
+        _offsetAdjusted = false;
+      }
       return;
     }
     _globalOffset = clamped;
     if (!_offsetAdjusted) {
       _offset = clamped;
+    }
+    if (markTrackSynced) {
+      // 提升后本曲偏移就是新的全局基线，不再算“单曲调整”；
+      // 否则之后设置页改全局偏移时本曲不会跟随同步。
+      _offsetAdjusted = false;
     }
     _refreshActiveLine();
     _notify();
@@ -453,10 +464,17 @@ class LyricsController extends ChangeNotifier {
       if (document.isEmpty || !isValidLyricDocument(document)) {
         continue;
       }
+      _cache.remove(key);
       _cache[key] = document;
+      // 旧缓存可能把请求源误存为文档源；恢复时以文档真实来源为准，
+      // 与 _cachePut 的写入口径保持一致。
       final source = asString(map['source']);
-      if (source.isNotEmpty && source != 'auto') {
-        _cacheSources[key] = source;
+      final provenance =
+          document.source.isNotEmpty ? document.source : source;
+      if (provenance.isEmpty || provenance == 'auto') {
+        _cacheSources.remove(key);
+      } else {
+        _cacheSources[key] = provenance;
       }
       if (_cache.length > cacheLimit) {
         final oldest = _cache.keys.first;
