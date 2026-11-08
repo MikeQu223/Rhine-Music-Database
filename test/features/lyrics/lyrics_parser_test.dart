@@ -111,8 +111,8 @@ void main() {
   });
 
   test('解析 YRC 词级时间轴', () {
-    const raw = '[1000,500](0,200,0)你(200,300,0)好\n'
-        '[2000,500](0,250,0)再(250,250,0)见\n';
+    const raw = '[1000,500](1000,200,0)你(1200,300,0)好\n'
+        '[2000,500](2000,250,0)再(2250,250,0)见\n';
     final document = parseLyricsText(raw, format: LyricTextFormat.yrc);
 
     expect(document.timing, LyricsTiming.word);
@@ -138,6 +138,48 @@ void main() {
     expect(
       document.lines.first.words.map((word) => word.start.inMilliseconds).toList(),
       <int>[5000, 5300],
+    );
+  });
+
+  test('YRC 缺少词级时间时回退到原文 LRC', () {
+    const input = '[1000,500]词级坏行';
+    const original = '[00:01]第一句\n[00:02]第二句';
+    final document = parseLyricsText(
+      input,
+      format: LyricTextFormat.yrc,
+      original: original,
+    );
+
+    expect(document.timing, LyricsTiming.line);
+    expect(
+      document.lines.map((line) => line.text).toList(),
+      <String>['第一句', '第二句'],
+    );
+    expect(document.plainText, '');
+  });
+
+  test('YRC 无法形成时间轴时纯文本取原文', () {
+    const input = '[1000,500](1000,200,0)你';
+    const original = '[00:01]第一句\n[00:02]第二句';
+    final document = parseLyricsText(
+      input,
+      format: LyricTextFormat.yrc,
+      original: original,
+    );
+
+    expect(document.timing, LyricsTiming.none);
+    expect(document.lines, isEmpty);
+    expect(document.plainText, '第一句\n第二句');
+    expect(document.plainText, isNot(contains('(1000')));
+  });
+
+  test('去掉文件头 BOM 后仍能解析首行', () {
+    const raw = '\uFEFF[00:01]第一句\n[00:02]第二句';
+    final document = parseLyricsText(raw);
+
+    expect(
+      document.lines.map((line) => line.text).toList(),
+      <String>['第一句', '第二句'],
     );
   });
 
@@ -185,7 +227,7 @@ void main() {
       normalized.lines.last.words.map((word) => word.text).toList(),
       <String>['好'],
     );
-    expect(normalized.offset, Duration.zero);
+    expect(normalized.offset, const Duration(seconds: 10));
     expect(normalized.timing, LyricsTiming.word);
   });
 
