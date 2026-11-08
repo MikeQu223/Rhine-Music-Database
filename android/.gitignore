@@ -8,6 +8,7 @@ GeneratedPluginRegistrant.java
 .cxx/
 
 # M0 原生输入由 scripts/prepare-flutter-android-bundle.cjs 生成，不入库。
+/app/build/
 /app/src/main/jniLibs/
 /app/src/main/assets/node/
 # prepare 脚本的原子替换中间目录；正常结束时不存在，失败排查时也不该入库。
