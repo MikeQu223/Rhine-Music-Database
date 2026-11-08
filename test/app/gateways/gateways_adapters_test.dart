@@ -419,6 +419,26 @@ void main() {
     expect(channel.lastRoute, '/native/kugou/userPlaylists');
   });
 
+  test('QQ 新歌速递把地区作为 newSongArea 透传，不当作分类', () async {
+    channel.onSend = (request, reply) {
+      reply.respondValue(request['id']! as int, <Object?>[]);
+    };
+    final discover = BridgeDiscoverGateway(runtime);
+    final page = await discover.page(
+      const DiscoverRequest.api(
+        tab: DiscoverTab.newSongs,
+        offset: 0,
+        operation: 'discover',
+        args: <Object?>['new-songs', 0, '6'],
+      ),
+      scope: AccountScope.forProvider(MusicProvider.qq),
+    );
+    expect(page.items, isEmpty);
+    expect(channel.lastRoute, '/native/qq/discover');
+    final params = channel.lastRequest['params']! as Map<String, Object?>;
+    expect(params['args'], <Object?>['new-songs', 0, '6']);
+  });
+
   test('发现页本地历史明确不支持，api/raw 才发请求', () async {
     final discover = BridgeDiscoverGateway(runtime);
     final scope = AccountScope.forProvider(MusicProvider.netease);

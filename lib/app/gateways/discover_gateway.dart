@@ -24,13 +24,19 @@ class BridgeDiscoverGateway {
       case DiscoverRouteMode.local:
         throw MusicFailure.unsupported('本地播放历史由应用层直接提供');
       case DiscoverRouteMode.api:
-        final category = request.args.length > 2 ? request.args[2] : null;
+        final third = request.args.length > 2 ? request.args[2] : null;
+        final areaTab = request.tab.usesArea;
         return _runtime.withGateway(
           scope,
-          (gateway) => GatewayDiscoverRepository(gateway).discover(
+          (gateway) => gateway.discover(
             request.tab.wire,
             offset: request.offset,
-            category: category is String ? category : '',
+            category: areaTab || third is! String || third.isEmpty
+                ? '全部'
+                : third,
+            newSongArea: areaTab && third is String && third.isNotEmpty
+                ? third
+                : '5',
           ),
         );
       case DiscoverRouteMode.raw:
