@@ -1,125 +1,504 @@
-/// 组合根：把已提交的 M1/M3/M5 模块接成可运行的最小图。
-///
-/// 只组真实存在的东西：内存偏好、设置控制器与账号会话控制器。桥接运行时、
-/// 播放引擎、3D 渲染和远端账号都只有显式的“未接线”适配器（见
-/// app_adapters.dart 与 node_host_bridge.dart）。组合根不会启动它们，也不会
-/// 伪造成功；未接入能力由外壳的「运行状态」页逐条声明。
+/// 生产组合根：唯一持有 MusicGateway、桥接运行时与全部控制器。
 library;
 
 import 'dart:async';
 
-import '../bridge/bridge.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../bridge/bridge_coordinator.dart';
+import '../bridge/bridge_types.dart';
+import '../bridge/music_gateway.dart';
+import '../data/credential_store.dart';
 import '../data/key_value_store.dart';
+import '../data/settings_store.dart';
+import '../data/repositories/gateway_repositories.dart';
+import '../domain/domain.dart';
 import '../features/accounts/accounts.dart';
+import '../features/accounts/domain/account_store.dart';
+import '../features/content/content.dart';
+import '../features/discover/discover.dart';
+import '../features/library/library.dart';
+import '../features/lyrics/lyrics.dart';
+import '../features/playback/audio_engine.dart';
+import '../features/playback/playback.dart';
+import '../features/queue/queue.dart';
+import '../features/search/search.dart';
 import '../features/settings/settings.dart';
-import 'app_adapters.dart';
+import '../scene/scene_backend.dart';
+import 'app_detail_actions.dart';
+import 'app_detail_page_host.dart';
 import 'app_effects.dart';
-import 'node_host_bridge.dart';
+import 'app_gateways.dart';
+import 'app_media_actions.dart';
+import 'app_router.dart';
+import 'app_sheets.dart';
+import 'app_storage.dart';
 
-class AppComposition {
-  AppComposition._({
-    required this.effects,
-    required this.session,
-    required this.settings,
-    required this.preferences,
-    required this.account,
-    required this.playback,
-    required this.scene,
-    required this.nodeHost,
-  });
+typedef BridgeChannelFactory = Future<BridgeChannel> Function(AccountScope scope);
 
-  /// [nodeHost] 只按 [BridgeChannel] 契约接入；默认是未接线的占位通道。
-  factory AppComposition.create({BridgeChannel? nodeHost}) {
-    final AppSettingsEffects effects = AppSettingsEffects();
-    final InMemoryKeyValueStore preferences = InMemoryKeyValueStore();
-    final SettingsController settings = SettingsController(
-      readPreference: preferences.read,
-      writePreference: preferences.write,
-      effects: effects,
+enum BootPhase { idle, loading, ready, failed }
+
+/// 组合根只接受端口实例：生产入口负责提供真实 transport/platform/audio 实现。
+class AppComposition extends ChangeNotifier {
+  AppComposition({
+    required KeyValueStore storage,
+    required CredentialStore credentials,
+    required AudioEngine audioEngine,
+    required LocalCollectionsStore collections,
+    required BridgeChannel channel,
+    BridgeChannelFactory? channelFactory,
+    SceneBackendProvider? scene,
+    AccountScope initialScope = const AccountScope(MusicProvider.netease),
+    void Function(String message)? log,
+  })  : _storage = storage,
+        _credentials = credentials,
+        _audio = audioEngine,
+        _collections = collections,
+        _channel = channel,
+        _channelFactory = channelFactory,
+        _scope = initialScope,
+        _log = log,
+        scene = scene ?? SceneBackendProvider() {
+    preferences = KeyValuePreferencesStore(_storage, log: log);
+    settingsStore = SettingsStore(_storage);
+    history = JsonPlaybackHistoryStore(preferences);
+    _gateway = MusicGateway(
+      channel: _channel,
+      provider: initialScope.provider,
+      edition: initialScope.edition.wire,
+      log: log,
     );
-    const UnsupportedAccountGateway account = UnsupportedAccountGateway();
-    late final SessionController session;
+    _coordinator = BridgeCoordinator(
+      channel: _channel,
+      gateway: _gateway,
+      onHealth: _onHealth,
+    );
+    effects = AppSettingsEffects();
+    router = AppRouter(navigatorKey: navigatorKey);
     session = SessionController(
-      gateway: account,
-      store: MemoryAccountStore(),
-      preferences: MemorySessionPreferences(),
-      onScopeChanged: (AccountScope previous, AccountScope next) {
-        unawaited(settings.updateProvider(next.provider, account: session.account));
-      },
-      onAccountChanged: (AccountScope scope) {
-        unawaited(settings.updateProvider(scope.provider, account: session.account));
-      },
+      gateway: ScopeAccountGateway(
+        gateway: () => _gateway,
+        ensureScope: ensureScope,
+        credentials: _credentials,
+        log: log,
+      ),
+      store: KeyValueAccountStore(_storage, log: log),
+      preferences: KeyValueSessionPreferences(_storage, log: log),
+      onScopeChanged: _handleScopeChanged,
+      onAccountChanged: _handleAccountChanged,
+      onLogout: _handleLogout,
     );
-    return AppComposition._(
+    settings = SettingsController(
+      readPreference: (String key) async => preferences.getString(key),
+      writePreference: preferences.setString,
       effects: effects,
-      session: session,
-      settings: settings,
+      provider: initialScope.provider,
+    );
+    queue = PlaybackQueueController(
+      queue: PlaybackQueue(
+        provider: initialScope.provider,
+        fetcher: CallbackQueueTrackFetcher(_fetchTracks),
+      ),
+      history: history,
+    );
+    playback = PlaybackController(
+      engine: _audio,
+      resolver: RepositoryPlaybackResolver(
+        () => GatewayPlaybackRepository(_gateway),
+      ),
+      queue: queue.queue,
       preferences: preferences,
-      account: account,
-      playback: const UnsupportedAudioEngine(),
-      scene: VulkanOnlySceneSelection(),
-      nodeHost: nodeHost ?? const NodeHostBridgeChannel(),
+      history: history,
+    );
+    sirenCollections = SirenCollectionController(store: _collections);
+    actions = AppMediaActions(
+      playback: playback,
+      queue: queue,
+      gateway: () => _gateway,
+      detailRepository: () => GatewayDetailRepository(_gateway),
+      library: () => RepositoryLibraryGateway(() => _gateway),
+      siren: sirenCollections,
+      account: () => session.account,
+      router: router,
+      onAddToPlaylist: _addToPlaylist,
+      clipboard: _copyText,
+    );
+    detailActions = AppContentDetailActions(actions);
+    router.detailBuilder = (MediaItem item) => AppDetailPageHost(
+          item: item,
+          detailRepository: () => GatewayDetailRepository(_gateway),
+          playbackRepository: () => GatewayPlaybackRepository(_gateway),
+          actions: detailActions,
+          playback: playback,
+          router: router,
+        );
+    discover = _buildDiscover();
+    search = _buildSearch();
+    lyrics = _buildLyrics();
+    library = _buildLibrary();
+    runtime = _SettingsRuntime(this);
+    effects.attach(runtime);
+    playback.onCurrentTrackChanged = _onTrackChanged;
+    playback.onPositionChanged = _onPosition;
+  }
+
+  final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
+  /// 生产装配的入口由最终阶段实现；当前端口尚缺真实 transport/platform/audio。
+  factory AppComposition.production() {
+    throw UnimplementedError(
+      '生产装配尚未接入：等待 transport/platform/audio 适配器落地后由最终阶段完成。',
     );
   }
 
-  final AppSettingsEffects effects;
-  final SessionController session;
-  final SettingsController settings;
+  final KeyValueStore _storage;
+  final CredentialStore _credentials;
+  final AudioEngine _audio;
+  final LocalCollectionsStore _collections;
+  final void Function(String message)? _log;
+  final BridgeChannelFactory? _channelFactory;
+  final SceneBackendProvider scene;
 
-  /// 账号能力：当前恒为“不支持”，登录/刷新会返回明确失败。
-  final UnsupportedAccountGateway account;
+  BridgeChannel _channel;
+  late MusicGateway _gateway;
+  late BridgeCoordinator _coordinator;
+  AccountScope _scope;
 
-  /// 播放引擎：当前恒为“不支持”，不产生任何状态事件。
-  final UnsupportedAudioEngine playback;
+  late final KeyValuePreferencesStore preferences;
+  late final SettingsStore settingsStore;
+  late final PlaybackHistoryStore history;
+  late final AppSettingsEffects effects;
+  late final SessionController session;
+  late final SettingsController settings;
+  late final PlaybackQueueController queue;
+  late final PlaybackController playback;
+  late final SirenCollectionController sirenCollections;
+  late final AppMediaActions actions;
+  late final AppContentDetailActions detailActions;
+  late final AppRouter router;
+  late final _SettingsRuntime runtime;
+  late DiscoverController discover;
+  late SearchController search;
+  late LyricsController lyrics;
+  late LibraryController library;
 
-  /// 3D 选择：只注册 Vulkan，没有 GLES/2D/Qt 回退。
-  final VulkanOnlySceneSelection scene;
+  BootPhase _phase = BootPhase.idle;
+  Object? _bootError;
+  bool _bootRetried = false;
+  BridgeHealth _health = BridgeHealth.idle;
+  String _healthDetail = '';
 
-  /// NodeHost 通道：只按 [BridgeChannel] 契约持有，默认是未接线的占位通道。
-  ///
-  /// 宿主层的接线实现（`lib/bootstrap/node_host_bridge_channel.dart`，同为
-  /// [NodeHostBridgeChannel] 这个名字）实现同一契约；该目录不在本分支时占位保持
-  /// 默认，状态页因此只报“未接线”。组合根不调用 [BridgeChannel.start]，也不替
-  /// 宿主声明连接成功。
-  final BridgeChannel nodeHost;
+  BootPhase get bootPhase => _phase;
+  Object? get bootError => _bootError;
+  bool get isReady => _phase == BootPhase.ready;
+  BridgeHealth get bridgeHealth => _health;
+  String get bridgeDetail => _healthDetail;
+  AccountScope get scope => _scope;
+  MusicGateway get gateway => _gateway;
+  BridgeChannel get channel => _channel;
 
-  /// 状态页可读的接线口径；通道没有实现 [NodeHostWiring] 时返回 null。
-  NodeHostWiring? get nodeHostWiring {
-    final BridgeChannel channel = nodeHost;
-    return channel is NodeHostWiring ? channel : null;
-  }
+  DiscoverController _buildDiscover() => DiscoverController(
+        provider: _scope.provider,
+        loadPage: DiscoverGatewayLoader(
+          gateway: () => _gateway,
+          history: history,
+        ).page,
+        loadCategories: (DiscoverRequest request) async =>
+            DiscoverGatewayLoader(gateway: () => _gateway, history: history)
+                .categories(),
+        loadHistory: () async =>
+            DiscoverGatewayLoader(gateway: () => _gateway, history: history)
+                .history(),
+        signedIn: session.account.isSignedIn,
+      );
 
-  /// 组合根当前使用的键值存储；内存实现，宿主目录注入后可替换为文件实现。
-  final InMemoryKeyValueStore preferences;
+  SearchController _buildSearch() => SearchController(
+        gateway: RepositorySearchGateway(
+          GatewaySearchRepository(_gateway),
+          () => _gateway,
+        ),
+        provider: _scope.provider,
+        onAuthExpired: session.markLoginExpired,
+      );
 
-  bool _bootstrapped = false;
+  LyricsController _buildLyrics() => LyricsController(
+        repository: GatewayLyricsRepository(_gateway),
+        preferences: preferences,
+      );
+
+  LibraryController _buildLibrary() => LibraryController(
+        gateway: RepositoryLibraryGateway(() => _gateway),
+        account: session.account.isSignedIn
+            ? session.account
+            : Account.guest(_scope.provider),
+        onAuthExpired: session.markLoginExpired,
+      );
 
   Future<void> bootstrap() async {
-    if (_bootstrapped) {
+    if (_phase == BootPhase.loading || _phase == BootPhase.ready) {
       return;
     }
-    _bootstrapped = true;
-    await session.initialize();
-    await settings.load();
-    await settings.updateProvider(session.provider, account: session.account);
-    await _syncVisualPreferences();
+    await _runBoot();
   }
 
-  /// M5 的 [SettingsController.load] 只回填数值、不触发 apply；
-  /// 组合根补一次，让已保存的主题/动效/开场动画在首帧就生效。
-  Future<void> _syncVisualPreferences() async {
-    for (final String id in const <String>['theme', 'motion', 'startup-animation']) {
-      final String value = settings.valueOf(id);
-      if (value.isNotEmpty) {
-        await settings.setValue(id, value);
+  Future<void> retryBoot() async {
+    if (_phase == BootPhase.loading || _phase == BootPhase.ready) {
+      return;
+    }
+    _bootRetried = false;
+    await _runBoot();
+  }
+
+  Future<void> _runBoot() async {
+    _phase = BootPhase.loading;
+    _bootError = null;
+    notifyListeners();
+    try {
+      await preferences.hydrate();
+      await _coordinator.start();
+      await session.initialize();
+      await settings.load();
+      await _syncSettingsEffects();
+      _phase = BootPhase.ready;
+    } catch (error, stack) {
+      _bootError = error;
+      if (!_bootRetried) {
+        _bootRetried = true;
+        await _resetForRetry();
+        return _runBoot();
       }
+      _phase = BootPhase.failed;
+      _log?.call('boot.failed ' + error.toString() + ' ' + stack.toString());
+    }
+    notifyListeners();
+  }
+
+  Future<void> _syncSettingsEffects() async {
+    for (final String id in <String>[
+      'theme',
+      'motion',
+      'startup-animation',
+      'detail-autoplay',
+      'single-play-mode',
+      'alternate-source',
+      'quality',
+      'archive-mask',
+      'disc-rotation',
+    ]) {
+      await settings.setValue(id, settings.valueOf(id), force: true);
     }
   }
 
-  void dispose() {
-    scene.dispose();
-    settings.dispose();
-    session.dispose();
-    effects.dispose();
+  Future<void> _resetForRetry() async {
+    unawaited(playback.stop());
+    queue.clear();
+    await history.clear();
+    lyrics.clear();
+    search.clear();
+    session.resetLogin();
+    notifyListeners();
   }
+
+  Future<void> ensureScope(AccountScope scope) async {
+    if (scope.key == _scope.key) {
+      return;
+    }
+    await _rebind(scope);
+  }
+
+  Future<void> _rebind(AccountScope scope) async {
+    final BridgeChannel previousChannel = _channel;
+    final BridgeCoordinator previousCoordinator = _coordinator;
+    final BridgeChannel nextChannel = _channelFactory == null
+        ? previousChannel
+        : await _channelFactory(scope);
+    final MusicGateway nextGateway = MusicGateway(
+      channel: nextChannel,
+      provider: scope.provider,
+      edition: scope.edition.wire,
+      log: _log,
+    );
+    previousCoordinator.dispose();
+    if (_channelFactory != null) {
+      try {
+        await previousChannel.close();
+      } catch (error) {
+        _log?.call('scope.channel-close-failed ' + error.toString());
+      }
+    }
+    _channel = nextChannel;
+    _gateway = nextGateway;
+    _scope = scope;
+    _coordinator = BridgeCoordinator(
+      channel: nextChannel,
+      gateway: nextGateway,
+      onHealth: _onHealth,
+    );
+    await _coordinator.start();
+    _rebindControllers();
+    notifyListeners();
+  }
+
+  void _rebindControllers() {
+    search.dispose();
+    discover.dispose();
+    lyrics.dispose();
+    search = _buildSearch();
+    discover = _buildDiscover();
+    lyrics = _buildLyrics();
+    library.updateAccount(
+      session.account.isSignedIn ? session.account : Account.guest(_scope.provider),
+    );
+  }
+
+  void _handleScopeChanged(AccountScope previous, AccountScope next) {
+    unawaited(_onScopeChanged(next));
+  }
+
+  Future<void> _onScopeChanged(AccountScope next) async {
+    unawaited(playback.stop());
+    queue.clear();
+    await history.clear();
+    lyrics.clear();
+    search.clear();
+    await ensureScope(next);
+    playback.setProvider(next.provider);
+    queue.setProvider(next.provider);
+    settings.updateProvider(next.provider, account: session.account);
+    library.updateAccount(
+      session.account.isSignedIn ? session.account : Account.guest(next.provider),
+    );
+    notifyListeners();
+  }
+
+  void _handleAccountChanged(AccountScope scope) {
+    settings.updateProvider(scope.provider, account: session.account);
+    library.updateAccount(
+      session.account.isSignedIn ? session.account : Account.guest(scope.provider),
+    );
+    discover.setSignedIn(session.account.isSignedIn);
+    notifyListeners();
+  }
+
+  void _handleLogout(AccountScope scope) {
+    library.updateAccount(Account.guest(scope.provider));
+    discover.setSignedIn(false);
+    notifyListeners();
+  }
+
+  void _onHealth(BridgeHealth health, String detail) {
+    _health = health;
+    _healthDetail = detail;
+    notifyListeners();
+  }
+
+  void _onTrackChanged(Track? track) {
+    if (track == null) {
+      lyrics.clear();
+      return;
+    }
+    unawaited(lyrics.load(track));
+  }
+
+  void _onPosition(Duration position) {
+    lyrics.sync(position);
+  }
+
+  Future<List<Track>> _fetchTracks(List<String> ids, MusicProvider provider) =>
+      _gateway.songs(ids);
+
+  Future<void> _addToPlaylist(MediaItem item, Track track) async {
+    final BuildContext? context = router.context;
+    if (context == null) {
+      return;
+    }
+    await showAddToPlaylistSheet(
+      context,
+      item: item,
+      track: track,
+      account: () => session.account,
+      gateway: () => RepositoryLibraryGateway(() => _gateway),
+      siren: sirenCollections,
+    );
+  }
+
+  Future<void> _copyText(String text) =>
+      Clipboard.setData(ClipboardData(text: text));
+
+  Future<void> _clearCaches() async {
+    _gateway.clearCache('settings');
+    lyrics.clearCache();
+  }
+
+  Future<void> _switchProvider() async {
+    final List<MusicProvider> providers = PlatformFeatures.switchableProviders;
+    final int current = providers.indexOf(session.provider);
+    final MusicProvider next = providers[(current + 1) % providers.length];
+    await session.switchTo(AccountScope.forProvider(next));
+  }
+
+  Future<void> _login() async {
+    final List<LoginMethod> methods = LoginMethod.forProvider(session.provider);
+    final List<LoginMethod> qr = methods.where((LoginMethod m) => m.isQr).toList();
+    if (qr.isEmpty) {
+      throw const MusicFailure(
+        kind: MusicFailureKind.unsupported,
+        message: '当前平台不支持扫码登录',
+      );
+    }
+    await session.beginLogin(qr.first);
+  }
+
+  @override
+  void dispose() {
+    playback.onCurrentTrackChanged = null;
+    playback.onPositionChanged = null;
+    router.detailBuilder = null;
+    _coordinator.dispose();
+    unawaited(_channel.close());
+    playback.dispose();
+    queue.dispose();
+    lyrics.dispose();
+    search.dispose();
+    discover.dispose();
+    library.dispose();
+    sirenCollections.dispose();
+    session.dispose();
+    settings.dispose();
+    effects.dispose();
+    scene.dispose();
+    super.dispose();
+  }
+}
+
+class _SettingsRuntime implements SettingsRuntime {
+  _SettingsRuntime(this._owner);
+
+  final AppComposition _owner;
+
+  @override
+  void applyAlternative(bool enabled) {
+    unawaited(_owner.playback.setAlternative(enabled));
+  }
+
+  @override
+  void applyQuality(AudioQuality quality) {
+    if (_owner.playback.quality == quality) {
+      return;
+    }
+    unawaited(_owner.playback.setQuality(quality));
+  }
+
+  @override
+  Future<void> clearCaches() => _owner._clearCaches();
+
+  @override
+  Future<void> login() => _owner._login();
+
+  @override
+  Future<void> logout() => _owner.session.logout();
+
+  @override
+  Future<void> switchProvider() => _owner._switchProvider();
 }

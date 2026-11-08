@@ -20,50 +20,81 @@ class RhineApp extends StatefulWidget {
 }
 
 class _RhineAppState extends State<RhineApp> {
-  late final AppComposition _composition;
-  late final bool _ownsComposition;
+  AppComposition? _composition;
+  Object? _error;
+  bool _ownsComposition = false;
 
   @override
   void initState() {
     super.initState();
-    _ownsComposition = widget.composition == null;
-    _composition = widget.composition ?? AppComposition.create();
-    unawaited(_composition.bootstrap());
+    try {
+      _ownsComposition = widget.composition == null;
+      _composition = widget.composition ?? AppComposition.production();
+      unawaited(_composition!.bootstrap());
+    } catch (error) {
+      _error = error;
+    }
   }
 
   @override
   void dispose() {
     if (_ownsComposition) {
-      _composition.dispose();
+      _composition?.dispose();
     }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return RhineMediaQuery(
+    final AppComposition? composition = _composition;
+    if (composition == null) {
+      return MaterialApp(
+        home: Scaffold(
+          body: Center(child: Text(_error?.toString() ?? '应用未能装配')),
+        ),
+      );
+    }
+    final MediaQueryData base = MediaQuery.maybeOf(context) ??
+        MediaQueryData.fromView(View.of(context));
+    return MediaQuery(
+      data: base,
       child: Builder(
         builder: (BuildContext context) {
           final MediaQueryData media = MediaQuery.of(context);
           final RhineLayout layout = RhineLayout.fromMediaQuery(media);
-          return ValueListenableBuilder<String>(
-            valueListenable: _composition.effects.theme,
-            builder: (BuildContext context, String themeValue, Widget? _) {
-              final ThemeMode mode = _themeMode(themeValue);
+          return AnimatedBuilder(
+            animation: Listenable.merge(<Listenable>[
+              composition.effects.theme,
+              composition.effects.reducedMotion,
+            ]),
+            builder: (BuildContext context, Widget? _) {
+              final ThemeMode mode = _themeMode(composition.effects.theme.value);
               final Brightness brightness = switch (mode) {
                 ThemeMode.light => Brightness.light,
                 ThemeMode.dark => Brightness.dark,
                 ThemeMode.system => media.platformBrightness,
               };
+              final bool reduceMotion = composition.effects.reducedMotion.value;
               return RhineSystemUiScope(
                 colors: RhineColors.resolve(brightness),
                 child: MaterialApp(
                   title: 'Rhine Music Database',
                   debugShowCheckedModeBanner: false,
+                  navigatorKey: composition.navigatorKey,
                   theme: RhineTheme.light(layout),
                   darkTheme: RhineTheme.dark(layout),
                   themeMode: mode,
-                  home: AppShell(composition: _composition),
+                  builder: (BuildContext context, Widget? child) {
+                    return MediaQuery(
+                      data: MediaQuery.of(context).copyWith(
+                        disableAnimations: reduceMotion,
+                      ),
+                      child: RhineMediaQuery(
+                        child: child ?? const SizedBox.shrink(),
+                      ),
+                    );
+                  },
+                  home: AppShell(composition: composition),
                 ),
               );
             },
@@ -73,7 +104,7 @@ class _RhineAppState extends State<RhineApp> {
     );
   }
 
-  ThemeMode _themeMode(String value) {
+  static ThemeMode _themeMode(String value) {
     return switch (value) {
       'dark' => ThemeMode.dark,
       'system' => ThemeMode.system,
