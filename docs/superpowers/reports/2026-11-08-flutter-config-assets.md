@@ -213,7 +213,7 @@
 | R1 | 权限已声明，运行时请求仍缺 | main manifest `:4-9` 已声明 `INTERNET` / `ACCESS_NETWORK_STATE` / `POST_NOTIFICATIONS` / `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK` / `WAKE_LOCK`；debug/profile manifest `:6` 仍重复声明 `INTERNET`（合并后无害） | 网络与前台服务权限在 release 已具备；但 Android 13+ 的 `POST_NOTIFICATIONS` 是运行时权限，Dart 侧尚未申请（manifest 注释已承认），通知栏控制会静默不可见 | M0 Android owner / audio owner |
 | R2 | `audio_service` 仍缺 service/receiver 与 Activity 基类 | `FOREGROUND_SERVICE` 权限已有（manifest `:7-8`），但 main manifest 仍无 `<service>` / `<receiver>`；`android/app/src/main/kotlin/rhine/music/database/MainActivity.kt:14` 仍为 `class MainActivity : FlutterActivity()`，并用 `FlutterEngineCache` 复用自建引擎 | 后台播放、通知栏/锁屏控制不可用。接入时需声明 `com.ryanheise.audioservice.AudioService`（`foregroundServiceType="mediaPlayback"`）与 `MediaButtonReceiver`，并把 Activity 基类换成 `AudioServiceActivity`——后者与“Activity 自管缓存引擎”的现有实现冲突，需 audio owner 与 Android owner 共同定方案 | M0 Android owner + audio owner |
 | R3 | `minSdk` 已固定为 24 | `android/app/build.gradle.kts:159` 为 `minSdk = 24`（注释明确不复用 `flutter.minSdkVersion`）；`:148` `compileSdk`、`:160` `targetSdk` 仍继承 Flutter 默认 | 下限满足 audio_session 0.2.4 与 flutter_secure_storage 11.2.0 的 24；但 `compileSdk`/`targetSdk` 继承值仍随 Flutter 漂移，若新插件要求更高 `compileSdk`（如 path_provider_android 的 jni）需显式抬升 | 依赖 owner + Android owner |
-| R4 | `ndkVersion` 仍继承默认 | `android/app/build.gradle.kts:149` 为 `ndkVersion = flutter.ndkVersion`；`:165` 为 `abiFilters += listOf("arm64-v8a")` | path_provider_android 经 `jni` 1.1.1 带 CMake `libdartjni.so`，NDK 与 ABI 需在构建阶段实测（本次未验证） | Android owner |
+| R4 | `ndkVersion` 仍继承默认 | `android/app/build.gradle.kts:149` 为 `ndkVersion = flutter.ndkVersion`；`:165` 为 `abiFilters += listOf("arm64-v8a")` | path_provider_android 经 `jni`（本机 cache 为 1.1.1；pub.dev 最新 1.1.2，见 §4.5 第 5 条）带 CMake `libdartjni.so`，NDK 与 ABI 需在构建阶段实测（本次未验证） | Android owner |
 | R5 | R8/ProGuard 规则未验证 | 未做 release 构建 | 播放/存储插件若被裁剪会在 release 崩溃 | B4 阶段 |
 | R6 | 精确 pin 阻止自动升级 | `pubspec.yaml:78-84` | 上游补丁/安全更新不会自动进入，每次升级必须显式改 pubspec 并重跑本审计；换来的是解析落点固定在已检视归档 | 依赖 owner |
 | R7 | 传递依赖会扩张 lock 清点 | `cached_network_image` 经 `flutter_cache_manager` 引入额外包 | §3 的 27 包清点在 lock 重生成后必然失效，必须重新清点 | B2 |
@@ -225,7 +225,7 @@
 
 另：本树 manifest `:22-28` 已写入 `EnableFlutterGPU=true` 与 `ImpellerBackend=vulkan` 两条 meta-data，而 gate G0.5-P3/P4（`:100-101`）仍写“未加”；gate 与本文档对 G0.5-P2 的描述也不一致（`:99` 仍写“当前未注册”）。gate 属 M0.5 owner，本工作树不可改，仅记录待同步。
 
-### 4.5 约束声明与证据映射（stage7）
+### 4.5 约束声明与证据映射（stage7 初稿；stage8 补 2.5.6 归档与平台包证据）
 
 本节是**版本决策的证据表**：记录“为什么钉这个版本”，不是解析结果。lock 未重生成（§3、B2），未安装、未构建、未运行。
 
@@ -244,9 +244,9 @@
 1. 六个包用**精确版本**（无 `^`）：把解析落点钉在已检视归档上，避免上游放宽后漂移到未审版本；代价是每次升级必须显式改 `pubspec.yaml` 并重跑审计（R6）。
 2. `shared_preferences` 留区间：只检视过 2.5.6（sdk `^3.11.0` / flutter `>=3.41.0`）。注意该区间**不约束平台包**：2.5.6 依赖 `shared_preferences_foundation ^2.5.0`，而 foundation 2.6.1（sdk `^3.13.0` / flutter `>=3.47.0`）会引入 `objective_c ^9.6.2`，因此解析仍可能拉到 objective_c 并要求 Flutter 3.47.0。若要把 foundation 钉在已检视版本，需要 `dependency_overrides`，本次未添加。
 3. `cached_network_image` 不取 4.0.x（§4.3）；不引入 `qr_flutter`（§4.3）。
-4. 数值比对（**只是约束下界与工具链的比较，不是解析/兼容结论**）：六个精确 pin 中最高 Flutter 地板是 path_provider 2.1.6 的 `>=3.38.0`；计入 `shared_preferences 2.5.6` 后为 `>=3.41.0`，若解析取到 `shared_preferences_foundation 2.6.1` 则为 `>=3.47.0`（工具链 3.47.8 仅余 0.0.8）；各包 `sdk` 上界均 `<4.0.0`，Dart 3.13.7 满足。
+4. 数值比对（**只是约束下界与工具链的比较，不是解析/兼容结论**）：六个精确 pin 中最高 Flutter 地板是 path_provider 2.1.6 的 `>=3.38.0`；计入 `shared_preferences 2.5.6` 后为 `>=3.41.0`，若解析取到 `shared_preferences_android 2.5.4` 则为 `>=3.44.0`，若再取到 `shared_preferences_foundation 2.6.1` 则为 `>=3.47.0`（工具链 3.47.8 仅余 0.0.8；平台包细节见第 5 条）；各包 `sdk` 上界均 `<4.0.0`，Dart 3.13.7 满足。
 5. `shared_preferences 2.5.6` 的平台包地板（pub.dev 最新元数据，2026-11-08 只读复核）：`shared_preferences_android 2.5.4` 要求 sdk `^3.12.0` / flutter `>=3.44.0`，依赖 `jni ^1.1.0`；`shared_preferences_foundation 2.6.1` 要求 sdk `^3.13.0` / flutter `>=3.47.0`，依赖 `objective_c ^9.6.2`；`jni` 最新 `1.1.2` 要求 sdk `>=3.3.0 <4.0.0` / flutter `>=3.35.6`。主包固定 2.5.6 并不能约束平台包：解析仍可能把 Flutter 地板抬到 3.47.0（工具链 3.47.8），并把 `jni` / `objective_c` 带入 lock。以上均为版本元数据事实，不是解析结果。
-6. 归档内 Android 构建事实（只读阅读，未构建）：`audio_session 0.2.4` 与 `flutter_secure_storage 11.2.0` 的 `minSdk` 均为 24（与本树 `minSdk = 24` 一致）；`flutter_secure_storage 11.2.0` 依赖 `tink-android 1.23.0`；`path_provider_android` 经 `jni` 1.1.1（本机 cache 版本，未断言为 pub.dev 最新）带 CMake 产物 `libdartjni.so`；`audio_service 0.18.19` 要求宿主声明 `AudioService` 前台服务与 `MediaButtonReceiver`（R2）。
+6. 归档内 Android 构建事实（只读阅读，未构建）：`audio_session 0.2.4` 与 `flutter_secure_storage 11.2.0` 的 `minSdk` 均为 24（与本树 `minSdk = 24` 一致）；`flutter_secure_storage 11.2.0` 依赖 `tink-android 1.23.0`；`path_provider_android` 经 `jni` 1.1.1（本机 cache 版本；pub.dev 最新 1.1.2，见第 5 条）带 CMake 产物 `libdartjni.so`；`audio_service 0.18.19` 要求宿主声明 `AudioService` 前台服务与 `MediaButtonReceiver`（R2）。
 
 **不能据此声称**：7 个包能一起解析成功、AGP 9.1.0 配置期能通过、Dart/Kotlin 能编译、设备上能播放。这些都属 B2/B4 的获准执行阶段。
 
@@ -277,7 +277,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 - `flutter analyze` / `flutter test` / `flutter build`
 - `gradle` / `adb` / 真机或模拟器
 - 任何字体构建、资源打包、APK 安装
-- 本阶段（final-config stage7）同样未运行上述任何命令，也未运行格式化器或代码生成器；`pubspec.yaml` 的注释与取值是手工编辑后静态校验的
+- 本阶段（final-config stage8；stage7 及更早阶段同样未运行）未运行上述任何命令，也未运行格式化器或代码生成器；`pubspec.yaml` 的注释与取值是手工编辑后静态校验的
 
 已执行的都是只读静态检查：YAML 解析（Python `yaml`）、字体 name/OS2 读取（`fontTools`）、`boot-lettering-art.json` 的 JSON 解析、SHA-256、lock 文本解析、git 只读命令。约束表与工具链的比较只是数值下界比对，不构成解析或兼容性结论。
 
@@ -317,6 +317,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | stage5 | `4623ccf` | R2 补 `audio_service` 的 Activity 基类 / service / `MediaButtonReceiver` 要求；新增 R9 release 使用 debug 签名；定义非阻塞编号 N2；修正 §0 的基线标注与提交范围表述；§3.8 范围补到 `:429` |
 | stage6 | 本条所在提交（追加以 HEAD 为准） | 修 R3 的 compileSdk 行号 `:11`→`:9` 并按计划 `:552` 补 `minSdk 24`；重写 R8 拦截机制（平台 HTTP 栈受约束、`dart:io` 不受）；新增 R10 `allowBackup`、B6 gate 同步项；B5 补齐权限集并把 `POST_NOTIFICATIONS` 拆为声明+运行时请求；§2.2/§5.4 补 transmission 材质清单与环境/IBL 验收；回填 stage4/stage5 SHA |
 | stage7 | `06f1187`（首发）与随后的审查修订提交 | 6 个 `any` → 精确已检视版本（§4.5）、`shared_preferences` 保持区间；注册 `Resources/boot-lettering-art.json`（§2.5）；重写 §4.1–§4.5；按本树 manifest/Gradle 现状订正 R1/R2/R3/R4/R6/R8/R9/R10 及 §1/§7；lock 未改 |
-| stage8 | 本条所在提交（以 `git log` 为准） | 修正 §1/§2.3/§4.1/§4.4 内与本树实际不符的 pubspec 行号（`:123`→`:127`、`:110-114`→`:114-118`、`:128-142`→`:132-146`、`:74-80`→`:78-84`）；补 `shared_preferences` 2.5.6 的 pub.dev 归档 sha256 与平台包地板证据（§4.5 第 5 条）；未改 pubspec 取值/Lock
+| stage8 | `d54e426` | 修正 §1/§2.3/§2.4/§4.1/§4.4 内与本树实际不符的 pubspec 行号（`:123`→`:127`、`:110-114`→`:114-118`、`:128-142`→`:132-146`、`:74-80`→`:78-84`）；补 `shared_preferences` 2.5.6 的 pub.dev 归档 sha256 与平台包地板证据（§4.5 第 5 条）；未改 pubspec 取值/Lock |
+| stage9 | 本条所在提交（以 `git log` 为准） | 按 stage8 审查 P2 意见校正记录表述：§4.5 标题标注 stage8 补证、§6「本阶段」改为 stage8、§4.5 第 4/6 条补 `shared_preferences_android` 地板与 `jni` 版本指引、§8 的 stage8 行补 §2.4 并以 `d54e426` 固化；仅文档，未改 pubspec/Lock |
 
 基线：`89493eb`。
