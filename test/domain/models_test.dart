@@ -1,10 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/models/account.dart';
-import 'package:rhine_music/domain/models/library_item.dart';
-import 'package:rhine_music/domain/models/lyrics.dart';
-import 'package:rhine_music/domain/models/page_result.dart';
-import 'package:rhine_music/domain/models/session.dart';
-import 'package:rhine_music/domain/provider.dart';
+import 'package:rhine_music_database/domain/models/account.dart';
+import 'package:rhine_music_database/domain/models/library_item.dart';
+import 'package:rhine_music_database/domain/models/lyrics.dart';
+import 'package:rhine_music_database/domain/models/page_result.dart';
+import 'package:rhine_music_database/domain/models/session.dart';
+import 'package:rhine_music_database/domain/provider.dart';
 
 import '../support/fixtures.dart';
 
