@@ -152,9 +152,14 @@ final class FixtureCamera extends Camera {
 
   /// 绕目标点旋转；dx/dy 为与 viewport 高度相关的像素量。
   void rotate(double dx, double dy, double viewportHeight) {
-    _orbitYaw += SceneInputContract.rotateRadiansForPixels(dx, viewportHeight);
-    _orbitPitch +=
-        SceneInputContract.rotateRadiansForPixels(dy, viewportHeight);
+    _orbitYaw += SceneInputContract.rotateRadiansForPixels(
+      dx: dx,
+      viewportHeight: viewportHeight,
+    );
+    _orbitPitch += SceneInputContract.rotateRadiansForPixels(
+      dy: dy,
+      viewportHeight: viewportHeight,
+    );
     _orbitPitch = _orbitPitch.clamp(-1.45, 1.45).toDouble();
     _userDirty = true;
     _applyPose();
@@ -173,7 +178,10 @@ final class FixtureCamera extends Camera {
   /// 平移目标点；world 单位由 fixture focus 尺度决定。
   void pan(double dx, double dy, double viewportHeight) {
     final radius = _currentRadius;
-    final scale = SceneInputContract.panWorldPerPixel(radius, viewportHeight);
+    final scale = SceneInputContract.panWorldPerPixel(
+      radius: radius,
+      viewportHeight: viewportHeight,
+    );
     final right = _view.getRow(0).xyz.normalized();
     final up = _view.getRow(1).xyz.normalized();
     final next = _pan + right * (dx * scale) + up * (-dy * scale);
