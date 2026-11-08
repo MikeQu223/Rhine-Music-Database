@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 
+import '../core/json.dart';
 import '../domain/models/library_item.dart';
 import 'key_value_store.dart';
 
@@ -11,6 +12,7 @@ class PlayHistoryStore {
 
   static const String key = 'play-history';
   static const int maxEntries = 200;
+  static final RegExp _identifier = RegExp(r'^[a-zA-Z0-9_-]{1,80}$');
 
   final KeyValueStore _store;
 
@@ -24,6 +26,14 @@ class PlayHistoryStore {
       final result = <Track>[];
       final seen = <String>{};
       for (final entry in decoded is List ? decoded : const <Object?>[]) {
+        final map = asJsonMap(entry);
+        // 与 Qt MusicPlayer 的迁移校验一致：只接受 song，且 id 是安全标识符。
+        if (map == null || asString(map['kind']) != 'song') {
+          continue;
+        }
+        if (!_identifier.hasMatch(asString(map['id']))) {
+          continue;
+        }
         final track = MediaItemCodec.track(entry);
         if (track != null && seen.add(track.key)) {
           result.add(track);
