@@ -34,6 +34,7 @@ class _FileCacheEntry {
 }
 
 /// 文件 LRU 缓存；容量、TTL、统计与日志语义对齐 [MemoryJsonCacheStore]。
+/// 只缓存可重建的公开数据；账号、令牌与主题等敏感/偏好数据不得写入这里。
 class FileJsonCacheStore implements JsonCacheStore {
   FileJsonCacheStore(
     this.root, {
@@ -160,11 +161,17 @@ class FileJsonCacheStore implements JsonCacheStore {
   @override
   Future<void> clear() => _serialize(() async {
         await _ensureLoaded();
-        final count = _entries.length;
         _entries.clear();
         _bytes = 0;
-        _record('cache.clear ' + count.toString());
+        _record('cache.clear');
         await _deleteOwnFiles();
+      });
+
+  /// 丢弃内存镜像并从磁盘重新加载；缓存目录被外部清理后调用。
+  Future<void> reset() => _serialize(() async {
+        _entries.clear();
+        _bytes = 0;
+        _loaded = false;
       });
 
   Future<T> _serialize<T>(Future<T> Function() action) {
@@ -183,9 +190,9 @@ class FileJsonCacheStore implements JsonCacheStore {
     if (_loaded) {
       return;
     }
-    _loaded = true;
     final file = _file;
     if (!await file.exists()) {
+      _loaded = true;
       return;
     }
     try {
@@ -198,15 +205,22 @@ class FileJsonCacheStore implements JsonCacheStore {
         throw const FormatException('cache index entries');
       }
       final loaded = <MapEntry<String, _FileCacheEntry>>[];
+      var invalid = 0;
       for (final entry in entries.entries) {
+        if (!_isValidKey(entry.key)) {
+          invalid++;
+          continue;
+        }
         final value = entry.value;
         if (value is! Map<String, Object?>) {
+          invalid++;
           continue;
         }
         final expiresAt = value['expiresAt'];
         final usedAt = value['usedAt'];
         final bytes = value['bytes'];
         if (expiresAt is! int || usedAt is! int || bytes is! int || bytes < 0) {
+          invalid++;
           continue;
         }
         loaded.add(MapEntry<String, _FileCacheEntry>(
@@ -232,6 +246,10 @@ class FileJsonCacheStore implements JsonCacheStore {
         _entries[item.key] = item.value;
         _bytes += item.value.bytes;
       }
+      _evictions += invalid;
+      if (invalid > 0) {
+        _record('cache.index-invalid ' + invalid.toString());
+      }
       final pruned = _trim(now);
       if (pruned > 0) {
         _evictions += pruned;
@@ -240,10 +258,13 @@ class FileJsonCacheStore implements JsonCacheStore {
       if (_evictions > 0) {
         await _persist();
       }
+      _loaded = true;
     } on FormatException {
       await _quarantine();
-    } on FileSystemException {
-      await _quarantine();
+      _loaded = true;
+    } on FileSystemException catch (error) {
+      _record('cache.read-failed ' + (error.osError?.errorCode.toString() ?? 'io'));
+      _loaded = true;
     }
   }
 
@@ -349,7 +370,11 @@ class FileJsonCacheStore implements JsonCacheStore {
     }
     final sink = _log;
     if (sink != null) {
-      sink(message);
+      try {
+        sink(message);
+      } catch (_) {
+        // 日志接收方失败不能影响缓存主流程。
+      }
     }
   }
 

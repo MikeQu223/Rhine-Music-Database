@@ -39,6 +39,30 @@ void main() {
     expect(reopened, isA<FileJsonCacheStore>());
   });
 
+  test('同一 namespace 复用同一实例且只采用首次配置', () async {
+    final first = await factory.open(namespace: 'shared', maxEntries: 1);
+    final second = await factory.open(namespace: 'shared', maxEntries: 100);
+    expect(identical(first, second), isTrue);
+
+    await first.put('a', 1);
+    await first.put('b', 2);
+    expect(await second.get('a'), isNull);
+    expect(await second.get('b'), 2);
+  });
+
+  test('open 透传 maxBytes 与 log', () async {
+    final messages = <String>[];
+    final store = await factory.open(
+      namespace: 'limits',
+      maxBytes: 8,
+      log: messages.add,
+    );
+    await store.put('big', 'x' * 100);
+
+    expect(store.stats.entries, 0);
+    expect(messages, contains('cache.too-large big'));
+  });
+
   test('不同 namespace 相互隔离', () async {
     final covers = await factory.open(namespace: 'covers');
     final lyrics = await factory.open(namespace: 'lyrics');
@@ -86,6 +110,30 @@ void main() {
     expect(await fakeCredential.readAsString(), 'opaque');
     final reopened = await factory.open(namespace: 'covers');
     expect(await reopened.get('a'), isNull);
+  });
+
+  test('清理缓存后存活实例不复活旧条目', () async {
+    final store = await factory.open(namespace: 'live');
+    await store.put('a', 'v');
+
+    await paths.clearCache();
+
+    expect(await store.get('a'), isNull);
+    await store.put('b', 'v2');
+
+    final fresh = await factory.open(namespace: 'live');
+    expect(await fresh.get('a'), isNull);
+    expect(await fresh.get('b'), 'v2');
+  });
+
+  test('dispose 后重新 open 得到新实例', () async {
+    final first = await factory.open(namespace: 'disposed');
+    await first.put('a', 'v');
+    await factory.dispose();
+
+    final second = await factory.open(namespace: 'disposed');
+    expect(identical(first, second), isFalse);
+    expect(await second.get('a'), isNull);
   });
 }
 

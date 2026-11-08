@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,41 @@ void main() {
     expect(await store.get('ok'), 'v');
   });
 
+  test('加载时丢弃非法 key 并重写索引', () async {
+    final index = File(root.path + Platform.pathSeparator + FileJsonCacheStore.indexFileName);
+    await index.writeAsString(jsonEncode(<String, Object?>{
+      'version': 1,
+      'entries': <String, Object?>{
+        'x' * 1025: <String, Object?>{
+          'value': 'v',
+          'expiresAt': DateTime.utc(2030).millisecondsSinceEpoch,
+          'usedAt': DateTime.utc(2026).millisecondsSinceEpoch,
+          'bytes': 3,
+        },
+      },
+    }));
+
+    final store = FileJsonCacheStore(root);
+    expect(await store.get('missing'), isNull);
+    expect(store.stats.entries, 0);
+    expect(store.log.any((line) => line.startsWith('cache.index-invalid ')), isTrue);
+
+    final reopened = FileJsonCacheStore(root);
+    expect(await reopened.get('x' * 1025), isNull);
+    expect(reopened.stats.entries, 0);
+  });
+
+  test('总字节超限时淘汰最久未使用项', () async {
+    final store = FileJsonCacheStore(root, maxBytes: 10);
+    await store.put('a', '1234567');
+    await store.put('b', '1234567');
+
+    expect(await store.get('a'), isNull);
+    expect(await store.get('b'), '1234567');
+    expect(store.stats.evictions, 1);
+    expect(store.stats.bytes, 9);
+  });
+
   test('损坏索引被隔离后仍可继续写入', () async {
     final index = File(root.path + Platform.pathSeparator + FileJsonCacheStore.indexFileName);
     await index.writeAsString('{not-json');
@@ -124,6 +160,7 @@ void main() {
 
     await store.clear();
 
+    expect(store.log.last, 'cache.clear');
     expect(store.stats.entries, 0);
     expect(await store.get('a'), isNull);
     expect(await foreign.readAsString(), 'keep');
@@ -167,6 +204,11 @@ void main() {
     expect(await store.get('b'), 2);
     expect(await store.get('c'), 3);
     expect(store.stats.entries, 3);
+
+    final reopened = FileJsonCacheStore(root);
+    expect(await reopened.get('a'), 1);
+    expect(await reopened.get('b'), 2);
+    expect(await reopened.get('c'), 3);
   });
 
   test('日志中的 key 去掉控制字符', () async {
