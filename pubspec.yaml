@@ -35,6 +35,11 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
 
+  # F1 网易云扫码：上游只返回 unikey，登录面板用 qr_flutter 在本地把
+  # https://music.163.com/login?codekey=<unikey> 编码成二维码；不经过
+  # 上游图片或外部图片服务。QQ/酷狗仍使用上游 data:image。
+  qr_flutter: 4.1.0
+
   # M0 §3.3 / §3.8: playback stack (just_audio + audio_service + audio_session).
   # M0 §3.4 / §3.8: credentials (flutter_secure_storage), preferences
   # (shared_preferences) and cache paths (path_provider).
