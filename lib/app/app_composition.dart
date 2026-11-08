@@ -698,28 +698,41 @@ class AppComposition extends ChangeNotifier {
   }
 
   ImageProvider<Object>? _coverImage(String url) {
-    if (url.isEmpty) {
+    if (_disposed) {
+      return null;
+    }
+    final String trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final String lower = trimmed.toLowerCase();
+    if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
+      // 非 http(s) 封面交给缓存 provider 会得到拒绝占位 provider；
+      // 这里直接返回 null，让现有详情页显示中性占位。
       return null;
     }
     final RhineCoverCache? covers = _coverCache;
-    return covers == null ? NetworkImage(url) : covers.provider(url);
+    return covers == null ? NetworkImage(trimmed) : covers.provider(trimmed);
   }
 
   void _prefetchCover(String url) {
     final RhineCoverCache? covers = _coverCache;
+    final String trimmed = url.trim();
+    final String lower = trimmed.toLowerCase();
     if (covers == null ||
-        !(url.startsWith('https://') || url.startsWith('http://'))) {
+        !(lower.startsWith('https://') || lower.startsWith('http://'))) {
       return;
     }
     try {
       unawaited(
-        covers.prefetch(url).catchError((Object error, StackTrace stack) {
+        covers.prefetch(trimmed).catchError((Object error, StackTrace stack) {
           _log?.call('cover.prefetch-failed ' + error.toString());
         }),
       );
     } catch (error) {
       // 参数校验失败是同步抛出的；封面预取不能影响已开始的播放。
-      _log?.call('cover.prefetch-rejected ' + url + ': ' + error.toString());
+      // 不记录完整 URL，避免签名查询参数进入日志。
+      _log?.call('cover.prefetch-rejected: ' + error.toString());
     }
   }
 
@@ -811,7 +824,13 @@ class AppComposition extends ChangeNotifier {
     playback.onPositionChanged = null;
     router.detailBuilder = null;
     router.coverProvider = null;
-    unawaited(_coverCache?.dispose() ?? Future<void>.value());
+    unawaited(
+      (_coverCache?.dispose() ?? Future<void>.value()).catchError(
+        (Object error, StackTrace stack) {
+          _log?.call('cover.dispose-failed ' + error.toString());
+        },
+      ),
+    );
     playbackNotifications?.dispose();
     playback.dispose();
     if (_disposeAudioEngine) {

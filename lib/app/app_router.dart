@@ -23,7 +23,7 @@ class AppRouter {
   DetailPageBuilder? detailBuilder;
 
   /// 封面解码入口：生产组合根注入磁盘缓存 provider，缺失时退化为网络 provider。
-  ImageProvider<Object> Function(String url)? coverProvider;
+  ImageProvider<Object>? Function(String url)? coverProvider;
 
   NavigatorState? get _navigator => navigatorKey.currentState;
   BuildContext? get context => navigatorKey.currentContext;
@@ -54,11 +54,17 @@ class AppRouter {
     if (item.cover.isEmpty) {
       return;
     }
+    final ImageProvider<Object>? provided = coverProvider?.call(item.cover);
+    // 注入了缓存 provider 却拒绝该 URL（非 http(s) 等）时不触网；
+    // 只有未注入 provider 的测试/极简组合才退回 NetworkImage。
+    if (coverProvider != null && provided == null) {
+      return;
+    }
     await push<void>(
       CoverViewerPage(
         title: item.title,
         subtitle: item.artistsLabel,
-        image: coverProvider?.call(item.cover) ?? NetworkImage(item.cover),
+        image: provided ?? NetworkImage(item.cover),
       ),
     );
   }

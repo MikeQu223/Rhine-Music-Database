@@ -53,6 +53,23 @@ void main() {
     expect((page.image! as NetworkImage).url, 'https://example.com/cover.jpg');
   });
 
+  test('provider 拒绝非 http(s) 封面时不触网也不打开', () async {
+    final _CapturingRouter router = _CapturingRouter();
+    router.coverProvider = (String url) => null;
+
+    await router.openCover(
+      const MediaItem(
+        provider: 'netease',
+        kind: MediaKind.song,
+        id: '3',
+        title: '本地封面',
+        cover: 'file:///tmp/cover.jpg',
+      ),
+    );
+
+    expect(router.pushed, isNull);
+  });
+
   test('空封面不打开查看页，也不询问 provider', () async {
     final _CapturingRouter router = _CapturingRouter();
     var asked = 0;
