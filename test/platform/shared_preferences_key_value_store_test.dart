@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/data/key_value_store.dart';
@@ -8,7 +10,7 @@ void main() {
   setUp(() {
     // setMockInitialValues 装的是内存实现：setValue/remove 恒返回 true，
     // 所以这里验证适配器契约（读写删与缓存同步），不覆盖平台失败分支；
-    // 平台失败分支见文末「平台失败分支」，用注入后端覆盖。
+    // 平台失败分支见文末「平台失败分支（注入后端）」，用可注入后端覆盖。
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
@@ -173,6 +175,26 @@ void main() {
       expect(await store.read('theme'), 'dark');
     });
 
+    test('remove 失败时日志顺序同样是 remove-failed 在前', () async {
+      final original = PlatformException(code: 'io');
+      final backend = _FakePreferencesBackend(<String, Object>{'theme': 'dark'})
+        ..removeError = original
+        ..reloadError = Exception('reload down');
+      final logs = <String>[];
+      final store = SharedPreferencesKeyValueStore.withBackend(
+        backend,
+        log: logs.add,
+      );
+
+      await expectLater(store.remove('theme'), throwsA(same(original)));
+
+      expect(logs, hasLength(2));
+      expect(logs[0], contains('prefs.remove-failed theme'));
+      expect(logs[1], contains('prefs.reload-failed theme'));
+      // 删除先清缓存再落盘：reload 失败时缓存里这个键已经没了（磁盘上还在）。
+      expect(await store.read('theme'), isNull);
+    });
+
     test('reload 失败时原始 StateError 仍是失败原因', () async {
       final backend = _FakePreferencesBackend()
         ..setStringResult = false
@@ -200,9 +222,45 @@ void main() {
         log: (_) => throw StateError('log sink down'),
       );
 
-      await expectLater(store.write('theme', 'dark'), throwsStateError);
+      // 日志异常与适配器自己的 StateError 同为 StateError，用 message 分开：
+      // 传出来的必须是适配器的失败原因，不能是日志回调抛的那个。
+      await expectLater(
+        store.write('theme', 'dark'),
+        throwsA(
+          isA<StateError>().having(
+            (StateError error) => error.message,
+            'message',
+            contains('rejected write: theme'),
+          ),
+        ),
+      );
 
       expect(backend.reloadCalls, 1);
+      expect(await store.read('theme'), isNull);
+    });
+
+    test('write 失败时要等 reload 完成才把错误交给调用方', () async {
+      final backend = _FakePreferencesBackend()..setStringResult = false;
+      final gate = Completer<void>();
+      backend.reloadGate = gate;
+      final store = SharedPreferencesKeyValueStore.withBackend(backend);
+
+      var writeSettled = false;
+      final write = store.write('theme', 'dark');
+      final watched = write.then(
+        (_) => writeSettled = true,
+        onError: (Object _) => writeSettled = true,
+      );
+
+      // 先让 setString(false) 走到 reload()；reload 被 gate 卡住不返回。
+      await Future<void>.delayed(Duration.zero);
+      expect(backend.reloadCalls, 1);
+      expect(writeSettled, isFalse);
+
+      gate.complete();
+      await expectLater(write, throwsStateError);
+      await watched;
+      expect(await store.read('theme'), isNull);
     });
 
     test('一次失败不阻塞串行队列里的后续调用', () async {
@@ -247,6 +305,9 @@ class _FakePreferencesBackend implements PreferencesBackend {
   Object? removeError;
   Object? reloadError;
 
+  /// 设了就由测试决定 reload() 何时完成，用来证明适配器在等它。
+  Completer<void>? reloadGate;
+
   @override
   Object? get(String key) => _cache[key];
 
@@ -285,6 +346,14 @@ class _FakePreferencesBackend implements PreferencesBackend {
     if (failure != null) {
       // 插件先取平台快照，取不到就直接失败，缓存不动。
       return Future<void>.error(failure);
+    }
+    final Completer<void>? gate = reloadGate;
+    if (gate != null) {
+      return gate.future.then((_) {
+        _cache
+          ..clear()
+          ..addAll(_platform);
+      });
     }
     _cache
       ..clear()
