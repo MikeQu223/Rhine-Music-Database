@@ -557,10 +557,11 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     if (event.begin) {
-      if (event.type == AudioInterruptionType.pause ||
-          event.type == AudioInterruptionType.unknown) {
+      if (event.type == AudioInterruptionType.pause) {
         // 独立于 AudioSessionPolicy 记录“中断仍 active”。控制器的 play() 会先
         // stop() 清掉 policy.pendingResume，只有引擎自己的标记能跨换源保留。
+        // 只认 pause：它必有配对的 GAIN/end；unknown（AUDIOFOCUS_LOSS）可能
+        // 因系统 abandonAudioFocus 而永远等不到 end，置位会让后续换源永久静音。
         _interruptionActive = true;
       }
       final action = _policy.onInterruptionBegan(
@@ -569,7 +570,11 @@ class JustAudioEngine implements AudioEngine {
       );
       if (action == AudioDuckAction.pause) {
         // 加载/起播窗口内来电：先保存用户此前的播放意图，再记录暂停并取消起播。
-        _playIntentBeforeInterruption = _playRequestedWhileLoading;
+        // 重复 begin 时 _playRequestedWhileLoading 可能已被前一次
+        // _recordPauseWhileLoading 清成 false；只要任一次记录过显式播放，
+        // 都应保留 true，供中断结束时恢复。
+        _playIntentBeforeInterruption =
+            _playIntentBeforeInterruption || _playRequestedWhileLoading;
         _cancelStart();
         _recordPauseWhileLoading();
         unawaited(_pausePlayback());
@@ -578,10 +583,9 @@ class JustAudioEngine implements AudioEngine {
       }
       return;
     }
-    if (event.type == AudioInterruptionType.pause ||
-        event.type == AudioInterruptionType.unknown) {
-      _interruptionActive = false;
-    }
+    // 任何 end 都说明焦点状态已变化；duck 型 end 也必须清掉 pause 型 begin
+    // 留下的标记，否则导航 duck 后接电话会把标记粘住。
+    _interruptionActive = false;
     final action = _policy.onInterruptionEnded(event.type);
     if (action == AudioResumeAction.resume) {
       if (_loadingSource || _loadRequested) {
