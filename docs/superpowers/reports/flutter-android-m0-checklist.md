@@ -21,12 +21,12 @@ device-gated 项状态均为「未验证」。
 | `android/app/build.gradle.kts` | `minSdk=24`（不用 `flutter.minSdkVersion`）、`abiFilters=arm64-v8a`、`-DANDROID_STL=c++_shared`；配置时 libnode 存在才注册 CMake（`cmakeConfigured`）；release `verifyM0NativeInputs` 校验 libnode 的字节数/SHA-256 与 `bundle.json` 每个条目；JVM 单测依赖 |
 | `android/app/src/main/cpp/CMakeLists.txt` | IMPORTED `rhine_node` 只链接 `jniLibs/arm64-v8a/libnode.so`；`nodehost` 使用 `-Wl,-z,max-page-size=16384`；缺少 `liblog` 时配置期 `FATAL_ERROR` |
 | `android/app/src/main/cpp/nodehost.cpp` | JNI 入口：8 MiB 栈 pthread → `node::Start(4, argv)`；argv 生命周期覆盖运行时；logcat 记录退出码；`onRuntimeExited(I)V` 回调；`ReadString` 先按 UTF-16 拒 U+0000，失败清 pending exception；失败路径先回滚 claim 再打不分配日志 |
-| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；`attach` 在 messenger 相同且通道已存在时直接返回；首次挂载或 messenger 变化时重绑 |
+| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；prepare 返回值始终含 `state`，start 参数类型错误统一映射 `invalid_arguments`；`attach` 在 messenger 相同且通道已存在时直接返回；首次挂载或 messenger 变化时重绑 |
 | `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳；拒绝把 `bundle.json`/`.bundle-stamp.json` 作为内容条目；必需 `MusicBridge/ios-runtime.cjs`、`MusicBridge/worker.cjs` |
 | `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
-| `.../MainActivity.kt` | `super.onCreate` 之后调用 `WindowCompat.setDecorFitsSystemWindows(window,false)`（避免 FlutterActivity 在 super 末尾覆盖 legacy visibility）；API<35 系统栏透明，API 28+ 刘海 `shortEdges`；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
+| `.../MainActivity.kt` | `super.onCreate` 之后调用 `WindowCompat.setDecorFitsSystemWindows(window,false)`（避免 FlutterActivity 在 super 末尾覆盖 legacy visibility）；API 29+ 导航栏透明、状态栏保留 Flutter 默认遮罩，API 28+ 刘海 `shortEdges`；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
 | `android/app/src/test/kotlin/.../NodeBundleTest.kt`、`NodeStartRequestTest.kt` | 24 个 JVM 单测（17 + 7，未执行） |
-| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha+libnode sha` 分桶解压并校验 `libnodeSha256`（缓存不符先删再解一次，marker 校验后才写）；libnode 与 assets 均先 staging 再原子 rename，staging/backup 位于 `android/app/build/tmp/node-bundle/` 而非 assets 源集 |
+| `scripts/prepare-flutter-android-bundle.cjs` | 下载/校验 nodejs-mobile、跑 `bundle-bridge`、生成 `assets/node` 与 `bundle.json`；libnode 按 `version+archive sha+libnode sha` 分桶解压并校验 `libnodeSha256`（缓存不符先删再解一次，marker 校验后才写）；libnode 与 assets 均先 staging 再原子 rename，staging/backup 位于 `android/app/build/tmp/node-bundle/` 而非 assets 源集；`replaceAssets` 先创建 assets 父目录，干净 checkout 不依赖旧目录 |
 | `scripts/check-libnode-16kb.sh` | 只读静态检查 libnode 的 `LOAD` 段对齐为 16384 的整数倍；兼容 bash 3.2，可从任意目录调用；工具缺失 exit 2，产物不合格 exit 1 |
 | `android/.gitignore` | 忽略生成的 `jniLibs/` 与 `assets/node/` |
 
@@ -60,6 +60,9 @@ device-gated 项状态均为「未验证」。
 - `1bb463d` 记录 bundle 暂存与 16KB 检查状态
 - `80be9fe` 保留崩溃回退目录并显式忽略构建产物
 - `8d2d7ad` 补齐 M0 检查清单的提交与设备边界
+- `4adf8b4` 创建 bundle 资源父目录以支持干净 checkout
+- `7bdba13` 统一 prepare 状态与参数异常边界
+- `7587d5a` 避免低版本系统栏对比度回归
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -161,8 +164,10 @@ device-gated 项状态均为「未验证」。
     `prepareBlocking` 仍可能解压完成并返回 `READY`；Dart 必须用 `status().nativeLoaded` 判断，
     否则要到 `start()` 才收到 `native_unavailable`。
 15. **edge-to-edge 的 API 差异未验证**：已按静态审查把 `WindowCompat.setDecorFitsSystemWindows`
-    挪到 `super.onCreate` 之后，并在 API<35 设系统栏透明、API 28+ 设 `shortEdges`；但 API 24–29
-    的三键导航栏覆盖、API 30+ 的 fitInsets 复位仍需真机确认（设备 gate）。
+    挪到 `super.onCreate` 之后；现在只在 API 29+ 把导航栏设透明（系统有对比度兜底），状态栏
+    保留 Flutter 默认半透明遮罩，API 24–28 导航栏保留主题色，避免浅色背景下按钮不可见；
+    API 28+ 设 `shortEdges`。API 24–29 的三键导航栏覆盖、API 30+ 的 fitInsets 复位仍需真机确认
+    （设备 gate）；若 Dart 之后调用 `setSystemUIOverlayStyle`，会覆盖这里的设置，需重新核对。
     不要在 Dart 使用 legacy `SystemChrome.setEnabledSystemUIMode`，否则会关闭 edge-to-edge。
 
 ## 5. 依赖与边界
