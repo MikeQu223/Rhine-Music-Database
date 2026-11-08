@@ -30,6 +30,7 @@ class BridgeEnvelope {
     required this.body,
     this.cookies = const <String, String>{},
     this.qqSessions = const <Object?>[],
+    this.hasQqSessions = false,
     this.kugouCredentials,
     this.credentialKey = '',
     this.raw = const <String, Object?>{},
@@ -39,6 +40,11 @@ class BridgeEnvelope {
   final Map<String, Object?> body;
   final Map<String, String> cookies;
   final List<Object?> qqSessions;
+
+  /// worker 是否随本条响应下发了 qqSessions；空数组代表清空会话，
+  /// 与「字段缺席」必须区分，否则退出登录后旧会话会一直残留。
+  final bool hasQqSessions;
+
   final Map<String, Object?>? kugouCredentials;
   final String credentialKey;
   final Map<String, Object?> raw;
@@ -58,6 +64,7 @@ class BridgeEnvelope {
     final cookies = _parseCookies(value['cookies']);
     final sessions = <Object?>[];
     final rawSessions = value['qqSessions'];
+    final hasSessions = value.containsKey('qqSessions');
     if (rawSessions is List) {
       sessions.addAll(rawSessions);
     }
@@ -76,6 +83,7 @@ class BridgeEnvelope {
       body: normalizedBody,
       cookies: cookies,
       qqSessions: sessions,
+      hasQqSessions: hasSessions,
       kugouCredentials: kugou,
       credentialKey: value['_credentialKey'] is String ? value['_credentialKey'] as String : '',
       raw: normalizedRaw,

@@ -404,7 +404,9 @@ class MusicGateway {
       }
       _cookies[key] = value;
     });
-    if (envelope.qqSessions.isNotEmpty) {
+    // 字段缺席 = 本条响应不涉及 QQ 会话；显式空数组 = 清空（退出登录）。
+    // 只判 isNotEmpty 会让旧会话在退出后一直残留并随请求重发。
+    if (envelope.hasQqSessions) {
       _qqSessions = List<Object?>.unmodifiable(envelope.qqSessions);
     }
     final credential = envelope.kugouCredentials;
