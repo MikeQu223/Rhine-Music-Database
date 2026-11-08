@@ -1,0 +1,124 @@
+/// 应用私有目录解析：support（偏好/会话 JSON）与 cache（可清理缓存）。
+///
+/// 只使用 path_provider 的 `getApplicationSupportDirectory` 与
+/// `getApplicationCacheDirectory`：前者绝不被缓存清理触碰，后者是清理根。
+library;
+
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+/// 可注入的目录提供器，便于在不触碰平台通道的情况下测试。
+typedef PlatformDirectoryProvider = Future<Directory> Function();
+
+/// 平台目录与缓存清理边界。
+class PlatformCachePaths {
+  PlatformCachePaths({
+    PlatformDirectoryProvider? supportDirectory,
+    PlatformDirectoryProvider? cacheDirectory,
+  })  : _supportProvider = supportDirectory ?? getApplicationSupportDirectory,
+        _cacheProvider = cacheDirectory ?? getApplicationCacheDirectory;
+
+  final PlatformDirectoryProvider _supportProvider;
+  final PlatformDirectoryProvider _cacheProvider;
+
+  static final RegExp _segmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
+
+  /// 应用支持目录：偏好、历史/会话 JSON 等不可被“清理缓存”删除的数据。
+  Future<Directory> support() => _ensure(_supportProvider, 'support');
+
+  /// 应用缓存根目录：只允许缓存数据，清理时整个根内的实体都会删除。
+  Future<Directory> cache() => _ensure(_cacheProvider, 'cache');
+
+  /// 在缓存根下创建并返回一个单段子目录；拒绝任何路径分隔符/点段。
+  Future<Directory> cacheSubdirectory(String name) async {
+    if (!_segmentPattern.hasMatch(name)) {
+      throw ArgumentError.value(name, 'name', '缓存子目录名必须是单一路径段');
+    }
+    final root = await cache();
+    final directory = Directory(_join(root.path, name));
+    if (!_isWithin(root.path, directory.path)) {
+      throw ArgumentError.value(name, 'name', '缓存子目录越界');
+    }
+    await directory.create(recursive: true);
+    return directory;
+  }
+
+  /// 清空缓存根内的所有实体，保留缓存根自身。
+  ///
+  /// 不触碰 support 目录或 secure storage；符号链接只删除链接本身。
+  Future<void> clearCache() async {
+    final resolved = await cache();
+    // 归一化后再做边界判断与删除，避免 provider 返回带 `..` 的路径
+    // 绕过“文件系统根目录”与 support 包含关系检查。
+    final root = Directory(_normalize(resolved.path));
+    final support = await _supportProvider();
+    if (_samePath(root.path, support.path) || _isWithin(root.path, support.path)) {
+      throw StateError('缓存目录不能包含支持目录，拒绝清理');
+    }
+    if (root.parent.path == root.path) {
+      throw StateError('拒绝清理文件系统根目录');
+    }
+    await for (final entity in root.list(followLinks: false)) {
+      await _deleteEntity(entity);
+    }
+  }
+
+  /// target 是否位于缓存根内（按绝对路径与 `.`/`..` 归一化判断）。
+  Future<bool> isInsideCache(String path) async {
+    final root = await cache();
+    return _isWithin(root.path, path);
+  }
+
+  Future<Directory> _ensure(PlatformDirectoryProvider provider, String label) async {
+    final directory = await provider();
+    await directory.create(recursive: true);
+    if (!await directory.exists()) {
+      throw FileSystemException('无法创建应用目录', directory.path);
+    }
+    return directory;
+  }
+
+  static Future<void> _deleteEntity(FileSystemEntity entity) async {
+    final type = await FileSystemEntity.type(entity.path, followLinks: false);
+    if (type == FileSystemEntityType.directory) {
+      await for (final child in Directory(entity.path).list(followLinks: false)) {
+        await _deleteEntity(child);
+      }
+      await Directory(entity.path).delete();
+      return;
+    }
+    if (type == FileSystemEntityType.link) {
+      await Link(entity.path).delete();
+      return;
+    }
+    if (type != FileSystemEntityType.notFound) {
+      await entity.delete();
+    }
+  }
+
+  static String _join(String base, String segment) =>
+      base.endsWith(Platform.pathSeparator)
+          ? base + segment
+          : base + Platform.pathSeparator + segment;
+
+  static bool _samePath(String left, String right) =>
+      _normalize(left) == _normalize(right);
+
+  static bool _isWithin(String rootPath, String targetPath) {
+    final root = _normalize(rootPath);
+    final target = _normalize(targetPath);
+    final separator = Platform.pathSeparator;
+    final rootWithoutSeparator =
+        root.endsWith(separator) ? root.substring(0, root.length - 1) : root;
+    return target == rootWithoutSeparator ||
+        target.startsWith(rootWithoutSeparator + separator);
+  }
+
+  static String _normalize(String path) {
+    final absolute = File(path).absolute.path;
+    return Uri.file(absolute, windows: Platform.isWindows)
+        .normalizePath()
+        .toFilePath(windows: Platform.isWindows);
+  }
+}
