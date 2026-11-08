@@ -276,6 +276,9 @@ class GatewayRuntime {
   /// 先递增 epoch 再清会话，最后才删除凭据；删除失败会保留抑制标记并抛出，
   /// 避免下一次租约用残留记录把用户静默登录回去。
   Future<void> forget(AccountScope scope) async {
+    if (Zone.current[_leaseZoneKey] is AccountScope) {
+      throw StateError('账号运行时不能在租约内退出登录');
+    }
     _ensureAlive();
     final normalized = _normalize(scope);
     _known.add(normalized.key);

@@ -310,6 +310,15 @@ void main() {
     expect(store.reads, 1, reason: '登出后的作用域被抑制，不再读旧记录');
   });
 
+  test('租约内退出登录立即拒绝，不会排队等待自身', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    await runtime.withGateway(scope, (gateway) async {
+      await expectLater(runtime.forget(scope), throwsA(isA<StateError>()));
+    });
+    expect(store.deletes, 0);
+    expect(channel.sent, isEmpty);
+  });
+
   test('删除凭据失败如实抛出，并保持抑制避免旧凭据复活', () async {
     final scope = AccountScope.forProvider(MusicProvider.netease);
     store.records['netease:standard'] = _record(
