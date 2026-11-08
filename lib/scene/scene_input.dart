@@ -45,6 +45,14 @@ abstract interface class SceneInputSink {
   void onSceneInput(SceneInputEvent event, SceneViewport viewport);
 }
 
+/// 可选窄端口：后端若能把输入转发给真实 3D 入口，则实现本接口。
+///
+/// 表面层只在入口确实可接收输入时转发；不可用时返回 null，让手势被安静
+/// 丢弃，而不是在静态阶段伪造一个消费者。
+abstract interface class SceneInputTarget {
+  SceneInputSink? get inputSink;
+}
+
 /// 把 Flutter `ScaleUpdateDetails` 的语义归一化为 [SceneInputEvent]。
 ///
 /// - 单指：只发旋转。
