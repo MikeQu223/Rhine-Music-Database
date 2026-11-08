@@ -164,6 +164,7 @@ class AppComposition extends ChangeNotifier {
   late MusicGateway _gateway;
   late BridgeCoordinator _coordinator;
   AccountScope _scope;
+  Future<void> _scopeTail = Future<void>.value();
 
   late final KeyValuePreferencesStore preferences;
   late final SettingsStore settingsStore;
@@ -281,7 +282,7 @@ class AppComposition extends ChangeNotifier {
       'startup-animation',
       'detail-autoplay',
       'single-play-mode',
-      'alternate-source',
+      'alternative',
       'quality',
       'archive-mask',
       'disc-rotation',
@@ -290,6 +291,7 @@ class AppComposition extends ChangeNotifier {
     }
   }
 
+  /// 一次性重试前必须重建协调器/网关：协调器 dispose 会释放网关，复用旧实例会永久拒绝请求。
   Future<void> _resetForRetry() async {
     unawaited(playback.stop());
     queue.clear();
@@ -297,14 +299,57 @@ class AppComposition extends ChangeNotifier {
     lyrics.clear();
     search.clear();
     session.resetLogin();
+    if (_channelFactory == null) {
+      // 没有通道工厂时无法在 close 后重建物理通道，保留现有运行时重试启动前的失败步骤。
+      _rebindControllers();
+      notifyListeners();
+      return;
+    }
+    BridgeChannel nextChannel;
+    try {
+      nextChannel = await _channelFactory!(_scope);
+    } catch (error) {
+      _log?.call('boot.channel-retry-failed ' + error.toString());
+      _rebindControllers();
+      notifyListeners();
+      return;
+    }
+    await _coordinator.dispose();
+    try {
+      await _channel.close();
+    } catch (error) {
+      _log?.call('boot.channel-close-failed ' + error.toString());
+    }
+    final MusicGateway gateway = MusicGateway(
+      channel: nextChannel,
+      provider: _scope.provider,
+      edition: _scope.edition.wire,
+      log: _log,
+    );
+    _channel = nextChannel;
+    _gateway = gateway;
+    _coordinator = BridgeCoordinator(
+      channel: nextChannel,
+      gateway: gateway,
+      onHealth: _onHealth,
+    );
+    _rebindControllers();
     notifyListeners();
   }
 
-  Future<void> ensureScope(AccountScope scope) async {
+  /// 作用域切换必须串行：并发调用会交错创建通道/网关，导致响应串台。
+  Future<void> ensureScope(AccountScope scope) {
     if (scope.key == _scope.key) {
-      return;
+      return Future<void>.value();
     }
-    await _rebind(scope);
+    final Future<void> next = _scopeTail.then((_) async {
+      if (scope.key == _scope.key) {
+        return;
+      }
+      await _rebind(scope);
+    });
+    _scopeTail = next.catchError((Object _) {});
+    return next;
   }
 
   Future<void> _rebind(AccountScope scope) async {
