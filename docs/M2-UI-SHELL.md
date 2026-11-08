@@ -158,9 +158,9 @@
   外层注解自动重新生效，既不需要也不应该在 `dispose` 里回写宿主样式
   （`SystemChrome.latestStyle` 是仅测试可见 API，生产代码不读取）。
 - 这条链路有两个前提：采样点必须落在某层 `AnnotatedRegion` 的 `sized` 覆盖
-  范围内，双双未命中时 `RenderView` 直接早退、保留上一次样式；因此外壳必须
-  常驻且是唯一注解来源，不要在外壳之外再挂 scope 或直接调 `SystemChrome`
-  覆盖样式。
+  范围内，双双未命中时 `RenderView` 直接早退、保留上一次样式；因此稳态外壳应
+  常驻并作为主要注解来源；外壳挂载前与卸载后的启动/加载阶段由 `RhineApp`
+  外层 scope 兜底，不要用 `SystemChrome` 直接覆盖样式。
 
 ## 9. 验证
 
@@ -176,8 +176,8 @@
   滚动位置/弹层保留、横屏键盘沉浸、返回键逐个出栈、键盘自动滚动）、
   `rhine_shell_controller_test.dart`（索引、弹层栈、滚动与草稿记忆）。
 - 键盘避让：`test/ui/shell/rhine_keyboard_auto_scroll_test.dart`（聚焦控件
-  回到视口、无焦点回退到末尾、键盘收起不滚动、分帧增长时逐帧纠偏、重开键盘
-  重新归位、新控制器保留 inset 记录且不重复滚动）。
+  回到视口、无焦点回退到末尾、键盘收起不滚动、键盘增长后的最终帧纠偏、重开
+  键盘重新归位、同 inset 交换不额外滚动；中间帧增长与同帧增长未单独断言）。
 - 弹层：`test/ui/shell/rhine_modal_layer_test.dart`（Escape 与
   `dismissibleByBack`、遮罩点击策略、焦点进入与归还、竖屏底部弹层 /
   横屏对话框）。
