@@ -153,6 +153,45 @@ void main() {
       expect(snapshot.queue, isEmpty);
     });
 
+    test('新歌地区默认与 Qt 一致为 5', () {
+      expect(const BrowseSnapshot().newSongArea, '5');
+      expect(BrowseSnapshot.fromJson(const <String, Object?>{}).newSongArea, '5');
+    });
+
+    test('browse 的 provider 与快照不一致时丢弃浏览定位', () {
+      final snapshot = SessionSnapshot.fromJson(<String, Object?>{
+        'provider': 'qq',
+        'browse': <String, Object?>{
+          'provider': 'netease',
+          'tab': 'search',
+          'keyword': 'x',
+          'newSongArea': '3',
+        },
+      });
+      expect(snapshot.browse.provider, MusicProvider.qq);
+      expect(snapshot.browse.tab, 'discover');
+      expect(snapshot.browse.keyword, '');
+    });
+
+    test('同 provider 的 browse 原样保留', () {
+      final snapshot = SessionSnapshot.fromJson(<String, Object?>{
+        'provider': 'qq',
+        'browse': <String, Object?>{'provider': 'qq', 'tab': 'search', 'keyword': 'y'},
+      });
+      expect(snapshot.browse.tab, 'search');
+      expect(snapshot.browse.keyword, 'y');
+    });
+
+    test('copyWith(current: null) 显式清空当前曲目', () {
+      final snapshot = SessionSnapshot(
+        provider: MusicProvider.qq,
+        current: Track(provider: 'qq', id: '1', title: 'A'),
+      );
+      expect(snapshot.copyWith().current, isNotNull);
+      expect(snapshot.copyWith(index: 2).current, isNotNull);
+      expect(snapshot.copyWith(current: null).current, isNull);
+    });
+
     test('未知 mode 回退 all', () {
       expect(PlaybackMode.parse('nope'), PlaybackMode.all);
       expect(PlaybackMode.parse('one'), PlaybackMode.one);
