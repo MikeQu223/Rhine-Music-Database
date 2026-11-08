@@ -49,8 +49,11 @@ abstract interface class SceneInputSink {
 ///
 /// - 单指：只发旋转。
 /// - 双指：同一帧同时发缩放和平移，保证任意斜向平移是一条直线，不拆轴。
-/// - 触点数量变化后的第一帧丢弃，避免换指瞬间跳变（对齐 Qt Overlay）。
+/// - 平移对齐 Qt Overlay 的差分锚点：触点数量变化后的第一帧只重建基线。
+/// - 旋转有意比 Qt 多丢首帧（Qt 在 pointerdown 即锚定），代价是每次手势
+///   起步少一帧位移，换取换指/2→1 时不跳变。
 /// - 三指及以上忽略，不猜测未定义的手势。
+/// - 非有限 dx/dy 与非法 scale 一样只丢弃该帧，不在手势回调里抛异常。
 final class SceneInputMapper {
   double _zoomBaseline = 1.0;
   int _pointerCount = 0;
@@ -75,8 +78,12 @@ final class SceneInputMapper {
     if (pointerCount < 0) {
       throw ArgumentError.value(pointerCount, 'pointerCount');
     }
-    if (!dx.isFinite || !dy.isFinite) {
-      throw ArgumentError('dx/dy must be finite');
+    if (pointerCount == 0) {
+      // 0 触点不是旋转；同时把状态归零，保证 0→1 的首帧仍被丢弃。
+      _pointerCount = 0;
+      _zoomBaseline = 1.0;
+      _needsBaseline = true;
+      return const <SceneInputEvent>[];
     }
     final validScale = scale.isFinite && scale > 0.0;
     if (pointerCount != _pointerCount) {
@@ -84,6 +91,12 @@ final class SceneInputMapper {
       _zoomBaseline = pointerCount >= 2 && validScale ? scale : 1.0;
       _needsBaseline = pointerCount >= 2 && !validScale;
       // 换指/手势起始帧只建立基线，不把新手势的第一段位移当旋转/平移。
+      return const <SceneInputEvent>[];
+    }
+    if (!dx.isFinite || !dy.isFinite) {
+      // 与非法 scale 同策略：丢弃该帧并让下一合法帧重新锚定，
+      // 避免在 Flutter 手势回调里抛异常。
+      _needsBaseline = true;
       return const <SceneInputEvent>[];
     }
     if (pointerCount <= 1) {
@@ -163,7 +176,11 @@ abstract final class SceneInputContract {
 
   /// Qt 滚轮缩放返回的是轨道半径因子：`radius *= delta < 0 ? scale : 1 / scale`，
   /// 其中 `scale = pow(0.95, 0.7 * abs(delta) * 0.01) < 1`。
-  /// 因此正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大），调用方无需再翻符号。
+  ///
+  /// [delta] 必须与 Qt `NativeViewer::pointer("wheel", …)` 的入参同号；该值在
+  /// Qt 侧已由 `NativeHudInput` 取负（`-delta * 8`）。若把 QML/系统滚轮 delta
+  /// 直接传入，方向会相反。正 delta 放大半径（画面缩小），负 delta 缩小半径
+  /// （画面放大）；`delta == 0` 返回 1.0。
   ///
   /// 首版没有滚轮/按键事件入口；本函数只作为设备阶段的对照契约向量，不声称已接线。
   static double radiusFactorForWheelDelta(double delta) {
@@ -205,6 +222,9 @@ abstract final class SceneInputContract {
   }
 
   /// Qt `m_target` 的模长夹紧；方向由设备层按 right/up 合成后保留。
+  ///
+  /// 输入必须是合成后的向量长度（`sqrt(x*x+y*y)`），不是逐轴分量；
+  /// 逐轴夹紧会把斜向平移拉成非直线。
   static double clampPanDistance(double distance) {
     if (!distance.isFinite || distance < 0.0) {
       throw ArgumentError.value(distance, 'distance');
