@@ -41,8 +41,8 @@ class BridgeEnvelope {
   final Map<String, String> cookies;
   final List<Object?> qqSessions;
 
-  /// worker 是否随本条响应下发了 qqSessions；空数组代表清空会话，
-  /// 与「字段缺席」必须区分，否则退出登录后旧会话会一直残留。
+  /// worker 是否随本条响应下发了 qqSessions 数组；空数组代表清空会话，
+  /// 与「字段缺席/非数组」必须区分，否则退出登录后旧会话会一直残留。
   final bool hasQqSessions;
 
   final Map<String, Object?>? kugouCredentials;
@@ -64,7 +64,9 @@ class BridgeEnvelope {
     final cookies = _parseCookies(value['cookies']);
     final sessions = <Object?>[];
     final rawSessions = value['qqSessions'];
-    final hasSessions = value.containsKey('qqSessions');
+    // 只有明确的数组才算 worker 下发了 QQ 会话；null、字符串或对象
+    // 属于畸形数据，按「字段缺席」处理，不能用来清空已有会话。
+    final hasSessions = rawSessions is List;
     if (rawSessions is List) {
       sessions.addAll(rawSessions);
     }

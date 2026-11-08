@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/bridge/bridge_types.dart';
 import 'package:rhine_music_database/bridge/music_gateway.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
 
-/// 允许测试投递「完全不带 qqSessions 键」的原始 worker 响应；
-/// 共享 FakeBridgeChannel.respond 总是写入该键，表达不了缺席形态。
+/// 允许测试投递「完全不带 qqSessions 键」或畸形值的原始 worker 响应；
+/// 共享 FakeBridgeChannel.respond 只表达缺席与数组两种形态。
 class _RawEnvelopeChannel implements BridgeChannel {
   final StreamController<BridgeEnvelope> _envelopes =
       StreamController<BridgeEnvelope>.broadcast();
@@ -60,6 +62,14 @@ class _RawEnvelopeChannel implements BridgeChannel {
   }
 }
 
+Map<String, Object?> _searchBody() => <String, Object?>{
+      'code': 200,
+      'value': <String, Object?>{
+        'items': <Object?>[],
+        'total': 0,
+      },
+    };
+
 void main() {
   late _RawEnvelopeChannel channel;
   late MusicGateway gateway;
@@ -68,6 +78,7 @@ void main() {
     channel = _RawEnvelopeChannel();
     gateway = MusicGateway(
       channel: channel,
+      provider: MusicProvider.qq,
       requestTimeout: const Duration(seconds: 30),
       log: (String message) {},
       clock: () => DateTime(2026, 1, 1),
@@ -78,7 +89,7 @@ void main() {
     await gateway.dispose();
   });
 
-  test('BridgeEnvelope 用 containsKey 区分缺席、清空与有值', () {
+  test('只有数组才视为显式下发 qqSessions', () {
     final absent = BridgeEnvelope.tryParse(<String, Object?>{
       'id': 1,
       'body': <String, Object?>{'code': 200},
@@ -103,22 +114,32 @@ void main() {
     expect(present!.hasQqSessions, isTrue);
     expect(present.qqSessions, <Object?>['s1', 2]);
 
-    // 键存在但值不是数组：仍是一次显式下发，只是内容为空。
-    final malformed = BridgeEnvelope.tryParse(<String, Object?>{
-      'id': 4,
-      'body': <String, Object?>{'code': 200},
-      'qqSessions': 'broken',
-    });
-    expect(malformed!.hasQqSessions, isTrue);
-    expect(malformed.qqSessions, isEmpty);
+    // 键存在但值不是数组：畸形数据按缺席处理，不能清空已有会话。
+    for (final malformed in <Object?>[
+      null,
+      'broken',
+      <String, Object?>{'token': 'x'},
+    ]) {
+      final envelope = BridgeEnvelope.tryParse(<String, Object?>{
+        'id': 4,
+        'body': <String, Object?>{'code': 200},
+        'qqSessions': malformed,
+      });
+      expect(envelope, isNotNull);
+      expect(
+        envelope!.hasQqSessions,
+        isFalse,
+        reason: '非数组值不能用来清空会话: ' + malformed.toString(),
+      );
+      expect(envelope.qqSessions, isEmpty);
+    }
   });
 
-  test('显式 qqSessions: [] 在响应到达时清空旧 QQ 会话', () async {
+  test('显式 qqSessions: [] 清空会话但保留登录 cookie', () async {
     gateway.restoreCookies(
-      <String, String>{'MUSIC_U': 'token'},
+      <String, String>{'qqmusic_session': 'qq-token'},
       qqSessions: <Object?>['stale'],
     );
-    expect(channel.sent, isEmpty);
 
     final pending = gateway.account();
     final first = channel.lastRequest['cookies']! as Map<String, Object?>;
@@ -127,23 +148,19 @@ void main() {
     channel.reply(channel.lastId, withQqSessions: true);
     await pending;
     expect(gateway.qqSessions, isEmpty);
+    expect(gateway.qqSession, 'qq-token');
 
     final next = gateway.search('after-clear');
     final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
-    expect(cookies.containsKey('__qqSessions'), isFalse);
-    channel.reply(
-      channel.lastId,
-      body: <String, Object?>{
-        'code': 200,
-        'value': <String, Object?>{'items': <Object?>[], 'total': 0},
-      },
-    );
+    // QQ 请求始终带键；空数组让 worker 明确清空，而不是省略后保留旧值。
+    expect(cookies['__qqSessions'], <Object?>[]);
+    channel.reply(channel.lastId, body: _searchBody());
     await next;
   });
 
   test('响应缺 qqSessions 键时保留已恢复的 QQ 会话', () async {
     gateway.restoreCookies(
-      <String, String>{'MUSIC_U': 'token'},
+      <String, String>{'qqmusic_session': 'qq-token'},
       qqSessions: <Object?>['keep'],
     );
 
@@ -155,13 +172,77 @@ void main() {
     final next = gateway.search('keep');
     final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
     expect(cookies['__qqSessions'], <Object?>['keep']);
+    channel.reply(channel.lastId, body: _searchBody());
+    await next;
+  });
+
+  test('QQ 请求即使没有会话也携带空数组', () async {
+    final pending = gateway.search('empty');
+    final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
+    expect(cookies.containsKey('__qqSessions'), isTrue);
+    expect(cookies['__qqSessions'], <Object?>[]);
+    channel.reply(channel.lastId, body: _searchBody());
+    await pending;
+  });
+
+  test('QQ 会话按 provider 隔离，netease 响应不能改写', () async {
+    gateway.restoreCookies(
+      <String, String>{'qqmusic_session': 'qq-token'},
+      qqSessions: <Object?>['qq-session'],
+    );
+
+    final qqPending = gateway.account();
+    expect(
+      (channel.lastRequest['cookies']! as Map<String, Object?>)['__qqSessions'],
+      <Object?>['qq-session'],
+    );
+    channel.reply(channel.lastId);
+    await qqPending;
+
+    gateway.setProvider(MusicProvider.netease);
+    final neteasePending = gateway.account();
+    final neteaseCookies = channel.lastRequest['cookies'];
+    if (neteaseCookies != null) {
+      expect(
+        (neteaseCookies as Map<String, Object?>).containsKey('__qqSessions'),
+        isFalse,
+      );
+    }
     channel.reply(
       channel.lastId,
-      body: <String, Object?>{
-        'code': 200,
-        'value': <String, Object?>{'items': <Object?>[], 'total': 0},
-      },
+      withQqSessions: true,
+      qqSessions: <Object?>['injected'],
     );
-    await next;
+    await neteasePending;
+    expect(gateway.qqSessions, isEmpty);
+
+    gateway.setProvider(MusicProvider.qq);
+    final again = gateway.account();
+    expect(
+      (channel.lastRequest['cookies']! as Map<String, Object?>)['__qqSessions'],
+      <Object?>['qq-session'],
+    );
+    channel.reply(channel.lastId);
+    await again;
+  });
+
+  test('切换来源后迟到的 QQ 响应不会改写会话', () async {
+    gateway.restoreCookies(
+      <String, String>{'qqmusic_session': 'qq-token'},
+      qqSessions: <Object?>['keep'],
+    );
+
+    final pending = gateway.account();
+    final expectation = expectLater(pending, throwsA(isA<MusicFailure>()));
+    gateway.setProvider(MusicProvider.netease);
+    channel.reply(
+      channel.lastId,
+      withQqSessions: true,
+      qqSessions: <Object?>['stale'],
+    );
+    await expectation;
+
+    gateway.setProvider(MusicProvider.qq);
+    expect(gateway.qqSessions, <Object?>['keep']);
   });
 }
