@@ -188,7 +188,9 @@ class MusicGateway {
     _bumpGeneration(reason);
     _token = null;
     _cookies.clear();
-    _qqSessionsByProvider.remove(_provider);
+    // cookie jar 是全局单桶：清 cookie 会连 QQ 登录 cookie 一起清掉，
+    // 因此不能只删当前来源的会话桶，否则切回 QQ 时会把没有登录态的旧会话重新发出去。
+    _qqSessionsByProvider.clear();
     _kugouByEdition.clear();
   }
 
