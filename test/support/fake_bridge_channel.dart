@@ -56,14 +56,23 @@ class FakeBridgeChannel implements BridgeChannel {
     Map<String, Object?>? kugouCredentials,
     String credentialKey = '',
   }) {
-    _envelopes.add(BridgeEnvelope(
-      id: id,
-      body: body,
-      cookies: cookies,
-      qqSessions: qqSessions,
-      kugouCredentials: kugouCredentials,
-      credentialKey: credentialKey,
-    ));
+    // 走真实协议形态：cookies 是 Set-Cookie 字符串数组，再经 tryParse 还原，
+    // 避免 fake 直接构造对象把「数组 vs Map」这类跨进程契约错误藏起来。
+    final raw = <String, Object?>{
+      'id': id,
+      'body': body,
+      'cookies': cookies.entries
+          .map((entry) => entry.key + '=' + entry.value + '; Path=/; HttpOnly')
+          .toList(growable: false),
+      'qqSessions': qqSessions,
+      if (kugouCredentials != null) 'kugouCredentials': kugouCredentials,
+      if (credentialKey.isNotEmpty) '_credentialKey': credentialKey,
+    };
+    final envelope = BridgeEnvelope.tryParse(raw);
+    if (envelope == null) {
+      throw StateError('测试响应不符合 BridgeEnvelope 协议');
+    }
+    _envelopes.add(envelope);
   }
 
   void respondValue(int id, Object? value) {
