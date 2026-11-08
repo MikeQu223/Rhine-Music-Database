@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rhine_music/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
 
 void main() {
   test('authExpired 与 301/401 归类为鉴权过期', () {
