@@ -81,7 +81,9 @@ class FlutterSecureCredentialStore implements CredentialStore {
       throw MusicFailure(
         kind: MusicFailureKind.unsupported,
         message: '凭据数据无法序列化，未保存登录凭据',
-        cause: error,
+        // 只保留异常类型，避免把 JsonUnsupportedObjectError 携带的
+        // partialResult/原始记录对象挂到 MusicFailure 上延长明文生命周期。
+        cause: error.runtimeType,
       );
     }
     try {
