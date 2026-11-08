@@ -26,6 +26,7 @@ class ScopedCredentialStore implements CredentialStore {
   Object? readError;
   Object? writeError;
   Object? deleteError;
+  Completer<void>? writeGate;
 
   @override
   Future<CredentialRecord?> read(MusicProvider provider, {String edition = 'standard'}) {
@@ -45,6 +46,10 @@ class ScopedCredentialStore implements CredentialStore {
   @override
   Future<void> write(CredentialRecord value) async {
     writes.add(value);
+    final gate = writeGate;
+    if (gate != null) {
+      await gate.future;
+    }
     final error = writeError;
     if (error != null) {
       throw error;
@@ -411,6 +416,39 @@ void main() {
     expect(gateway.cookies['MUSIC_U'], 'stored');
     expect(logs, contains('credential.delete-failed netease/standard StateError'));
     expect(logs.join('\n'), isNot(contains('SECRET-DELETE')));
+  });
+
+  test('logout 排在进行中的登录写盘之后，不会把刚退出的记录写回', () async {
+    final store = ScopedCredentialStore();
+    store.writeGate = Completer<void>();
+    final channel = FakeBridgeChannel();
+    channel.onSend = (request, ch) {
+      final id = request['id'] as int;
+      if (request['route'] == '/login/cellphone') {
+        ch.respond(id, <String, Object?>{'code': 200});
+        return;
+      }
+      ch.respond(id, accountValue(), cookies: <String, String>{'MUSIC_U': 'fresh'});
+    };
+    final gateway = MusicGateway(channel: channel);
+    final repository = GatewayAccountRepository(gateway, credentials: store);
+
+    final login = repository.loginWithCaptcha(phone: '13800138000', captcha: '1234');
+    await Future<void>.delayed(Duration.zero);
+    expect(store.writes, hasLength(1));
+
+    final logout = repository.logout();
+    await Future<void>.delayed(Duration.zero);
+    // 写入仍被门控：退出必须等它落盘后再删，而不是先删后被在途写入写回。
+    expect(store.deletes, isEmpty);
+
+    store.writeGate!.complete();
+    expect((await login).uid, '42');
+    await logout;
+
+    expect(store.deletes, <String>['netease:standard']);
+    expect(store.records.containsKey('netease:standard'), isFalse);
+    expect(gateway.cookies, isEmpty);
   });
 
   test('登录写盘失败只记录分类，不泄漏 cookie 与异常正文', () async {
