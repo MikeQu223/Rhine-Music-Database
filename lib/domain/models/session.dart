@@ -72,7 +72,8 @@ class BrowseSnapshot {
     this.discoverTab = 'playlists',
     this.discoverOffset = 0,
     this.discoverCategory = '全部',
-    this.newSongArea = '全部',
+    // Qt 新歌速递默认地区是 "5"（MusicDiscover.h newSongArea = "5"）。
+    this.newSongArea = '5',
     this.current,
   });
 
@@ -123,7 +124,7 @@ class BrowseSnapshot {
       discoverTab: asString(map['discoverTab'], 'playlists'),
       discoverOffset: asInt(map['discoverOffset']),
       discoverCategory: asString(map['discoverCategory'], '全部'),
-      newSongArea: asString(map['newSongArea'], '全部'),
+      newSongArea: asString(map['newSongArea'], '5'),
       current: MediaItemCodec.fromJson(map['current']),
     );
   }
@@ -269,6 +270,9 @@ class SessionSnapshot {
     }
     final rawCurrent = MediaItemCodec.track(map['current']);
     final current = rawCurrent != null && rawCurrent.provider == provider.wire ? rawCurrent : null;
+    // 切换过 provider 的旧档不得沿用别的源的浏览定位（如 newSongArea 是源内 id）。
+    final rawBrowse = BrowseSnapshot.fromJson(map['browse']);
+    final browse = rawBrowse.provider == provider ? rawBrowse : BrowseSnapshot(provider: provider);
     final rawPosition = asInt(map['position']);
     final position = rawPosition < 0 || rawPosition > maxPositionMs
         ? Duration.zero
@@ -285,15 +289,19 @@ class SessionSnapshot {
       position: position,
       requested: asBool(map['requested']),
       preview: asBool(map['preview']),
-      browse: BrowseSnapshot.fromJson(map['browse']),
+      browse: browse,
     );
   }
+
+  /// 区分「未传」与「显式传 null」：copyWith(current: null) 表示清空当前曲目，
+  /// 而未传 current 时保持原值。
+  static const Object _unset = Object();
 
   SessionSnapshot copyWith({
     MusicProvider? provider,
     String? edition,
     String? uid,
-    Track? current,
+    Object? current = _unset,
     List<QueueItem>? queue,
     int? index,
     PlaybackMode? mode,
@@ -307,7 +315,7 @@ class SessionSnapshot {
         provider: provider ?? this.provider,
         edition: edition ?? this.edition,
         uid: uid ?? this.uid,
-        current: current ?? this.current,
+        current: identical(current, _unset) ? this.current : current as Track?,
         queue: queue ?? this.queue,
         index: index ?? this.index,
         mode: mode ?? this.mode,

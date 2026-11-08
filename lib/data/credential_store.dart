@@ -29,7 +29,8 @@ class CredentialRecord {
       return cookies['qqmusic_session']?.isNotEmpty ?? false;
     }
     if (provider == MusicProvider.kugou) {
-      return kugouCredential != null;
+      // 解出空对象说明凭据内容已失效，等同于未登录。
+      return kugouCredential?.isNotEmpty ?? false;
     }
     if (provider == MusicProvider.netease) {
       return cookies['MUSIC_U']?.isNotEmpty ?? false;

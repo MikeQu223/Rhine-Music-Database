@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/data/session_store.dart';
 import 'package:rhine_music_database/domain/models/library_item.dart';
@@ -108,6 +110,24 @@ void main() {
     store = SessionStore(document, maxBytes: 8);
     expect(await store.save(snapshot()), isFalse);
     expect(document.content, '{"version":1,"provider":"qq"}');
+  });
+
+  test('上限按 UTF-8 字节计，不按 UTF-16 码元计', () async {
+    final original = snapshot();
+    final encoded = jsonEncode(original.toJson());
+    final bytes = utf8.encode(encoded).length;
+    // 中文标题/歌手/分类让 UTF-8 字节数明显大于 String.length。
+    expect(bytes, greaterThan(encoded.length));
+    final limit = encoded.length + 1;
+    expect(limit, lessThan(bytes));
+
+    document.content = '{"version":1,"provider":"qq"}';
+    final strict = SessionStore(document, maxBytes: limit);
+    expect(await strict.save(original), isFalse);
+    expect(document.content, '{"version":1,"provider":"qq"}');
+
+    final exact = SessionStore(document, maxBytes: bytes);
+    expect(await exact.save(original), isTrue);
   });
 
   test('clear 删除文档', () async {
