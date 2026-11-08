@@ -101,7 +101,8 @@ Stream<LicenseEntry> _rhineLicenseEntries(
 /// Registers every [rhineLicenseDocuments] entry with [LicenseRegistry].
 ///
 /// Idempotent per process. Call once before `runApp`; [RhineLicensePage]
-/// also calls it defensively from `initState`.
+/// also calls it defensively from `initState`. The loader from the first
+/// successful call is retained; later calls do not replace it.
 void registerRhineLicenses({
   RhineLicenseTextLoader loadText = loadRhineLicenseAsset,
 }) {
@@ -112,14 +113,18 @@ void registerRhineLicenses({
   _rhineLicensesRegistered = true;
 }
 
-/// Resets registration and Flutter's registry for an isolated test.
+/// Resets this library's registration flag for an isolated test.
+///
+/// This helper intentionally does not call [LicenseRegistry.reset]: that API
+/// is marked `@visibleForTesting` and library code must not invoke it. Tests
+/// should call `LicenseRegistry.reset()` separately to clear Flutter's global
+/// collectors.
 @visibleForTesting
 void resetRhineLicenseRegistrationForTest() {
   _rhineLicensesRegistered = false;
-  LicenseRegistry.reset();
 }
 
-/// Scrollable, searchable license page for [rhineLicenseDocuments].
+/// Scrollable, package-grouped license page for [rhineLicenseDocuments].
 ///
 /// This is a thin wrapper around Material's [LicensePage]. It registers the
 /// bundled documents from [initState], so it also works when the host app did
@@ -127,7 +132,10 @@ void resetRhineLicenseRegistrationForTest() {
 class RhineLicensePage extends StatefulWidget {
   const RhineLicensePage({super.key, this.loadText});
 
-  /// Optional loader override for tests or a custom asset bundle.
+  /// Optional loader override for the first registration in this process.
+  ///
+  /// If [registerRhineLicenses] already ran, its loader wins and this value is
+  /// ignored because registration is process-idempotent.
   final RhineLicenseTextLoader? loadText;
 
   @override

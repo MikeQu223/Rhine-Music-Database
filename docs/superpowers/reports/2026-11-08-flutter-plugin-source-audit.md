@@ -12,7 +12,7 @@
 - `:876`：插件审计表必须包含用途/许可证/维护状态/原生代码/可替换性。
 - `:878`：第三方许可证（nodejs-mobile、上游协议模块、3D 引擎）随包或关于页展示。
 
-计划决策 `:110` 还要求只使用活跃维护、许可证兼容、无遥测的插件；`:438` 要求每个插件登记用途、许可证、最后更新、原生代码和可替换性。本报告分别给出这些字段；无法证实的位置明确标为 PENDING，不填猜测值。
+计划决策 `:109` 还要求只使用活跃维护、许可证兼容、无遥测的插件；`:438` 要求每个插件登记用途、许可证、最后更新、原生代码和可替换性。本报告分别给出这些字段；无法证实的位置明确标为 PENDING，不填猜测值。
 
 现状（固定基底 `cee8dab`）：
 
@@ -50,7 +50,7 @@ class RhineLicensePage extends StatefulWidget {
 void resetRhineLicenseRegistrationForTest();
 ```
 
-注册通过 Flutter 原生 `LicenseRegistry.addLicense` 完成；`LicensePage` 自带滚动、搜索、包分组和系统返回行为。`RhineLicensePage` 在 `initState` 中再次调用幂等注册，因此 app 可以只在启动时调用 `registerRhineLicenses()`，也可以只从“关于”页跳到 `const RhineLicensePage()`；两者单独成立。
+注册通过 Flutter 原生 `LicenseRegistry.addLicense` 完成；`LicensePage` 自带滚动、包分组和系统返回行为，但没有内置搜索框。`RhineLicensePage` 在 `initState` 中再次调用幂等注册，因此 app 可以只在启动时调用 `registerRhineLicenses()`，也可以只从“关于”页跳到 `const RhineLicensePage()`；两者单独成立。注册只保留进程内第一次调用传入的 loader，后续调用（包括页面的 `loadText`）不会替换它。
 
 app 接入（由 app-lease owner ddd52621 在其 scope 执行，本工作树不改）：
 
@@ -64,7 +64,7 @@ Navigator.of(context).push(
 );
 ```
 
-`test/legal/rhine_licenses_test.dart` 已编写：资产清单覆盖、每个资产可加载为非空文本、注册幂等、缺失资产错误条目、`RhineLicensePage` 包装 Material `LicensePage`。未运行。
+`test/legal/rhine_licenses_test.dart` 已编写：声明文档唯一且完整（长度 10）、每个声明资产可加载为非空文本、注册幂等、缺失资产错误条目、`RhineLicensePage` 包装 Material `LicensePage`。未运行。
 
 `pubspec.yaml` 仅增加一行 `- assets/legal/`（line 120），没有改依赖、版本、lock 或其它配置。
 
@@ -78,9 +78,9 @@ Navigator.of(context).push(
 | just_audio | 0.10.6 | 音频播放（尚未接线） | MIT，Copyright (c) 2019-2020 Ryan Heise and project contributors | Android 14 文件，darwin 29 文件 | 未被 `lib/` 导入；`lib/app/app_adapters.dart:32-37` 明确为占位，可移除或替换 | 0.10.6 / 2026-06-29 |
 | audio_service | 0.18.19 | 后台音频/媒体通知（尚未接线） | MIT，Copyright (c) 2018-2021 Ryan Heise and project contributors | Android 64 文件，darwin 9 文件 | 未被 `lib/` 导入；占位同上，可移除或替换 | 0.18.19 / 2026-06-29 |
 | audio_session | 0.2.4 | 音频会话/焦点（尚未接线） | MIT，Copyright (c) 2020 Ryan Heise and project contributors | Android 16 文件，iOS 11 文件，macOS 9 文件 | 未被 `lib/` 导入；占位同上，可移除或替换 | 0.2.4 / 2026-06-29 |
-| flutter_secure_storage | 11.2.0 | Android Keystore/Apple Keychain 加密凭据 | BSD-3-Clause，Copyright 2017 German Saprykin | Android 50 文件；Apple/Linux/Web 由 federated 子包提供 | 已隔离在 `lib/platform/storage/secure_vault.dart:7` 的 `SecureVault` 缝后，可替换实现 | 11.2.0 / 2026-09-16 |
-| shared_preferences | `>=2.5.6 <2.5.7` | 轻量键值/偏好 | BSD-3-Clause，Copyright 2013 The Flutter Authors | 根包无原生目录；平台能力在 `shared_preferences_android` 等子包 | 已隔离在 `lib/platform/shared_preferences_key_value_store.dart:7` 的 `PreferencesBackend` 缝后 | 2.5.6 / 2026-10-05 |
-| path_provider | 2.1.6 | 应用 support/cache 目录 | BSD-3-Clause，Copyright 2013 The Flutter Authors | 根包无原生目录；平台能力在 federated 子包 | 已隔离在 `lib/platform/storage/platform_cache_paths.dart:9` 的目录提供器后 | 2.1.6 / 2026-06-15 |
+| flutter_secure_storage | 11.2.0 | Android Keystore/Apple Keychain 加密凭据 | BSD-3-Clause，Copyright 2017 German Saprykin | Android 50 文件；Apple/Linux/Web 由 federated 子包提供 | 已隔离在 `lib/platform/storage/secure_vault.dart:12` 的 `SecureVault` 声明后（插件 import 在 `:7`），可替换实现 | 11.2.0 / 2026-09-16 |
+| shared_preferences | `>=2.5.6 <2.5.7` | 轻量键值/偏好 | BSD-3-Clause，Copyright 2013 The Flutter Authors | 根包无原生目录；平台能力在 `shared_preferences_android` 等子包 | 已隔离在 `lib/platform/shared_preferences_key_value_store.dart:18` 的 `PreferencesBackend` 声明后（插件 import 在 `:7`） | 2.5.6 / 2026-10-05 |
+| path_provider | 2.1.6 | 应用 support/cache 目录 | BSD-3-Clause，Copyright 2013 The Flutter Authors | 根包无原生目录；平台能力在 federated 子包 | 已隔离在 `lib/platform/storage/platform_cache_paths.dart:17` 的 `PlatformCachePaths` 声明后（插件 import 在 `:9`） | 2.1.6 / 2026-06-15 |
 | cached_network_image | 3.4.1 | 网络图片缓存（未使用） | MIT，Copyright (c) 2018 Rene Floor | 无原生目录，纯 Dart | 未被 `lib/` 导入；可直接移除或替换 | 3.4.1 / 2024-08-13；最新 4.0.6 / 2026-10-29 |
 
 ### 3.1 逐项证据与限制
@@ -96,7 +96,7 @@ Navigator.of(context).push(
 
 ### 3.2 遥测边界
 
-以上结论只来自包归档的静态文件/依赖检查，不是运行时网络审计，也不是全量发布审计。legacy Android 包仍引用 Microsoft Clarity 3.10.0 与 Bugly 4.1.9.7（见 `NOTICE:115-123` 等）；Lead 2026-11-08 对当前 `delivery/android` 的静态 grep 未命中 Clarity/Bugly/Firebase/Sentry，这可支持“NOTICE 属 legacy 历史、不是当前原生证据”，但不替代运行时/发布遥测审计。因此本报告不宣称“全量无遥测”。V-21 扫描仍为 PENDING；Flutter 运行时是否建立网络连接、各插件在真实设备上的行为均未执行验证。
+以上结论只来自包归档的静态文件/依赖检查，不是运行时网络审计，也不是全量发布审计。legacy Android 包仍引用 Microsoft Clarity 3.10.0 与 Bugly 4.1.9.7（见 `NOTICE:115-123` 等）；Lead 2026-11-08 报告称对当前 `delivery/android` 的静态 grep 未命中 Clarity/Bugly/Firebase/Sentry，但该目录不在本工作树/当前 checkout，本 scope 无法独立复核，故只作为 Lead 报告的线索，不作为本报告的可复现证据。它不能替代运行时/发布遥测审计，因此本报告不宣称“全量无遥测”。V-21 扫描仍为 PENDING；Flutter 运行时是否建立网络连接、各插件在真实设备上的行为均未执行验证。
 
 ## 4. 约束与实际 lock 的区别
 
@@ -123,7 +123,7 @@ Navigator.of(context).push(
 
 ## 6. 打包文本校验值
 
-以下为当前工作树的精确字节数/sha256；在当前工作树内，源文件与副本逐字节一致。仓库文本行尾规范为 LF：QQ LICENSE 与 ATTRIBUTION 的源文件为 CRLF，Git 提交 blob 分别为 1057 B / `feb87a2e0c305de3464cc44077da5393c52d8ca6362d37427157d04ec6f4510d` 与 1025 B / `a6ca466071633cf0d640d23c9acecad7947a6de960bae2bb5d8f453a9f9482e6`；检出后文案不变，仅行尾不同。
+以下为当前工作树的精确字节数/sha256；在当前工作树内，源文件与副本逐字节一致。仓库文本行尾规范为 LF：QQ LICENSE 与 ATTRIBUTION 的源文件为 CRLF。Git 提交后的 LF blob 为 1057 B（Git blob id `8b23445f4a55ae5f9e38055dec94b27ef2b14150`，内容 sha256 `feb87a2e0c305de3464cc44077da5393c52d8ca6362d37427157d04ec6f4510d`）与 1025 B（Git blob id `17ffa6c1833090755140d9b87e645f6d9decf913`，内容 sha256 `a6ca466071633cf0d640d23c9acecad7947a6de960bae2bb5d8f453a9f9482e6`）；检出后文案不变，仅行尾不同。`git diff --check cee8dab..86faeae` 还会报告 `LICENSE-noto-sans-symbols-2.txt:21` 与 `LICENSE-qq-music-api.txt:3` 的 trailing whitespace；两处均为上游原文，按字节保真保留，未 trim。
 
 | 文件（当前工作树） | 字节 | sha256 |
 |---|---:|---|
@@ -169,7 +169,7 @@ Navigator.of(context).push(
 - 未执行测试文件；测试仅编写。
 - 未解析/生成 `pubspec.lock`，未安装任何包，未运行 package 代码。
 - 未做 3D A/B、Vulkan、16KB 页大小、锁文件、运行时遥测与发布审计。
-- 未在设备上验证 LicensePage 的滚动/搜索/返回行为。
+- 未在设备上验证 LicensePage 的滚动/返回行为；其源码（`about.dart:609` 起）没有内置搜索框，因此不能声称有搜索。
 
 ## 10. 结论
 
@@ -177,7 +177,7 @@ Navigator.of(context).push(
 
 ## 11. 引用
 
-- `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md:110`、`:438`、`:870-879`
+- `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md:109`、`:438`、`:870-879`
 - `.agents/final-assembly-control.md` R1537（2026-11-08 17:48）§7 补充
 - `.agents/final-reports/restart-app-lease.md` Reply（app-lease owner 的接入边界）
 - `docs/superpowers/reports/2026-11-08-m6-plugin-license-audit.md`（模板，未修改）
