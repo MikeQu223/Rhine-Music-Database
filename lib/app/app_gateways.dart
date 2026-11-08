@@ -17,6 +17,8 @@ import '../features/library/domain/library_gateway.dart';
 import '../features/lyrics/lyrics_repository.dart';
 import '../features/playback/playback_resolver.dart';
 import '../features/queue/playback_history.dart';
+import '../features/search/domain/search_gateway.dart';
+import 'app_response_cache.dart';
 import 'gateways/gateways.dart';
 
 AccountScope _scopeForProvider(
@@ -39,10 +41,15 @@ AccountScope _scopeForWire(String wire, AccountScope fallback) {
 
 /// 详情端口：每次调用在当前作用域租约内复用同一个无状态仓储。
 class RuntimeDetailRepository implements DetailRepository {
-  RuntimeDetailRepository(this._runtime, this._scopeOf);
+  RuntimeDetailRepository(
+    this._runtime,
+    this._scopeOf, {
+    ResponseCacheClient? responseCache,
+  }) : _responseCache = responseCache;
 
   final GatewayRuntime _runtime;
   final AccountScope Function() _scopeOf;
+  final ResponseCacheClient? _responseCache;
 
   GatewayDetailRepository? _repository;
   MusicGateway? _repositoryGateway;
@@ -58,9 +65,21 @@ class RuntimeDetailRepository implements DetailRepository {
   @override
   Future<DetailResult> detail(MediaItem item) {
     final AccountScope scope = _scopeForWire(item.provider, _scopeOf());
-    return _runtime.withGateway(
-      scope,
-      (MusicGateway gateway) => _repositoryFor(gateway).detail(item),
+    final ResponseCacheClient? cache = _responseCache;
+    Future<DetailResult> load() => _runtime.withGateway(
+          scope,
+          (MusicGateway gateway) => _repositoryFor(gateway).detail(item),
+        );
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<DetailResult>(
+      scope: scope,
+      key: ResponseCacheKeys.detail(item),
+      ttl: ResponseCacheTtls.detail,
+      decode: decodeDetailResult,
+      encode: encodeDetailResult,
+      load: load,
     );
   }
 
@@ -70,31 +89,65 @@ class RuntimeDetailRepository implements DetailRepository {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _runtime.withGateway(
-      scope,
-      (MusicGateway gateway) => _repositoryFor(gateway).artistAlbums(
-        artistId,
-        offset: offset,
-      ),
+    final ResponseCacheClient? cache = _responseCache;
+    Future<PageResult<MediaItem>> load() => _runtime.withGateway(
+          scope,
+          (MusicGateway gateway) => _repositoryFor(gateway).artistAlbums(
+            artistId,
+            offset: offset,
+          ),
+        );
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<PageResult<MediaItem>>(
+      scope: scope,
+      key: ResponseCacheKeys.artistAlbums(artistId, offset),
+      ttl: ResponseCacheTtls.artistAlbums,
+      decode: decodeMediaPage,
+      encode: encodeMediaPage,
+      load: load,
     );
   }
 
   @override
   Future<String> wiki(String id) {
     final AccountScope scope = _scopeOf();
-    return _runtime.withGateway(
-      scope,
-      (MusicGateway gateway) => _repositoryFor(gateway).wiki(id),
+    final ResponseCacheClient? cache = _responseCache;
+    Future<String> load() => _runtime.withGateway(
+          scope,
+          (MusicGateway gateway) => _repositoryFor(gateway).wiki(id),
+        );
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<String>(
+      scope: scope,
+      key: ResponseCacheKeys.wiki(id),
+      ttl: ResponseCacheTtls.wiki,
+      decode: (Object? json) {
+        if (json is! String) {
+          throw const FormatException('缓存 wiki 不是字符串');
+        }
+        return json;
+      },
+      encode: (String value) => value,
+      load: load,
     );
   }
 }
 
 /// 播放资源端口：正式音源、替代音源与试听都传真实参数，不做静默降级。
 class RuntimePlaybackRepository implements PlaybackRepository {
-  RuntimePlaybackRepository(this._runtime, this._scopeOf);
+  RuntimePlaybackRepository(
+    this._runtime,
+    this._scopeOf, {
+    ResponseCacheClient? responseCache,
+  }) : _responseCache = responseCache;
 
   final GatewayRuntime _runtime;
   final AccountScope Function() _scopeOf;
+  final ResponseCacheClient? _responseCache;
 
   GatewayPlaybackRepository? _repository;
   MusicGateway? _repositoryGateway;
@@ -144,9 +197,22 @@ class RuntimePlaybackRepository implements PlaybackRepository {
   @override
   Future<PageResult<Track>> trackPage(MediaItem item, int offset) {
     final AccountScope scope = _scopeForWire(item.provider, _scopeOf());
-    return _runtime.withGateway(
-      scope,
-      (MusicGateway gateway) => _repositoryFor(gateway).trackPage(item, offset),
+    final ResponseCacheClient? cache = _responseCache;
+    Future<PageResult<Track>> load() => _runtime.withGateway(
+          scope,
+          (MusicGateway gateway) =>
+              _repositoryFor(gateway).trackPage(item, offset),
+        );
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<PageResult<Track>>(
+      scope: scope,
+      key: ResponseCacheKeys.trackPage(item, offset),
+      ttl: ResponseCacheTtls.trackPage,
+      decode: decodeTrackPage,
+      encode: encodeMediaPage,
+      load: load,
     );
   }
 }
@@ -289,11 +355,14 @@ class RuntimeLibraryGateway implements LibraryGateway {
     this._runtime,
     this._scopeOf, {
     DateTime Function()? clock,
-  }) : _clock = clock;
+    ResponseCacheClient? responseCache,
+  })  : _clock = clock,
+        _responseCache = responseCache;
 
   final GatewayRuntime _runtime;
   final AccountScope Function() _scopeOf;
   final DateTime Function()? _clock;
+  final ResponseCacheClient? _responseCache;
 
   BridgeLibraryGateway? _bridge;
   String? _bridgeScopeKey;
@@ -310,13 +379,65 @@ class RuntimeLibraryGateway implements LibraryGateway {
     return _bridge!;
   }
 
+  Future<void> _invalidatePrefixes(
+    AccountScope scope,
+    List<String> prefixes,
+  ) async {
+    final ResponseCacheClient? cache = _responseCache;
+    if (cache == null) {
+      return;
+    }
+    for (final String prefix in prefixes) {
+      await cache.invalidatePrefix(scope, prefix);
+    }
+  }
+
+  /// 失效单个条目的详情键；详情键按条目自身 provider 归属，可能不同于当前作用域。
+  Future<void> _invalidateItemDetail(AccountScope scope, MediaItem item) async {
+    final ResponseCacheClient? cache = _responseCache;
+    if (cache == null) {
+      return;
+    }
+    await cache.invalidate(
+      _scopeForWire(item.provider, scope),
+      ResponseCacheKeys.detail(item),
+    );
+  }
+
+  Future<PageResult<MediaItem>> _readPage({
+    required AccountScope scope,
+    required String key,
+    required Duration ttl,
+    required PageResult<MediaItem> Function(Object? json) decode,
+    required Future<PageResult<MediaItem>> Function() load,
+  }) {
+    final ResponseCacheClient? cache = _responseCache;
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<PageResult<MediaItem>>(
+      scope: scope,
+      key: key,
+      ttl: ttl,
+      decode: decode,
+      encode: encodeMediaPage,
+      load: load,
+    );
+  }
+
   @override
   Future<PageResult<MediaItem>> likedTracks(
     Account account, {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).likedTracks(account, offset: offset);
+    return _readPage(
+      scope: scope,
+      key: ResponseCacheKeys.likedTracks(offset),
+      ttl: ResponseCacheTtls.libraryPage,
+      decode: decodeTrackPage,
+      load: () => _bridgeFor(scope).likedTracks(account, offset: offset),
+    );
   }
 
   @override
@@ -325,7 +446,13 @@ class RuntimeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).playlists(account, offset: offset);
+    return _readPage(
+      scope: scope,
+      key: ResponseCacheKeys.playlists(offset),
+      ttl: ResponseCacheTtls.libraryPage,
+      decode: decodeMediaPage,
+      load: () => _bridgeFor(scope).playlists(account, offset: offset),
+    );
   }
 
   @override
@@ -334,7 +461,13 @@ class RuntimeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).collectedAlbums(account, offset: offset);
+    return _readPage(
+      scope: scope,
+      key: ResponseCacheKeys.collectedAlbums(offset),
+      ttl: ResponseCacheTtls.libraryPage,
+      decode: decodeMediaPage,
+      load: () => _bridgeFor(scope).collectedAlbums(account, offset: offset),
+    );
   }
 
   @override
@@ -343,7 +476,13 @@ class RuntimeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).collectedArtists(account, offset: offset);
+    return _readPage(
+      scope: scope,
+      key: ResponseCacheKeys.collectedArtists(offset),
+      ttl: ResponseCacheTtls.libraryPage,
+      decode: decodeMediaPage,
+      load: () => _bridgeFor(scope).collectedArtists(account, offset: offset),
+    );
   }
 
   @override
@@ -353,23 +492,35 @@ class RuntimeLibraryGateway implements LibraryGateway {
     int offset = 0,
   }) {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).playlistTracks(
-      account,
-      playlist,
-      offset: offset,
+    return _readPage(
+      scope: scope,
+      key: ResponseCacheKeys.playlistTracks(playlist.id, offset),
+      ttl: ResponseCacheTtls.libraryPage,
+      decode: decodeTrackPage,
+      load: () => _bridgeFor(scope).playlistTracks(
+        account,
+        playlist,
+        offset: offset,
+      ),
     );
   }
 
   @override
-  Future<bool> setLiked(Account account, Track track, bool liked) {
+  Future<bool> setLiked(Account account, Track track, bool liked) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).setLiked(account, track, liked);
+    final bool result =
+        await _bridgeFor(scope).setLiked(account, track, liked);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.likedPrefix]);
+    return result;
   }
 
   @override
-  Future<Playlist> createPlaylist(Account account, String name) {
+  Future<Playlist> createPlaylist(Account account, String name) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).createPlaylist(account, name);
+    final Playlist playlist =
+        await _bridgeFor(scope).createPlaylist(account, name);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.playlistsPrefix]);
+    return playlist;
   }
 
   @override
@@ -377,33 +528,77 @@ class RuntimeLibraryGateway implements LibraryGateway {
     Account account,
     Playlist playlist,
     String name,
-  ) {
+  ) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).renamePlaylist(account, playlist, name);
+    final Playlist renamed =
+        await _bridgeFor(scope).renamePlaylist(account, playlist, name);
+    await _invalidatePrefixes(scope, <String>[ResponseCacheKeys.playlistsPrefix]);
+    await _invalidateItemDetail(scope, renamed);
+    return renamed;
   }
 
   @override
-  Future<void> deletePlaylist(Account account, Playlist playlist) {
+  Future<void> deletePlaylist(Account account, Playlist playlist) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).deletePlaylist(account, playlist);
+    await _bridgeFor(scope).deletePlaylist(account, playlist);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
+    await _invalidatePrefixes(
+      scope,
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+      ],
+    );
+    // 曲目页键由详情/播放仓储按条目 provider 作用域发出，必须按同一作用域失效。
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
+    );
+    await _invalidateItemDetail(scope, playlist);
   }
 
   @override
-  Future<void> addTrack(Account account, Playlist playlist, Track track) {
+  Future<void> addTrack(Account account, Playlist playlist, Track track) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).addTrack(account, playlist, track);
+    await _bridgeFor(scope).addTrack(account, playlist, track);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
+    await _invalidatePrefixes(
+      scope,
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+      ],
+    );
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
+    );
+    await _invalidateItemDetail(scope, playlist);
   }
 
   @override
-  Future<void> removeTrack(Account account, Playlist playlist, Track track) {
+  Future<void> removeTrack(Account account, Playlist playlist, Track track) async {
     final AccountScope scope = _scopeOf();
-    return _bridgeFor(scope).removeTrack(account, playlist, track);
+    await _bridgeFor(scope).removeTrack(account, playlist, track);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
+    await _invalidatePrefixes(
+      scope,
+      <String>[
+        ResponseCacheKeys.playlistsPrefix,
+        ResponseCacheKeys.playlistPrefix(playlist.id),
+      ],
+    );
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
+    );
+    await _invalidateItemDetail(scope, playlist);
   }
 
   /// 详情页的收藏/订阅动作不在 LibraryGateway 端口内，仍在同一租约里执行。
-  Future<void> setSubscribed(MediaItem item, bool subscribed) {
+  Future<void> setSubscribed(MediaItem item, bool subscribed) async {
     final AccountScope scope = _scopeOf();
-    return _runtime.withGateway(
+    await _runtime.withGateway(
       scope,
       (MusicGateway gateway) => GatewayLibraryRepository(gateway).setSubscribed(
         item.kind.wire,
@@ -411,6 +606,14 @@ class RuntimeLibraryGateway implements LibraryGateway {
         subscribed,
       ),
     );
+    final List<String> prefixes = switch (item.kind) {
+      MediaKind.album => <String>[ResponseCacheKeys.albumsPrefix],
+      MediaKind.artist => <String>[ResponseCacheKeys.artistsPrefix],
+      MediaKind.playlist => <String>[ResponseCacheKeys.playlistsPrefix],
+      MediaKind.song => <String>[ResponseCacheKeys.likedPrefix],
+    };
+    await _invalidatePrefixes(scope, prefixes);
+    await _invalidateItemDetail(scope, item);
   }
 }
 
@@ -421,14 +624,17 @@ class RuntimeDiscoverGateway {
     required AccountScope Function() scopeOf,
     required PlaybackHistoryStore history,
     int pageSize = 30,
+    ResponseCacheClient? responseCache,
   })  : _scopeOf = scopeOf,
         _history = history,
         _pageSize = pageSize,
+        _responseCache = responseCache,
         _bridge = BridgeDiscoverGateway(runtime);
 
   final AccountScope Function() _scopeOf;
   final PlaybackHistoryStore _history;
   final int _pageSize;
+  final ResponseCacheClient? _responseCache;
   final BridgeDiscoverGateway _bridge;
 
   Future<PageResult<MediaItem>> page(DiscoverRequest request) {
@@ -448,13 +654,92 @@ class RuntimeDiscoverGateway {
       );
     }
     final AccountScope scope = _scopeOf();
-    return _bridge.page(request, scope: scope);
+    final ResponseCacheClient? cache = _responseCache;
+    Future<PageResult<MediaItem>> load() =>
+        _bridge.page(request, scope: scope);
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<PageResult<MediaItem>>(
+      scope: scope,
+      key: ResponseCacheKeys.discover(request),
+      ttl: ResponseCacheTtls.discoverPage,
+      decode: decodeMediaPage,
+      encode: encodeMediaPage,
+      load: load,
+    );
   }
 
   Future<List<MediaCategory>> categories() {
     final AccountScope scope = _scopeOf();
-    return _bridge.categories(scope);
+    final ResponseCacheClient? cache = _responseCache;
+    Future<List<MediaCategory>> load() => _bridge.categories(scope);
+    if (cache == null) {
+      return load();
+    }
+    return cache.readThrough<List<MediaCategory>>(
+      scope: scope,
+      key: ResponseCacheKeys.discoverCategories,
+      ttl: ResponseCacheTtls.discoverCategories,
+      decode: decodeMediaCategories,
+      encode: encodeMediaCategories,
+      load: load,
+    );
   }
 
   Future<List<MediaItem>> history() async => _history.read();
+}
+
+/// 搜索端口：只缓存分页元数据；查询串与页码都进入键，避免跨查询串页。
+class CachedSearchGateway implements SearchGateway {
+  CachedSearchGateway({
+    required SearchGateway inner,
+    ResponseCacheClient? responseCache,
+    AccountScope Function()? scopeOf,
+  })  : _inner = inner,
+        _responseCache = responseCache,
+        _scopeOf = scopeOf;
+
+  final SearchGateway _inner;
+  final ResponseCacheClient? _responseCache;
+  final AccountScope Function()? _scopeOf;
+
+  @override
+  Future<PageResult<MediaItem>> search({
+    required MusicProvider provider,
+    required MediaKind kind,
+    required String query,
+    int offset = 0,
+  }) {
+    final ResponseCacheClient? cache = _responseCache;
+    if (cache == null) {
+      return _inner.search(
+        provider: provider,
+        kind: kind,
+        query: query,
+        offset: offset,
+      );
+    }
+    final String normalized = query.trim();
+    // 只有当前作用域与搜索 provider 一致时才沿用其酷狗版本；跨 provider 搜索
+    // 必须用该 provider 自己的作用域，不能把结果写到当前账号的键下。
+    final AccountScope current =
+        _scopeOf?.call() ?? AccountScope.forProvider(provider);
+    final AccountScope scope = current.provider == provider
+        ? current
+        : AccountScope.forProvider(provider);
+    return cache.readThrough<PageResult<MediaItem>>(
+      scope: scope,
+      key: ResponseCacheKeys.search(provider, kind, normalized, offset),
+      ttl: ResponseCacheTtls.searchPage,
+      decode: decodeMediaPage,
+      encode: encodeMediaPage,
+      load: () => _inner.search(
+        provider: provider,
+        kind: kind,
+        query: query,
+        offset: offset,
+      ),
+    );
+  }
 }
