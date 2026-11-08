@@ -353,6 +353,54 @@ void main() {
       expect(items[1], 'plain');
       expect((items[0]! as Map<String, Object?>)['keep'], 'list');
     });
+
+    test('clears a foreign browse inherited from playback', () {
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(FakeSessionDocumentStore()),
+        capturePlayback: () => makePlayback(
+          provider: MusicProvider.kugou,
+          currentId: 'kugou-current',
+        ),
+        readScope: () => const SessionScope(
+          provider: MusicProvider.kugou,
+          edition: KugouEdition.standard,
+          uid: 'user-1',
+        ),
+      );
+
+      final SessionSnapshot captured = controller.capture();
+
+      expect(captured.browse.provider, MusicProvider.kugou);
+      expect(captured.browse.keyword, isEmpty);
+    });
+
+    test('clears the conservative discard after explicit playback intent', () {
+      SessionScope scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-1',
+      );
+      final SessionSnapshot playback = makePlayback(currentId: 'same-track');
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(FakeSessionDocumentStore()),
+        capturePlayback: () => playback,
+        readScope: () => scope,
+      );
+
+      expect(controller.capture().current?.id, 'same-track');
+
+      scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-2',
+      );
+      expect(controller.capture().current, isNull);
+
+      controller.noteUserIntent(playbackChanged: true);
+      final SessionSnapshot replayed = controller.capture();
+      expect(replayed.uid, 'user-2');
+      expect(replayed.current?.id, 'same-track');
+    });
   });
 
   group('save chain', () {
@@ -514,6 +562,180 @@ void main() {
   });
 
   group('restore', () {
+    test('does not attribute old playback after a rejected restore', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot(uid: 'user-a').toJson()),
+      );
+      SessionScope scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-a',
+      );
+      final SessionSnapshot playback = makePlayback(currentId: 'old-a');
+      final BrowseSnapshot browse = const BrowseSnapshot(
+        provider: MusicProvider.netease,
+        keyword: 'old-browse',
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => playback,
+        readScope: () => scope,
+        readBrowse: () => browse,
+      );
+
+      expect(controller.capture().current?.id, 'old-a');
+
+      scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-b',
+      );
+      bool applied = false;
+      final SessionRestoreResult result = await controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          applied = true;
+        },
+      );
+
+      expect(result.outcome, SessionRestoreOutcome.rejectedAccount);
+      expect(applied, isFalse);
+
+      final SessionSnapshot captured = controller.capture();
+      expect(captured.uid, 'user-b');
+      expect(captured.current, isNull);
+      expect(captured.queue, isEmpty);
+      expect(captured.browse.keyword, isEmpty);
+    });
+
+    test('drops old playback after a rejected restore without a prior capture', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot(uid: 'user-a').toJson()),
+      );
+      SessionScope scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-a',
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(currentId: 'old-a'),
+        readScope: () => scope,
+      );
+
+      scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-b',
+      );
+      final SessionRestoreResult result = await controller.restore(
+        apply: (SessionSnapshot snapshot) async {},
+      );
+      expect(result.outcome, SessionRestoreOutcome.rejectedAccount);
+
+      final SessionSnapshot captured = controller.capture();
+      expect(captured.uid, 'user-b');
+      expect(captured.current, isNull);
+      expect(captured.queue, isEmpty);
+    });
+
+    test('flushes a queued save before loading and applying', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot().toJson()),
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(currentId: 'before-restore'),
+        readScope: () => const SessionScope(
+          provider: MusicProvider.netease,
+          edition: KugouEdition.standard,
+          uid: 'user-1',
+        ),
+      );
+      final Completer<void> gate = Completer<void>();
+      document.writeGate = gate;
+      final Future<void> save = controller.requestSave();
+      expect(document.writes, 1);
+
+      bool applied = false;
+      final Future<SessionRestoreResult> pending = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          applied = true;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(document.reads, 0);
+      expect(applied, isFalse);
+
+      gate.complete();
+      await save;
+      final SessionRestoreResult result = await pending;
+      expect(applied, isTrue);
+      expect(result.outcome, SessionRestoreOutcome.restored);
+    });
+
+    test('reports staleScope when the scope changes during async apply', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot(uid: 'user-a').toJson()),
+      );
+      SessionScope scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-a',
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(),
+        readScope: () => scope,
+      );
+      final Completer<void> applyStarted = Completer<void>();
+      final Completer<void> gate = Completer<void>();
+      bool applied = false;
+
+      final Future<SessionRestoreResult> pending = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          applied = true;
+          applyStarted.complete();
+          await gate.future;
+        },
+      );
+      await applyStarted.future;
+      scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-b',
+      );
+      gate.complete();
+
+      final SessionRestoreResult result = await pending;
+      expect(applied, isTrue);
+      expect(result.outcome, SessionRestoreOutcome.staleScope);
+    });
+
+    test('treats an unknown non-Kugou edition as standard', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot(edition: 'future').toJson()),
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(),
+        readScope: () => const SessionScope(
+          provider: MusicProvider.netease,
+          edition: KugouEdition.standard,
+          uid: 'user-1',
+        ),
+      );
+      bool applied = false;
+
+      final SessionRestoreResult result = await controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          applied = true;
+        },
+      );
+
+      expect(result.outcome, SessionRestoreOutcome.restored);
+      expect(applied, isTrue);
+    });
+
     test('restores a fully preserved snapshot', () async {
       final BrowseSnapshot browse = BrowseSnapshot(
         provider: MusicProvider.kugou,
