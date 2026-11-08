@@ -117,7 +117,7 @@ class RhineShellController extends ChangeNotifier {
   final Map<String, TextEditingController> _drafts = <String, TextEditingController>{};
   final Map<int, int> _tabIndexes = <int, int>{};
 
-  bool _restorePending = false;
+  final Set<int> _pendingRestore = <int>{};
   bool _restoring = false;
   bool _disposed = false;
 
@@ -139,13 +139,24 @@ class RhineShellController extends ChangeNotifier {
   /// Back presses the shell can still consume: one per open modal.
   bool get canHandleBack => _modals.isNotEmpty;
 
-  /// True while [restoreScrollOffsets] still has offsets it could not apply.
+  /// True while [restoreScrollOffsets] still has sections it could not apply.
   ///
   /// The shell retries the restore for a bounded number of frames after a
   /// rotation: the first frame can still report a zero
   /// [ScrollPosition.maxScrollExtent] for a list that has not been laid out
   /// yet, and dropping that frame would silently lose the user's position.
-  bool get pendingScrollRestore => _restorePending;
+  ///
+  /// Pending state is tracked per section, so one list that is not laid out
+  /// (or is temporarily shorter than its saved offset) cannot starve the
+  /// others, and any user scroll or [scrollToTop] for a section abandons its
+  /// pending restore immediately.
+  bool get pendingScrollRestore => _pendingRestore.isNotEmpty;
+
+  /// Drops every pending restore, e.g. when the shell gives up after its
+  /// bounded retry budget. Restored offsets already applied stay applied.
+  void cancelScrollRestore() {
+    _pendingRestore.clear();
+  }
 
   /// Scroll controller scoped to one section, created on first use.
   ///
@@ -170,6 +181,8 @@ class RhineShellController extends ChangeNotifier {
           return;
         }
         _scrollOffsets[index] = position.pixels;
+        // The user owns this list again: a late restore must not yank it back.
+        _pendingRestore.remove(index);
       });
       return controller;
     });
@@ -194,9 +207,19 @@ class RhineShellController extends ChangeNotifier {
       if (!position.hasPixels) {
         continue;
       }
-      _scrollOffsets[entry.key] = position.pixels;
+      // While a restore is still pending the live pixels may already be
+      // clamped to a shorter list, so the saved offset stays authoritative.
+      if (!_pendingRestore.contains(entry.key)) {
+        _scrollOffsets[entry.key] = position.pixels;
+      }
     }
-    _restorePending = true;
+    _pendingRestore
+      ..clear()
+      ..addAll(
+        _scrollOffsets.entries
+            .where((MapEntry<int, double> entry) => entry.value > 0.0)
+            .map((MapEntry<int, double> entry) => entry.key),
+      );
   }
 
   /// Re-applies the remembered offsets to the reattached scroll positions.
@@ -206,31 +229,29 @@ class RhineShellController extends ChangeNotifier {
   /// final. Offsets that no longer fit (shorter content) stay pending instead
   /// of being clamped away; a later call can still restore them.
   void restoreScrollOffsets() {
-    if (_disposed || !_restorePending) {
+    if (_disposed || _pendingRestore.isEmpty) {
       return;
     }
-    bool pending = false;
     _restoring = true;
     try {
-      for (final MapEntry<int, ScrollController> entry in _scrollControllers.entries) {
-        final double? saved = _scrollOffsets[entry.key];
-        final ScrollController controller = entry.value;
-        if (saved == null || saved <= 0.0) {
+      for (final int index in List<int>.of(_pendingRestore)) {
+        final double? saved = _scrollOffsets[index];
+        final ScrollController? controller = _scrollControllers[index];
+        if (saved == null || saved <= 0.0 || controller == null) {
+          _pendingRestore.remove(index);
           continue;
         }
         if (controller.positions.length != 1) {
-          pending = true;
           continue;
         }
         final ScrollPosition position = controller.position;
         if (!position.hasPixels || !position.hasContentDimensions) {
-          pending = true;
           continue;
         }
         if (position.maxScrollExtent + 0.5 < saved) {
-          pending = true;
           continue;
         }
+        _pendingRestore.remove(index);
         if ((position.pixels - saved).abs() <= 0.5) {
           continue;
         }
@@ -239,7 +260,6 @@ class RhineShellController extends ChangeNotifier {
     } finally {
       _restoring = false;
     }
-    _restorePending = pending;
   }
 
   /// Animates (or jumps) the section list back to its start.
@@ -247,6 +267,8 @@ class RhineShellController extends ChangeNotifier {
   /// The shell calls this when the already selected destination is tapped
   /// again, which is the usual "scroll to top" affordance of a tab bar.
   Future<void> scrollToTop(int index, {bool animate = true}) async {
+    // An explicit scroll-to-top wins over a restore that is still in flight.
+    _pendingRestore.remove(index);
     final ScrollController? controller = _scrollControllers[index];
     if (controller == null || controller.positions.length != 1) {
       return;

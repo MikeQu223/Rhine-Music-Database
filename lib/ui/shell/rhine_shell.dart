@@ -154,16 +154,27 @@ class _RhineShellState extends State<RhineShell> {
   /// number of frames makes the restore reliable without animating anything,
   /// so the retry is invisible to the user.
   void _scheduleScrollRestore({required int attempt}) {
-    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+    final WidgetsBinding binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((Duration _) {
       if (!mounted) {
         return;
       }
       _controller.restoreScrollOffsets();
-      if (_controller.pendingScrollRestore &&
-          attempt + 1 < _maxScrollRestoreAttempts) {
+      if (!_controller.pendingScrollRestore) {
+        return;
+      }
+      if (attempt + 1 < _maxScrollRestoreAttempts) {
         _scheduleScrollRestore(attempt: attempt + 1);
+      } else {
+        // Out of budget: stop pretending a restore is still coming, otherwise
+        // a list that never lays out would keep a stale offset armed forever.
+        _controller.cancelScrollRestore();
       }
     });
+    // A post-frame callback does not schedule a frame by itself. Without this
+    // the retry chain only advances while something else animates, which is
+    // exactly when it is not needed.
+    binding.ensureVisualUpdate();
   }
 
   @override
@@ -262,7 +273,17 @@ class _RhineShellState extends State<RhineShell> {
                   ),
                   Positioned.fill(
                     key: const Key('rhine-shell-modal-layer'),
-                    child: RhineModalLayer(controller: _controller),
+                    // The shell owns the IME for its overlays: this Scaffold
+                    // resizes its body above the keyboard already, so the
+                    // bottom inset is cleared before the modal layer sees it.
+                    // Without this the sheet would lift a second time and
+                    // leave a keyboard-height gap. RhineModalLayer itself stays
+                    // host-agnostic.
+                    child: MediaQuery.removeViewInsets(
+                      context: context,
+                      removeBottom: true,
+                      child: RhineModalLayer(controller: _controller),
+                    ),
                   ),
                 ],
               ),
