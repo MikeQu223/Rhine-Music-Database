@@ -22,7 +22,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// NodeHost 生命周期状态；[wire] 与 Kotlin 侧逐字一致。
-enum NodeHostState {
+enum NodeHostNativeState {
   notPrepared('not_prepared'),
   preparing('preparing'),
   ready('ready'),
@@ -30,18 +30,18 @@ enum NodeHostState {
   exited('exited'),
   failed('failed');
 
-  const NodeHostState(this.wire);
+  const NodeHostNativeState(this.wire);
 
   final String wire;
 
-  static NodeHostState? tryParse(Object? value) {
-    if (value is NodeHostState) {
+  static NodeHostNativeState? tryParse(Object? value) {
+    if (value is NodeHostNativeState) {
       return value;
     }
     if (value is! String) {
       return null;
     }
-    for (final NodeHostState state in NodeHostState.values) {
+    for (final NodeHostNativeState state in NodeHostNativeState.values) {
       if (state.wire == value) {
         return state;
       }
@@ -54,9 +54,14 @@ enum NodeHostState {
 ///
 /// 路径全部来自原生；Dart 不拼接、不硬编码 `/data/user/0/...`。`scriptPath` 是
 /// ios-runtime.cjs（交给原生启动），`workerPath` 是 worker.cjs（写进 start 帧）。
+///
+/// [state] 只在原生命中 READY/RUNNING 幂等分支时返回；首次解压成功时不带
+/// state。READY 并不意味着 libnode 已加载（原生会吞掉 UnsatisfiedLinkError 后
+/// 继续解压），所以 [isComplete] 只表示路径齐全，不能当作“可以 start”的依据；
+/// 调用方必须再用 status().nativeLoaded/nativeRunning 复核。
 @immutable
-final class NodeHostPrepared {
-  const NodeHostPrepared({
+final class NodeHostNativePrepared {
+  const NodeHostNativePrepared({
     required this.root,
     required this.scriptPath,
     required this.workerPath,
@@ -65,11 +70,22 @@ final class NodeHostPrepared {
     required this.kugouStatePath,
     required this.bundleVersion,
     required this.versionCode,
+    this.state,
   });
 
-  factory NodeHostPrepared.fromMap(Object? value) {
+  factory NodeHostNativePrepared.fromMap(Object? value) {
     final Map<String, Object?> map = _asStringKeyedMap(value, 'prepare');
-    return NodeHostPrepared(
+    NodeHostNativeState? state;
+    if (map['state'] != null) {
+      state = NodeHostNativeState.tryParse(map['state']);
+      if (state == null) {
+        throw NodeHostPlatformException(
+          'invalid_response',
+          'prepare() 返回未知 state: ${map['state']}',
+        );
+      }
+    }
+    return NodeHostNativePrepared(
       root: _requiredString(map, 'root'),
       scriptPath: _requiredString(map, 'scriptPath'),
       workerPath: _requiredString(map, 'workerPath'),
@@ -78,6 +94,7 @@ final class NodeHostPrepared {
       kugouStatePath: _requiredString(map, 'kugouStatePath'),
       bundleVersion: _requiredString(map, 'bundleVersion'),
       versionCode: _requiredInt(map, 'versionCode'),
+      state: state,
     );
   }
 
@@ -90,7 +107,12 @@ final class NodeHostPrepared {
   final String bundleVersion;
   final int versionCode;
 
+  /// 原生幂等 prepare 分支带回的状态；首次成功为 null。
+  final NodeHostNativeState? state;
+
   /// 所有路径与版本都必须存在；空值意味着原生返回了半成品，不能继续启动。
+  ///
+  /// 这不检查 [state] 与 nativeLoaded，调用前仍必须做 status() 复核。
   bool get isComplete =>
       root.trim().isNotEmpty &&
       scriptPath.trim().isNotEmpty &&
@@ -109,17 +131,18 @@ final class NodeHostPrepared {
         'kugouStatePath': kugouStatePath,
         'bundleVersion': bundleVersion,
         'versionCode': versionCode,
+        if (state != null) 'state': state!.wire,
       };
 
   @override
   String toString() =>
-      'NodeHostPrepared(bundleVersion: $bundleVersion, versionCode: $versionCode)';
+      'NodeHostNativePrepared(bundleVersion: $bundleVersion, versionCode: $versionCode)';
 }
 
 /// `status()` 的结果；未 prepare 时原生可能省略若干字段，因此这里允许空串/null。
 @immutable
-final class NodeHostStatus {
-  const NodeHostStatus({
+final class NodeHostNativeStatus {
+  const NodeHostNativeStatus({
     required this.state,
     required this.nativeLoaded,
     required this.nativeRunning,
@@ -131,16 +154,16 @@ final class NodeHostStatus {
     required this.scriptPath,
   });
 
-  factory NodeHostStatus.fromMap(Object? value) {
+  factory NodeHostNativeStatus.fromMap(Object? value) {
     final Map<String, Object?> map = _asStringKeyedMap(value, 'status');
-    final NodeHostState? state = NodeHostState.tryParse(map['state']);
+    final NodeHostNativeState? state = NodeHostNativeState.tryParse(map['state']);
     if (state == null) {
       throw NodeHostPlatformException(
         'invalid_response',
         'status() 返回未知 state: ${map['state']}',
       );
     }
-    return NodeHostStatus(
+    return NodeHostNativeStatus(
       state: state,
       nativeLoaded: _requiredBool(map, 'nativeLoaded'),
       nativeRunning: _requiredBool(map, 'nativeRunning'),
@@ -153,7 +176,7 @@ final class NodeHostStatus {
     );
   }
 
-  final NodeHostState state;
+  final NodeHostNativeState state;
   final bool nativeLoaded;
   final bool nativeRunning;
   final int? lastExitCode;
@@ -163,15 +186,18 @@ final class NodeHostStatus {
   final String root;
   final String scriptPath;
 
-  /// 原生库已加载且当前没有可复用的运行时；这是调用 start 前的期望状态。
+  /// 原生库已加载、没有可复用运行时，且 state 正好是 READY。
+  ///
+  /// Kotlin start() 只接受 READY && nativeLoaded；PREPARING 虽然可能已加载
+  /// libnode，仍会以 not_prepared 失败，NOT_PREPARED/FAILED 同理。
   bool get canStart =>
-      nativeLoaded && !nativeRunning && state != NodeHostState.exited && state != NodeHostState.failed;
+      nativeLoaded && !nativeRunning && state == NodeHostNativeState.ready;
 
   /// libnode 已退出或原生加载失败，同进程无法恢复。
-  bool get isTerminal => state == NodeHostState.exited || state == NodeHostState.failed;
+  bool get isTerminal => state == NodeHostNativeState.exited || state == NodeHostNativeState.failed;
 
   @override
-  String toString() => 'NodeHostStatus(state: ${state.wire}, nativeLoaded: $nativeLoaded)';
+  String toString() => 'NodeHostNativeStatus(state: ${state.wire}, nativeLoaded: $nativeLoaded)';
 }
 
 /// EventChannel 的 type 取值；未知类型保留为 [unknown]，不猜测语义。
@@ -262,13 +288,13 @@ final class NodeHostPlatformException implements Exception {
 /// 可注入的原生通道；生产使用 [MethodChannelNodeHostPlatform]，测试可使用替身。
 abstract interface class NodeHostPlatform {
   /// 解包 Node 运行时；Kotlin 侧幂等，阻塞到资源就绪或失败。
-  Future<NodeHostPrepared> prepare();
+  Future<NodeHostNativePrepared> prepare();
 
   /// 把 Dart 已绑定的回环端口与一次性令牌交给原生。
   Future<void> start({required int port, required String token});
 
   /// 当前原生状态；用于 start 前检查 nativeLoaded 与诊断。
-  Future<NodeHostStatus> status();
+  Future<NodeHostNativeStatus> status();
 
   /// 原生事件流；runtime-exited 是进程内终态。
   Stream<NodeHostRuntimeEvent> get events;
@@ -293,18 +319,25 @@ final class MethodChannelNodeHostPlatform implements NodeHostPlatform {
   final EventChannel _event;
 
   /// EventChannel 每次 receiveBroadcastStream 都会新建原生订阅；这里只建一次。
-  late final Stream<NodeHostRuntimeEvent> _events =
-      _event.receiveBroadcastStream().map<NodeHostRuntimeEvent>(NodeHostRuntimeEvent.fromEvent);
+  ///
+  /// 注意：EventChannel 的原生 handler 按通道名全局注册，同一通道名只应存在
+  /// 一个 [MethodChannelNodeHostPlatform] 实例并只 listen 一次。
+  late final Stream<NodeHostRuntimeEvent> _events = _event
+      .receiveBroadcastStream()
+      .map<NodeHostRuntimeEvent>(NodeHostRuntimeEvent.fromEvent)
+      .handleError((Object error, StackTrace _) {
+    throw _mapPlatformError(error);
+  });
 
   @override
-  Future<NodeHostPrepared> prepare() async {
+  Future<NodeHostNativePrepared> prepare() async {
     final Map<String, Object?>? map = await _guard(
       () => _method.invokeMapMethod<String, Object?>(prepareMethod),
     );
     if (map == null || map.isEmpty) {
       throw const NodeHostPlatformException('invalid_response', 'prepare() 未返回运行时信息');
     }
-    return NodeHostPrepared.fromMap(map);
+    return NodeHostNativePrepared.fromMap(map);
   }
 
   @override
@@ -321,14 +354,14 @@ final class MethodChannelNodeHostPlatform implements NodeHostPlatform {
   }
 
   @override
-  Future<NodeHostStatus> status() async {
+  Future<NodeHostNativeStatus> status() async {
     final Map<String, Object?>? map = await _guard(
       () => _method.invokeMapMethod<String, Object?>(statusMethod),
     );
     if (map == null || map.isEmpty) {
       throw const NodeHostPlatformException('invalid_response', 'status() 未返回原生状态');
     }
-    return NodeHostStatus.fromMap(map);
+    return NodeHostNativeStatus.fromMap(map);
   }
 
   @override
@@ -346,10 +379,13 @@ final class MethodChannelNodeHostPlatform implements NodeHostPlatform {
 }
 
 /// token 生成与校验；与 NodeStartRequest.kt 的约束逐条对应。
-abstract final class NodeHostToken {
+abstract final class NodeHostNativeToken {
   static const int tokenBytes = 32;
   static const int minLength = 16;
   static const int maxLength = 512;
+
+  /// 384 字节经 base64url 恰好是 512 个字符；再大会生成自己都校验不过的 token。
+  static const int maxBytes = 384;
   static const int printableMin = 0x21;
   static const int printableMax = 0x7e;
 
@@ -359,6 +395,13 @@ abstract final class NodeHostToken {
   static String generate({int bytes = tokenBytes}) {
     if (bytes < 1) {
       throw ArgumentError.value(bytes, 'bytes', 'token 字节数必须为正数');
+    }
+    if (bytes > maxBytes) {
+      throw ArgumentError.value(
+        bytes,
+        'bytes',
+        'token 字节数不能超过 $maxBytes，否则长度会超过 $maxLength',
+      );
     }
     final List<int> data = List<int>.generate(bytes, (_) => _random.nextInt(256));
     return base64UrlEncode(data).replaceAll('=', '');
@@ -376,6 +419,19 @@ abstract final class NodeHostToken {
     }
     return true;
   }
+}
+
+Object _mapPlatformError(Object error) {
+  if (error is NodeHostPlatformException) {
+    return error;
+  }
+  if (error is MissingPluginException) {
+    return const NodeHostPlatformException('not_attached', 'NodeHost 仅在 Android 宿主中可用');
+  }
+  if (error is PlatformException) {
+    return NodeHostPlatformException(error.code, error.message ?? '', error.details);
+  }
+  return error;
 }
 
 Map<String, Object?> _asStringKeyedMap(Object? value, String what) {
