@@ -161,7 +161,9 @@ void main() {
     final next = gateway.search('after');
     final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
     expect(cookies['MUSIC_U'], 'token-value');
-    expect(cookies['__qqSessions'], ['s1']);
+    // netease 请求不携带 QQ 会话，响应里的 qqSessions 也不能写进 QQ 桶。
+    expect(cookies.containsKey('__qqSessions'), isFalse);
+    expect(gateway.qqSessions, isEmpty);
     channel.respondValue(channel.lastId, {'items': []});
     await next;
   });
