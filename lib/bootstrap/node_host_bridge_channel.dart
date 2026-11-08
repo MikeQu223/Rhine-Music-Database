@@ -112,6 +112,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   Future<void>? _closeFuture;
 
   NodeHostNativePrepared? _prepared;
+  KugouEdition? _workerEdition;
   String? _token;
   String? _session;
   String _wiringStatus = '未启动';
@@ -176,17 +177,34 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   /// 未启动时只改内存配置，下一次 start 使用新值；已有认证连接时向同一
   /// runtime 发 stop + 新 start（新 session），不会再次调用原生 start()。
   /// 相同的 edition 幂等，不触发 worker 重启。
-  Future<void> setEdition(KugouEdition edition) {
+  Future<void> setEdition(KugouEdition edition) async {
     _throwIfUnavailable();
     if (edition == _edition) {
-      return Future<void>.value();
+      return;
     }
     _edition = edition;
-    final bool connected = _authenticated && _socket != null;
-    if (!connected) {
-      return Future<void>.value();
+    final Future<void>? pendingRestart = _restartFuture;
+    if (pendingRestart != null) {
+      // 已有 restart 在途：它可能已经按旧 edition 发出 start。等它结束后
+      // 若 worker 仍不是目标 edition，再补一次同 socket 的 stop/start。
+      try {
+        await pendingRestart;
+      } catch (_) {
+        // 失败状态由下面的 _throwIfUnavailable / 认证检查分类。
+      }
+      _throwIfUnavailable();
+      if (_edition != edition) {
+        // 更新的 setEdition 已接管，避免旧调用把 edition 切回去。
+        return;
+      }
     }
-    return restart();
+    if (!_authenticated || _socket == null) {
+      return;
+    }
+    if (_workerEdition == edition) {
+      return;
+    }
+    await restart();
   }
 
   /// 重启 worker；已有认证连接时向同一 runtime 发 stop + 新 start。
@@ -615,6 +633,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
 
     _ready = false;
+    final KugouEdition edition = _edition;
     _setWiring('启动 Worker', '等待 worker started（session=' + _session! + '）');
     final Completer<void> completer = _newCompleter();
     _workerStartCompleter = completer;
@@ -635,10 +654,11 @@ final class NodeHostBridgeChannel implements BridgeChannel {
           'TMPDIR': prepared.tmpDir,
           'RHINE_QQ_DEVICE_STATE_PATH': prepared.qqStatePath,
           'RHINE_KUGOU_DEVICE_STATE_PATH': prepared.kugouStatePath,
-          'RHINE_KUGOU_EDITION': _edition.wire,
+          'RHINE_KUGOU_EDITION': edition.wire,
         },
         'stderrLog': true,
       });
+      _workerEdition = edition;
       await completer.future;
     } finally {
       _workerStartTimer?.cancel();
@@ -750,6 +770,9 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   }
 
   void _onWorkerFinished(int? exitCode) {
+    // worker 已退出：先把未以换行结尾的 NDJSON 尾行交付，再处理生命周期。
+    // 否则下一次 start 复用同一 decoder 时会把旧尾部拼到新输出前面。
+    _flushOutputDecoder();
     final Completer<void>? completer = _workerStartCompleter;
     if (completer != null && !completer.isCompleted) {
       _failWorkerStart(
@@ -840,6 +863,8 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     if (_fatal || _closed) {
       return;
     }
+    // 致命退出同样先交付已缓冲的尾行，避免静默丢失。
+    _flushOutputDecoder();
     _fatal = true;
     _ready = false;
     final String reason = _sanitize(detail);

@@ -200,6 +200,53 @@ void main() {
     await ready.reader.cancel();
   });
 
+  test('worker 退出时 flush 未换行尾行，下一次 start 不拼接旧尾部', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    final Future<BridgeEnvelope> tail = channel.envelopes.first;
+    final Future<BridgeLifecycleEvent> exited = channel.lifecycle.firstWhere(
+      (BridgeLifecycleEvent event) =>
+          event.kind == BridgeLifecycleKind.workerExited,
+    );
+    // 没有换行的完整 JSON：只有 worker 退出时的 flush 才能交付。
+    ready.socket.add(_outputFrame(
+      ready.session,
+      '{"id":41,"body":{"ok":true}}',
+    ));
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'finished',
+      'session': ready.session,
+      'exitCode': 0,
+    }));
+    final BridgeEnvelope tailEnvelope =
+        await tail.timeout(const Duration(seconds: 2));
+    expect(tailEnvelope.id, 41);
+    await exited.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isFalse);
+
+    final Future<void> startAgain = channel.start();
+    final Map<String, Object?> startFrame = await ready.reader.next();
+    expect(startFrame['type'], 'start');
+    expect(startFrame['session'], ready.session);
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': ready.session,
+    }));
+    await startAgain.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+
+    final Future<BridgeEnvelope> next = channel.envelopes.first;
+    ready.socket.add(_outputFrame(
+      ready.session,
+      '{"id":42,"body":{"ok":true}}\n',
+    ));
+    final BridgeEnvelope nextEnvelope =
+        await next.timeout(const Duration(seconds: 2));
+    expect(nextEnvelope.id, 42, reason: '旧尾行不得拼接到新 worker 输出');
+    expect(platform.startRequests, hasLength(1));
+    await ready.reader.cancel();
+  });
+
   test('restart 发送旧 session 的 stop，再发送新 session 的 start', () async {
     final _ReadySocket ready = await _openReady();
     addTearDown(ready.socket.destroy);
@@ -266,6 +313,53 @@ void main() {
     await readyAgain.timeout(const Duration(seconds: 2));
     expect(channel.generation, 2);
     expect(channel.sessionId, nextSession);
+    await ready.reader.cancel();
+  });
+
+  test('restart 在途时 setEdition 会补一次切代，不丢新 edition', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    final Future<void> restartFuture = channel.restart();
+    final Map<String, Object?> firstStop = await ready.reader.next();
+    expect(firstStop['type'], 'stop');
+    expect(firstStop['session'], ready.session);
+
+    final Map<String, Object?> firstStart = await ready.reader.next();
+    expect(firstStart['type'], 'start');
+    expect(
+      _stringMap(firstStart['env'])['RHINE_KUGOU_EDITION'],
+      'standard',
+    );
+    final Object? firstSession = firstStart['session'];
+    expect(firstSession, isA<String>());
+
+    final Future<void> editionFuture = channel.setEdition(KugouEdition.concept);
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': firstSession,
+    }));
+    await restartFuture.timeout(const Duration(seconds: 2));
+
+    final Map<String, Object?> secondStop = await ready.reader.next();
+    expect(secondStop['type'], 'stop');
+    expect(secondStop['session'], firstSession);
+    final Map<String, Object?> secondStart = await ready.reader.next();
+    expect(secondStart['type'], 'start');
+    expect(
+      _stringMap(secondStart['env'])['RHINE_KUGOU_EDITION'],
+      'lite',
+    );
+    final Object? secondSession = secondStart['session'];
+    expect(secondSession, isA<String>());
+    expect(secondSession, isNot(firstSession));
+
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': secondSession,
+    }));
+    await editionFuture.timeout(const Duration(seconds: 2));
+    expect(channel.generation, 3);
+    expect(channel.sessionId, secondSession);
     await ready.reader.cancel();
   });
 
