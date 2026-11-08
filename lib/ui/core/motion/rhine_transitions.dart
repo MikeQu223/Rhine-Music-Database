@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 
-/// Forward drift curve for the shell page transition.
-const Curve _rhineEnterCurve = Curves.easeOutCubic;
-
-/// Reverse drift curve. Selected instead of [CurvedAnimation.reverseCurve]
-/// because [CurvedAnimation] attaches a status listener to its parent and is
-/// never disposed when built from [PageTransitionsBuilder.buildTransitions],
-/// which runs on every animation tick.
-const Curve _rhineExitCurve = Curves.easeInCubic;
+/// Drift curve for both directions of the shell page transition.
+///
+/// One curve is used for forward and reverse on purpose: picking a curve from
+/// [Animation.status] inside the builder makes the curve change mid-flight
+/// when a push is reversed before it settles, which snaps the slide and fade
+/// to a different value on that frame. A single decelerating curve keeps the
+/// gesture continuous in both directions.
+const Curve _rhineTransitionCurve = Curves.easeOutCubic;
 
 /// Fade window: the page is fully opaque once the push is 85 percent done.
 const Interval _rhineFadeInterval = Interval(0.0, 0.85, curve: Curves.easeOut);
@@ -34,17 +34,14 @@ Widget rhinePageTransition(
   if (reduceMotion) {
     return child;
   }
-  final Curve driftCurve = animation.status == AnimationStatus.reverse
-      ? _rhineExitCurve
-      : _rhineEnterCurve;
   final Animation<double> enter = animation.drive(
-    CurveTween(curve: driftCurve),
+    CurveTween(curve: _rhineTransitionCurve),
   );
   final Animation<double> fade = animation.drive(
     CurveTween(curve: _rhineFadeInterval),
   );
   final Animation<double> depth = secondaryAnimation.drive(
-    CurveTween(curve: _rhineEnterCurve),
+    CurveTween(curve: _rhineTransitionCurve),
   );
   return SlideTransition(
     position: Tween<Offset>(
@@ -149,12 +146,9 @@ class RhineSheetRoute<T> extends PageRouteBuilder<T> {
            if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
              return child;
            }
-           final Curve curve = animation.status == AnimationStatus.reverse
-               ? _rhineExitCurve
-               : _rhineEnterCurve;
-           final Animation<double> curved = animation.drive(
-             CurveTween(curve: curve),
-           );
+            final Animation<double> curved = animation.drive(
+              CurveTween(curve: _rhineTransitionCurve),
+            );
            return SlideTransition(
              position: Tween<Offset>(
                begin: const Offset(0.0, 0.08),
