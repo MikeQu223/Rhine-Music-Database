@@ -45,9 +45,17 @@ class GatewayAccountRepository implements AccountRepository {
     }
     try {
       return await _gateway.account();
+    } on MusicFailure catch (error) {
+      // 仅确定失效才删凭据；离线/超时保留，等待下次启动重试。
+      if (error.isAuthExpired) {
+        _log?.call('credential.invalid ' + error.toString());
+        await logout();
+      } else {
+        _log?.call('credential.restore-failed ' + error.toString());
+      }
+      return null;
     } catch (error) {
-      _log?.call('credential.invalid ' + error.toString());
-      await logout();
+      _log?.call('credential.restore-failed ' + error.toString());
       return null;
     }
   }
@@ -82,11 +90,16 @@ class GatewayAccountRepository implements AccountRepository {
       );
       final createData = asJsonMap(created['data']);
       image = asString(createData?['qrimg']);
-      if (!RegExp('^data:image/(png|jpeg|gif|webp);base64,').hasMatch(image)) {
+      // 酷狗适配器返回裸 base64，QQ 返回完整 data URL；两种都接受。
+      if (!RegExp('^data:image/(png|jpeg|gif|webp);base64,').hasMatch(image) &&
+          !RegExp(r'^[A-Za-z0-9+/=\s]+$').hasMatch(image)) {
         throw const MusicFailure(
           kind: MusicFailureKind.upstreamFormat,
           message: '二维码图片格式无效',
         );
+      }
+      if (image.isNotEmpty && !image.startsWith('data:')) {
+        image = 'data:image/png;base64,' + image;
       }
     }
     return QrLoginChallenge(provider: _provider, key: key, imageData: image);
