@@ -274,8 +274,8 @@ function ensureNativeInputs(mode, native) {
     }
     console.log(
         '[build-flutter-android] 未找到 libnode.so/assets/node；按 Gradle 现状构建不含 NodeHost 的纯 Dart debug 包。' +
-            'productionNodeHost 无法启动；B-04（依赖锁）、B-06（release Vulkan 未证实）、B-07（原生输入缺失）' +
-            '仍是阻塞，不能把该结果当作功能完整的 debug 应用。需要 Node 时加 --prepare。',
+            'productionNodeHost 无法启动；B-04（依赖锁）、B-07（原生输入缺失）仍是阻塞，' +
+            '不能把该结果当作功能完整的 debug 应用；B-06（release Vulkan 未证实）只影响 release/设备验证。需要 Node 时加 --prepare。',
     );
 }
 
