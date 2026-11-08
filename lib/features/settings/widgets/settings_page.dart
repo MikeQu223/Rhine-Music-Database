@@ -37,9 +37,17 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _ensureLoaded() {
-    if (!_controller.loaded) {
-      unawaited(_controller.load());
+    if (_controller.loaded) {
+      return;
     }
+    // 推迟到当前构建结束：load() 会同步 notifyListeners，
+    // 若宿主已监听新控制器，构建期通知会触发 setState during build。
+    scheduleMicrotask(() {
+      if (!mounted || _controller.loaded) {
+        return;
+      }
+      unawaited(_controller.load());
+    });
   }
 
   @override
