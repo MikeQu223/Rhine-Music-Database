@@ -92,7 +92,26 @@ void main() {
     store = SessionStore(document, log: logs.add);
     await document.write('{"version":1e401,"provider":"qq"}');
     expect(await store.load(), isNull);
+    expect(logs, hasLength(1));
     expect(logs.single, startsWith('session.version-mismatch'));
+  });
+
+  test('字符串与非整数版本按版本不符丢弃', () async {
+    for (final String version in <String>['"2"', '"1"', '1.5', 'true']) {
+      final logs = <String>[];
+      store = SessionStore(document, log: logs.add);
+      await document.write('{"version":' + version + ',"provider":"qq"}');
+      expect(await store.load(), isNull, reason: version);
+      expect(logs, hasLength(1), reason: version);
+      expect(logs.single, startsWith('session.version-mismatch'), reason: version);
+    }
+  });
+
+  test('缺失版本号仍按旧档接受', () async {
+    await document.write('{"provider":"qq"}');
+    final restored = await store.load();
+    expect(restored, isNotNull);
+    expect(restored!.provider, MusicProvider.qq);
   });
 
   test('损坏 JSON 返回 null 并记录日志', () async {
