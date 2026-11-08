@@ -5,6 +5,7 @@
 #include "Engine.h"
 #include "DiscGeometry.h"
 #include "RhiScene.h"
+#include "SceneFixtureExport.h"
 #include "fg/FgCapability.h"
 #include "fg/FgStats.h"
 #include "render/MemoryProbe.h"
@@ -1468,6 +1469,22 @@ void Engine::snapshot(QString path) {
     QFile file(path + "/qt-state.json");
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(m_frame).toJson());
+    }
+    // 离线 fixture 只在原生缓冲全部校验通过后才落盘；先尝试移除上一次导出的旧文件，
+    // 避免本次失败时留下与当前 qt-state.json 不匹配的可误认 artifact。
+    // 若旧文件存在但移除失败，记录 qCritical；旧 artifact 可能残留。
+    const QString fixturePath = path + "/qt-scene-fixture.json";
+    if (QFile::exists(fixturePath) && !QFile::remove(fixturePath)) {
+        qCritical("scene fixture stale artifact removal failed: %s", qPrintable(fixturePath));
+    }
+    const auto fixture = SceneFixtureExport::build(m_frame, scene.drawBuffers);
+    if (!fixture.ok) {
+        qCritical("scene fixture export failed: %s", qPrintable(fixture.error));
+        return;
+    }
+    QString fixtureError;
+    if (!SceneFixtureExport::write(fixturePath, fixture.document, &fixtureError)) {
+        qCritical("scene fixture write failed: %s", qPrintable(fixtureError));
     }
 }
 /** 独立包离线验收直接检查原生状态、原始模型与实际 QRhi 输出，不创建脚本引擎。 */
