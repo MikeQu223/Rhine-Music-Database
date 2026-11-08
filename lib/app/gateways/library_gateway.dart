@@ -198,7 +198,7 @@ class BridgeLibraryGateway implements LibraryGateway {
           : 'local-' + _timestamp().toRadixString(36);
       return Playlist.fromItem(
         MediaItem(
-          provider: gateway.provider,
+          provider: gateway.provider.wire,
           kind: MediaKind.playlist,
           id: playlistId,
           title: name,
