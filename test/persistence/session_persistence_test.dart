@@ -11,6 +11,7 @@ class FakeSessionDocumentStore implements SessionDocumentStore {
   FakeSessionDocumentStore([this.content]);
 
   String? content;
+  String? Function(int read)? readContent;
   int reads = 0;
   int writes = 0;
   bool failRead = false;
@@ -21,7 +22,7 @@ class FakeSessionDocumentStore implements SessionDocumentStore {
 
   @override
   Future<String?> read() async {
-    reads++;
+    final int index = reads++;
     final Completer<void>? gate = readGate;
     if (gate != null) {
       await gate.future;
@@ -29,7 +30,7 @@ class FakeSessionDocumentStore implements SessionDocumentStore {
     if (failRead) {
       throw StateError('read failed');
     }
-    return content;
+    return readContent?.call(index) ?? content;
   }
 
   @override
@@ -1160,12 +1161,11 @@ void main() {
       final Completer<void> gate = Completer<void>();
       document.readGate = gate;
       int applies = 0;
+      Future<void> apply(SessionSnapshot snapshot) async {
+        applies++;
+      }
 
-      Future<SessionRestoreResult> start() => controller.restore(
-            apply: (SessionSnapshot snapshot) async {
-              applies++;
-            },
-          );
+      Future<SessionRestoreResult> start() => controller.restore(apply: apply);
       final Future<SessionRestoreResult> first = start();
       final Future<SessionRestoreResult> second = start();
       await Future<void>.delayed(Duration.zero);
@@ -1178,6 +1178,124 @@ void main() {
       for (final SessionRestoreResult result in results) {
         expect(result.outcome, SessionRestoreOutcome.restored);
       }
+    });
+
+    test('serializes concurrent restores with different apply callbacks', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot().toJson()),
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(),
+        readScope: () => const SessionScope(
+          provider: MusicProvider.netease,
+          edition: KugouEdition.standard,
+          uid: 'user-1',
+        ),
+      );
+      final Completer<void> gate = Completer<void>();
+      document.readGate = gate;
+      int firstApplies = 0;
+      int secondApplies = 0;
+
+      final Future<SessionRestoreResult> first = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          firstApplies++;
+        },
+      );
+      final Future<SessionRestoreResult> second = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          secondApplies++;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(document.reads, 1);
+
+      gate.complete();
+      final List<SessionRestoreResult> results =
+          await Future.wait(<Future<SessionRestoreResult>>[first, second]);
+      expect(document.reads, 2);
+      expect(firstApplies, 1);
+      expect(secondApplies, 1);
+      for (final SessionRestoreResult result in results) {
+        expect(result.outcome, SessionRestoreOutcome.restored);
+      }
+    });
+
+    test('runs a different-scope restore after the in-flight restore', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore();
+      document.readContent = (int read) => jsonEncode(
+            (read == 0
+                    ? ownedSnapshot(uid: 'user-a')
+                    : ownedSnapshot(uid: 'user-b'))
+                .toJson(),
+          );
+      SessionScope scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-a',
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(),
+        readScope: () => scope,
+      );
+      final Completer<void> gate = Completer<void>();
+      document.readGate = gate;
+      int firstApplies = 0;
+      int secondApplies = 0;
+
+      final Future<SessionRestoreResult> first = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          firstApplies++;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      scope = const SessionScope(
+        provider: MusicProvider.netease,
+        edition: KugouEdition.standard,
+        uid: 'user-b',
+      );
+      final Future<SessionRestoreResult> second = controller.restore(
+        apply: (SessionSnapshot snapshot) async {
+          secondApplies++;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      gate.complete();
+      final List<SessionRestoreResult> results =
+          await Future.wait(<Future<SessionRestoreResult>>[first, second]);
+      expect(firstApplies, 0);
+      expect(secondApplies, 1);
+      expect(results[0].outcome, SessionRestoreOutcome.staleScope);
+      expect(results[1].outcome, SessionRestoreOutcome.restored);
+    });
+
+    test('does not deadlock when apply awaits requestSave', () async {
+      final FakeSessionDocumentStore document = FakeSessionDocumentStore(
+        jsonEncode(ownedSnapshot().toJson()),
+      );
+      final SessionPersistenceController controller = SessionPersistenceController(
+        store: SessionStore(document),
+        capturePlayback: () => makePlayback(),
+        readScope: () => const SessionScope(
+          provider: MusicProvider.netease,
+          edition: KugouEdition.standard,
+          uid: 'user-1',
+        ),
+      );
+
+      final SessionRestoreResult result = await controller
+          .restore(
+            apply: (SessionSnapshot snapshot) async {
+              await controller.requestSave();
+            },
+          )
+          .timeout(const Duration(seconds: 1));
+      expect(result.outcome, SessionRestoreOutcome.restored);
+      await controller.flush();
+      expect(document.writes, 1);
     });
 
     test('defers saves issued during restore until apply completes', () async {
