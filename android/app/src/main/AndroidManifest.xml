@@ -14,7 +14,8 @@
         android:label="RHINE MUSIC DATABASE"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config">
         <!-- M0 §3.7：Flutter GPU 必须显式开启；Impeller 后端写为 Vulkan（小写，引擎按
              flutter_main.cc 的 == "vulkan" 比较）。pinned Flutter 3.47.8 的 ImpellerBackend
              Flag 允许在 release 读取，但 flutter_main.cc 的 SelectedRenderingAPI 把
