@@ -8,7 +8,7 @@ library;
 
 import 'dart:async';
 
-import '../bridge/bridge.dart';
+import '../bridge/bridge_types.dart';
 import '../data/key_value_store.dart';
 import '../features/accounts/accounts.dart';
 import '../features/settings/settings.dart';
@@ -80,12 +80,14 @@ class AppComposition {
   /// 宿主层的接线实现（`lib/bootstrap/node_host_bridge_channel.dart`，同为
   /// [NodeHostBridgeChannel] 这个名字）实现同一契约；该目录不在本分支时占位保持
   /// 默认，状态页因此只报“未接线”。组合根不调用 [BridgeChannel.start]，也不替
-  /// 宿主声明连接成功。
+  /// 宿主声明连接成功；通道的生命周期由注入方持有，组合根既不 start 也不 close。
   final BridgeChannel nodeHost;
 
   /// 状态页可读的接线口径；通道没有实现 [NodeHostWiring] 时返回 null。
   NodeHostWiring? get nodeHostWiring {
-    final BridgeChannel channel = nodeHost;
+    // [BridgeChannel] 与 [NodeHostWiring] 互不相关，is 提升只在被测类型是变量
+    // 静态类型的子类型时发生，因此先退到 Object 再测类型，避免返回 BridgeChannel?。
+    final Object channel = nodeHost;
     return channel is NodeHostWiring ? channel : null;
   }
 

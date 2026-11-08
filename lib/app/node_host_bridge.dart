@@ -421,6 +421,7 @@ final class NodeHostStartFrame {
 /// 组合根把通道交给状态页展示时只读这两个字段，因此不必依赖具体通道类型：
 /// 实现了本接口的通道自报口径；没实现的通道由状态页按“未声明启动”呈现。
 /// 本库的占位通道永远报告 [NodeHostBridgeChannel.wiring]，绝不会报告已连接。
+/// 口径接口暂留在 lib/app：宿主层实现它需要反向 import，后续适合下沉到 lib/bridge。
 abstract interface class NodeHostWiring {
   /// 状态页第一列的文案，例如“未接线”。
   String get wiringStatus;
