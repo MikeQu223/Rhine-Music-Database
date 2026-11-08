@@ -48,6 +48,13 @@ void main() {
     expect(values.last.id, '6');
   });
 
+  test('迁移时只接受 song 与安全 id', () async {
+    await kv.write('play-history', '[{"kind":"album","id":"1"},{"kind":"song","id":"bad id"},{"kind":"song","id":"ok-1","provider":"netease","title":"保留"}]');
+    final store = PlayHistoryStore(kv);
+    final values = await store.load();
+    expect(values.map((item) => item.id).toList(), ['ok-1']);
+  });
+
   test('损坏的播放历史不会阻塞加载', () async {
     await kv.write('play-history', '{oops');
     final store = PlayHistoryStore(kv);
