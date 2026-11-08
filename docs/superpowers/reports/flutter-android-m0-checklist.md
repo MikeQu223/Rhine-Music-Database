@@ -8,7 +8,7 @@ adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。除 §3 
 device-gated 项状态均为「未验证」。
 **当前结论：M0 不具备通过条件**——#6 已有静态失败证据，#1–#4 被 Dart 侧未实现阻塞，其余项无设备验证。
 
-**文档同步（2026-11-08）**：仅按固定来源 `e7ab199` / `03dda999` 校正系统栏 API 口径与来源提交列表；未新增验证，§3 门禁状态不变。
+**文档同步（2026-11-08）**：仅按固定来源 `e7ab199` / `03dda999` 校正系统栏、NodeHost 与资源脚本三处口径及来源提交列表；未新增验证，§3 门禁状态不变。
 
 **范围现状**：本 worktree 只完成 M0 的 Android 原生承载（`android/**`、`scripts/**`）。Dart 侧 M0
 （替换 `lib/main.dart` 模板、`MusicGateway`、回环 `ServerSocket`、`just_audio`/`audio_service`、
@@ -71,7 +71,7 @@ device-gated 项状态均为「未验证」。
 `fix(android): 整合 M0 NodeHost 状态、系统栏与资源目录修正`；3 files，+10/−8）。
 其 `MainActivity.kt`、`NodeHost.kt`、`scripts/prepare-flutter-android-bundle.cjs`
 三个 blob 与来源 `e7ab199` 逐字一致；`e7ab199` 是来源分支的 docs 同步提交
-（本清单的系统栏口径与上述三个源码修正提交即据此校准）。审查回执：
+（本清单的系统栏口径即据此校准；上述三个提交是 `e7ab199` 之前的源码修正）。审查回执：
 `012ed3f6-0433-4ed7-8c8f-cade340014a0`（ginka / deepseek-v4.1-flash / max，
 只读递归）2026-11-08 11:08 返回 `APPROVE_WITH_MINOR`，无代码 finding。
 本次同步只改本文档，不改源码，不改变任何 gate 结论。
