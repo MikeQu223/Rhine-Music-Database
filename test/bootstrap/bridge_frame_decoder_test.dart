@@ -6,7 +6,7 @@ import 'package:rhine_music_database/bootstrap/bridge_frame_decoder.dart';
 /// 运行时写回环 socket 的一帧：JSON.stringify(message) + '\n'
 /// （MusicBridge/ios-runtime.cjs:13）。
 List<int> frameOf(Map<String, Object?> message) =>
-    utf8.encode(jsonEncode(message) + '\n');
+    utf8.encode('${jsonEncode(message)}\n');
 
 /// 与 Buffer#toString('base64') 等价（ios-runtime.cjs:58/63）。
 String base64Of(String text) => base64Encode(utf8.encode(text));
@@ -100,7 +100,7 @@ void main() {
     expect(decoder.droppedStaleFrames, 2);
   });
 
-  test('会话未建立（session 为空）时会话域帧一律丢弃', () {
+  test('会话未建立（session 为空）时会话域帧被丢弃，system-trust 例外', () {
     final decoder = BridgeFrameDecoder(session: '');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
     final frames = decoder.add(<int>[
@@ -108,12 +108,15 @@ void main() {
       ...frameOf(<String, Object?>{
         'type': 'system-trust',
         'session': 's1',
-        'requestId': 'r1',
+        'id': '1',
       }),
     ]);
 
-    expect(frames, isEmpty);
-    expect(decoder.droppedStaleFrames, 2);
+    // system-trust 不参与会话过滤：iOS 宿主在会话逻辑之前单独处理它且不比较 session
+    // （BridgeProcessIOS.cpp:70–77），丢弃等于让一次信任评估静默消失。
+    expect(frames, hasLength(1));
+    expect((frames.single as BridgeSystemTrustFrame).session, 's1');
+    expect(decoder.droppedStaleFrames, 1);
   });
 
   test('finished 允许缺 exitCode（被信号杀死），非整数只丢这一帧', () {
@@ -181,30 +184,43 @@ void main() {
 
   test('单帧上限：恰好等于上限放行，超一字节即终止；未结束帧同样计界', () {
     // 上限按「单帧字节数（不含分隔符）」计，与 Qt 的 48 MiB abort 同向不同口径。
+    // 边界帧本身必须是**能解出来的**帧，否则「放行」只证明非法 JSON 被拒，证明不了上限。
+    final List<int> frame = frameOf(<String, Object?>{
+      'type': 'stderr',
+      'session': 's1',
+      'data': base64Of('x'),
+    });
+    final int size = frame.length - 1; // 不含结尾的换行
+
     final boundary = BridgeFrameDecoder(
       session: 's1',
       requireHandshake: false,
-      maxFrameBytes: 8,
+      maxFrameBytes: size,
     );
-    final atLimit = boundary.add(utf8.encode('01234567\n'));
-    expect((atLimit.single as BridgeFrameRejected).terminal, isFalse);
+    final atLimit = boundary.add(frame);
+    expect(utf8.decode((atLimit.single as BridgeStderrFrame).bytes), 'x');
     expect(boundary.isTerminated, isFalse);
+    expect(boundary.pendingBytes, 0);
 
     final overLimit = BridgeFrameDecoder(
       session: 's1',
       requireHandshake: false,
-      maxFrameBytes: 8,
+      maxFrameBytes: size,
     );
-    final over = overLimit.add(utf8.encode('012345678\n'));
+    final over = overLimit.add(<int>[
+      ...frame.sublist(0, size),
+      0x20,
+      BridgeFrameProtocol.delimiter,
+    ]);
     expect((over.single as BridgeFrameRejected).terminal, isTrue);
     expect(overLimit.isTerminated, isTrue);
 
     final unfinished = BridgeFrameDecoder(
       session: 's1',
       requireHandshake: false,
-      maxFrameBytes: 8,
+      maxFrameBytes: size,
     );
-    final partial = unfinished.add(utf8.encode('0123456789'));
+    final partial = unfinished.add(<int>[...frame.sublist(0, size), 0x20]);
     expect((partial.single as BridgeFrameRejected).terminal, isTrue);
     expect(unfinished.pendingBytes, 0);
   });
@@ -224,40 +240,52 @@ void main() {
     expect(decoder.isTerminated, isFalse);
   });
 
-  test('未知类型原样交付，且不参与会话过滤', () {
+  test('未知类型也参与会话过滤：旧会话丢弃、同会话原样交付', () {
+    // runtime 目前只发 6 种 type，是封闭集合；但过滤口径不能依赖这一点，
+    // 否则新增一个 type 就等于给旧会话开了一条跨会话的通道（Qt 侧一律过滤）。
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
-    final frames = decoder.add(
-      frameOf(<String, Object?>{'type': 'trace', 'session': 'old', 'seq': 7}),
-    );
+    final frames = decoder.add(<int>[
+      ...frameOf(<String, Object?>{'type': 'trace', 'session': 'old', 'seq': 7}),
+      ...frameOf(<String, Object?>{'type': 'trace', 'session': 's1', 'seq': 8}),
+    ]);
 
     final unsupported = frames.single as BridgeUnsupportedFrame;
     expect(unsupported.type, 'trace');
-    expect(unsupported.payload['seq'], 7);
-    expect(decoder.droppedStaleFrames, 0);
+    expect(unsupported.payload['seq'], 8);
+    expect(decoder.droppedStaleFrames, 1);
   });
 
   test('system-trust 的整帧内容原样交付给传输层', () {
+    // 线上字段就是 worker 那条消息加 session（ios-runtime.cjs:53–55 的 {...message, session}）：
+    // ios-system-trust.cjs:26 postMessage({type, id, hostname, certificates})。
+    // 宿主回包必须带 id（BridgeProcessIOS.cpp:74–79 只读 message["id"]）。
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
     final frames = decoder.add(
       frameOf(<String, Object?>{
         'type': 'system-trust',
         'session': 's1',
-        'requestId': 'r1',
-        'decision': 'grant',
+        'id': '1',
+        'hostname': 'example.com',
+        'certificates': <String>['MIIB'],
       }),
     );
 
     final trust = frames.single as BridgeSystemTrustFrame;
     expect(trust.session, 's1');
-    expect(trust.payload['requestId'], 'r1');
-    expect(trust.payload['decision'], 'grant');
+    expect(trust.payload['id'], '1');
+    expect(trust.payload['hostname'], 'example.com');
+    expect(trust.payload['certificates'], <String>['MIIB']);
   });
 
-  test('reset 清空半帧与握手状态，终止后可复用', () {
+  test('reset 清空半帧、丢弃计数与握手状态，终止后可复用', () {
     final decoder = BridgeFrameDecoder(session: 's1');
-    decoder.add(utf8.encode('{"token":"tok"}\n{"type":"out'));
+    decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
+    // 先制造一次旧会话丢弃，好让 reset 之后 droppedStaleFrames == 0 不是空转断言。
+    decoder.add(frameOf(<String, Object?>{'type': 'started', 'session': 'old'}));
+    expect(decoder.droppedStaleFrames, 1);
+    decoder.add(utf8.encode('{"type":"out'));
     expect(decoder.handshakeComplete, isTrue);
     expect(decoder.pendingBytes, greaterThan(0));
 
@@ -277,5 +305,111 @@ void main() {
     decoder.reset(session: 's3');
     expect(decoder.isTerminated, isFalse);
     expect(decoder.terminalReason, isNull);
+  });
+
+
+  test('空 chunk 既不解帧也不改变状态', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+
+    expect(decoder.add(<int>[]), isEmpty);
+    expect(decoder.handshakeComplete, isFalse);
+    expect(decoder.isTerminated, isFalse);
+  });
+
+  test('帧不是合法 UTF-8 时只丢这一帧', () {
+    final decoder = BridgeFrameDecoder(session: 's1', requireHandshake: false);
+    final frames = decoder.add(<int>[
+      0xff,
+      0xfe,
+      BridgeFrameProtocol.delimiter,
+    ]);
+
+    final rejected = frames.single as BridgeFrameRejected;
+    expect(rejected.reason, '帧不是合法 UTF-8');
+    expect(rejected.terminal, isFalse);
+    expect(decoder.isTerminated, isFalse);
+  });
+
+  test('requireHandshake 为 false 时首帧直接按类型分派', () {
+    final decoder = BridgeFrameDecoder(session: 's1', requireHandshake: false);
+    final frames = decoder.add(
+      frameOf(<String, Object?>{'type': 'started', 'session': 's1'}),
+    );
+
+    expect((frames.single as BridgeStartedFrame).session, 's1');
+    expect(decoder.handshakeComplete, isFalse);
+  });
+
+  test('session 不是字符串的帧按旧会话丢弃', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+    decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
+    final frames = decoder.add(
+      frameOf(<String, Object?>{'type': 'started', 'session': 42}),
+    );
+
+    expect(frames, isEmpty);
+    expect(decoder.droppedStaleFrames, 1);
+  });
+
+  test('握手期坏帧一律终止（Qt 对首行垃圾必 abort）', () {
+    for (final List<int> bytes in <List<int>>[
+      <int>[0x78, 0x0a], // 不是 JSON
+      utf8.encode('{oops}\n'),
+      <int>[0xff, 0xfe, BridgeFrameProtocol.delimiter], // 不是合法 UTF-8
+      utf8.encode('[1,2]\n'), // 是 JSON，但不是对象
+    ]) {
+      final decoder = BridgeFrameDecoder(session: 's1');
+      final frames = decoder.add(bytes);
+
+      final rejected = frames.single as BridgeFrameRejected;
+      expect(rejected.terminal, isTrue);
+      expect(decoder.isTerminated, isTrue);
+    }
+  });
+
+  test('一帧跨两批到达也能拼回', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+    decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
+    final List<int> frame = frameOf(<String, Object?>{
+      'type': 'output',
+      'session': 's1',
+      'data': base64Of('跨批'),
+    });
+    final int cut = frame.length ~/ 2;
+
+    expect(decoder.add(frame.sublist(0, cut)), isEmpty);
+    expect(decoder.pendingBytes, cut);
+
+    final frames = decoder.add(frame.sublist(cut));
+    expect(utf8.decode((frames.single as BridgeOutputFrame).bytes), '跨批');
+    expect(decoder.pendingBytes, 0);
+  });
+
+  test('小帧之后紧跟超限残帧：先交付小帧，再终止并清空缓冲', () {
+    final decoder = BridgeFrameDecoder(
+      session: 's1',
+      requireHandshake: false,
+      maxFrameBytes: 8,
+    );
+    final first = decoder.add(utf8.encode('{"a":1}\n'));
+    expect((first.single as BridgeFrameRejected).terminal, isFalse);
+    expect(decoder.isTerminated, isFalse);
+
+    // 残帧的界要扣掉本批已交付的前缀（decoder 里是 length - consumed）。
+    final second = decoder.add(utf8.encode('0123456789'));
+    expect((second.single as BridgeFrameRejected).terminal, isTrue);
+    expect(decoder.pendingBytes, 0);
+  });
+
+  test('reset 之后可以成功重握手', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+    decoder.add(frameOf(<String, Object?>{'token': 'tok'}));
+    decoder.reset(session: 's2');
+
+    final frames = decoder.add(frameOf(<String, Object?>{'token': 'tok2'}));
+
+    expect((frames.single as BridgeHandshakeFrame).token, 'tok2');
+    expect(decoder.handshakeComplete, isTrue);
+    expect(decoder.droppedStaleFrames, 0);
   });
 }

@@ -57,10 +57,14 @@ abstract final class BridgeFrameProtocol {
 
 /// 一帧已解码的运行时消息。
 ///
-/// 会话域帧（[BridgeStartedFrame] / [BridgeOutputFrame] / [BridgeErrorFrame] /
-/// [BridgeFinishedFrame] / [BridgeSystemTrustFrame]）只有在帧内 `session` 等于
-/// [BridgeFrameDecoder.session] 时才会交付，所以被交付的这类帧 `session` 一定等于
-/// 当前会话；[BridgeStderrFrame] 故意不做会话过滤（与 Qt 同规则）。
+/// 帧内 `session` 必须等于 [BridgeFrameDecoder.session] 才会交付的，是
+/// [BridgeStartedFrame] / [BridgeOutputFrame] / [BridgeErrorFrame] /
+/// [BridgeFinishedFrame] 以及**所有未知类型**。两类例外：
+/// - [BridgeStderrFrame]：Qt 在会话过滤之前处理它（BridgeProcessAndroid.cpp:248–253），
+///   旧 Worker 崩溃的最后一行只能靠它留下来。
+/// - [BridgeSystemTrustFrame]：iOS 宿主在交给会话逻辑之前单独处理，且不比较 session，
+///   只把帧自带的 session 原样回包（BridgeProcessIOS.cpp:70–77）；这里若按会话丢弃，
+///   一次信任评估会静默消失，只剩 25 s 超时（ios-system-trust.cjs:18）后判不信任。
 sealed class BridgeRuntimeFrame {
   const BridgeRuntimeFrame();
 
@@ -128,7 +132,8 @@ final class BridgeFinishedFrame extends BridgeRuntimeFrame {
   final int? exitCode;
 }
 
-/// `type=system-trust`：iOS 的系统信任评估请求/结果，原样交付给传输层。
+/// `type=system-trust`：iOS 的系统信任评估请求/结果，原样交付给传输层；唯一不参与
+/// 会话过滤的已知类型（iOS 宿主在会话逻辑之前单独处理它，见 [BridgeRuntimeFrame]）。
 final class BridgeSystemTrustFrame extends BridgeRuntimeFrame {
   const BridgeSystemTrustFrame({required this.session, required this.payload});
 
@@ -138,7 +143,7 @@ final class BridgeSystemTrustFrame extends BridgeRuntimeFrame {
   final Map<String, Object?> payload;
 }
 
-/// 协议里没有的类型：不猜测语义，原样交付供传输层记录。
+/// 协议里没有的类型：不猜测语义，原样交付供传输层记录（会话过滤照常生效）。
 final class BridgeUnsupportedFrame extends BridgeRuntimeFrame {
   const BridgeUnsupportedFrame({
     required this.type,
@@ -176,15 +181,20 @@ final class BridgeFrameRejected extends BridgeRuntimeFrame {
 
 /// 增量分帧器：`add` 收字节、吐帧。
 ///
-/// 用法（传输层的 socket 数据回调）：
+/// 用法（传输层 socket 数据回调的节选；`_subscription` / `_socket` 由传输层持有）：
 /// ```dart
-/// for (final frame in decoder.add(bytes)) {
-///   switch (frame) {
-///     case BridgeFrameRejected(terminal: true):
-///       socket.destroy();
-///     case BridgeOutputFrame(:final bytes):
-///       stdout.write(bytes);
-///     // …
+/// void onData(List<int> chunk) {
+///   for (final BridgeRuntimeFrame frame in decoder.add(chunk)) {
+///     switch (frame) {
+///       case BridgeFrameRejected(terminal: true):
+///         // 等同 Qt 的 socket->abort()：先取消订阅再关连接；终止后不要再调 add。
+///         _subscription.cancel();
+///         _socket.destroy();
+///       case BridgeOutputFrame(:final bytes):
+///         _sink.add(bytes);
+///       default:
+///         break;
+///     }
 ///   }
 /// }
 /// ```
@@ -209,16 +219,9 @@ final class BridgeFrameDecoder {
   /// 单帧上限（字节，不含分隔符）。
   final int maxFrameBytes;
 
-  /// 是否要求首帧是 `{token}` 握手。
+  /// 是否识别首帧 `{token}` 握手。生产链路必须为 true（ios-runtime.cjs:16 必发令牌）；
+  /// 置 false 时握手帧不被识别，`{token}` 会落到「缺少 type 字段」，仅供离线用例。
   final bool requireHandshake;
-
-  static const Set<String> _sessionScoped = <String>{
-    BridgeFrameProtocol.started,
-    BridgeFrameProtocol.output,
-    BridgeFrameProtocol.error,
-    BridgeFrameProtocol.finished,
-    BridgeFrameProtocol.systemTrust,
-  };
 
   List<int> _pending = <int>[];
   int _scanned = 0;
@@ -296,7 +299,9 @@ final class BridgeFrameDecoder {
     return frames;
   }
 
-  /// 重连或换会话时清空缓冲与握手状态；[maxFrameBytes] / [requireHandshake] 不变。
+  /// 重连或换会话时清空缓冲、握手状态与丢弃计数；[maxFrameBytes] /
+  /// [requireHandshake] 不变。省略 [session] 表示「当前无会话」，此后所有会话域帧
+  /// 都会被丢弃，直到调用方显式赋值。
   void reset({String? session}) {
     this.session = session;
     _pending = <int>[];
@@ -320,15 +325,27 @@ final class BridgeFrameDecoder {
     try {
       text = utf8.decode(bytes);
     } on FormatException {
+      // 首帧必须是 {token}：Qt 把首行交给 fromJson().object()，垃圾输入得到空对象，
+      // 于是令牌比较必然失败、连接立刻 abort（BridgeProcessAndroid.cpp:79–85）。
+      // 这里若只丢一帧，第二行还能补上握手，而 Qt 永远不会接受这种连接。
+      if (awaitingHandshake) {
+        return _fail('首帧不是合法 UTF-8');
+      }
       return _reject('帧不是合法 UTF-8', null);
     }
     final Object? decoded;
     try {
       decoded = jsonDecode(text);
     } on FormatException {
+      if (awaitingHandshake) {
+        return _fail('首帧不是合法 JSON');
+      }
       return _reject('帧不是合法 JSON', null);
     }
     if (decoded is! Map) {
+      if (awaitingHandshake) {
+        return _fail('首帧不是 JSON 对象');
+      }
       return _reject('帧不是 JSON 对象', null);
     }
     final Map<String, Object?> message = <String, Object?>{};
@@ -349,7 +366,13 @@ final class BridgeFrameDecoder {
     }
     final String type = rawType;
     final String? frameSession = _readSession(message);
-    if (_sessionScoped.contains(type) && !_matchesCurrentSession(frameSession)) {
+    // 过滤口径 = Qt 两平台取并集：除 stderr（过滤之前处理）与 system-trust（iOS 单独
+    // 处理且不比较 session）之外，**一切**帧都要判会话，未知类型也不例外 ——
+    // 本类对未知类型是「原样交付」，若连过滤也放过，runtime 新增一个 type 就等于
+    // 给旧会话开了一条跨会话透传的通道。
+    final bool sessionExempt = type == BridgeFrameProtocol.stderr ||
+        type == BridgeFrameProtocol.systemTrust;
+    if (!sessionExempt && !_matchesCurrentSession(frameSession)) {
       _droppedStaleFrames += 1;
       return null;
     }
