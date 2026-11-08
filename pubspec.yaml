@@ -55,16 +55,20 @@ dependencies:
   #   flutter_secure_storage 11.2.0 sdk >=3.8.0 <4.0.0 / flutter >=3.19.0
   #   path_provider 2.1.6           sdk ^3.10.0 / flutter >=3.38.0
   #   cached_network_image 3.4.1    sdk ^3.0.0  / flutter >=3.10.0
-  # Those declared floors compare numerically against the intended toolchain
-  # (Dart 3.13.7 / Flutter 3.47.8, environment below): the highest Flutter
-  # floor is 3.38.0. That is a bound check, not a resolution or runtime result.
+  # Those six declared floors compare numerically against the intended
+  # toolchain (Dart 3.13.7 / Flutter 3.47.8, environment below): the highest
+  # floor among them is 3.38.0. That is a bound check on the manifest, not a
+  # resolution or runtime result.
   # cached_network_image stays on 3.4.1 on purpose: 4.0.x requires
   # flutter >=3.44.0 and adds a material_ui dependency that was not inspected.
   #
   # shared_preferences stays a range because only the 2.5.6 artifact was
-  # inspected (sdk ^3.11.0 / flutter >=3.41.0); <2.5.7 keeps resolution there,
-  # while 2.5.7 moves the SDK floors and 2.6.1 (sdk ^3.13.0 / flutter >=3.47.0)
-  # pulls in objective_c.
+  # inspected (sdk ^3.11.0 / flutter >=3.41.0). The range does NOT constrain
+  # its platform packages: 2.5.6 depends on shared_preferences_foundation
+  # ^2.5.0, and foundation 2.6.1 (sdk ^3.13.0 / flutter >=3.47.0) adds
+  # objective_c ^9.6.2. So resolution can still pull objective_c and demand
+  # flutter 3.47.0, leaving only a 0.0.8 margin. Pinning foundation would
+  # require a dependency_overrides entry, which is not added here.
   #
   # Still pending and deliberately not done here: `flutter pub get` and lock
   # regeneration, which would add the plugin closure (jni, objective_c,
