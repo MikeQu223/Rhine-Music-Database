@@ -15,6 +15,7 @@ Future<SearchController> pumpScreen(
   ValueChanged<MediaItem>? onPlayNext,
   ValueChanged<MediaItem>? onEnqueue,
   ValueChanged<MediaItem>? onAddToPlaylist,
+  VoidCallback? onLogin,
 }) async {
   final controller = SearchController(gateway: gateway);
   addTearDown(controller.dispose);
@@ -28,6 +29,7 @@ Future<SearchController> pumpScreen(
         onPlayNext: onPlayNext,
         onEnqueue: onEnqueue,
         onAddToPlaylist: onAddToPlaylist,
+        onLogin: onLogin,
       ),
     ),
   );
@@ -336,6 +338,58 @@ void main() {
 
     expect(controller.state.items, hasLength(40));
     expect(controller.state.error, isEmpty);
+  });
+
+  testWidgets('首屏取消显示取消态而不是错误或假空态', (tester) async {
+    var cancel = true;
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        if (cancel) {
+          throw searchFailure(MusicFailureKind.cancelled);
+        }
+        return searchPage(
+          <MediaItem>[searchItem(MediaKind.song, '1', title: '恢复')],
+        );
+      },
+    );
+    await pumpScreen(tester, gateway);
+
+    await tester.enterText(find.byKey(const Key('search.field')), 'x');
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('search.cancelled')), findsOneWidget);
+    expect(find.byKey(const Key('search.empty')), findsNothing);
+    expect(find.byKey(const Key('search.error')), findsNothing);
+
+    cancel = false;
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('恢复'), findsOneWidget);
+    expect(find.byKey(const Key('search.cancelled')), findsNothing);
+  });
+
+  testWidgets('登录失效显示去登录入口并回调会话层', (tester) async {
+    var logins = 0;
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        throw searchFailure(
+          MusicFailureKind.authExpired,
+          message: '登录已过期',
+        );
+      },
+    );
+    await pumpScreen(tester, gateway, onLogin: () => logins++);
+
+    await tester.enterText(find.byKey(const Key('search.field')), 'x');
+    await tester.tap(find.byKey(const Key('search.submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('search.error')), findsOneWidget);
+    expect(find.byKey(const Key('search.retry')), findsNothing);
+    await tester.tap(find.byKey(const Key('search.login')));
+    await tester.pump();
+    expect(logins, 1);
   });
 
   testWidgets('超长关键词在输入框下显示校验提示且不请求', (tester) async {
