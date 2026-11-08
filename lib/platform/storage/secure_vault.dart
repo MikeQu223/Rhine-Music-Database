@@ -30,7 +30,8 @@ class FlutterSecureVault implements SecureVault {
             const FlutterSecureStorage(
               // Android：命名空间决定插件私有的 SharedPreferences 文件名与
               // Keystore 别名前缀；默认算法是 Keystore RSA-OAEP-SHA256 包裹
-              // 数据密钥 + AES-GCM 数据加密（插件 minSdk 24）。
+              // 数据密钥 + AES-GCM 数据加密（应用 minSdk 24，见
+              // android/app/build.gradle.kts:159）。
               // resetOnError=false：单条记录不可解密时返回错误而不是清空
               // 全部账号；上层按“未登录”处理，不崩溃。
               aOptions: AndroidOptions(

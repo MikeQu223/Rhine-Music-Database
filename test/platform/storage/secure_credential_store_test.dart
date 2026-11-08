@@ -9,6 +9,7 @@ import 'package:rhine_music_database/platform/storage/secure_vault.dart';
 class _FakeVault implements SecureVault {
   final Map<String, String> values = <String, String>{};
   int deleteAllCalls = 0;
+  int writeCalls = 0;
   Object? readError;
   Object? writeError;
   Object? deleteError;
@@ -24,6 +25,7 @@ class _FakeVault implements SecureVault {
 
   @override
   Future<void> write(String key, String value) async {
+    writeCalls++;
     final error = writeError;
     if (error != null) {
       throw error;
@@ -241,7 +243,8 @@ void main() {
 
   test('不可序列化的记录不写入并映射为 unsupported', () async {
     final vault = _FakeVault();
-    final store = FlutterSecureCredentialStore(vault: vault);
+    final messages = <String>[];
+    final store = FlutterSecureCredentialStore(vault: vault, log: messages.add);
     final bad = CredentialRecord(
       provider: MusicProvider.qq,
       edition: 'standard',
@@ -252,14 +255,23 @@ void main() {
     await expectLater(
       store.write(bad),
       throwsA(
-        isA<MusicFailure>().having(
-          (value) => value.kind,
-          'kind',
-          MusicFailureKind.unsupported,
-        ),
+        isA<MusicFailure>()
+            .having(
+              (value) => value.kind,
+              'kind',
+              MusicFailureKind.unsupported,
+            )
+            .having(
+              (value) => value.message,
+              'message',
+              '凭据数据无法序列化，未保存登录凭据',
+            ),
       ),
     );
     expect(vault.values, isEmpty);
+    expect(vault.writeCalls, 0);
+    expect(messages, contains('credentials.encode-failed qq/standard'));
+    expect(messages.join('\n'), isNot(contains('uid-1')));
   });
 
   test('vault 命名空间稳定', () {
