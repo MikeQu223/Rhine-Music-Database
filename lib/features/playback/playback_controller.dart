@@ -351,6 +351,7 @@ class PlaybackController extends ChangeNotifier {
       _endedHandled = true;
       if (_trial) {
         _playing = false;
+        _requested = false;
         _status = '试听结束，请打开官方客户端播放完整版';
         unawaited(_safeStop());
         _notify();
@@ -515,6 +516,9 @@ class PlaybackController extends ChangeNotifier {
   Future<void> _advance(int direction) async {
     final row = queue.navigate(direction);
     if (row < 0) {
+      _playing = false;
+      _seekable = false;
+      _requested = false;
       _status = '队列已播放完';
       _notify();
       return;
