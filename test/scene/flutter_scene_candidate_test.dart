@@ -18,6 +18,7 @@ void main() {
     expect(camera.position.z, closeTo(fixture.frame.eye[2], 1e-4));
 
     final expected = Matrix4.fromList(fixture.frame.view);
+    expected.setRow(0, expected.getRow(0).scaled(-1.0));
     expected.setRow(2, expected.getRow(2).scaled(-1.0));
     final actual = camera.getViewMatrix();
     for (var index = 0; index < 16; index += 1) {
@@ -26,6 +27,10 @@ void main() {
     expect(camera.forward.x, closeTo(expected.getRow(2).x, 1e-6));
     expect(camera.forward.y, closeTo(expected.getRow(2).y, 1e-6));
     expect(camera.forward.z, closeTo(expected.getRow(2).z, 1e-6));
+    expect(actual.determinant(), closeTo(1.0, 1e-6));
+    expect(camera.right.x, closeTo(actual.getRow(0).x, 1e-6));
+    expect(camera.right.y, closeTo(actual.getRow(0).y, 1e-6));
+    expect(camera.right.z, closeTo(actual.getRow(0).z, 1e-6));
   });
 
   test('fixture projection converts Qt depth range to standard P01', () async {
@@ -35,7 +40,7 @@ void main() {
     final matrix = projection.matrix;
     final raw = fixture.frame.projection;
 
-    expect(matrix.storage[0], closeTo(raw[0], 1e-4));
+    expect(matrix.storage[0], closeTo(-raw[0], 1e-4));
     expect(matrix.storage[5], closeTo(raw[5], 1e-4));
     expect(matrix.storage[8], closeTo(-raw[8], 1e-4));
     expect(matrix.storage[9], closeTo(-raw[9], 1e-4));
@@ -56,6 +61,10 @@ void main() {
     expect(camera.hasNonFixturePose, isTrue);
     final rotated = Matrix4.copy(camera.getViewMatrix());
     expect(rotated.storage, isNot(orderedEquals(original.storage)));
+    expect(rotated.determinant(), closeTo(1.0, 1e-6));
+    expect(camera.right.x, closeTo(rotated.getRow(0).x, 1e-6));
+    expect(camera.right.y, closeTo(rotated.getRow(0).y, 1e-6));
+    expect(camera.right.z, closeTo(rotated.getRow(0).z, 1e-6));
 
     camera.zoom(1.1);
     camera.pan(3.0, -2.0, 1080.0);
@@ -101,6 +110,12 @@ void main() {
 
   test('entry constructor and non-Android probe do not touch GPU', () async {
     final entry = FlutterSceneVulkanEntry();
+    expect(entry.rejectIncompleteFixture, isTrue);
+    expect(
+      FlutterSceneVulkanEntry(rejectIncompleteFixture: false)
+          .rejectIncompleteFixture,
+      isFalse,
+    );
     expect(entry.engineName, contains('flutter_scene 0.24.3'));
     expect(entry.isLoaded, isFalse);
     expect(entry.drawBindings, isEmpty);
