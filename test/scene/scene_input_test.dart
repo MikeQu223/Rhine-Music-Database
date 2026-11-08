@@ -16,8 +16,13 @@ final class _RecordingSink implements SceneInputSink {
 
 void main() {
   group('SceneInputMapper', () {
-    test('单指只发旋转，不泄漏平移/缩放', () {
+    test('单指起始帧丢弃，之后只发旋转', () {
       final mapper = SceneInputMapper();
+      expect(
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+
       final events = mapper.map(
         pointerCount: 1,
         scale: 1.0,
@@ -71,45 +76,49 @@ void main() {
       );
     });
 
-    test('触点数量变化后的第一帧丢弃，单指复位缩放基线', () {
+    test('2 指转 1 指的首帧丢弃，不把捏合位移当旋转', () {
       final mapper = SceneInputMapper();
-      mapper.map(pointerCount: 1, scale: 1.0, dx: 2.0, dy: 2.0);
+      mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0);
+      mapper.map(pointerCount: 2, scale: 1.2, dx: 4.0, dy: 0.0);
+
       expect(
-        mapper.map(pointerCount: 2, scale: 1.0, dx: 10.0, dy: 10.0),
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 1.0, dy: 0.0),
         isEmpty,
-      );
-      expect(
-        mapper.map(pointerCount: 2, scale: 1.2, dx: 10.0, dy: 10.0),
-        hasLength(2),
       );
       expect(
         mapper.map(pointerCount: 1, scale: 1.0, dx: 1.0, dy: 0.0),
         hasLength(1),
       );
-      mapper.map(pointerCount: 2, scale: 2.0, dx: 0.0, dy: 0.0);
+    });
+
+    test('1 指转 2 指的首帧丢弃，并以该帧 scale 重建基线', () {
+      final mapper = SceneInputMapper();
+      mapper.map(pointerCount: 1, scale: 1.0, dx: 0.0, dy: 0.0);
+      mapper.map(pointerCount: 1, scale: 1.0, dx: 2.0, dy: 0.0);
+
       expect(
-        mapper.map(pointerCount: 2, scale: 2.0, dx: 0.0, dy: 0.0),
+        mapper.map(pointerCount: 2, scale: 1.3, dx: 10.0, dy: 10.0),
         isEmpty,
+      );
+      final events = mapper.map(
+        pointerCount: 2,
+        scale: 1.4,
+        dx: 0.0,
+        dy: 0.0,
+      );
+      expect(events, hasLength(1));
+      expect(
+        (events.single as SceneZoomInput).scale,
+        closeTo(1.4 / 1.3, 1e-12),
       );
     });
 
-    test('非法 scale 后丢弃下一帧，避免累计缩放被当成单帧增量', () {
+    test('三指及以上忽略，回到双指也先丢首帧', () {
       final mapper = SceneInputMapper();
-      mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0);
       expect(
-        mapper.map(pointerCount: 2, scale: double.infinity, dx: 0.0, dy: 0.0),
+        mapper.map(pointerCount: 3, scale: 1.0, dx: 4.0, dy: 4.0),
         isEmpty,
       );
-      expect(
-        mapper.map(pointerCount: 2, scale: 2.0, dx: 0.0, dy: 0.0),
-        isEmpty,
-      );
-      final events = mapper.map(pointerCount: 2, scale: 3.0, dx: 0.0, dy: 0.0);
-      expect((events.single as SceneZoomInput).scale, closeTo(1.5, 1e-12));
-    });
-
-    test('三指及以上忽略，不猜测未定义手势', () {
-      final mapper = SceneInputMapper();
       expect(
         mapper.map(pointerCount: 3, scale: 1.0, dx: 4.0, dy: 4.0),
         isEmpty,
@@ -117,6 +126,10 @@ void main() {
       expect(
         mapper.map(pointerCount: 2, scale: 1.0, dx: 4.0, dy: 4.0),
         isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 2, scale: 1.2, dx: 4.0, dy: 4.0),
+        hasLength(2),
       );
     });
 
@@ -130,6 +143,89 @@ void main() {
       expect(
         mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0),
         isEmpty,
+      );
+    });
+
+    test('非法 scale 不让下一帧吐出整段累计缩放', () {
+      final mapper = SceneInputMapper();
+      mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0);
+      final first = mapper.map(
+        pointerCount: 2,
+        scale: 1.5,
+        dx: 0.0,
+        dy: 0.0,
+      );
+      expect((first.single as SceneZoomInput).scale, 1.5);
+
+      expect(
+        mapper.map(pointerCount: 2, scale: double.nan, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+      // 非法帧不重置基线；下一合法帧只重新锚定，不发出 1.6 倍突跳。
+      expect(
+        mapper.map(pointerCount: 2, scale: 1.6, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+      final next = mapper.map(
+        pointerCount: 2,
+        scale: 1.8,
+        dx: 0.0,
+        dy: 0.0,
+      );
+      expect(
+        (next.single as SceneZoomInput).scale,
+        closeTo(1.8 / 1.6, 1e-12),
+      );
+    });
+
+    test('非法指针数或非有限位移显式报错', () {
+      final mapper = SceneInputMapper();
+      expect(
+        () => mapper.map(pointerCount: -1, scale: 1.0, dx: 0.0, dy: 0.0),
+        throwsArgumentError,
+      );
+      expect(
+        () => mapper.map(pointerCount: 1, scale: 1.0, dx: double.nan, dy: 0.0),
+        throwsArgumentError,
+      );
+    });
+
+    test('reset 后下一帧重新丢弃', () {
+      final mapper = SceneInputMapper();
+      mapper.map(pointerCount: 1, scale: 1.0, dx: 0.0, dy: 0.0);
+      mapper.map(pointerCount: 1, scale: 1.0, dx: 2.0, dy: 0.0);
+
+      mapper.reset();
+      expect(
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 2.0, dy: 0.0),
+        isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 2.0, dy: 0.0),
+        hasLength(1),
+      );
+    });
+
+    test('零触点不发旋转', () {
+      final mapper = SceneInputMapper();
+      expect(
+        mapper.map(pointerCount: 0, scale: 1.0, dx: 5.0, dy: 5.0),
+        isEmpty,
+      );
+    });
+
+    test('返回的列表不可变', () {
+      final mapper = SceneInputMapper();
+      mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0);
+      final events = mapper.map(
+        pointerCount: 2,
+        scale: 1.2,
+        dx: 1.0,
+        dy: 1.0,
+      );
+      expect(
+        () => events.add(const SceneResetInput()),
+        throwsA(isA<UnsupportedError>()),
       );
     });
   });
@@ -156,9 +252,12 @@ void main() {
       expect(SceneInputContract.maxOrbitRadius, 28.0);
       expect(SceneInputContract.maxPanDistance, 5.0);
       expect(SceneInputContract.verticalFovDegrees, 34.0);
-      expect(SceneInputContract.maxPanStageFraction, 0.4);
       expect(SceneInputContract.minPitch, 1e-6);
       expect(SceneInputContract.maxPointers, 2);
+      expect(
+        SceneInputContract.maxPitch,
+        closeTo(math.pi - 1e-6, 1e-12),
+      );
     });
 
     test('旋转公式与 Qt pointerMove 一致', () {
@@ -168,10 +267,24 @@ void main() {
       );
       final expected = -2.0 * math.pi * 100.0 * 0.65 / 1000.0;
       expect(radians, closeTo(expected, 1e-12));
+
+      expect(
+        SceneInputContract.rotateRadiansForPixels(
+          dx: -120.0,
+          viewportHeight: 1080.0,
+        ),
+        closeTo(2.0 * math.pi * 120.0 * 0.65 / 1080.0, 1e-12),
+      );
     });
 
-    test('滚轮缩放因子与 Qt pow 公式一致且方向有符号', () {
+    test('视觉缩放因子是半径倒数，滚轮因子带 Qt 符号分支', () {
+      expect(
+        SceneInputContract.radiusFactorForVisualScale(1.25),
+        closeTo(0.8, 1e-12),
+      );
+
       final scale = math.pow(0.95, 0.7 * 10.0 * 0.01).toDouble();
+      // Qt: `radius *= delta < 0 ? scale : 1 / scale`，
       // 正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大）。
       expect(
         SceneInputContract.radiusFactorForWheelDelta(10.0),
@@ -181,13 +294,22 @@ void main() {
         SceneInputContract.radiusFactorForWheelDelta(-10.0),
         closeTo(scale, 1e-12),
       );
+      // 组合：因子先乘到半径，再由 clampOrbitRadius 夹回 Qt 的 5..28。
       expect(
-        SceneInputContract.radiusFactorForVisualScale(1.25),
-        closeTo(0.8, 1e-12),
+        SceneInputContract.clampOrbitRadius(
+          28.0 * SceneInputContract.radiusFactorForWheelDelta(10.0),
+        ),
+        28.0,
+      );
+      expect(
+        SceneInputContract.clampOrbitRadius(
+          5.0 * SceneInputContract.radiusFactorForWheelDelta(-10.0),
+        ),
+        5.0,
       );
     });
 
-    test('半径与俯仰角夹紧到 Qt 范围', () {
+    test('半径、俯仰角与平移距离夹紧到 Qt 范围', () {
       expect(SceneInputContract.clampOrbitRadius(1.0), 5.0);
       expect(SceneInputContract.clampOrbitRadius(100.0), 28.0);
       expect(SceneInputContract.clampPitch(-1.0), 1e-6);
@@ -195,6 +317,8 @@ void main() {
         SceneInputContract.clampPitch(4.0),
         closeTo(math.pi - 1e-6, 1e-12),
       );
+      expect(SceneInputContract.clampPanDistance(2.0), 2.0);
+      expect(SceneInputContract.clampPanDistance(6.0), 5.0);
     });
 
     test('平移 worldPerPixel 与 Qt span 公式一致', () {
@@ -208,6 +332,13 @@ void main() {
     });
 
     test('非法输入不静默产生 NaN', () {
+      expect(
+        () => SceneInputContract.rotateRadiansForPixels(
+          dx: double.nan,
+          viewportHeight: 1000.0,
+        ),
+        throwsArgumentError,
+      );
       expect(
         () => SceneInputContract.rotateRadiansForPixels(
           dx: 1.0,
@@ -228,6 +359,10 @@ void main() {
       );
       expect(
         () => SceneInputContract.clampOrbitRadius(double.nan),
+        throwsArgumentError,
+      );
+      expect(
+        () => SceneInputContract.clampPanDistance(-1.0),
         throwsArgumentError,
       );
     });
