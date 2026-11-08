@@ -277,7 +277,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 - `flutter analyze` / `flutter test` / `flutter build`
 - `gradle` / `adb` / 真机或模拟器
 - 任何字体构建、资源打包、APK 安装
-- 本阶段（final-config stage8；stage7 及更早阶段同样未运行）未运行上述任何命令，也未运行格式化器或代码生成器；`pubspec.yaml` 的注释与取值是手工编辑后静态校验的
+- 本阶段（final-config 各阶段）未运行上述任何命令，也未运行格式化器或代码生成器；`pubspec.yaml` 的注释与取值是手工编辑后静态校验的
 
 已执行的都是只读静态检查：YAML 解析（Python `yaml`）、字体 name/OS2 读取（`fontTools`）、`boot-lettering-art.json` 的 JSON 解析、SHA-256、lock 文本解析、git 只读命令。约束表与工具链的比较只是数值下界比对，不构成解析或兼容性结论。
 
@@ -318,6 +318,7 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | stage6 | 本条所在提交（追加以 HEAD 为准） | 修 R3 的 compileSdk 行号 `:11`→`:9` 并按计划 `:552` 补 `minSdk 24`；重写 R8 拦截机制（平台 HTTP 栈受约束、`dart:io` 不受）；新增 R10 `allowBackup`、B6 gate 同步项；B5 补齐权限集并把 `POST_NOTIFICATIONS` 拆为声明+运行时请求；§2.2/§5.4 补 transmission 材质清单与环境/IBL 验收；回填 stage4/stage5 SHA |
 | stage7 | `06f1187`（首发）与随后的审查修订提交 | 6 个 `any` → 精确已检视版本（§4.5）、`shared_preferences` 保持区间；注册 `Resources/boot-lettering-art.json`（§2.5）；重写 §4.1–§4.5；按本树 manifest/Gradle 现状订正 R1/R2/R3/R4/R6/R8/R9/R10 及 §1/§7；lock 未改 |
 | stage8 | `d54e426` | 修正 §1/§2.3/§2.4/§4.1/§4.4 内与本树实际不符的 pubspec 行号（`:123`→`:127`、`:110-114`→`:114-118`、`:128-142`→`:132-146`、`:74-80`→`:78-84`）；补 `shared_preferences` 2.5.6 的 pub.dev 归档 sha256 与平台包地板证据（§4.5 第 5 条）；未改 pubspec 取值/Lock |
-| stage9 | 本条所在提交（以 `git log` 为准） | 按 stage8 审查 P2 意见校正记录表述：§4.5 标题标注 stage8 补证、§6「本阶段」改为 stage8、§4.5 第 4/6 条补 `shared_preferences_android` 地板与 `jni` 版本指引、§8 的 stage8 行补 §2.4 并以 `d54e426` 固化；仅文档，未改 pubspec/Lock |
+| stage9 | `b49bef7` | 按 stage8 审查 P2 意见校正记录表述：§4.5 标题标注 stage8 补证、§6「本阶段」改为 stage8、§4.5 第 4 条补 `shared_preferences_android` 地板、§4.4 R4 与 §4.5 第 6 条补 `jni` 版本指引、§8 的 stage8 行补 §2.4 并以 `d54e426` 固化；仅文档，未改 pubspec/Lock |
+| stage10 | 本条所在提交（以 `git log` 为准） | 按 stage9 审查 P2-A/P2-B 收尾：§6「本阶段」改为不写死阶段号（final-config 各阶段），避免每次提交后自指标签滞后；§8 stage9 行补记 §4.4 R4 的 jni 指引；仅文档，未改 pubspec/Lock |
 
 基线：`89493eb`。
