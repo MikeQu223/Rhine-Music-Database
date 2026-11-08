@@ -6,10 +6,21 @@
 library;
 
 import '../../domain/domain.dart';
+import 'lyrics_repository.dart';
 
 const int _maxContentLength = 1000000;
 const int _maxLines = 5000;
 const int _translationToleranceMs = 700;
+const int _maxTimestampMs = 86400000;
+
+/// 非负整数解析：越界或脏数据返回 null，避免 int.parse 抛 FormatException。
+int? _boundedInt(String? raw, {int max = _maxTimestampMs}) {
+  final value = int.tryParse(raw ?? '');
+  if (value == null || value < 0 || value > max) {
+    return null;
+  }
+  return value;
+}
 
 /// 已解码歌词文本的格式。
 enum LyricTextFormat {
@@ -34,22 +45,31 @@ LyricDocument parseLyricsText(
   String title = '',
   String artist = '',
   String translation = '',
+  String? original,
 }) {
   final content = _cleanText(input);
-  final tags = _parseTags(content);
+  // YRC/KRC 的 word 正文与 LRC 原文是两份文本：词级行从 content 解析，
+  // 标签、纯文本退化和 LRC 兜底从 original 解析（对齐 MusicBridge）。
+  final originalText = _cleanText(original ?? input);
   final wordLines = format == LyricTextFormat.lrc
       ? const <LyricLine>[]
       : _parseWordLines(content, format);
-  var lines = wordLines.isNotEmpty ? wordLines : _parseLrc(content);
+  final tagText = wordLines.isNotEmpty ? content : originalText;
+  final tags = _parseTags(tagText);
+  var lines = wordLines.isNotEmpty ? wordLines : _parseLrc(originalText);
   lines = _attachTranslation(lines, translation);
   lines = lines
       .where((line) => !_isCreditLine(line, tags, title, artist))
       .toList(growable: false);
 
+  final ordered = _stableSort(lines);
+  final limited = ordered.length > _maxLines
+      ? ordered.sublist(0, _maxLines)
+      : ordered;
   final offsetMs = _parseOffset(tags['offset']);
-  final hasContent = lines.any(_hasContent);
+  final hasContent = limited.any(_hasContent);
   final timed = hasContent &&
-      lines.map((line) => line.start.inMilliseconds).toSet().length > 1;
+      limited.map((line) => line.start.inMilliseconds).toSet().length > 1;
   final lyricsTiming = !timed
       ? LyricsTiming.none
       : wordLines.isNotEmpty
@@ -60,8 +80,8 @@ LyricDocument parseLyricsText(
     source: source,
     timing: lyricsTiming,
     offset: Duration(milliseconds: offsetMs),
-    lines: timed ? _stableSort(lines) : const <LyricLine>[],
-    plainText: timed ? '' : _plainText(content),
+    lines: timed ? limited : const <LyricLine>[],
+    plainText: timed ? '' : _plainText(originalText),
   );
 }
 
@@ -113,10 +133,9 @@ LyricDocument normalizeLyricDocument(LyricDocument document, {String? source}) {
     timing = LyricsTiming.line;
   }
 
+  final maxOffset = LyricDocument.maxOffset.inMilliseconds;
   final offsetMs = document.offset.inMilliseconds;
-  final safeOffset = offsetMs.abs() > LyricDocument.maxOffset.inMilliseconds
-      ? 0
-      : offsetMs;
+  final safeOffset = offsetMs.clamp(-maxOffset, maxOffset);
   return LyricDocument(
     version: LyricDocument.schemaVersion,
     source: source ?? document.source,
@@ -164,8 +183,18 @@ String _cleanText(String value) {
       )
       .replaceAll('&amp;', '&')
       .replaceAll(RegExp(r'\r\n?'), '\n');
+  if (text.startsWith('\uFEFF')) {
+    text = text.substring(1);
+  }
   if (text.length > _maxContentLength) {
     text = text.substring(0, _maxContentLength);
+    final lastBreak = text.lastIndexOf('\n');
+    if (lastBreak > 0) {
+      text = text.substring(0, lastBreak);
+    } else if (text.isNotEmpty && text.codeUnitAt(text.length - 1) >= 0xd800 &&
+        text.codeUnitAt(text.length - 1) <= 0xdbff) {
+      text = text.substring(0, text.length - 1);
+    }
   }
   return text;
 }
@@ -196,12 +225,21 @@ List<LyricLine> _parseLrc(String content) {
     final translation = translationPattern.firstMatch(rest)?.group(1) ?? '';
     final text = rest.replaceFirst(RegExp(r'【.*】$'), '').trim();
     for (final stamp in stampPattern.allMatches(match.group(1)!)) {
-      final minutes = int.parse(stamp.group(1)!);
-      final seconds = int.parse(stamp.group(2)!);
+      final minutes = int.tryParse(stamp.group(1)!);
+      final seconds = int.tryParse(stamp.group(2)!);
+      if (minutes == null || seconds == null) {
+        continue;
+      }
+      if (minutes.abs() > 100000 || seconds.abs() > 100000) {
+        continue;
+      }
       final fraction = stamp.group(3) ?? '0';
       final startMs = ((minutes * 60 + seconds) * 1000 +
               double.parse('0.$fraction') * 1000)
           .round();
+      if (startMs.abs() > _maxTimestampMs) {
+        continue;
+      }
       lines.add(LyricLine(
         start: Duration(milliseconds: startMs),
         text: text,
@@ -214,7 +252,7 @@ List<LyricLine> _parseLrc(String content) {
 
 List<LyricLine> _parseWordLines(String content, LyricTextFormat format) {
   final lines = <LyricLine>[];
-  final rowPattern = RegExp(r'^\[(\d+),(\d+)\](.*)$');
+  final rowPattern = RegExp(r'^\s*\[(\d+),(\d+)\](.*)$');
   final tokenPattern = format == LyricTextFormat.krc
       ? RegExp(r'<(\d+),(\d+),\d+>([^<]*)')
       : RegExp(r'\((\d+),(\d+),\d+\)([^()]*)');
@@ -223,17 +261,24 @@ List<LyricLine> _parseWordLines(String content, LyricTextFormat format) {
     if (match == null) {
       continue;
     }
-    final startMs = int.parse(match.group(1)!);
-    final durationMs = int.parse(match.group(2)!);
+    final startMs = _boundedInt(match.group(1));
+    final durationMs = _boundedInt(match.group(2));
+    if (startMs == null || durationMs == null) {
+      continue;
+    }
     final words = <LyricWord>[];
     for (final token in tokenPattern.allMatches(match.group(3)!)) {
       final text = token.group(3)!;
       if (text.isEmpty) {
         continue;
       }
-      final wordStart = int.parse(token.group(1)!) +
-          (format == LyricTextFormat.krc ? startMs : 0);
-      final wordDuration = int.parse(token.group(2)!);
+      final rawStart = _boundedInt(token.group(1));
+      final wordDuration = _boundedInt(token.group(2));
+      if (rawStart == null || wordDuration == null) {
+        continue;
+      }
+      final wordStart =
+          rawStart + (format == LyricTextFormat.krc ? startMs : 0);
       words.add(LyricWord(
         start: Duration(milliseconds: wordStart),
         end: Duration(milliseconds: wordStart + wordDuration),
@@ -261,11 +306,14 @@ List<LyricLine> _attachTranslation(
     return lines;
   }
   final translated = _parseLrc(_cleanText(translation));
-  if (translated.isEmpty) {
+  final candidates = translated.length > _maxLines
+      ? translated.sublist(0, _maxLines)
+      : translated;
+  if (candidates.isEmpty) {
     return lines;
   }
   return [
-    for (final line in lines) _translatedLine(line, translated),
+    for (final line in lines) _translatedLine(line, candidates),
   ];
 }
 
@@ -283,6 +331,9 @@ LyricLine _translatedLine(LyricLine line, List<LyricLine> translated) {
     if (delta < distance) {
       closest = candidate;
       distance = delta;
+      if (distance == 0) {
+        break;
+      }
     }
   }
   if (closest == null) {
