@@ -189,7 +189,9 @@ final class NodeHostNativeStatus {
   /// 原生库已加载、没有可复用运行时，且 state 正好是 READY。
   ///
   /// Kotlin start() 只接受 READY && nativeLoaded；PREPARING 虽然可能已加载
-  /// libnode，仍会以 not_prepared 失败，NOT_PREPARED/FAILED 同理。
+  /// libnode，仍会以 not_prepared 失败，NOT_PREPARED/FAILED 同理；RUNNING 和
+  /// EXITED 会被 Kotlin 显式拒绝。Dart 额外要求 !nativeRunning，是为了在原生
+  /// 字段不一致时 fail-closed，而不是重复 Kotlin 的判据。
   bool get canStart =>
       nativeLoaded && !nativeRunning && state == NodeHostNativeState.ready;
 
@@ -325,16 +327,17 @@ final class MethodChannelNodeHostPlatform implements NodeHostPlatform {
   late final Stream<NodeHostRuntimeEvent> _events = _event
       .receiveBroadcastStream()
       .map<NodeHostRuntimeEvent>(NodeHostRuntimeEvent.fromEvent)
-      .handleError((Object error, StackTrace _) {
-    throw _mapPlatformError(error);
+      .handleError((Object error, StackTrace stackTrace) {
+    Error.throwWithStackTrace(_mapPlatformError(error), stackTrace);
   });
 
   @override
   Future<NodeHostNativePrepared> prepare() async {
-    final Map<String, Object?>? map = await _guard(
-      () => _method.invokeMapMethod<String, Object?>(prepareMethod),
+    final Object? raw = await _guard(
+      () => _method.invokeMethod<Object?>(prepareMethod),
     );
-    if (map == null || map.isEmpty) {
+    final Map<String, Object?> map = _asStringKeyedMap(raw, 'prepare');
+    if (map.isEmpty) {
       throw const NodeHostPlatformException('invalid_response', 'prepare() 未返回运行时信息');
     }
     return NodeHostNativePrepared.fromMap(map);
@@ -355,10 +358,11 @@ final class MethodChannelNodeHostPlatform implements NodeHostPlatform {
 
   @override
   Future<NodeHostNativeStatus> status() async {
-    final Map<String, Object?>? map = await _guard(
-      () => _method.invokeMapMethod<String, Object?>(statusMethod),
+    final Object? raw = await _guard(
+      () => _method.invokeMethod<Object?>(statusMethod),
     );
-    if (map == null || map.isEmpty) {
+    final Map<String, Object?> map = _asStringKeyedMap(raw, 'status');
+    if (map.isEmpty) {
       throw const NodeHostPlatformException('invalid_response', 'status() 未返回原生状态');
     }
     return NodeHostNativeStatus.fromMap(map);

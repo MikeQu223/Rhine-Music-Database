@@ -18,9 +18,9 @@
 library;
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import '../bridge/bridge_types.dart';
+import 'bridge_frame_decoder.dart';
 
 /// 一条被拒绝的 worker 输出行；[bytes] 是该行原始字节数。
 class WorkerOutputRejection {
@@ -71,7 +71,7 @@ class WorkerOutputDecoder {
   }
 
   /// 与宿主控制帧上限一致（Qt `BridgeProcessAndroid.cpp` 的 48 MiB）。
-  static const int defaultMaxLineBytes = 48 * 1024 * 1024;
+  static const int defaultMaxLineBytes = BridgeFrameProtocol.maxFrameBytes;
 
   final int maxLineBytes;
 
@@ -120,37 +120,76 @@ class WorkerOutputDecoder {
 
       final int newline = bytes.indexOf(0x0a, cursor);
       if (newline < 0) {
-        _pending.addAll(bytes.getRange(cursor, bytes.length));
-        if (_pending.length > maxLineBytes) {
-          // 本行尚未结束但已越界：立刻丢掉已缓存的字节，之后只计数到换行。
+        final int remaining = bytes.length - cursor;
+        if (_pending.length + remaining > maxLineBytes) {
+          // 本行尚未结束但已越界：先判界，避免把整块 chunk 拷进 buffer 造成
+          // maxLineBytes + chunk 的峰值；之后只计数到换行。
           _discardingOversized = true;
-          _discardedLineBytes = _pending.length;
+          _discardedLineBytes = _pending.length + remaining;
           _pending.clear();
+        } else {
+          _pending.addAll(bytes.getRange(cursor, bytes.length));
         }
         break;
       }
 
-      _pending.addAll(bytes.getRange(cursor, newline));
+      final int segment = newline - cursor;
       cursor = newline + 1;
-      if (_pending.length > maxLineBytes) {
+      if (_pending.length + segment > maxLineBytes) {
+        final int lineBytes = _pending.length + segment;
+        _pending.clear();
         _oversizedLines++;
         rejections.add(WorkerOutputRejection(
           reason: WorkerOutputRejectionReason.oversizedLine,
-          bytes: _pending.length,
+          bytes: lineBytes,
         ));
-        _pending.clear();
         continue;
+      }
+      if (segment > 0) {
+        _pending.addAll(bytes.getRange(cursor - segment - 1, cursor - 1));
       }
       if (_pending.isEmpty) {
         continue;
       }
-      _consumeLine(Uint8List.fromList(_pending), envelopes, rejections);
+      _consumeLine(_pending, envelopes, rejections);
       _pending.clear();
     }
     return WorkerOutputBatch(envelopes: envelopes, rejections: rejections);
   }
 
+  /// 会话结束/worker 重启前调用：把尚未遇到换行的尾部字节按一行处理。
+  ///
+  /// 如果尾部仍处于超长行丢弃模式，也在这里补记一次
+  /// [WorkerOutputRejectionReason.oversizedLine] 并增加 [oversizedLines]，
+  /// 而不是静默丢掉。返回的 batch 与 [add] 一样只含本次新产生的项。
+  WorkerOutputBatch flush() {
+    final List<BridgeEnvelope> envelopes = <BridgeEnvelope>[];
+    final List<WorkerOutputRejection> rejections = <WorkerOutputRejection>[];
+    if (_discardingOversized) {
+      final int bytes = _discardedLineBytes;
+      _discardingOversized = false;
+      _discardedLineBytes = 0;
+      if (bytes > 0) {
+        _oversizedLines++;
+        rejections.add(WorkerOutputRejection(
+          reason: WorkerOutputRejectionReason.oversizedLine,
+          bytes: bytes,
+        ));
+      }
+      return WorkerOutputBatch(envelopes: envelopes, rejections: rejections);
+    }
+    if (_pending.isEmpty) {
+      return const WorkerOutputBatch();
+    }
+    _consumeLine(_pending, envelopes, rejections);
+    _pending.clear();
+    return WorkerOutputBatch(envelopes: envelopes, rejections: rejections);
+  }
+
   /// 丢弃跨 chunk 残留；计数器保留（用于一次会话的总览）。
+  ///
+  /// 这里不会自动 flush；会话结束前应先调用 [flush]，否则未终止的尾部行会被
+  /// 静默丢弃。
   void reset() {
     _pending.clear();
     _discardingOversized = false;

@@ -133,6 +133,57 @@ void main() {
       expect(decoder.oversizedLines, 1);
     });
 
+    test('flush parses a final line without a newline', () {
+      final WorkerOutputDecoder decoder = WorkerOutputDecoder();
+      decoder.add(utf8.encode('{"id":11,"body":{}}'));
+      expect(decoder.pendingBytes, greaterThan(0));
+      final WorkerOutputBatch batch = decoder.flush();
+      expect(batch.envelopes.single.id, 11);
+      expect(batch.rejections, isEmpty);
+      expect(decoder.pendingBytes, 0);
+    });
+
+    test('flush reports an oversized tail instead of dropping it silently', () {
+      final WorkerOutputDecoder decoder = WorkerOutputDecoder(maxLineBytes: 32);
+      final String oversized = List<String>.filled(40, '1').join();
+      expect(decoder.add(utf8.encode(oversized)).isEmpty, isTrue);
+      expect(decoder.pendingBytes, 0);
+      final WorkerOutputBatch batch = decoder.flush();
+      expect(batch.rejections.single.reason, WorkerOutputRejectionReason.oversizedLine);
+      expect(batch.rejections.single.bytes, 40);
+      expect(decoder.oversizedLines, 1);
+      expect(decoder.flush().isEmpty, isTrue);
+    });
+
+    test('accumulates discarded bytes across chunks before the newline', () {
+      final WorkerOutputDecoder decoder = WorkerOutputDecoder(maxLineBytes: 32);
+      final String oversized = List<String>.filled(40, '1').join();
+      expect(decoder.add(utf8.encode(oversized)).isEmpty, isTrue);
+      expect(decoder.add(utf8.encode('xxxx')).isEmpty, isTrue);
+      expect(decoder.pendingBytes, 0);
+      final WorkerOutputBatch batch = decoder.add(<int>[0x0a]);
+      expect(batch.rejections.single.reason, WorkerOutputRejectionReason.oversizedLine);
+      expect(batch.rejections.single.bytes, 44);
+      expect(decoder.oversizedLines, 1);
+    });
+
+    test('accepts a line exactly at the byte limit but not one byte over', () {
+      final WorkerOutputDecoder decoder = WorkerOutputDecoder(maxLineBytes: 32);
+      final WorkerOutputBatch exact = decoder.add(<int>[
+        ...utf8.encode(List<String>.filled(32, '1').join()),
+        0x0a,
+      ]);
+      expect(exact.rejections.single.reason, WorkerOutputRejectionReason.malformedJson);
+      expect(exact.rejections.single.bytes, 32);
+      expect(decoder.oversizedLines, 0);
+      final WorkerOutputBatch over = decoder.add(<int>[
+        ...utf8.encode(List<String>.filled(33, '1').join()),
+        0x0a,
+      ]);
+      expect(over.rejections.single.reason, WorkerOutputRejectionReason.oversizedLine);
+      expect(decoder.oversizedLines, 1);
+    });
+
     test('reset clears a partial line but keeps counters', () {
       final WorkerOutputDecoder decoder = WorkerOutputDecoder();
       decoder.add(utf8.encode('{"id":'));
