@@ -462,10 +462,16 @@ class LyricsController extends ChangeNotifier {
       if (document.isEmpty || !isValidLyricDocument(document)) {
         continue;
       }
-      _cache[key] = document;
+      // 旧缓存可能把请求源误存为文档源；恢复时以文档真实来源为准。
       final source = asString(map['source']);
-      if (source.isNotEmpty && source != 'auto') {
-        _cacheSources[key] = source;
+      final provenance =
+          document.source.isNotEmpty ? document.source : source;
+      _cache.remove(key);
+      _cache[key] = document;
+      if (provenance.isNotEmpty && provenance != 'auto') {
+        _cacheSources[key] = provenance;
+      } else {
+        _cacheSources.remove(key);
       }
       if (_cache.length > cacheLimit) {
         final oldest = _cache.keys.first;
