@@ -245,4 +245,24 @@ void main() {
     gateway.setProvider(MusicProvider.qq);
     expect(gateway.qqSessions, <Object?>['keep']);
   });
+
+  test('退出登录清空所有来源的 QQ 会话，切回 QQ 不会重发旧会话', () async {
+    gateway.restoreCookies(
+      <String, String>{'qqmusic_session': 'qq-token'},
+      qqSessions: <Object?>['stale'],
+    );
+    gateway.setProvider(MusicProvider.netease);
+    // cookie jar 是全局的：netease 退出会清掉 qqmusic_session，
+    // 因此 QQ 会话桶也不能留下，否则切回 QQ 会带着没有登录态的旧会话。
+    gateway.clearSession();
+    gateway.setProvider(MusicProvider.qq);
+
+    expect(gateway.qqSessions, isEmpty);
+    final pending = gateway.search('after-logout');
+    final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
+    expect(cookies['__qqSessions'], <Object?>[]);
+    expect(cookies.containsKey('qqmusic_session'), isFalse);
+    channel.reply(channel.lastId, body: _searchBody());
+    await pending;
+  });
 }

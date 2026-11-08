@@ -161,11 +161,13 @@ void main() {
     final next = gateway.search('after');
     final cookies = channel.lastRequest['cookies']! as Map<String, Object?>;
     expect(cookies['MUSIC_U'], 'token-value');
-    // netease 请求不携带 QQ 会话，响应里的 qqSessions 也不能写进 QQ 桶。
+    // netease 请求不携带 QQ 会话。
     expect(cookies.containsKey('__qqSessions'), isFalse);
-    expect(gateway.qqSessions, isEmpty);
     channel.respondValue(channel.lastId, {'items': []});
     await next;
+    // 响应里的 qqSessions 不能写进 QQ 桶：切回 QQ 后仍应为空。
+    gateway.setProvider(MusicProvider.qq);
+    expect(gateway.qqSessions, isEmpty);
   });
 
   test('酷狗凭据只以不透明 key 持有', () async {
