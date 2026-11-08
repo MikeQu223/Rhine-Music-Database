@@ -11,10 +11,16 @@ import '../data/key_value_store.dart';
 ///
 /// 语义约定：
 /// - [read]：缺失键返回 `null`；空字符串是合法值，与缺失区分；
-/// - [write]：平台确认落盘后才完成；平台返回失败或抛错时以 [StateError] 失败，
-///   并用 `reload()` 把插件内存缓存同步回平台真实状态，避免"缓存有值、磁盘没有"；
-/// - [remove]：删除缺失键是合法空操作，失败处理与 [write] 相同；
-/// - 读写在内部串行化：先发起的调用先完成，同一键的写后读不会看到旧值。
+/// - [write]：平台未报失败才完成。平台返回 `false` 时以 [StateError] 失败并用
+///   `reload()` 让插件内存缓存回到平台真实状态，避免"缓存有值、磁盘没有"；
+///   平台抛出的异常原样传出。
+/// - [remove]：删除缺失键是合法空操作，失败处理与 [write] 相同。
+/// - 读写在本实例内串行化：同一实例上先发起的调用先完成。多个实例之间不保证
+///   顺序——Linux/Windows 的 setValue 是"读整文件、改内存、写回整文件"，
+///   跨实例并发写同一键会互相覆盖，宿主应复用同一个实例。
+///
+/// 注意：legacy API 的 `true` 只表示"平台没有报错"，不等于"已落盘"（web 实现
+/// 写 localStorage 后恒返回 true）；这里只能保证"平台未报失败"。
 ///
 /// 只处理字符串值；外部写入的非字符串值在 [read] 时按缺失处理并记录日志。
 class SharedPreferencesKeyValueStore implements KeyValueStore {
@@ -43,7 +49,7 @@ class SharedPreferencesKeyValueStore implements KeyValueStore {
         if (value == null || value is String) {
           return value as String?;
         }
-        _log?.call('prefs.type-mismatch ' + key);
+        _logLine('prefs.type-mismatch $key (${value.runtimeType})');
         return null;
       });
 
@@ -52,10 +58,10 @@ class SharedPreferencesKeyValueStore implements KeyValueStore {
         try {
           final bool stored = await _preferences.setString(key, value);
           if (!stored) {
-            throw StateError('shared_preferences write rejected: ' + key);
+            throw StateError('shared_preferences rejected write: $key');
           }
         } catch (error) {
-          await _resync(key, error);
+          await _resync(key, 'write', error);
           rethrow;
         }
       });
@@ -65,21 +71,30 @@ class SharedPreferencesKeyValueStore implements KeyValueStore {
         try {
           final bool removed = await _preferences.remove(key);
           if (!removed) {
-            throw StateError('shared_preferences remove rejected: ' + key);
+            throw StateError('shared_preferences rejected remove: $key');
           }
         } catch (error) {
-          await _resync(key, error);
+          await _resync(key, 'remove', error);
           rethrow;
         }
       });
 
   /// setter 先改插件内存缓存再落盘，失败时缓存会留下未持久化的值。
-  Future<void> _resync(String key, Object error) async {
-    _log?.call('prefs.write-failed ' + key + ': ' + error.toString());
+  Future<void> _resync(String key, String operation, Object error) async {
+    _logLine('prefs.$operation-failed $key: $error');
     try {
       await _preferences.reload();
     } catch (reloadError) {
-      _log?.call('prefs.reload-failed ' + key + ': ' + reloadError.toString());
+      _logLine('prefs.reload-failed $key: $reloadError');
+    }
+  }
+
+  /// 日志回调由宿主提供，它抛错不能改变持久化结果或掩盖原始错误。
+  void _logLine(String message) {
+    try {
+      _log?.call(message);
+    } catch (_) {
+      // 忽略日志回调自身的问题。
     }
   }
 

@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() {
+    // setMockInitialValues 装的是内存实现：setValue/remove 恒返回 true，
+    // 所以这里验证适配器契约（读写删与缓存同步），不覆盖平台失败分支。
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
@@ -18,7 +20,7 @@ void main() {
     expect(await store.read('theme'), '');
   });
 
-  test('写入落盘：reload 后新实例仍能读到', () async {
+  test('写穿插件缓存：reload() 后仍能从存储层读回', () async {
     final store = await openStore();
     await store.write('theme', 'dark');
     await store.write('quality', 'hires');
@@ -54,14 +56,23 @@ void main() {
     expect(await store.read('theme'), isNull);
   });
 
-  test('连续写入按调用顺序收敛', () async {
+  test('未等待写入完成时，排队的读仍能看到新值', () async {
     final store = await openStore();
-    await Future.wait(<Future<void>>[
-      store.write('search-history', '["a"]'),
-      store.write('search-history', '["a","b"]'),
-      store.write('search-history', '["a","b","c"]'),
-    ]);
-    expect(await store.read('search-history'), '["a","b","c"]');
+    final pendingWrite = store.write('search-history', '["a","b","c"]');
+    final pendingRead = store.read('search-history');
+    expect(await pendingRead, '["a","b","c"]');
+    await pendingWrite;
+  });
+
+  test('非字符串值按缺失处理并记录类型', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{'play-count': 3});
+    final logs = <String>[];
+    final store = SharedPreferencesKeyValueStore(
+      await SharedPreferences.getInstance(),
+      log: logs.add,
+    );
+    expect(await store.read('play-count'), isNull);
+    expect(logs.single, 'prefs.type-mismatch play-count (int)');
   });
 
   test('open() 读取既有平台值', () async {
