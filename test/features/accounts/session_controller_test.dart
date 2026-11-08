@@ -608,7 +608,9 @@ void main() {
     expect(session.isSignedIn, isTrue);
     expect(session.status, isNot('已退出登录'));
     expect(logouts, isEmpty);
-    expect(await store.read(netease), isNotNull);
+    // 权威凭据已删除：captured scope 的元数据必须清掉，即使当前 UI 在 QQ；
+    // 但 UI 状态与 onLogout 仍只属于当前代际/作用域。
+    expect(await store.read(netease), isNull);
   });
 
   test('切源后迟到的退出失败不污染新作用域错误', () async {
@@ -641,6 +643,149 @@ void main() {
     expect(session.error, isNull);
     expect(session.isSignedIn, isTrue);
     expect(logouts, isEmpty);
+    // 权威删除失败：不能清 captured scope 的元数据，账号仍可重试退出。
+    expect(await store.read(netease), isNotNull);
+  });
+
+  test('退出进行中切走再切回不恢复旧账号且最终清掉旧缓存', () async {
+    const netease = AccountScope(MusicProvider.netease);
+    const qq = AccountScope(MusicProvider.qq);
+    await store.write(netease, signedIn(MusicProvider.netease, uid: 'n-1'));
+    await store.write(qq, signedIn(MusicProvider.qq, uid: 'q-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
+    await session.initialize();
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+    expect(gateway.logoutScopes, <AccountScope>[netease]);
+
+    await session.switchTo(qq);
+    expect(session.account.uid, 'q-1');
+
+    final fetchedBeforeReturn = gateway.fetchedScopes.length;
+    final returning = session.switchTo(netease);
+    await clock.flushMicrotasks();
+
+    // 退出仍 pending：不得读取旧 signed-in 缓存，也不得发起恢复请求。
+    expect(session.isSignedIn, isFalse);
+    expect(session.account.displayName, '未登录');
+    expect(session.status, contains('正在退出'));
+    expect(gateway.fetchedScopes, hasLength(fetchedBeforeReturn));
+
+    gate.complete();
+    await loggingOut;
+    await returning;
+
+    expect(session.scope, netease);
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '未登录');
+    expect(await store.read(netease), isNull);
+    // 代际已因切源推进：迟到成功不回调旧作用域。
+    expect(logouts, isEmpty);
+  });
+
+  test('退出进行中 401 不抢代际，退出成功后仍完成登出', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+
+    await session.markLoginExpired();
+    expect(session.isLoginExpired, isFalse);
+    expect(session.isSignedIn, isTrue);
+    expect(session.account.displayName, isNot('登录已失效'));
+
+    gate.complete();
+    await loggingOut;
+
+    expect(session.isSignedIn, isFalse);
+    expect(session.isLoginExpired, isFalse);
+    expect(session.status, '已退出登录');
+    expect(logouts, <String>['netease']);
+    expect(await store.read(scope), isNull);
+  });
+
+  test('退出失败后登录失效仍可正常标记', () async {
+    const scope = AccountScope(MusicProvider.netease);
+    await store.write(scope, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await session.initialize();
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+    gateway.logoutError = failure(
+      MusicFailureKind.network,
+      message: 'logout down',
+    );
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+
+    await session.markLoginExpired();
+    expect(session.isLoginExpired, isFalse);
+
+    gate.complete();
+    await loggingOut;
+
+    expect(session.isSignedIn, isTrue);
+    expect(session.status, contains('退出登录失败'));
+    expect(session.isLoginExpired, isFalse);
+
+    await session.markLoginExpired();
+
+    expect(session.isLoginExpired, isTrue);
+    expect(session.isSignedIn, isFalse);
+    expect(session.account.displayName, '登录已失效');
+    expect(await store.read(scope), isNull);
+  });
+
+  test('两个作用域并发退出各自清理且只更新当前作用域', () async {
+    const netease = AccountScope(MusicProvider.netease);
+    const qq = AccountScope(MusicProvider.qq);
+    await store.write(netease, signedIn(MusicProvider.netease, uid: 'n-1'));
+    await store.write(qq, signedIn(MusicProvider.qq, uid: 'q-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
+    await session.initialize();
+
+    final neteaseGate = Completer<void>();
+    gateway.logoutGate = neteaseGate;
+    final loggingOutNetease = session.logout();
+    await clock.flushMicrotasks();
+    expect(gateway.logoutScopes, <AccountScope>[netease]);
+
+    await session.switchTo(qq);
+    // 另一个作用域退出 pending 不应冻结当前作用域的刷新。
+    gateway.fetchedScopes.clear();
+    await session.refreshAccount();
+    expect(gateway.fetchedScopes, <AccountScope>[qq]);
+
+    final qqGate = Completer<void>();
+    gateway.logoutGate = qqGate;
+    final loggingOutQq = session.logout();
+    await clock.flushMicrotasks();
+    expect(gateway.logoutScopes, <AccountScope>[netease, qq]);
+
+    neteaseGate.complete();
+    await loggingOutNetease;
+    expect(session.scope, qq);
+    expect(session.isSignedIn, isTrue);
+    expect(session.status, isNot('已退出登录'));
+    expect(logouts, isEmpty);
+    expect(await store.read(netease), isNull);
+
+    qqGate.complete();
+    await loggingOutQq;
+    expect(session.scope, qq);
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '已退出登录');
+    expect(logouts, <String>['qq']);
+    expect(await store.read(qq), isNull);
   });
 
   test('释放后迟到的退出完成不回调也不改写状态', () async {
