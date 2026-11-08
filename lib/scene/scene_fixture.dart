@@ -213,6 +213,156 @@ final class SceneCamera {
   final double far;
 }
 
+/// scene-fixture.json 的一条 draw 记录。
+///
+/// 该记录只描述静态输入，不声称已经还原 Qt drawBuffers 中的实例矩阵。
+/// [matrices] 为空表示输入没有捕获实例矩阵，不能当作 identity 布局。
+final class SceneDrawRecord {
+  const SceneDrawRecord({
+    required this.asset,
+    required this.attenuation,
+    required this.attenuationDistance,
+    required this.castShadow,
+    required this.clarity,
+    required this.clearcoat,
+    required this.clearcoatRoughness,
+    required this.color,
+    required this.count,
+    required this.depthWrite,
+    required this.floor,
+    required this.id,
+    required this.instanced,
+    required this.ior,
+    required this.label,
+    required this.matrices,
+    required this.matrixBuffer,
+    required this.mesh,
+    required this.metalness,
+    required this.musicKey,
+    required this.musicSelected,
+    required this.name,
+    required this.opacity,
+    required this.order,
+    required this.quality,
+    required this.roughness,
+    required this.shadowOnly,
+    required this.side,
+    required this.subdued,
+    required this.theme,
+    required this.themeBuffer,
+    required this.themes,
+    required this.thickness,
+    required this.transmission,
+    required this.transparent,
+  });
+
+  factory SceneDrawRecord.fromJson(Map<String, dynamic> json) {
+    final rawMatrices = _list(json, 'matrices');
+    final matrices = <List<double>>[];
+    for (final rawMatrix in rawMatrices) {
+      if (rawMatrix is! List) {
+        throw SceneFixtureException('draw.matrices 的元素必须是数组');
+      }
+      final matrix = <double>[];
+      for (final value in rawMatrix) {
+        if (value is! num || !value.isFinite) {
+          throw SceneFixtureException('draw.matrices 含非有限数字');
+        }
+        matrix.add(value.toDouble());
+      }
+      if (matrix.length != 16) {
+        throw SceneFixtureException('draw.matrices 的矩阵必须包含 16 个数字');
+      }
+      matrices.add(List<double>.unmodifiable(matrix));
+    }
+    final rawThemes = _list(json, 'themes');
+    final themes = <int>[];
+    for (final value in rawThemes) {
+      if (value is! int) {
+        throw SceneFixtureException('draw.themes 必须包含整数');
+      }
+      themes.add(value);
+    }
+    final rawMusicKey = json['musicKey'];
+    if (rawMusicKey != null && rawMusicKey is! String) {
+      throw SceneFixtureException('draw.musicKey 必须是字符串或 null');
+    }
+    return SceneDrawRecord(
+      asset: _string(json, 'asset'),
+      attenuation: _numbers(json, 'attenuation', 3),
+      attenuationDistance: _number(json, 'attenuationDistance'),
+      castShadow: _boolean(json, 'castShadow'),
+      clarity: _number(json, 'clarity'),
+      clearcoat: _number(json, 'clearcoat'),
+      clearcoatRoughness: _number(json, 'clearcoatRoughness'),
+      color: _numbers(json, 'color', 3),
+      count: _int(json, 'count'),
+      depthWrite: _boolean(json, 'depthWrite'),
+      floor: _boolean(json, 'floor'),
+      id: _int(json, 'id'),
+      instanced: _boolean(json, 'instanced'),
+      ior: _number(json, 'ior'),
+      label: _boolean(json, 'label'),
+      matrices: List<List<double>>.unmodifiable(matrices),
+      matrixBuffer: _int(json, 'matrixBuffer'),
+      mesh: _int(json, 'mesh'),
+      metalness: _number(json, 'metalness'),
+      musicKey: rawMusicKey as String?,
+      musicSelected: _boolean(json, 'musicSelected'),
+      name: _text(json, 'name'),
+      opacity: _number(json, 'opacity'),
+      order: _int(json, 'order'),
+      quality: _int(json, 'quality'),
+      roughness: _number(json, 'roughness'),
+      shadowOnly: _boolean(json, 'shadowOnly'),
+      side: _int(json, 'side'),
+      subdued: _int(json, 'subdued'),
+      theme: _int(json, 'theme'),
+      themeBuffer: _int(json, 'themeBuffer'),
+      themes: List<int>.unmodifiable(themes),
+      thickness: _number(json, 'thickness'),
+      transmission: _number(json, 'transmission'),
+      transparent: _boolean(json, 'transparent'),
+    );
+  }
+
+  final String asset;
+  final List<double> attenuation;
+  final double attenuationDistance;
+  final bool castShadow;
+  final double clarity;
+  final double clearcoat;
+  final double clearcoatRoughness;
+  final List<double> color;
+  final int count;
+  final bool depthWrite;
+  final bool floor;
+  final int id;
+  final bool instanced;
+  final double ior;
+  final bool label;
+  final List<List<double>> matrices;
+  final int matrixBuffer;
+  final int mesh;
+  final double metalness;
+  final String? musicKey;
+  final bool musicSelected;
+  final String name;
+  final double opacity;
+  final int order;
+  final int quality;
+  final double roughness;
+  final bool shadowOnly;
+  final int side;
+  final int subdued;
+  final int theme;
+  final int themeBuffer;
+  final List<int> themes;
+  final double thickness;
+  final double transmission;
+  final bool transparent;
+}
+
 /// scene-fixture.json 中与渲染、构图和时序有关的稳定字段。
 final class SceneFrameData {
   const SceneFrameData({
@@ -236,6 +386,7 @@ final class SceneFrameData {
     required this.viewerReady,
     required this.reference,
     required this.drawCount,
+    this.draws = const <SceneDrawRecord>[],
   });
 
   factory SceneFrameData.fromJson(Map<String, dynamic> json) {
@@ -249,6 +400,14 @@ final class SceneFrameData {
     }
     final mode = _string(json, 'mode');
     final draws = _list(json, 'draws');
+    final drawRecords = <SceneDrawRecord>[];
+    for (final draw in draws) {
+      drawRecords.add(
+        SceneDrawRecord.fromJson(
+          _asMap(draw, 'draw', SceneAssetPaths.fixture),
+        ),
+      );
+    }
     return SceneFrameData(
       projection: _numbers(json, 'projection', 16),
       view: _numbers(json, 'view', 16),
@@ -270,6 +429,7 @@ final class SceneFrameData {
       viewerReady: _boolean(json, 'viewerReady'),
       reference: _boolean(json, 'reference'),
       drawCount: draws.length,
+      draws: List<SceneDrawRecord>.unmodifiable(drawRecords),
     );
   }
 
@@ -293,6 +453,9 @@ final class SceneFrameData {
   final bool viewerReady;
   final bool reference;
   final int drawCount;
+
+  /// 逐 draw 的静态输入；没有该字段的旧构造调用默认为空。
+  final List<SceneDrawRecord> draws;
 }
 
 /// slots.json 的一条记录。
@@ -493,6 +656,22 @@ String _string(Map<String, dynamic> json, String key) {
     return value;
   }
   throw SceneFixtureException('字段 $key 必须是非空字符串');
+}
+
+String _text(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is String) {
+    return value;
+  }
+  throw SceneFixtureException('字段 $key 必须是字符串');
+}
+
+int _int(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is int) {
+    return value;
+  }
+  throw SceneFixtureException('字段 $key 必须是整数');
 }
 
 double _number(Map<String, dynamic> json, String key) {
