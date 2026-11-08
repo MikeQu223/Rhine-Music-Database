@@ -27,7 +27,7 @@ node scripts/build-flutter-android.cjs --release --prepare
 ## 前置条件（由调用者完成，不由本脚本代跑）
 
 - 已安装 Flutter SDK（版本按仓库当前 pin 的 3.47.8 使用；脚本不校验实际版本）、Android SDK/NDK、JDK，并确保 Flutter 能找到它们。
-- 构建前显式完成依赖解析：在 B-04 解决并按计划重新生成 `pubspec.lock` 后，先运行 `flutter pub get`。本脚本调用 `flutter build apk --no-pub`，不代跑 `pub get`，也不会隐式改写锁文件。
+- 构建前显式完成依赖解析：运行 `flutter pub get`，按 B-04 的 8 个直接依赖重新生成 `pubspec.lock`；确认这 8 个依赖已锁定后再构建。本脚本调用 `flutter build apk --no-pub`，不代跑 `pub get`，也不会隐式改写锁文件。
 - 若需要 `--prepare`，先完成桥接资源的前置：`npm ci`，再执行 `RHINE_ANDROID_BUILD=1 node scripts/build.cjs --resources-only`，使 `output/resources/MusicBridge/node_modules` 存在；否则准备脚本会拒绝继续。
 - 准备脚本只取 pinned 的 nodejs-mobile Android 运行时并组装 `assets/node`，不编译 Node。Flutter 首次构建可能按自身缓存策略下载 SDK artifacts；本脚本不额外下载 Flutter 或 Android 工具链。
 
@@ -48,7 +48,7 @@ node scripts/build-flutter-android.cjs --release --prepare
    - `android/app/src/main/jniLibs/arm64-v8a/libnode.so`
    - `android/app/src/main/assets/node/bundle.json`（以及 `assets/node` 目录）
 
-   两者必须同时存在或同时缺失。只出现一半会报错，避免打出“有 Node 库但没有桥接资源”或相反的半套包。release 要求两者都存在；debug 在两者都缺时按 Gradle 现状允许构建纯 Dart 包，但该包不含 NodeHost，productionNodeHost 无法启动，B-04/B-06/B-07 仍是阻塞，不能把它当作功能完整的 debug 应用。
+   两者必须同时存在或同时缺失。只出现一半会报错，避免打出“有 Node 库但没有桥接资源”或相反的半套包。release 要求两者都存在；debug 在两者都缺时按 Gradle 现状允许构建纯 Dart 包，但该包不含 NodeHost，productionNodeHost 无法启动，B-04/B-07 仍是阻塞，不能把它当作功能完整的 debug 应用；B-06 只影响 release 的真机 Vulkan 验证。
 5. 只要 libnode 存在，就真实调用 `bash scripts/check-libnode-16kb.sh <libnode>`，检查每个 `LOAD` 的 `Align` 是否 `>= 16384` 且能被 `16384` 整除。失败（包括 exit 1/2）会立即中断，绝不跳过或用别的检查代替。
 6. 调用：
    ```sh
