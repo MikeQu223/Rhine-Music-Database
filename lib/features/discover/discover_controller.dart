@@ -124,6 +124,9 @@ class DiscoverController extends ChangeNotifier {
     if (_tab == tab && busy) {
       return;
     }
+    // 切 tab 会清空内容与筛选，旧请求的响应不再适用于当前视图：
+    // 必须先作废代际，否则 unsupported / 需要登录的早退路径上的旧响应会写回新视图。
+    _invalidateInFlight();
     _tab = tab;
     _failure = null;
     _items.clear();
@@ -184,6 +187,8 @@ class DiscoverController extends ChangeNotifier {
   /// 首次进入或下拉刷新。
   Future<void> refresh() async {
     if (_tab.requiresLogin && !_signedIn) {
+      // 需要登录的 tab 不允许发请求，在途响应同样失去资格。
+      _invalidateInFlight();
       _status = _gateMessage(_tab);
       _notify();
       return;
@@ -202,6 +207,18 @@ class DiscoverController extends ChangeNotifier {
   /// 失败后重试当前页；分页失败时保留已加载内容并继续追加。
   Future<void> retry() async {
     await _load(append: _items.isNotEmpty);
+  }
+
+  /// 作废所有在途请求，并让加载标志立即收敛为空闲。
+  ///
+  /// 递增代际号后，旧 Future 的成功、失败与 `finally` 续体都会因 token 不匹配
+  /// 而退出（见 [_load] / [_loadHistory]）；清 loading 标志则保证被丢弃的请求
+  /// 不会把界面留在“加载中”，也不会让 `busy` 挡住后续交互。
+  /// 本方法不自行通知，调用方负责在状态收敛后统一 [_notify]。
+  void _invalidateInFlight() {
+    _generation++;
+    _loading = false;
+    _loadingMore = false;
   }
 
   Future<void> _load({required bool append}) async {
@@ -353,6 +370,9 @@ class DiscoverController extends ChangeNotifier {
     }
     _signedIn = value;
     if (!value) {
+      // 注销后旧账号的响应不再有资格写入：作废代际并立即收敛加载标志，
+      // 避免迟到的成功/失败/`finally` 覆盖本次复位。
+      _invalidateInFlight();
       _tab = DiscoverTab.playlists;
       _category = discoverAllCategory;
       _area = discoverDefaultArea;
