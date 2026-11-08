@@ -679,6 +679,41 @@ void main() {
     expect(engine.loads.last.initialPosition, const Duration(seconds: 42));
   });
 
+  test('切换平台会把不可用档位映射为有效档位', () async {
+    final preferences = MemoryPreferencesStore();
+    final controller = PlaybackController(
+      engine: FakeAudioEngine(),
+      resolver: FakePlaybackResolver(),
+      preferences: preferences,
+    );
+
+    controller.setProvider(MusicProvider.qq);
+    await controller.setQuality(AudioQuality.best);
+    controller.setProvider(MusicProvider.netease);
+    await settle();
+
+    expect(controller.quality, AudioQuality.lossless);
+    expect(preferences.getString('quality'), 'lossless');
+  });
+
+  test('网易云 level 映射实际音质', () async {
+    final controller = PlaybackController(
+      engine: FakeAudioEngine(),
+      resolver: FakePlaybackResolver(
+        source: sourceWith(
+          url: 'https://cdn.example.com/a.flac',
+          extension: 'flac',
+          bitRate: 0,
+          raw: <String, Object?>{'level': 'hires'},
+        ),
+      ),
+    );
+
+    await controller.play(makeTrack('s1'));
+
+    expect(controller.actualQuality, 'Hi-Res');
+  });
+
   test('dispose 会释放引擎与订阅', () async {
     final engine = FakeAudioEngine();
     final controller = PlaybackController(
