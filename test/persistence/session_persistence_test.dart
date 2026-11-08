@@ -1242,32 +1242,26 @@ void main() {
       );
       final Completer<void> gate = Completer<void>();
       document.readGate = gate;
-      int firstApplies = 0;
-      int secondApplies = 0;
+      int applies = 0;
+      Future<void> apply(SessionSnapshot snapshot) async {
+        applies++;
+      }
 
-      final Future<SessionRestoreResult> first = controller.restore(
-        apply: (SessionSnapshot snapshot) async {
-          firstApplies++;
-        },
-      );
+      final Future<SessionRestoreResult> first = controller.restore(apply: apply);
       await Future<void>.delayed(Duration.zero);
       scope = const SessionScope(
         provider: MusicProvider.netease,
         edition: KugouEdition.standard,
         uid: 'user-b',
       );
-      final Future<SessionRestoreResult> second = controller.restore(
-        apply: (SessionSnapshot snapshot) async {
-          secondApplies++;
-        },
-      );
+      final Future<SessionRestoreResult> second = controller.restore(apply: apply);
       await Future<void>.delayed(Duration.zero);
 
       gate.complete();
       final List<SessionRestoreResult> results =
           await Future.wait(<Future<SessionRestoreResult>>[first, second]);
-      expect(firstApplies, 0);
-      expect(secondApplies, 1);
+      expect(document.reads, 2);
+      expect(applies, 1);
       expect(results[0].outcome, SessionRestoreOutcome.staleScope);
       expect(results[1].outcome, SessionRestoreOutcome.restored);
     });
@@ -1322,14 +1316,20 @@ void main() {
       );
       await applyStarted.future;
 
+      bool deferredCompleted = false;
       final Future<void> deferredSave = controller.requestSave();
+      unawaited(deferredSave.then((_) {
+        deferredCompleted = true;
+      }));
       await Future<void>.delayed(Duration.zero);
       expect(document.writes, 0);
+      expect(deferredCompleted, isFalse);
 
       applyGate.complete();
       final SessionRestoreResult result = await restoring;
       expect(result.outcome, SessionRestoreOutcome.restored);
       await deferredSave;
+      expect(deferredCompleted, isTrue);
       expect(document.writes, 1);
       expect(decode(document.content)?.current?.id, 'live-after-restore');
     });
