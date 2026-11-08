@@ -203,9 +203,10 @@ class _SceneSurfaceState extends State<SceneSurface> {
             ? widget.state
             : widget.state.copyWith(viewport: viewport);
         final content = backend.build(state);
-        final SceneInputSink? inputSink = backend is SceneInputTarget
-            ? backend.inputSink
-            : null;
+        final SceneInputSink? inputSink = switch (backend) {
+          final SceneInputTarget target => target.inputSink,
+          _ => null,
+        };
         if (inputSink == null) {
           return content;
         }

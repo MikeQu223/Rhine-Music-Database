@@ -102,8 +102,8 @@ final class VulkanSceneBackend implements SceneBackend, SceneInputTarget {
       return null;
     }
     final entry = _entry;
-    if (entry is SceneInputSink) {
-      return entry;
+    if (entry case final SceneInputSink sink) {
+      return sink;
     }
     return null;
   }

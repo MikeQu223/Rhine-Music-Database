@@ -312,7 +312,7 @@ final class SceneDrawRecord {
       name: _text(json, 'name'),
       opacity: _number(json, 'opacity'),
       order: _int(json, 'order'),
-      quality: _int(json, 'quality'),
+      quality: _number(json, 'quality'),
       roughness: _number(json, 'roughness'),
       shadowOnly: _boolean(json, 'shadowOnly'),
       side: _int(json, 'side'),
@@ -350,7 +350,7 @@ final class SceneDrawRecord {
   final String name;
   final double opacity;
   final int order;
-  final int quality;
+  final double quality;
   final double roughness;
   final bool shadowOnly;
   final int side;
