@@ -5,12 +5,16 @@
 
 ## 实际窄 API
 
-- `FlutterSceneVulkanEntry({SceneVulkanProbe? probe})` 实现 `VulkanSceneEntry` 与 `SceneInputSink`。
+- `FlutterSceneVulkanEntry({SceneVulkanProbe? probe, bool rejectIncompleteFixture = false})` 实现 `VulkanSceneEntry` 与 `SceneInputSink`。
   - 构造只保存 probe，不创建 `Scene`、不访问 Flutter GPU。
   - `initialize()` 先探测，再延迟创建 `Scene()` 与 `Scene.preload(physicalMaterials: true)`；失败时释放 Scene。
   - `load(SceneFixture)` 从 `fixture.assets` 读取两个固定 GLB，按 `frame.draws` 的 asset/mesh 表构造 per-draw 节点；不会把 imported GLB root 当作 fixture 布局。
   - `build(SceneState)` 只更新已有 Camera/Scene 节点，不按 moment 重建 Scene 或 GPU engine。
   - `dispose()` 幂等；释放 Scene，并让未完成的异步 load 失效。
+  - 默认 `rejectIncompleteFixture=false`，只用于明确标注的候选检视表面；置 true 时缺失实例矩阵的 fixture 会以 `SceneUnavailable(fixtureInvalid)` 拒绝，而不是声称正式布局可用。
+- `SceneInputTarget`：`VulkanSceneBackend` 在 fixture 已加载且 entry 实现 `SceneInputSink` 时暴露 `inputSink`；Fake/GLES/未加载状态返回 null，旧契约无需改动。
+- 生产组合根必须显式构造 `rejectIncompleteFixture: true`；`false` 只允许用于明确标注的候选检视，不能把缺失 257/296 实例矩阵的 identity 几何当作正式 fixture。
+- `SceneSurface` 输入链：`Listener` + `GestureDetector(onScaleStart/Update/End)` → `SceneInputMapper` → `SceneInputSink`；单指旋转、双指缩放/平移，触点变化先重建基线，pointer cancel/归零会 reset，不把残帧送到相机。
 - `FlutterGpuVulkanProbe.supportsVulkan()`：仅 Android 读取
   `gpu.gpuContext.doesSupportFramebufferRenderMipmap`，非 Android 或异常返回 false。
   这是 Vulkan 代理，不是精确 backend 证明。

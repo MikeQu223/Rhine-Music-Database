@@ -45,6 +45,16 @@ abstract interface class SceneInputSink {
   void onSceneInput(SceneInputEvent event, SceneViewport viewport);
 }
 
+/// 可选窄端口：后端若能把输入转发给真实 3D 入口，则实现本接口。
+///
+/// 只有 `VulkanSceneBackend` 在入口同时实现 [SceneInputSink] 时返回非 null；
+/// 现有 Fake、GLES 与其它后端无需改动，`SceneSurface` 也只在该端口存在时
+/// 安装手势层，避免把没有真实 3D 消费者的页面变成可拖拽的假交互。
+abstract interface class SceneInputTarget {
+  /// 当前已加载、可接收输入的 3D 入口；没有则为 null。
+  SceneInputSink? get inputSink;
+}
+
 /// 把 Flutter `ScaleUpdateDetails` 的语义归一化为 [SceneInputEvent]。
 ///
 /// - 单指：只发旋转。
