@@ -246,7 +246,8 @@ void main() {
     final future = queue.loadQueue(<String>['1', '2', '3']);
 
     expect(queue.enqueue(makeTrack('9')), isTrue);
-    expect(idsOf(queue), <String>['1', '2', '3', '9']);
+    // 补全完成前只发布已解析行，追加曲目此时是唯一可见行。
+    expect(idsOf(queue), <String>['9']);
 
     fetcher.completers.single.complete(makeTracks(<String>['1', '2', '3']));
     await future;
