@@ -8,10 +8,14 @@ import 'package:flutter/services.dart';
 
 import '../bridge/bridge_types.dart';
 import '../bridge/music_gateway.dart';
+import '../data/cache_store.dart';
 import '../data/credential_store.dart';
 import '../data/key_value_store.dart';
+import '../data/session_store.dart';
 import '../data/settings_store.dart';
 import '../domain/domain.dart';
+import '../domain/models/session.dart';
+import '../persistence/session_persistence.dart';
 import '../features/accounts/accounts.dart';
 import '../features/accounts/domain/account_store.dart';
 import '../features/content/content.dart';
@@ -53,6 +57,9 @@ class AppComposition extends ChangeNotifier {
     bool disposeAudioEngine = false,
     SceneBackendProvider? scene,
     AccountScope initialScope = const AccountScope(MusicProvider.netease),
+    SessionStore? sessionStore,
+    JsonCacheStore? cacheStore,
+    Future<void> Function()? clearPersistedCaches,
     void Function(String message)? log,
   })  : _storage = storage,
         _credentials = credentials,
@@ -64,6 +71,9 @@ class AppComposition extends ChangeNotifier {
         _setChannelEdition = setChannelEdition,
         _isChannelFatal = isChannelFatal,
         _disposeAudioEngine = disposeAudioEngine,
+        _sessionStore = sessionStore,
+        _cacheStore = cacheStore,
+        _clearPersistedCaches = clearPersistedCaches,
         _scope = initialScope,
         _log = log,
         scene = scene ?? SceneBackendProvider() {
@@ -82,7 +92,12 @@ class AppComposition extends ChangeNotifier {
     );
     _detailRepository = RuntimeDetailRepository(_runtime, () => _scope);
     _playbackRepository = RuntimePlaybackRepository(_runtime, () => _scope);
-    _lyricsRepository = RuntimeLyricsRepository(_runtime, () => _scope);
+    _lyricsRepository = RuntimeLyricsRepository(
+      _runtime,
+      () => _scope,
+      cacheStore: _cacheStore,
+      log: log,
+    );
     _libraryGateway = RuntimeLibraryGateway(_runtime, () => _scope);
     _discoverGateway = RuntimeDiscoverGateway(
       runtime: _runtime,
@@ -138,6 +153,7 @@ class AppComposition extends ChangeNotifier {
       router: router,
       onAddToPlaylist: _addToPlaylist,
       clipboard: _copyText,
+      noteUserIntent: _noteUserIntent,
       appendOnPlay: () => effects.singlePlayMode.value == 'append',
     );
     detailActions = AppContentDetailActions(actions);
@@ -158,6 +174,20 @@ class AppComposition extends ChangeNotifier {
     effects.attach(runtime);
     playback.onCurrentTrackChanged = _onTrackChanged;
     playback.onPositionChanged = _onPosition;
+    final SessionStore? store = _sessionStore;
+    _sessionPersistence = store == null
+        ? null
+        : SessionPersistenceController(
+            store: store,
+            capturePlayback: playback.sessionState,
+            readScope: () => SessionScope.fromAccountScope(
+              _scope,
+              uid: session.account.uid,
+            ),
+            readBrowse: _captureBrowse,
+            onError: (SessionPersistenceError error) =>
+                log?.call('session.' + error.message),
+          );
   }
 
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -171,6 +201,9 @@ class AppComposition extends ChangeNotifier {
   final Future<void> Function(KugouEdition edition)? _setChannelEdition;
   final bool Function()? _isChannelFatal;
   final bool _disposeAudioEngine;
+  final SessionStore? _sessionStore;
+  final JsonCacheStore? _cacheStore;
+  final Future<void> Function()? _clearPersistedCaches;
   final void Function(String message)? _log;
   final SceneBackendProvider scene;
 
@@ -202,6 +235,12 @@ class AppComposition extends ChangeNotifier {
   late SearchController search;
   late LyricsController lyrics;
   late LibraryController library;
+  SessionPersistenceController? _sessionPersistence;
+  final List<Listenable> _sessionListeners = <Listenable>[];
+  Timer? _sessionSaveTimer;
+  bool _sessionRestored = false;
+  bool _sessionSavePaused = false;
+  bool _disposed = false;
 
   BootPhase _phase = BootPhase.idle;
   Object? _bootError;
@@ -215,7 +254,6 @@ class AppComposition extends ChangeNotifier {
   BridgeHealth get bridgeHealth => _health;
   String get bridgeDetail => _healthDetail;
   AccountScope get scope => _scope;
-  BridgeChannel get channel => _channel;
 
   DiscoverController _buildDiscover() => DiscoverController(
         provider: _scope.provider,
@@ -257,7 +295,7 @@ class AppComposition extends ChangeNotifier {
     if (_phase == BootPhase.loading || _phase == BootPhase.ready) {
       return;
     }
-    if (_isChannelFatalNow()) {
+    if (_isChannelFatalNow() || _health == BridgeHealth.unrecoverable) {
       _phase = BootPhase.failed;
       _bootError = _fatalBootFailure();
       notifyListeners();
@@ -268,6 +306,12 @@ class AppComposition extends ChangeNotifier {
   }
 
   Future<void> _runBoot() async {
+    if (_health == BridgeHealth.unrecoverable) {
+      _phase = BootPhase.failed;
+      _bootError = _fatalBootFailure();
+      notifyListeners();
+      return;
+    }
     _phase = BootPhase.loading;
     _bootError = null;
     notifyListeners();
@@ -292,15 +336,34 @@ class AppComposition extends ChangeNotifier {
         }
         _log?.call('boot.gateway.failed ' + error.toString() + ' ' + stack.toString());
       }
+      // 会话恢复必须在 UI 开放前完成：此时没有用户操作，不会把空初态写回。
+      // 恢复失败由 helper 归类并只记录日志，绝不阻断启动。
+      await _restoreSession();
       await settings.load();
       await _syncSettingsEffects();
+      // 启动即预热塞壬本地收藏，避免未知状态被 UI 当成 false 再回写。
+      unawaited(sirenCollections.load());
+      if (_health == BridgeHealth.unrecoverable || _isChannelFatalNow()) {
+        throw _fatalBootFailure();
+      }
       _phase = BootPhase.ready;
     } catch (error, stack) {
-      final bool fatal = _isChannelFatalNow();
+      final bool fatal = _isChannelFatalNow() || _health == BridgeHealth.unrecoverable;
       _bootError = fatal ? _fatalBootFailure() : error;
       if (!fatal && !_bootRetried) {
         _bootRetried = true;
-        await _resetForRetry();
+        try {
+          await _resetForRetry();
+        } catch (resetError, resetStack) {
+          // 重试前的清理失败也必须落到可见 failed，不能永久停在 loading。
+          _log?.call(
+            'boot.retry.failed ' + resetError.toString() + ' ' + resetStack.toString(),
+          );
+          _phase = BootPhase.failed;
+          _bootError = resetError;
+          notifyListeners();
+          return;
+        }
         return _runBoot();
       }
       _phase = BootPhase.failed;
@@ -372,6 +435,115 @@ class AppComposition extends ChangeNotifier {
     discover = _buildDiscover();
     lyrics = _buildLyrics();
     library.updateAccount(_libraryAccount());
+    if (_sessionRestored) {
+      _bindSessionSaveListeners();
+    }
+  }
+
+  Future<void> _restoreSession() async {
+    final SessionPersistenceController? persistence = _sessionPersistence;
+    if (persistence == null) {
+      _sessionRestored = true;
+      return;
+    }
+    final SessionRestoreResult result = await persistence.restore(
+      apply: (SessionSnapshot snapshot) async {
+        await playback.restoreSessionState(snapshot);
+      },
+    );
+    _sessionRestored = true;
+    // apply 已经进入 PlaybackController（它会同步改写 provider/queue）后才失败或
+    // 作用域/意图变化的，属于被污染的恢复：先回到当前安全 scope，再暂停自动保存，
+    // 等用户真正产生新播放意图后由 _noteUserIntent(playbackChanged:true) 解除。
+    final bool mayHaveApplied = result.outcome == SessionRestoreOutcome.applyFailed ||
+        (result.snapshot != null &&
+            (result.outcome == SessionRestoreOutcome.staleScope ||
+                result.outcome == SessionRestoreOutcome.staleUserIntent ||
+                result.outcome == SessionRestoreOutcome.readFailed));
+    if (mayHaveApplied) {
+      _sessionSavePaused = true;
+      await _reconcileAfterFailedRestore();
+    }
+    _log?.call(
+      'session.restore.' +
+          result.outcome.name +
+          (result.restored ? '' : ' ' + (result.error?.message ?? '')),
+    );
+    _bindSessionSaveListeners();
+  }
+
+  Future<void> _reconcileAfterFailedRestore() async {
+    try {
+      await playback.stop();
+    } catch (error, stack) {
+      _log?.call('session.reconcile-stop-failed ' + error.toString() + ' ' + stack.toString());
+    }
+    queue.clear();
+    playback.setProvider(_scope.provider);
+    queue.setProvider(_scope.provider);
+    library.updateAccount(_libraryAccount());
+    _log?.call('session.restore.reconciled ' + _scope.key);
+  }
+
+  void _bindSessionSaveListeners() {
+    _unbindSessionSaveListeners();
+    _sessionListeners.addAll(<Listenable>[playback, queue, search, discover]);
+    for (final Listenable listenable in _sessionListeners) {
+      listenable.addListener(_scheduleSessionSave);
+    }
+  }
+
+  void _unbindSessionSaveListeners() {
+    for (final Listenable listenable in _sessionListeners) {
+      listenable.removeListener(_scheduleSessionSave);
+    }
+    _sessionListeners.clear();
+  }
+
+  void _scheduleSessionSave() {
+    if (!_sessionRestored || _sessionSavePaused || _disposed) {
+      return;
+    }
+    _sessionSaveTimer?.cancel();
+    _sessionSaveTimer = Timer(const Duration(milliseconds: 1200), () {
+      unawaited(_sessionPersistence?.requestSave());
+    });
+  }
+
+  void _noteUserIntent(bool playbackChanged) {
+    _sessionPersistence?.noteUserIntent(playbackChanged: playbackChanged);
+    if (playbackChanged && _sessionSavePaused) {
+      _sessionSavePaused = false;
+      _scheduleSessionSave();
+    }
+  }
+
+  /// 有序落盘：生命周期暂停与组合根退出都先取消防抖，再等待 helper flush。
+  Future<void> flushSession() async {
+    _sessionSaveTimer?.cancel();
+    _sessionSaveTimer = null;
+    if (!_sessionRestored || _sessionSavePaused) {
+      return;
+    }
+    final SessionPersistenceController? persistence = _sessionPersistence;
+    if (persistence == null) {
+      return;
+    }
+    await persistence.requestSave();
+    await persistence.flush();
+  }
+
+  BrowseSnapshot _captureBrowse() {
+    final SearchState searchState = search.state;
+    return BrowseSnapshot(
+      provider: _scope.provider,
+      keyword: searchState.keyword,
+      searchKind: searchState.kind.wire,
+      discoverTab: discover.tab.wire,
+      discoverOffset: discover.offset,
+      discoverCategory: discover.category,
+      newSongArea: discover.area,
+    );
   }
 
   void _handleScopeChanged(AccountScope previous, AccountScope next) {
@@ -379,6 +551,7 @@ class AppComposition extends ChangeNotifier {
   }
 
   Future<void> _onScopeChanged(AccountScope next) async {
+    _noteUserIntent(false);
     if (next.key == _scope.key) {
       return;
     }
@@ -393,12 +566,20 @@ class AppComposition extends ChangeNotifier {
     discover.setSignedIn(session.account.isSignedIn);
     notifyListeners();
 
-    unawaited(playback.stop());
-    queue.clear();
-    await history.clear();
-    lyrics.clear();
-    search.clear();
-    notifyListeners();
+    try {
+      await playback.stop();
+      queue.clear();
+      await history.clear();
+      lyrics.clear();
+      search.clear();
+    } catch (error, stack) {
+      // 清理链任一步失败都不能让旧作用域内容留在新账号下。
+      _log?.call('scope.change.cleanup-failed ' + error.toString() + ' ' + stack.toString());
+    } finally {
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
   }
 
   void _handleAccountChanged(AccountScope scope) {
@@ -420,9 +601,47 @@ class AppComposition extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _disposeSessionPersistence() async {
+    try {
+      final SessionPersistenceController? persistence = _sessionPersistence;
+      if (persistence != null && _sessionRestored && !_sessionSavePaused) {
+        // 退出前先捕获当前状态，再由 dispose 串行落盘；boot 未完成时绝不写空初态。
+        await persistence.requestSave();
+        await persistence.dispose();
+      } else {
+        await persistence?.dispose();
+      }
+    } catch (error, stack) {
+      _log?.call('session.dispose-failed ' + error.toString() + ' ' + stack.toString());
+    }
+  }
+
+  Future<void> _shutdownGateway() async {
+    try {
+      await _runtime.dispose();
+    } catch (error, stack) {
+      _log?.call('runtime.dispose-failed ' + error.toString() + ' ' + stack.toString());
+    }
+    try {
+      await _lifecycleChannel.dispose();
+    } catch (error, stack) {
+      _log?.call('channel.dispose-failed ' + error.toString() + ' ' + stack.toString());
+    }
+  }
+
   void _onHealth(BridgeHealth health, String detail) {
+    if (_disposed) {
+      return;
+    }
     _health = health;
     _healthDetail = detail;
+    if (health == BridgeHealth.unrecoverable) {
+      // 不可恢复的运行时不重新拉起 node：直接进入 fatal 页，停止对外表现为 ready。
+      _phase = BootPhase.failed;
+      _bootError = _fatalBootFailure();
+      _sessionSaveTimer?.cancel();
+      _sessionSaveTimer = null;
+    }
     notifyListeners();
   }
 
@@ -477,6 +696,9 @@ class AppComposition extends ChangeNotifier {
 
   Future<void> _clearCaches() async {
     final AccountScope scope = _scope;
+    // 先清本组合根拥有的文件缓存与搜索历史；失败原样上抛，不能谎报清理成功。
+    await _clearPersistedCaches?.call();
+    await _lyricsRepository.clearCache();
     await _runtime.withGateway<void>(
       scope,
       (MusicGateway gateway) {
@@ -508,13 +730,15 @@ class AppComposition extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _sessionSaveTimer?.cancel();
+    _sessionSaveTimer = null;
+    _unbindSessionSaveListeners();
+    unawaited(_disposeSessionPersistence());
     playback.onCurrentTrackChanged = null;
     playback.onPositionChanged = null;
     router.detailBuilder = null;
     playbackNotifications?.dispose();
-    // GatewayRuntime 内部同时拥有唯一网关与协调器；dispose 会关闭物理通道。
-    unawaited(_runtime.dispose());
-    unawaited(_lifecycleChannel.dispose());
     playback.dispose();
     if (_disposeAudioEngine) {
       unawaited(_audio.dispose());
@@ -529,6 +753,9 @@ class AppComposition extends ChangeNotifier {
     settings.dispose();
     effects.dispose();
     scene.dispose();
+    // 所有本地消费者先停止，最后才释放持有物理通道的 runtime；组合根自身
+    // 绝不在任何 withGateway 回调内调用 dispose。
+    unawaited(_shutdownGateway());
     super.dispose();
   }
 }

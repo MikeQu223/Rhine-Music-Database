@@ -5,12 +5,16 @@ import 'dart:io';
 
 import '../bootstrap/node_host_bridge_channel.dart';
 import '../bootstrap/node_host_platform.dart';
+import '../data/cache_store.dart';
+import '../data/session_store.dart';
+import '../data/settings_store.dart';
 import '../domain/domain.dart';
 import '../features/accounts/accounts.dart';
 import '../features/content/collections/file_local_collections_store.dart';
 import '../platform/audio/audio.dart';
 import '../platform/shared_preferences_key_value_store.dart';
 import '../platform/storage/platform_cache_paths.dart';
+import '../platform/storage/platform_cache_store_factory.dart';
 import '../platform/storage/secure_credential_store.dart';
 import 'app_audio_notifications.dart';
 import 'app_composition.dart';
@@ -31,6 +35,7 @@ Future<AppComposition> createProductionComposition({
 }) async {
   JustAudioEngine? audioRef;
   NodeHostBridgeChannel? channelRef;
+  PlatformCacheStoreFactory? cacheFactoryRef;
   try {
     final SharedPreferencesKeyValueStore storage =
         await SharedPreferencesKeyValueStore.open(log: log);
@@ -42,6 +47,16 @@ Future<AppComposition> createProductionComposition({
         FlutterSecureCredentialStore(log: log);
     final PlatformCachePaths paths = PlatformCachePaths();
     final Directory support = await paths.support();
+    final PlatformCacheStoreFactory cacheFactory = PlatformCacheStoreFactory(paths);
+    cacheFactoryRef = cacheFactory;
+    final JsonCacheStore cacheStore = await cacheFactory.open(
+      namespace: 'lyrics',
+      log: log,
+    );
+    final SessionStore sessionStore = SessionStore(
+      FileSessionDocumentStore(File('${support.path}/session.json')),
+      log: log,
+    );
     final Directory collectionsDir = Directory('${support.path}/collections');
     await collectionsDir.create(recursive: true);
     final FileLocalCollectionsStore collections = FileLocalCollectionsStore(
@@ -73,6 +88,13 @@ Future<AppComposition> createProductionComposition({
       isChannelFatal: () => channel.isFatal,
       disposeAudioEngine: true,
       initialScope: initialScope,
+      sessionStore: sessionStore,
+      cacheStore: cacheStore,
+      clearPersistedCaches: () async {
+        // 只清应用拥有的缓存根与搜索历史；support/凭据/偏好/收藏绝不触碰。
+        await paths.clearCache();
+        await storage.remove(SettingsStore.keySearchHistory);
+      },
       log: log,
     );
   } catch (error) {
@@ -81,6 +103,14 @@ Future<AppComposition> createProductionComposition({
     if (channel != null) {
       try {
         await channel.close();
+      } catch (_) {
+        // 清理失败不能覆盖原始装配错误。
+      }
+    }
+    final PlatformCacheStoreFactory? cacheFactory = cacheFactoryRef;
+    if (cacheFactory != null) {
+      try {
+        await cacheFactory.dispose();
       } catch (_) {
         // 清理失败不能覆盖原始装配错误。
       }

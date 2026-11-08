@@ -28,6 +28,7 @@ class AppMediaActions implements DetailActionHost {
     required this.onAddToPlaylist,
     required this.clipboard,
     required this.setSubscribed,
+    this.noteUserIntent,
     this.appendOnPlay,
   });
 
@@ -41,6 +42,10 @@ class AppMediaActions implements DetailActionHost {
   final PlaylistAddHandler onAddToPlaylist;
   final ClipboardWriter clipboard;
   final Future<void> Function(MediaItem item, bool subscribed) setSubscribed;
+
+  /// 用户播放/收藏意图：会话持久化据此拒绝迟到的恢复结果。
+  /// [playbackChanged] 仅在真正改变播放内容时为 true，用于解除保守丢弃指纹。
+  final void Function(bool playbackChanged)? noteUserIntent;
 
   /// 设置项「点击播放单曲」为 append 时保留当前队列，只把新曲目追加并播它。
   final bool Function()? appendOnPlay;
@@ -132,8 +137,19 @@ class AppMediaActions implements DetailActionHost {
   }
 
   Future<void> toggleLiked(Track track, {required bool liked}) async {
+    noteUserIntent?.call(false);
     if (track.provider == MusicProvider.siren.wire) {
-      await siren.setLiked(track.id, liked);
+      if (!siren.loaded) {
+        await siren.load(force: true);
+      }
+      final bool saved = await siren.setLiked(track.id, liked);
+      if (!saved) {
+        throw siren.failure ??
+            const MusicFailure(
+              kind: MusicFailureKind.runtimeUnavailable,
+              message: '塞壬收藏保存失败，请重试',
+            );
+      }
       return;
     }
     final Account current = account();
@@ -144,6 +160,7 @@ class AppMediaActions implements DetailActionHost {
   }
 
   void _ensureProvider(String provider) {
+    noteUserIntent?.call(true);
     if (provider == playback.provider.wire) {
       return;
     }

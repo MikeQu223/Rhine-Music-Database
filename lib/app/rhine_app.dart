@@ -30,7 +30,7 @@ class RhineApp extends StatefulWidget {
   State<RhineApp> createState() => _RhineAppState();
 }
 
-class _RhineAppState extends State<RhineApp> {
+class _RhineAppState extends State<RhineApp> with WidgetsBindingObserver {
   AppComposition? _composition;
   Object? _error;
   bool _ownsComposition = false;
@@ -41,13 +41,25 @@ class _RhineAppState extends State<RhineApp> {
     _composition = widget.composition;
     _error = widget.assemblyError;
     _ownsComposition = widget.ownsComposition;
+    WidgetsBinding.instance.addObserver(this);
     if (_composition != null) {
       unawaited(_composition!.bootstrap());
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      // 进入后台/退出前按顺序落盘；flush 内部串行化，不会与 debounce 冲突。
+      unawaited(_composition?.flushSession() ?? Future<void>.value());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsComposition) {
       _composition?.dispose();
     }
