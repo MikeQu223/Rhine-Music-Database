@@ -47,8 +47,10 @@ class ScopedResponseCache {
   /// - [scopeKey] 必须包含 provider/edition/uid 等隔离维度，不得包含 cookie
   ///   或 token；[key] 是 scope 内的稳定业务键。
   /// - [decode] 收到的是上次 [encode] 的 JSON 值；反序列化失败按 miss 处理。
-  /// - 并发相同 (scopeKey, key) 的调用只执行一次 [load]；不同 T/decoder 的
-  ///   等待者只复用类型安全的值，否则解码共享 JSON，绝不 unsafe cast。
+  /// - 并发相同 (scopeKey, key) 的调用在 key 未超长且首个调用者的 [encode]
+  ///   返回非 null 时共享一次 [load]；超长 key 或不可共享结果由各调用者
+  ///   独立 [load]。不同 T/decoder 的等待者只复用类型安全的值，否则解码
+  ///   共享 JSON，绝不 unsafe cast。
   /// - [load] 抛错会原样传给所有等待者；缓存写失败或日志接收方失败不会
   ///   改变成功结果。
   Future<T> readThrough<T>({
@@ -105,9 +107,12 @@ class ScopedResponseCache {
     );
   }
 
-  /// 删除单个 (scopeKey, key) 的缓存，并让该 key 的在途 load 不能写回。
+  /// 删除单个 (scopeKey, key) 的缓存并推进该 key 的代数；尚未进入
+  /// store.put 的在途 load 不能写回。已经开始的底层写入能否被清除取决于
+  /// store 的序列化语义（FileJsonCacheStore 会先完成已有 put 再执行删除）。
   ///
-  /// 删除失败会向调用方上抛。
+  /// 删除失败会向调用方上抛；store 内部吞掉的单文件删除失败不在本方法
+  /// 可观测范围内。
   Future<void> invalidate({
     required String scopeKey,
     required String key,
@@ -124,10 +129,11 @@ class ScopedResponseCache {
     }
   }
 
-  /// 清空底层 store，并同步推进代数、隔离全部在途 load。
-  ///
-  /// 代数在方法体第一个 await 之前推进：即使清理失败，旧 load 也不能把
-  /// 清理前的数据写回。清理失败会向调用方上抛。
+  /// 清空底层 store，并在方法体第一个 await 之前推进代数、清空在途表。
+  /// 尚未进入 store.put 的旧 load 不能写回；已经开始的底层写入是否落在
+  /// 清理之后取决于 store 的序列化语义（FileJsonCacheStore 会先完成已有
+  /// put 再清理）。清理失败会向调用方上抛，但底层单文件删除失败可能被
+  /// store 吞掉。
   Future<void> clear() async {
     _clearGeneration++;
     _flights.clear();
