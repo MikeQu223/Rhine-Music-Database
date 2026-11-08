@@ -1,0 +1,33 @@
+# Flutter scene candidate (R1537)
+
+固定 base: `cee8dab91ecf9dec8cdd5cd30673a863e2292165`（worktree `flutter-scene-candidate`）。
+本文件只描述候选源码，不代表引擎选定、设备通过或 M0.5 门禁完成。
+
+## 实际窄 API
+
+- `FlutterSceneVulkanEntry({SceneVulkanProbe? probe})` 实现 `VulkanSceneEntry` 与 `SceneInputSink`。
+  - 构造只保存 probe，不创建 `Scene`、不访问 Flutter GPU。
+  - `initialize()` 先探测，再延迟创建 `Scene()` 与 `Scene.preload(physicalMaterials: true)`；失败时释放 Scene。
+  - `load(SceneFixture)` 从 `fixture.assets` 读取两个固定 GLB，按 `frame.draws` 的 asset/mesh 表构造 per-draw 节点；不会把 imported GLB root 当作 fixture 布局。
+  - `build(SceneState)` 只更新已有 Camera/Scene 节点，不按 moment 重建 Scene 或 GPU engine。
+  - `dispose()` 幂等；释放 Scene，并让未完成的异步 load 失效。
+- `FlutterGpuVulkanProbe.supportsVulkan()`：仅 Android 读取
+  `gpu.gpuContext.doesSupportFramebufferRenderMipmap`，非 Android 或异常返回 false。
+  这是 Vulkan 代理，不是精确 backend 证明。
+- `FixtureCamera` / `FixtureProjection`：保留 fixture raw projection/view/eye；
+  projection 先转标准 P01（深度 [0,1]，w=+z），再由 flutter_scene 的 reversed depth 处理。
+- `SceneDrawRecord`：只新增 draw 输入记录；`SceneFrameData.draws` 默认空列表，旧构造/测试仍兼容。
+
+## 映射与已知 pending
+
+- 17 条 fixture draw 全部 `asset=cassette`；当前 JSON 中 `matrices=[]`、`matrixBuffer=-1`，
+  没有捕获 Qt drawBuffers 的实例矩阵。候选只按 mesh 索引建立 per-draw 几何节点，矩阵数量记录为 0；
+  不把 identity 或 257 实例数组冒充 fixture 完整布局。
+- mesh sentinel `-1`、`-6`、`-7`（floor / lettering / transparent）没有可直接对应的 GLB mesh，
+  记录到 `unmappedDraws`，不伪造节点。
+- assembly GLB 只按 `extras.assemblyPart` 分组为 cover / disc / other，用于六态 cover 视觉；
+  当前 fixture draws 没有 assembly asset，因此没有 assembly draw 映射。
+- `selectedSlotId` 只更新状态；fixture 没有可静态证明的 slot→node 映射，不声称高亮。
+- 六态使用确定性 pose/cover/disc 预设；与 Qt 版的实际构图、动画曲线、材质视觉差异仍是 pending，
+  需设备 A/B 与 ΔE2000/SSIM 证据。
+- 测试只编写、不运行；本阶段没有执行 flutter/dart/pub/build/test/analyze/Gradle/adb 或应用。

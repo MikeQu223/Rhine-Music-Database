@@ -88,6 +88,15 @@ dependencies:
   path_provider: 2.1.6
   cached_network_image: 3.4.1
 
+  # R1537 scene candidate: exact archive inspected at tag e6fdcb543a6e71b1e72219ae716fc599034236d8.
+  # flutter_gpu is the SDK package imported directly by the candidate entry;
+  # vector_math is pinned to the version already present in pubspec.lock 2.4.0.
+  # Lock regeneration, pub get, build and device execution remain pending.
+  flutter_scene: 0.24.3
+  flutter_gpu:
+    sdk: flutter
+  vector_math: 2.4.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -113,9 +122,9 @@ flutter:
   # M0 §3.6: fixed 3D scene inputs. Runtime paths are resolved by the M0.5
   # scene seam (flutter-m05-scene worktree); no fallback 2D assets.
   #
-  # BLOCKED: no 3D renderer dependency is declared. The M0.5 engine A/B
-  # (flutter_scene vs just_graphics_engine/glint_engine/flutter3d) is untested
-  # on device and no engine is selected; see the config-assets audit.
+  # R1537 candidate: flutter_scene 0.24.3 is declared for the isolated
+  # candidate entry. The M0.5 engine A/B and device proof are still pending;
+  # this declaration is not an engine selection or a runtime claim.
   assets:
     - Assets/android-3d/archive-assembly.glb
     - Assets/android-3d/archive-cassette.glb
