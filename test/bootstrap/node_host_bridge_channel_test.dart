@@ -622,7 +622,7 @@ void main() {
   });
 
   test('status 不是 READY 时不调用原生 start', () async {
-    platform.status = _status(
+    platform.nativeStatus = _status(
       state: NodeHostNativeState.preparing,
       nativeLoaded: true,
     );
@@ -638,7 +638,7 @@ void main() {
   });
 
   test('status 为 exited/failed 时进入 fatal', () async {
-    platform.status = _status(
+    platform.nativeStatus = _status(
       state: NodeHostNativeState.exited,
       nativeLoaded: true,
     );
@@ -654,7 +654,7 @@ void main() {
   });
 
   test('status 已有 runtime 运行：进入 fatal，不调用原生 start', () async {
-    platform.status = _status(nativeRunning: true);
+    platform.nativeStatus = _status(nativeRunning: true);
     await expectLater(
       Future<void>.sync(() => channel.start()),
       throwsA(
@@ -829,10 +829,10 @@ void main() {
 final class _FakeNodeHostPlatform implements NodeHostPlatform {
   _FakeNodeHostPlatform()
       : prepared = _prepared(),
-        status = _status();
+        nativeStatus = _status();
 
   NodeHostNativePrepared prepared;
-  NodeHostNativeStatus status;
+  NodeHostNativeStatus nativeStatus;
   final List<_StartRequest> startRequests = <_StartRequest>[];
   final Completer<_StartRequest> firstStart = Completer<_StartRequest>();
   final StreamController<NodeHostRuntimeEvent> _events =
@@ -871,7 +871,7 @@ final class _FakeNodeHostPlatform implements NodeHostPlatform {
   }
 
   @override
-  Future<NodeHostNativeStatus> status() async => status;
+  Future<NodeHostNativeStatus> status() async => nativeStatus;
 
   @override
   Stream<NodeHostRuntimeEvent> get events => _events.stream;
@@ -901,7 +901,7 @@ final class _ReadySocket {
 final class _LineReader {
   _LineReader(Socket socket)
       : _iterator = StreamIterator<String>(
-          socket.transform(utf8.decoder).transform(const LineSplitter()),
+          utf8.decoder.bind(socket).transform(const LineSplitter()),
         );
 
   final StreamIterator<String> _iterator;
