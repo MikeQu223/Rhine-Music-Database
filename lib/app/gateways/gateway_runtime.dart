@@ -123,10 +123,15 @@ class GatewayRuntime {
     _ensureAlive();
     final normalized = _normalize(scope);
     final nested = Zone.current[_leaseZoneKey];
-    if (nested is AccountScope) {
-      if (nested.key != normalized.key) {
+    if (nested is _LeaseMarker && nested.active) {
+      if (nested.scope.key != normalized.key) {
         return Future<T>.error(
-          StateError('同一租约内不能切换账号作用域: ' + nested.key + ' -> ' + normalized.key),
+          StateError(
+            '同一租约内不能切换账号作用域: '
+            + nested.scope.key
+            + ' -> '
+            + normalized.key,
+          ),
         );
       }
       return action(_ensureGateway());
@@ -276,7 +281,8 @@ class GatewayRuntime {
   /// 先递增 epoch 再清会话，最后才删除凭据；删除失败会保留抑制标记并抛出，
   /// 避免下一次租约用残留记录把用户静默登录回去。
   Future<void> forget(AccountScope scope) async {
-    if (Zone.current[_leaseZoneKey] is AccountScope) {
+    final marker = Zone.current[_leaseZoneKey];
+    if (marker is _LeaseMarker && marker.active) {
       throw StateError('账号运行时不能在租约内退出登录');
     }
     _ensureAlive();
@@ -324,7 +330,8 @@ class GatewayRuntime {
   Future<void> dispose() => _disposeFuture ??= _disposeOnce();
 
   Future<void> _disposeOnce() async {
-    if (Zone.current[_leaseZoneKey] is AccountScope) {
+    final marker = Zone.current[_leaseZoneKey];
+    if (marker is _LeaseMarker && marker.active) {
       throw StateError('账号运行时不能在租约内释放');
     }
     _disposed = true;
@@ -501,6 +508,7 @@ class GatewayRuntime {
 
   Future<void> _execute(_QueuedLease lease) async {
     final scope = lease.scope;
+    final marker = _LeaseMarker(scope);
     try {
       if (_disposed) {
         throw StateError('账号运行时已释放');
@@ -514,18 +522,23 @@ class GatewayRuntime {
         if (_disposed || lease.epoch != _epochOf(scope)) {
           throw MusicFailure.cancelled('账号或来源已切换，操作已取消');
         }
-        await _install(scope, lease.epoch);
+        await runZoned(
+          () => _install(scope, lease.epoch),
+          zoneValues: <Object, Object>{_leaseZoneKey: marker},
+        );
         if (_disposed || lease.epoch != _epochOf(scope)) {
           throw MusicFailure.cancelled('账号或来源已切换，操作已取消');
         }
       }
       await runZoned(
         () => lease.run(gateway),
-        zoneValues: <Object, Object>{_leaseZoneKey: scope},
+        zoneValues: <Object, Object>{_leaseZoneKey: marker},
       );
     } catch (error, stack) {
       lease.fail(error, stack);
     } finally {
+      // 租约结束后，迟到回调（Timer/Stream）里的 forget 不应再被误判为租约内。
+      marker.active = false;
       // 只有真正完成过恢复/写入的作用域才能拍快照；读安全存储失败时
       // installedKey 可能未变，但绝不能用一个空会话覆盖可重试的恢复路径。
       if (!_disposed &&
@@ -760,6 +773,13 @@ class GatewayRuntime {
       throw StateError('账号运行时已释放');
     }
   }
+}
+
+class _LeaseMarker {
+  _LeaseMarker(this.scope);
+
+  final AccountScope scope;
+  bool active = true;
 }
 
 class _QueuedLease {
