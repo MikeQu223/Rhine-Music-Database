@@ -11,6 +11,7 @@ Widget _build({
   required ScrollController controller,
   required double inset,
   FocusNode? revealFocus,
+  bool disableAnimations = false,
   int leadingRows = 24,
   int trailingRows = 12,
 }) {
@@ -19,7 +20,11 @@ Widget _build({
   // the keyboard. The shell path is covered separately below.
   return MaterialApp(
     home: MediaQuery(
-      data: MediaQueryData(size: _window, viewInsets: EdgeInsets.only(bottom: inset)),
+      data: MediaQueryData(
+        size: _window,
+        viewInsets: EdgeInsets.only(bottom: inset),
+        disableAnimations: disableAnimations,
+      ),
       child: SizedBox.expand(
         child: RhineKeyboardAutoScroll(
           controller: controller,
@@ -174,5 +179,101 @@ void main() {
 
     expect(first.hasClients, isFalse);
     expect(second.offset, closeTo(second.position.maxScrollExtent, 1.0));
+  });
+
+  testWidgets('swapping the controller while the keyboard is open does not scroll',
+      (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController first = ScrollController();
+    addTearDown(first.dispose);
+    final ScrollController second = ScrollController();
+    addTearDown(second.dispose);
+
+    await tester.pumpWidget(_build(controller: first, inset: 300));
+    await tester.pumpAndSettle();
+    expect(first.offset, greaterThan(0.0));
+
+    // Same inset, new controller: re-syncing must not look like a growth.
+    await tester.pumpWidget(_build(controller: second, inset: 300));
+    await tester.pumpAndSettle();
+    expect(second.offset, 0.0);
+
+    await tester.pumpWidget(_build(controller: second, inset: 600));
+    await tester.pumpAndSettle();
+    expect(second.offset, closeTo(second.position.maxScrollExtent, 1.0));
+  });
+
+  testWidgets('growth of 8 dp is noise, 9 dp reveals once', (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_build(controller: controller, inset: 0));
+    await tester.pumpWidget(_build(controller: controller, inset: 8));
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0.0);
+
+    await tester.pumpWidget(_build(controller: controller, inset: 17));
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1.0));
+  });
+
+  testWidgets('reduce motion jumps instead of animating', (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_build(controller: controller, inset: 0, disableAnimations: true));
+    await tester.pumpWidget(_build(controller: controller, inset: 300, disableAnimations: true));
+    // One pump runs the post-frame reveal; the jump must already be complete.
+    await tester.pump();
+    expect(controller.offset, controller.position.maxScrollExtent);
+  });
+
+  testWidgets('a focused text field is left to the framework caret reveal',
+      (WidgetTester tester) async {
+    _useWindow(tester);
+    final ScrollController controller = ScrollController();
+    addTearDown(controller.dispose);
+    final FocusNode fieldFocus = FocusNode();
+    addTearDown(fieldFocus.dispose);
+
+    Widget build({required double inset}) {
+      return MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: _window,
+            viewInsets: EdgeInsets.only(bottom: inset),
+          ),
+          child: RhineKeyboardAutoScroll(
+            controller: controller,
+            child: ListView.builder(
+              controller: controller,
+              itemCount: 30,
+              itemBuilder: (BuildContext context, int index) => SizedBox(
+                height: 60,
+                child: index == 10
+                    ? TextField(
+                        focusNode: fieldFocus,
+                        decoration: const InputDecoration(hintText: '搜索'),
+                      )
+                    : Text('row $index'),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(build(inset: 0));
+    fieldFocus.requestFocus();
+    await tester.pump();
+    expect(fieldFocus.hasFocus, isTrue);
+
+    await tester.pumpWidget(build(inset: 300));
+    await tester.pumpAndSettle();
+
+    // The framework owns the caret; the helper must not add a second scroll.
+    expect(controller.offset, 0.0);
   });
 }
