@@ -149,11 +149,15 @@
   处理，导航栏无系统 inset 需求）；弹层的遮罩层留在安全区之外，保证点击遮罩与
   手势返回一致。
 - 系统栏外观是声明式的：`RhineSystemUiScope` 只在挂载与主题变化时请求
-  edge-to-edge 并推一次样式，真正生效的是
-  `AnnotatedRegion<SystemUiOverlayStyle>`；`RenderView` 每帧重新采样状态栏与
-  手势条位置的注解，所以嵌套作用域卸载后外层注解自动重新生效，既不需要也不
-  应该在 `dispose` 里回写宿主样式（`SystemChrome.latestStyle` 是仅测试可见
-  API，生产代码不读取）。
+  edge-to-edge，并调用一次命令式 `RhineSystemUi.apply` 预置 `SystemChrome`
+  的样式缓存——真正持续生效的是 `AnnotatedRegion<SystemUiOverlayStyle>`；
+  `RenderView` 每帧重新采样状态栏与手势条位置的注解，所以嵌套作用域卸载后
+  外层注解自动重新生效，既不需要也不应该在 `dispose` 里回写宿主样式
+  （`SystemChrome.latestStyle` 是仅测试可见 API，生产代码不读取）。
+- 这条链路有两个前提：采样点必须落在某层 `AnnotatedRegion` 的 `sized` 覆盖
+  范围内，双双未命中时 `RenderView` 直接早退、保留上一次样式；因此外壳必须
+  常驻且是唯一注解来源，不要在外壳之外再挂 scope 或直接调 `SystemChrome`
+  覆盖样式。
 
 ## 9. 验证
 

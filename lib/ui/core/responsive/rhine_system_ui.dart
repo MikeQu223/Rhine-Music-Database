@@ -140,7 +140,7 @@ class RhineSystemUiRegion extends StatelessWidget {
 ///   [MediaQuery.viewPadding] through [SafeArea] while the modal layer keeps
 ///   its barrier full-bleed.
 /// * Appearance is declared, not owned: the [AnnotatedRegion] below is
-///   re-sampled by [RenderView] on every frame, so when a nested scope leaves
+///   re-sampled by `RenderView` on every frame, so when a nested scope leaves
 ///   the tree the enclosing region wins again without any restore call. The
 ///   scope therefore never reads `SystemChrome.latestStyle` (test-only API)
 ///   and never has to remember the style of its host.
@@ -176,11 +176,12 @@ class _RhineSystemUiScopeState extends State<RhineSystemUiScope> {
     }
   }
 
-  /// Requests edge-to-edge (a mode, not an appearance) and pushes the style
-  /// once, so the very first composited frame already matches the theme.
+  /// Requests edge-to-edge (a mode, not an appearance) and seeds
+  /// `SystemChrome`'s cached overlay style so the first sampled push is a
+  /// no-op; the platform dedupes values it has already seen.
   ///
   /// Nothing is restored on dispose on purpose: after the first frame the
-  /// appearance is owned by the [AnnotatedRegion] below, which [RenderView]
+  /// appearance is owned by the [AnnotatedRegion] below, which `RenderView`
   /// re-samples for the status-bar and navigation-bar sample points on every
   /// frame. When a nested scope leaves the tree its annotation disappears and
   /// the enclosing region becomes authoritative again, so remembering the
@@ -195,9 +196,6 @@ class _RhineSystemUiScopeState extends State<RhineSystemUiScope> {
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: RhineSystemUi.overlayStyleFor(widget.colors),
-      child: widget.child,
-    );
+    return RhineSystemUiRegion(colors: widget.colors, child: widget.child);
   }
 }
