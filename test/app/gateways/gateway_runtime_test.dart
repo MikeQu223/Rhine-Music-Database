@@ -2,24 +2,594 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/app/gateways/gateway_runtime.dart';
+import 'package:rhine_music_database/bridge/bridge_types.dart';
 import 'package:rhine_music_database/data/credential_store.dart';
-import 'package:rhine_music_database/domain/domain.dart';
+import 'package:rhine_music_database/domain/models/account.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
+import 'package:rhine_music_database/domain/provider.dart';
 import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
 
 import '../../support/fake_bridge_channel.dart';
 
-/// 同步抛错的通道，用于验证失败 Future 不会永久滞留。
-class _SyncThrowingChannel extends FakeBridgeChannel {
-  int attempts = 0;
+void main() {
+  late FakeBridgeChannel channel;
+  late _MemoryStore store;
+  late List<String> logs;
+  late List<KugouEdition> editions;
+  late GatewayRuntime runtime;
 
-  @override
-  Future<void> start() {
-    attempts += 1;
-    throw StateError('channel start failed synchronously');
+  setUp(() {
+    channel = FakeBridgeChannel();
+    store = _MemoryStore();
+    logs = <String>[];
+    editions = <KugouEdition>[];
+    runtime = GatewayRuntime(
+      channel: channel,
+      credentials: store,
+      onEditionChanged: (edition) async {
+        editions.add(edition);
+      },
+      log: logs.add,
+      clock: () => DateTime.utc(2026, 11, 8, 10),
+    );
+  });
+
+  tearDown(() => runtime.dispose());
+
+  void answerAccount({String uid = 'u1', String nickname = '听歌的人'}) {
+    channel.onSend = (request, reply) {
+      final id = request['id']! as int;
+      if ((request['route']! as String).endsWith('/account')) {
+        reply.respondValue(id, <Object?>[uid, nickname]);
+      } else {
+        reply.respondValue(id, <String, Object?>{'items': <Object?>[], 'total': 0});
+      }
+    };
   }
+
+  test('单一通道只启动一次，跨平台仍复用同一个网关', () async {
+    answerAccount();
+
+    final netease = await runtime.fetchAccount(AccountScope.forProvider(MusicProvider.netease));
+    final qq = await runtime.fetchAccount(AccountScope.forProvider(MusicProvider.qq));
+
+    expect(channel.startMessages, hasLength(1));
+    expect(channel.sent.map((request) => request['route']), <String>[
+      '/native/netease/account',
+      '/native/qq/account',
+    ]);
+    expect(netease.provider, MusicProvider.netease);
+    expect(qq.provider, MusicProvider.qq);
+    expect(runtime.scopeKeys, <String>['netease', 'qq']);
+  });
+
+  test('租约串行：前一个 action 未结束时绝不安装另一个账号', () async {
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+    store.records['qq:standard'] = _record(
+      MusicProvider.qq,
+      cookies: <String, String>{'qqmusic_session': 'q'},
+      qqSessions: <Object?>[<String, Object?>{'uin': 1}],
+    );
+
+    final release = Completer<void>();
+    final entered = Completer<void>();
+    var secondEntered = false;
+    Map<String, String>? firstCookies;
+    List<Object?>? firstSessions;
+
+    final first = runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.netease),
+      (gateway) async {
+        firstCookies = Map<String, String>.of(gateway.cookies);
+        firstSessions = List<Object?>.of(gateway.qqSessions);
+        entered.complete();
+        await release.future;
+      },
+    );
+    await entered.future;
+
+    final second = runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.qq),
+      (gateway) async {
+        secondEntered = true;
+        return <Object?>[
+          Map<String, String>.of(gateway.cookies),
+          List<Object?>.of(gateway.qqSessions),
+        ];
+      },
+    );
+
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(secondEntered, isFalse, reason: '第二个租约必须等待第一个 action 完成');
+
+    release.complete();
+    await first;
+    final seen = await second;
+    final secondCookies = seen[0]! as Map<String, String>;
+    final secondSessions = seen[1]! as List<Object?>;
+
+    expect(firstCookies, <String, String>{'MUSIC_U': 'n'});
+    expect(firstSessions, isEmpty);
+    expect(secondCookies, <String, String>{'qqmusic_session': 'q'});
+    expect(secondSessions, hasLength(1));
+  });
+
+  test('切回旧作用域时从快照恢复，cookie 与 QQ 会话都不串台', () async {
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+    store.records['qq:standard'] = _record(
+      MusicProvider.qq,
+      cookies: <String, String>{'qqmusic_session': 'q'},
+      qqSessions: <Object?>[<String, Object?>{'uin': 2}],
+    );
+
+    final neteaseFirst = await runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.netease),
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    final qqSeen = await runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.qq),
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    final neteaseAgain = await runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.netease),
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    final neteaseSessions = await runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.netease),
+      (gateway) async => List<Object?>.of(gateway.qqSessions),
+    );
+
+    expect(neteaseFirst, <String, String>{'MUSIC_U': 'n'});
+    expect(qqSeen, <String, String>{'qqmusic_session': 'q'});
+    expect(neteaseAgain, <String, String>{'MUSIC_U': 'n'});
+    expect(neteaseSessions, isEmpty);
+  });
+
+  test('酷狗版本切换先通知 worker，再切换网关；同一版本不重复通知', () async {
+    answerAccount();
+    final standard = AccountScope.forProvider(
+      MusicProvider.kugou,
+      edition: KugouEdition.standard,
+    );
+    final concept = AccountScope.forProvider(
+      MusicProvider.kugou,
+      edition: KugouEdition.concept,
+    );
+
+    await runtime.withGateway(standard, (gateway) async {
+      expect(gateway.edition, 'standard');
+    });
+    await runtime.withGateway(concept, (gateway) async {
+      expect(gateway.edition, 'lite');
+    });
+    await runtime.withGateway(concept, (gateway) async {
+      expect(gateway.edition, 'lite');
+    });
+    await runtime.withGateway(standard, (gateway) async {
+      expect(gateway.edition, 'standard');
+    });
+
+    expect(editions, <KugouEdition>[
+      KugouEdition.standard,
+      KugouEdition.concept,
+      KugouEdition.standard,
+    ]);
+  });
+
+  test('凭据只恢复一次；读取失败不标记 settled，下次租约重试', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+    store.failReads = true;
+
+    final first = await runtime.withGateway(
+      scope,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(first, isEmpty);
+    expect(store.reads, 1);
+    expect(logs.any((line) => line.startsWith('credential.restore-failed')), isTrue);
+
+    store.failReads = false;
+    final second = await runtime.withGateway(
+      scope,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(second, <String, String>{'MUSIC_U': 'n'});
+    expect(store.reads, 2);
+
+    await runtime.withGateway(scope, (gateway) async {});
+    await runtime.withGateway(scope, (gateway) async {});
+    expect(store.reads, 2, reason: '恢复成功后不再重复读安全存储');
+  });
+
+  test('切到新作用域读凭据失败后，切回旧作用域仍从快照恢复', () async {
+    final netease = AccountScope.forProvider(MusicProvider.netease);
+    final qq = AccountScope.forProvider(MusicProvider.qq);
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+
+    await runtime.withGateway(netease, (gateway) async {});
+    store.failReads = true;
+    final qqCookies = await runtime.withGateway(
+      qq,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(qqCookies, isEmpty);
+
+    store.failReads = false;
+    final neteaseCookies = await runtime.withGateway(
+      netease,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(neteaseCookies, <String, String>{'MUSIC_U': 'n'});
+  });
+
+  test('saveCredentials 只写网关实际持有的会话，未登录不写', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    channel.onSend = (request, reply) {
+      final id = request['id']! as int;
+      if ((request['route']! as String) == '/native/netease/account') {
+        reply.respond(
+          id,
+          <String, Object?>{'code': 200, 'value': <Object?>['u9', '九号']},
+          cookies: <String, String>{'MUSIC_U': 'abc'},
+        );
+      } else {
+        reply.respondValue(id, <String, Object?>{'code': 200});
+      }
+    };
+
+    await runtime.withGateway(scope, (gateway) async {
+      final account = await gateway.account();
+      await runtime.saveCredentials(scope, account);
+    });
+
+    expect(store.writes, 1);
+    final saved = store.records['netease:standard']!;
+    expect(saved.uid, 'u9');
+    expect(saved.cookies, <String, String>{'MUSIC_U': 'abc'});
+    expect(store.reads, 1, reason: '首次安装读一次；成功写入后的租约直接用内存快照');
+
+    await runtime.withGateway(scope, (gateway) async {
+      await runtime.saveCredentials(scope, Account.guest(MusicProvider.netease));
+    });
+    expect(store.writes, 1);
+    expect(logs.any((line) => line.startsWith('credential.skip-unsigned')), isTrue);
+  });
+
+  test('写安全存储失败只记录日志，不打断已成功的登录', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    store.failWrites = true;
+    final account = const Account(
+      provider: MusicProvider.netease,
+      uid: 'u1',
+      nickname: 'n',
+      authenticated: true,
+    );
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+
+    await runtime.withGateway(scope, (gateway) async {
+      await runtime.saveCredentials(scope, account);
+    });
+
+    expect(store.writes, 1);
+    expect(logs.any((line) => line.startsWith('credential.write-failed')), isTrue);
+  });
+
+  test('登出清空当前作用域，旧快照不会把会话带回来', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+
+    await runtime.withGateway(scope, (gateway) async {});
+    await runtime.forget(scope);
+    expect(store.deletes, 1);
+    expect(store.records.containsKey('netease:standard'), isFalse);
+
+    final cookies = await runtime.withGateway(
+      scope,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(cookies, isEmpty);
+    expect(store.reads, 1, reason: '登出后的作用域被抑制，不再读旧记录');
+  });
+
+  test('删除凭据失败如实抛出，并保持抑制避免旧凭据复活', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'n'},
+    );
+    await runtime.withGateway(scope, (gateway) async {});
+    store.failDeletes = true;
+
+    await expectLater(runtime.forget(scope), throwsA(isA<StateError>()));
+    expect(store.deletes, 1);
+
+    final cookies = await runtime.withGateway(
+      scope,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(cookies, isEmpty);
+    expect(store.reads, 1);
+
+    store.failDeletes = false;
+    await runtime.forget(scope);
+    expect(store.deletes, 2);
+    expect(store.records.containsKey('netease:standard'), isFalse);
+  });
+
+  test('排队中的旧租约在登出后取消，且不会执行 action', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    final release = Completer<void>();
+    final entered = Completer<void>();
+    var staleEntered = false;
+
+    final hold = runtime.withGateway(scope, (gateway) async {
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+
+    final stale = runtime.withGateway(scope, (gateway) async {
+      staleEntered = true;
+    });
+    final staleExpectation = expectLater(
+      stale,
+      throwsA(
+        isA<MusicFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          MusicFailureKind.cancelled,
+        ),
+      ),
+    );
+    final forgetting = runtime.forget(scope);
+
+    release.complete();
+    await hold;
+    await staleExpectation;
+    await forgetting;
+
+    expect(staleEntered, isFalse);
+    expect(store.deletes, 1);
+  });
+
+  test('租约内轮换的 cookie 会写回同一作用域且只写一次', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    store.records['netease:standard'] = _record(
+      MusicProvider.netease,
+      cookies: <String, String>{'MUSIC_U': 'old'},
+    );
+    channel.onSend = (request, reply) {
+      final id = request['id']! as int;
+      reply.respond(
+        id,
+        <String, Object?>{'code': 200},
+        cookies: <String, String>{'MUSIC_U': 'rotated'},
+      );
+    };
+
+    final cookies = await runtime.withGateway(scope, (gateway) async {
+      await gateway.raw('/rotate', dedupe: false);
+      return Map<String, String>.of(gateway.cookies);
+    });
+
+    expect(cookies['MUSIC_U'], 'rotated');
+    expect(store.writes, 1);
+    expect(store.records['netease:standard']!.cookies['MUSIC_U'], 'rotated');
+
+    await runtime.withGateway(scope, (gateway) async {});
+    expect(store.writes, 1, reason: '摘要未变化时不重复写安全存储');
+  });
+
+  test('超时后迟到的 200 与 Set-Cookie 不会被登出后的作用域吸收', () async {
+    final lateChannel = FakeBridgeChannel();
+    final lateStore = _MemoryStore();
+    final lateRuntime = GatewayRuntime(
+      channel: lateChannel,
+      credentials: lateStore,
+      requestTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(lateRuntime.dispose);
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    int? lateId;
+    lateChannel.onSend = (request, reply) {
+      lateId = request['id']! as int;
+    };
+
+    await expectLater(
+      lateRuntime.fetchAccount(scope),
+      throwsA(
+        isA<MusicFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          MusicFailureKind.timeout,
+        ),
+      ),
+    );
+    await lateRuntime.forget(scope);
+    lateChannel.respond(
+      lateId!,
+      <String, Object?>{'code': 200, 'value': <Object?>['u1', 'late']},
+      cookies: <String, String>{'MUSIC_U': 'late'},
+    );
+    await pumpEventQueue();
+
+    final cookies = await lateRuntime.withGateway(
+      scope,
+      (gateway) async => Map<String, String>.of(gateway.cookies),
+    );
+    expect(cookies, isEmpty);
+  });
+
+  test('同一酷狗 uid 两个版本都登录时不猜版本，按入口或当前租约消歧', () async {
+    final standard = AccountScope.forProvider(MusicProvider.kugou);
+    final concept = AccountScope.forProvider(
+      MusicProvider.kugou,
+      edition: KugouEdition.concept,
+    );
+    const account = Account(
+      provider: MusicProvider.kugou,
+      uid: 'k1',
+      nickname: '酷狗',
+      authenticated: true,
+    );
+
+    runtime.rememberAccountScope(standard, account);
+    runtime.rememberAccountScope(concept, account);
+    expect(runtime.scopeForAccount(account), isNull);
+    expect(runtime.scopeForAccount(account, preferred: concept), concept);
+
+    await runtime.withGateway(standard, (gateway) async {
+      expect(runtime.scopeForAccount(account), standard);
+    });
+    await runtime.forget(standard);
+    expect(runtime.scopeForAccount(account), concept);
+  });
+
+  test('健康状态来自运行时内建协调器', () async {
+    answerAccount();
+    expect(runtime.health, BridgeHealth.idle);
+
+    await runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.netease),
+      (gateway) async {},
+    );
+    channel.emitLifecycle(BridgeLifecycleKind.ready);
+    await pumpEventQueue();
+
+    expect(runtime.health, BridgeHealth.ready);
+    expect(runtime.isUnrecoverable, isFalse);
+  });
+
+  test('账号作用域映射：非酷狗按平台，酷狗必须亲自见过才返回', () async {
+    answerAccount();
+    final concept = AccountScope.forProvider(
+      MusicProvider.kugou,
+      edition: KugouEdition.concept,
+    );
+    const account = Account(
+      provider: MusicProvider.kugou,
+      uid: 'k1',
+      nickname: '酷狗',
+      authenticated: true,
+    );
+
+    expect(runtime.scopeForAccount(account), isNull);
+    runtime.rememberAccountScope(concept, account);
+    expect(runtime.scopeForAccount(account), concept);
+    expect(
+      runtime.scopeForAccount(Account.guest(MusicProvider.qq)),
+      AccountScope.forProvider(MusicProvider.qq),
+    );
+
+    expect(
+      () => runtime.rememberAccountScope(concept, Account.guest(MusicProvider.netease)),
+      throwsA(isA<MusicFailure>()),
+    );
+    await runtime.fetchAccount(concept);
+    expect(runtime.scopeForAccount(account), concept);
+  });
+
+  test('嵌套同作用域复用租约，不同作用域同步报错', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    await runtime.withGateway(scope, (gateway) async {
+      final nested = await runtime.withGateway(scope, (inner) async {
+        expect(identical(inner, gateway), isTrue);
+        return 7;
+      });
+      expect(nested, 7);
+      await expectLater(
+        runtime.withGateway(AccountScope.forProvider(MusicProvider.qq), (inner) async {}),
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
+
+  test('dispose 幂等、关闭唯一通道并拒绝后续租约', () async {
+    final first = runtime.dispose();
+    final second = runtime.dispose();
+    expect(identical(first, second), isTrue);
+    await first;
+    expect(channel.closed, isTrue);
+    expect(runtime.isDisposed, isTrue);
+    expect(
+      () => runtime.withGateway(
+        AccountScope.forProvider(MusicProvider.netease),
+        (gateway) async {},
+      ),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  test('dispose 会取消排队租约，并等待进行中的租约结束', () async {
+    final scope = AccountScope.forProvider(MusicProvider.netease);
+    final release = Completer<void>();
+    final entered = Completer<void>();
+    final active = runtime.withGateway(scope, (gateway) async {
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+
+    final queued = runtime.withGateway(
+      AccountScope.forProvider(MusicProvider.qq),
+      (gateway) async => 'never',
+    );
+    final queuedExpectation = expectLater(
+      queued,
+      throwsA(
+        isA<MusicFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          MusicFailureKind.cancelled,
+        ),
+      ),
+    );
+    final disposing = runtime.dispose();
+    await queuedExpectation;
+    release.complete();
+    await active;
+    await disposing;
+
+    expect(channel.closed, isTrue);
+  });
 }
 
-class _MemoryCredentialStore implements CredentialStore {
+CredentialRecord _record(
+  MusicProvider provider, {
+  required Map<String, String> cookies,
+  List<Object?> qqSessions = const <Object?>[],
+  Map<String, Object?>? kugouCredential,
+}) =>
+    CredentialRecord(
+      provider: provider,
+      edition: 'standard',
+      uid: 'uid-' + provider.wire,
+      cookies: cookies,
+      qqSessions: qqSessions,
+      kugouCredential: kugouCredential,
+      updatedAt: DateTime.utc(2026, 11, 8, 9),
+    );
+
+class _MemoryStore implements CredentialStore {
   final Map<String, CredentialRecord> records = <String, CredentialRecord>{};
   int reads = 0;
   int writes = 0;
@@ -27,39 +597,32 @@ class _MemoryCredentialStore implements CredentialStore {
   bool failReads = false;
   bool failWrites = false;
   bool failDeletes = false;
-  Completer<void>? readGate;
 
   String _key(MusicProvider provider, String edition) => provider.wire + ':' + edition;
 
   @override
   Future<CredentialRecord?> read(MusicProvider provider, {String edition = 'standard'}) async {
-    reads += 1;
+    reads++;
     if (failReads) {
-      throw StateError('secure store offline');
+      throw StateError('read failed');
     }
-    // 先取快照再等待，模拟"读完但尚未应用"期间发生的登出。
-    final record = records[_key(provider, edition)];
-    final gate = readGate;
-    if (gate != null) {
-      await gate.future;
-    }
-    return record;
+    return records[_key(provider, edition)];
   }
 
   @override
-  Future<void> write(CredentialRecord record) async {
-    writes += 1;
+  Future<void> write(CredentialRecord value) async {
+    writes++;
     if (failWrites) {
-      throw StateError('keychain locked');
+      throw StateError('write failed');
     }
-    records[_key(record.provider, record.edition)] = record;
+    records[_key(value.provider, value.edition)] = value;
   }
 
   @override
   Future<void> delete(MusicProvider provider, {String edition = 'standard'}) async {
-    deletes += 1;
+    deletes++;
     if (failDeletes) {
-      throw StateError('keychain busy');
+      throw StateError('delete failed');
     }
     records.remove(_key(provider, edition));
   }
@@ -68,310 +631,4 @@ class _MemoryCredentialStore implements CredentialStore {
   Future<void> clear() async {
     records.clear();
   }
-}
-
-class _Harness {
-  _Harness() {
-    runtime = GatewayRuntime(
-      channelFactory: (AccountScope scope) {
-        final channel = FakeBridgeChannel();
-        channels.add(channel);
-        return channel;
-      },
-      credentials: credentials,
-      clock: () => DateTime.utc(2026, 11, 8, 10, 0),
-    );
-  }
-
-  final _MemoryCredentialStore credentials = _MemoryCredentialStore();
-  final List<FakeBridgeChannel> channels = <FakeBridgeChannel>[];
-  late final GatewayRuntime runtime;
-}
-
-void main() {
-  const netease = AccountScope(MusicProvider.netease);
-
-  group('GatewayRuntime', () {
-    test('ready 启动通道并复用同一网关', () async {
-      final harness = _Harness();
-
-      final gateway = await harness.runtime.ready(netease);
-
-      expect(gateway.provider, MusicProvider.netease);
-      expect(gateway.edition, 'standard');
-      expect(harness.channels, hasLength(1));
-      expect(harness.channels.single.started, isTrue);
-
-      final again = await harness.runtime.ready(netease);
-
-      expect(identical(again, gateway), isTrue);
-      expect(harness.channels, hasLength(1));
-      expect(harness.channels.single.startMessages, hasLength(1));
-
-      await harness.runtime.dispose();
-    });
-
-    test('酷狗两个版本各自独立网关与通道', () async {
-      final harness = _Harness();
-      const standard = AccountScope(MusicProvider.kugou);
-      const concept = AccountScope(MusicProvider.kugou, edition: KugouEdition.concept);
-
-      final standardGateway = await harness.runtime.ready(standard);
-      final conceptGateway = await harness.runtime.ready(concept);
-
-      expect(identical(standardGateway, conceptGateway), isFalse);
-      expect(standardGateway.edition, 'standard');
-      expect(conceptGateway.edition, 'lite');
-      expect(harness.channels, hasLength(2));
-      expect(harness.credentials.reads, 2);
-      expect(harness.runtime.scopeKeys, containsAll(<String>['kugou:standard', 'kugou:lite']));
-
-      await harness.runtime.dispose();
-    });
-
-    test('从安全存储恢复凭据且只读一次', () async {
-      final harness = _Harness();
-      harness.credentials.records['netease:standard'] = const CredentialRecord(
-        provider: MusicProvider.netease,
-        edition: 'standard',
-        uid: '9',
-        cookies: <String, String>{'MUSIC_U': 'secure-token'},
-      );
-
-      final gateway = await harness.runtime.ready(netease);
-
-      expect(gateway.cookies['MUSIC_U'], 'secure-token');
-      expect(harness.credentials.reads, 1);
-
-      await harness.runtime.ready(netease);
-
-      expect(harness.credentials.reads, 1);
-
-      await harness.runtime.dispose();
-    });
-
-    test('恢复失败不删除凭据，并允许下次重试', () async {
-      final harness = _Harness();
-      harness.credentials.records['netease:standard'] = const CredentialRecord(
-        provider: MusicProvider.netease,
-        edition: 'standard',
-        uid: '9',
-        cookies: <String, String>{'MUSIC_U': 'secure-token'},
-      );
-      harness.credentials.failReads = true;
-
-      final gateway = await harness.runtime.ready(netease);
-
-      expect(harness.credentials.records.containsKey('netease:standard'), isTrue);
-      expect(gateway.cookies, isEmpty);
-
-      harness.credentials.failReads = false;
-      await harness.runtime.ready(netease);
-
-      expect(gateway.cookies['MUSIC_U'], 'secure-token');
-      expect(harness.credentials.reads, 2);
-
-      await harness.runtime.dispose();
-    });
-
-    test('saveCredentials 写入快照，forget 清会话并删除凭据', () async {
-      final harness = _Harness();
-      final gateway = await harness.runtime.ready(netease);
-      gateway.restoreCookies(<String, String>{'MUSIC_U': 'fresh-token'});
-      const account = Account(
-        provider: MusicProvider.netease,
-        uid: '7',
-        nickname: '登录用户',
-        authenticated: true,
-      );
-
-      await harness.runtime.saveCredentials(netease, account);
-
-      final saved = harness.credentials.records['netease:standard'];
-      expect(saved, isNotNull);
-      expect(saved?.uid, '7');
-      expect(saved?.hasLogin, isTrue);
-      expect(saved?.cookies['MUSIC_U'], 'fresh-token');
-      expect(saved?.updatedAt, DateTime.utc(2026, 11, 8, 10, 0));
-
-      await harness.runtime.forget(netease);
-
-      expect(harness.credentials.records, isEmpty);
-      expect(harness.credentials.deletes, 1);
-      expect(gateway.cookies, isEmpty);
-
-      await harness.runtime.dispose();
-    });
-
-    test('未登录账号不写入凭据', () async {
-      final harness = _Harness();
-      await harness.runtime.ready(netease);
-      const guest = Account(provider: MusicProvider.netease, nickname: '未登录');
-
-      await harness.runtime.saveCredentials(netease, guest);
-
-      expect(harness.credentials.writes, 0);
-      expect(harness.credentials.records, isEmpty);
-
-      await harness.runtime.dispose();
-    });
-
-    test('安全存储写入失败只记日志，不打断登录', () async {
-      final harness = _Harness();
-      await harness.runtime.ready(netease);
-      harness.runtime.gatewayFor(netease).restoreCookies(<String, String>{'MUSIC_U': 't'});
-      harness.credentials.failWrites = true;
-      const account = Account(
-        provider: MusicProvider.netease,
-        uid: '7',
-        authenticated: true,
-      );
-
-      await harness.runtime.saveCredentials(netease, account);
-
-      expect(harness.credentials.writes, 1);
-      expect(harness.credentials.records, isEmpty);
-
-      await harness.runtime.dispose();
-    });
-
-    test('平台与作用域不一致时拒绝保存', () async {
-      final harness = _Harness();
-      await harness.runtime.ready(netease);
-      const account = Account(provider: MusicProvider.qq, uid: '1', authenticated: true);
-
-      await expectLater(
-        harness.runtime.saveCredentials(netease, account),
-        throwsA(isA<MusicFailure>()),
-      );
-      expect(harness.credentials.writes, 0);
-      await harness.runtime.dispose();
-    });
-
-    test('QQ 会话 cookie 经桥接写入后可保存与恢复', () async {
-      final harness = _Harness();
-      const qq = AccountScope(MusicProvider.qq);
-      final gateway = await harness.runtime.ready(qq);
-      gateway.restoreCookies(
-        <String, String>{'qqmusic_session': 'qq-token'},
-        qqSessions: <Object?>[
-          <String, Object?>{'uin': '1'},
-        ],
-      );
-      const account = Account(provider: MusicProvider.qq, uid: '1', authenticated: true);
-
-      await harness.runtime.saveCredentials(qq, account);
-
-      final saved = harness.credentials.records['qq:standard'];
-      expect(saved, isNotNull);
-      expect(saved?.hasLogin, isTrue);
-      expect(saved?.cookies['qqmusic_session'], 'qq-token');
-      expect(saved?.qqSessions, hasLength(1));
-      await harness.runtime.dispose();
-    });
-
-    test('酷狗两个版本的凭据分别保存', () async {
-      final harness = _Harness();
-      const standard = AccountScope(MusicProvider.kugou);
-      const concept = AccountScope(MusicProvider.kugou, edition: KugouEdition.concept);
-      final standardGateway = await harness.runtime.ready(standard);
-      final conceptGateway = await harness.runtime.ready(concept);
-      standardGateway.restoreKugouCredential('standard', <String, Object?>{'token': 's'});
-      conceptGateway.restoreKugouCredential('lite', <String, Object?>{'token': 'l'});
-
-      await harness.runtime.saveCredentials(
-        standard,
-        const Account(provider: MusicProvider.kugou, uid: 's', authenticated: true),
-      );
-      await harness.runtime.saveCredentials(
-        concept,
-        const Account(provider: MusicProvider.kugou, uid: 'l', authenticated: true),
-      );
-
-      expect(harness.credentials.records['kugou:standard']?.kugouCredential?['token'], 's');
-      expect(harness.credentials.records['kugou:lite']?.kugouCredential?['token'], 'l');
-      await harness.runtime.dispose();
-    });
-
-    test('删除凭据失败时保留抑制标记，不用残留记录复活', () async {
-      final harness = _Harness();
-      harness.credentials.records['netease:standard'] = const CredentialRecord(
-        provider: MusicProvider.netease,
-        edition: 'standard',
-        uid: '9',
-        cookies: <String, String>{'MUSIC_U': 'secure-token'},
-      );
-      final gateway = await harness.runtime.ready(netease);
-      harness.credentials.failDeletes = true;
-
-      await expectLater(harness.runtime.forget(netease), throwsStateError);
-
-      expect(harness.credentials.records.containsKey('netease:standard'), isTrue);
-      await harness.runtime.ready(netease);
-      expect(gateway.cookies, isEmpty);
-      expect(harness.credentials.reads, 1);
-      await harness.runtime.dispose();
-    });
-
-    test('登出后到达的旧凭据不会装回网关', () async {
-      final harness = _Harness();
-      harness.credentials.records['netease:standard'] = const CredentialRecord(
-        provider: MusicProvider.netease,
-        edition: 'standard',
-        uid: '9',
-        cookies: <String, String>{'MUSIC_U': 'stale'},
-      );
-      final gate = Completer<void>();
-      harness.credentials.readGate = gate;
-
-      final readyFuture = harness.runtime.ready(netease);
-      await Future<void>.delayed(Duration.zero);
-      expect(harness.credentials.reads, 1);
-
-      await harness.runtime.forget(netease);
-      gate.complete();
-      final gateway = await readyFuture;
-
-      expect(gateway.cookies, isEmpty);
-      await harness.runtime.dispose();
-    });
-
-    test('启动同步抛错后清掉失败 Future，下次仍会重试', () async {
-      final channel = _SyncThrowingChannel();
-      final runtime = GatewayRuntime(
-        channelFactory: (_) => channel,
-        credentials: _MemoryCredentialStore(),
-      );
-
-      await expectLater(runtime.ready(netease), throwsStateError);
-      await expectLater(runtime.ready(netease), throwsStateError);
-
-      expect(channel.attempts, 2);
-      await runtime.dispose();
-    });
-
-    test('dispose 并发调用幂等', () async {
-      final harness = _Harness();
-      await harness.runtime.ready(netease);
-
-      await Future.wait(<Future<void>>[
-        harness.runtime.dispose(),
-        harness.runtime.dispose(),
-      ]);
-
-      expect(harness.channels.single.closed, isTrue);
-      await harness.runtime.dispose();
-    });
-
-    test('dispose 关闭通道并拒绝继续取网关', () async {
-      final harness = _Harness();
-      await harness.runtime.ready(netease);
-
-      await harness.runtime.dispose();
-
-      expect(harness.channels.single.closed, isTrue);
-      expect(harness.runtime.isDisposed, isTrue);
-      expect(() => harness.runtime.gatewayFor(netease), throwsStateError);
-    });
-  });
 }

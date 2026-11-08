@@ -12,18 +12,17 @@ import '../../support/fake_credential_store.dart';
 void main() {
   late FakeBridgeChannel channel;
   late FakeCredentialStore credentials;
+  late GatewayRuntime runtime;
   late BridgeSearchGateway gateway;
 
   setUp(() {
     channel = FakeBridgeChannel();
     credentials = FakeCredentialStore();
-    gateway = BridgeSearchGateway(
-      GatewayRuntime(
-        channelFactory: (_) => channel,
-        credentials: credentials,
-      ),
-    );
+    runtime = GatewayRuntime(channel: channel, credentials: credentials);
+    gateway = BridgeSearchGateway(runtime);
   });
+
+  tearDown(() => runtime.dispose());
 
   test('关键词去空白后走平台原生搜索并累计偏移', () async {
     channel.onSend = (request, reply) {
@@ -46,6 +45,7 @@ void main() {
 
     expect(page.items.single.title, '晴天');
     expect(page.total, 1);
+    expect(channel.startMessages, hasLength(1));
     expect(channel.lastRoute, '/native/netease/search');
     final params = channel.lastRequest['params']! as Map<String, Object?>;
     expect(params['args'], <Object?>['晴天', 'song', 30]);
@@ -80,6 +80,7 @@ void main() {
       throwsA(isA<MusicFailure>()),
     );
     expect(channel.sent, isEmpty);
+    expect(channel.started, isFalse);
   });
 
   test('本地来源直接拒绝', () async {
@@ -98,23 +99,12 @@ void main() {
       ),
     );
     expect(channel.sent, isEmpty);
+    expect(channel.started, isFalse);
   });
 
-  test('酷狗使用标准版作用域且负数偏移被拒绝', () async {
-    late AccountScope seenScope;
-    final scopedChannel = FakeBridgeChannel();
-    final scoped = BridgeSearchGateway(
-      GatewayRuntime(
-        channelFactory: (scope) {
-          seenScope = scope;
-          return scopedChannel;
-        },
-        credentials: credentials,
-      ),
-    );
-
+  test('负数偏移在启动通道前被拒绝', () async {
     await expectLater(
-      scoped.search(
+      gateway.search(
         provider: MusicProvider.kugou,
         kind: MediaKind.song,
         query: '晴天',
@@ -122,7 +112,38 @@ void main() {
       ),
       throwsA(isA<MusicFailure>()),
     );
-    expect(scopedChannel.sent, isEmpty);
-    expect(seenScope.key, 'kugou:standard');
+    expect(channel.sent, isEmpty);
+    expect(channel.started, isFalse);
+  });
+
+  test('酷狗搜索先把 worker 切到标准版，再走标准版原生路由', () async {
+    final editions = <KugouEdition>[];
+    final scopedChannel = FakeBridgeChannel();
+    final scopedRuntime = GatewayRuntime(
+      channel: scopedChannel,
+      credentials: credentials,
+      onEditionChanged: (edition) async {
+        editions.add(edition);
+      },
+    );
+    addTearDown(scopedRuntime.dispose);
+    final scoped = BridgeSearchGateway(scopedRuntime);
+    scopedChannel.onSend = (request, reply) {
+      reply.respondValue(request['id']! as int, <String, Object?>{
+        'items': <Object?>[],
+        'total': 0,
+      });
+    };
+
+    await scoped.search(
+      provider: MusicProvider.kugou,
+      kind: MediaKind.song,
+      query: '晴天',
+    );
+
+    expect(editions, <KugouEdition>[KugouEdition.standard]);
+    expect(scopedChannel.lastRoute, '/native/kugou/search');
+    final params = scopedChannel.lastRequest['params']! as Map<String, Object?>;
+    expect(params['args'], <Object?>['晴天', 'song', 0]);
   });
 }
