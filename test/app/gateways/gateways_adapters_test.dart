@@ -227,12 +227,19 @@ void main() {
     expect(credentials.record!.cookies['MUSIC_U'], 'm');
   });
 
-  test('资料库 likedTracks 保留 offset 并包在租约里', () async {
+  test('网易云 likedTracks 用 likedIDs 分页，不调用不存在的 likedSongs', () async {
     channel.onSend = (request, reply) {
-      reply.respondValue(request['id']! as int, <String, Object?>{
-        'items': <Object?>[],
-        'total': 0,
-      });
+      final id = request['id']! as int;
+      final route = request['route']! as String;
+      if (route == '/native/netease/likedIDs') {
+        reply.respondValue(id, <Object?>['1', '2', '3']);
+      } else if (route == '/native/netease/songs') {
+        reply.respondValue(id, <Object?>[
+          <String, Object?>{'id': '3', 'title': '第三首', 'provider': 'netease'},
+        ]);
+      } else {
+        fail('不应调用 ' + route);
+      }
     };
     const account = Account(
       provider: MusicProvider.netease,
@@ -245,11 +252,71 @@ void main() {
       clock: () => DateTime.utc(2026, 11, 8, 10),
     );
 
-    await library.likedTracks(account, offset: 5);
+    final page = await library.likedTracks(account, offset: 2);
 
-    expect(channel.lastRoute, '/native/netease/likedSongs');
+    expect(
+      channel.sent.map((request) => request['route']),
+      <String>['/native/netease/likedIDs', '/native/netease/songs'],
+    );
     final params = channel.lastRequest['params']! as Map<String, Object?>;
-    expect(params['args'], <Object?>[5]);
+    expect(params['args'], <Object?>[
+      <String>['3'],
+    ]);
+    expect(page.items.single.id, '3');
+    expect(page.total, 3);
+    expect(page.rawCount, 1);
+    expect(page.more, isFalse);
+  });
+
+  test('网易云歌单详情按 trackIds 分页取歌，不调用不存在的 trackPage', () async {
+    channel.onSend = (request, reply) {
+      final id = request['id']! as int;
+      final route = request['route']! as String;
+      if (route == '/playlist/detail') {
+        reply.respond(id, <String, Object?>{
+          'code': 200,
+          'playlist': <String, Object?>{
+            'trackIds': <Object?>[1, 2],
+          },
+        });
+      } else if (route == '/native/netease/songs') {
+        reply.respondValue(id, <Object?>[
+          <String, Object?>{'id': '2', 'title': '第二首', 'provider': 'netease'},
+        ]);
+      } else {
+        fail('不应调用 ' + route);
+      }
+    };
+    const account = Account(
+      provider: MusicProvider.netease,
+      uid: 'u1',
+      nickname: '我',
+      authenticated: true,
+    );
+    final playlist = Playlist.fromItem(
+      const MediaItem(
+        provider: 'netease',
+        kind: MediaKind.playlist,
+        id: 'p2',
+        title: '歌单',
+      ),
+    );
+    final library = BridgeLibraryGateway(
+      runtime,
+      clock: () => DateTime.utc(2026, 11, 8, 10),
+    );
+
+    final page = await library.playlistTracks(account, playlist, offset: 1);
+
+    expect(channel.sent.first['route'], '/playlist/detail');
+    expect(channel.lastRoute, '/native/netease/songs');
+    final params = channel.lastRequest['params']! as Map<String, Object?>;
+    expect(params['args'], <Object?>[
+      <String>['2'],
+    ]);
+    expect(page.items.single.id, '2');
+    expect(page.total, 2);
+    expect(page.more, isFalse);
   });
 
   test('创建/改名/删除歌单使用原始写路由，改名返回新标题', () async {
@@ -291,7 +358,7 @@ void main() {
     await library.deletePlaylist(account, renamed);
     expect(channel.sent.map((request) => request['route']), <String>[
       '/playlist/create',
-      '/playlist/name',
+      '/playlist/name/update',
       '/playlist/delete',
     ]);
     final deleteParams = channel.lastRequest['params']! as Map<String, Object?>;
