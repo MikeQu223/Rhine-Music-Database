@@ -105,7 +105,7 @@ class FlutterSecureCredentialStore implements CredentialStore {
   }) async {
     if (!_isValidEdition(edition)) {
       _record('credentials.invalid-edition');
-      return;
+      throw ArgumentError.value(edition, 'edition', '凭据版本名非法');
     }
     final key = storageKeyFor(provider, edition);
     try {
@@ -178,8 +178,13 @@ class FlutterSecureCredentialStore implements CredentialStore {
 
   void _record(String message) {
     final sink = _log;
-    if (sink != null) {
+    if (sink == null) {
+      return;
+    }
+    try {
       sink(message);
+    } catch (_) {
+      // 日志接收方失败不能破坏凭据读写/删除主流程。
     }
   }
 
