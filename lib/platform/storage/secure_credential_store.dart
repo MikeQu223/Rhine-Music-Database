@@ -73,7 +73,17 @@ class FlutterSecureCredentialStore implements CredentialStore {
       throw ArgumentError.value(edition, 'record.edition', '凭据版本名非法');
     }
     final key = storageKeyFor(record.provider, edition);
-    final encoded = jsonEncode(record.toJson());
+    final String encoded;
+    try {
+      encoded = jsonEncode(record.toJson());
+    } on JsonUnsupportedObjectError catch (error) {
+      _record('credentials.encode-failed ' + _scope(record.provider, edition));
+      throw MusicFailure(
+        kind: MusicFailureKind.unsupported,
+        message: '凭据数据无法序列化，未保存登录凭据',
+        cause: error,
+      );
+    }
     try {
       await _vault.write(key, encoded);
     } on PlatformException catch (error) {

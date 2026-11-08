@@ -86,17 +86,17 @@ void main() {
     await store.write(_record(uid: 'netease-1'));
     await store.write(_record(provider: MusicProvider.qq, uid: 'qq-1'));
     await store.write(
-      _record(provider: MusicProvider.kugou, edition: 'sq', uid: 'kugou-sq'),
+      _record(provider: MusicProvider.kugou, edition: 'lite', uid: 'kugou-lite'),
     );
 
     expect((await store.read(MusicProvider.netease))!.uid, 'netease-1');
     expect((await store.read(MusicProvider.qq))!.uid, 'qq-1');
     expect(
-      (await store.read(MusicProvider.kugou, edition: 'sq'))!.uid,
-      'kugou-sq',
+      (await store.read(MusicProvider.kugou, edition: 'lite'))!.uid,
+      'kugou-lite',
     );
     expect(await store.read(MusicProvider.kugou), isNull);
-    expect(vault.values.keys, contains('credential.v1.kugou.sq'));
+    expect(vault.values.keys, contains('credential.v1.kugou.lite'));
   });
 
   test('另一 provider 的 JSON 不会跨账号还原', () async {
@@ -234,9 +234,36 @@ void main() {
 
   test('storageKeyFor 稳定且包含 provider/edition', () {
     expect(
-      FlutterSecureCredentialStore.storageKeyFor(MusicProvider.kugou, 'sq'),
-      'credential.v1.kugou.sq',
+      FlutterSecureCredentialStore.storageKeyFor(MusicProvider.kugou, 'lite'),
+      'credential.v1.kugou.lite',
     );
+  });
+
+  test('不可序列化的记录不写入并映射为 unsupported', () async {
+    final vault = _FakeVault();
+    final store = FlutterSecureCredentialStore(vault: vault);
+    final bad = CredentialRecord(
+      provider: MusicProvider.qq,
+      edition: 'standard',
+      uid: 'uid-1',
+      qqSessions: <Object?>[Object()],
+    );
+
+    await expectLater(
+      store.write(bad),
+      throwsA(
+        isA<MusicFailure>().having(
+          (value) => value.kind,
+          'kind',
+          MusicFailureKind.unsupported,
+        ),
+      ),
+    );
+    expect(vault.values, isEmpty);
+  });
+
+  test('vault 命名空间稳定', () {
+    expect(FlutterSecureVault.vaultNamespace, 'rhine_credentials_v1');
   });
 
   test('默认构造器提供 FlutterSecureVault', () {
