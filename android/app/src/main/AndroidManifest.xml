@@ -1,6 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- M0 §3.7：预声明联网与播放所需权限。POST_NOTIFICATIONS 是运行时权限，但 Dart 侧
-         请求逻辑尚未实现；其余为 normal 权限。播放落地时还需补 foregroundServiceType 的 service。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- M0 §3.7：联网与前台播放所需权限。POST_NOTIFICATIONS 由 Dart 侧
+         NotificationPermissionRequester 在首次播放时请求；拒绝只影响通知可见性。 -->
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -12,7 +14,8 @@
         android:label="RHINE MUSIC DATABASE"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config">
         <!-- M0 §3.7：Flutter GPU 必须显式开启；Impeller 后端写为 Vulkan（小写，引擎按
              flutter_main.cc 的 == "vulkan" 比较）。pinned Flutter 3.47.8 的 ImpellerBackend
              Flag 允许在 release 读取，但 flutter_main.cc 的 SelectedRenderingAPI 把
@@ -25,6 +28,26 @@
         <meta-data
             android:name="io.flutter.embedding.android.ImpellerBackend"
             android:value="vulkan" />
+
+        <!-- audio_service：通知/锁屏控制与 UI 共用 audio_service_engine；Android 13+
+             通知权限被拒绝时服务仍可播放，只是不显示通知。 -->
+        <service
+            android:name="com.ryanheise.audioservice.AudioService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".MainActivity"
