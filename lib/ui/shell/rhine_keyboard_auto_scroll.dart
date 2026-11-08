@@ -15,6 +15,11 @@ import 'rhine_shell.dart';
 /// post-frame caret reveal on view-metric changes, and scrolling a second time
 /// would fight it.
 ///
+/// The IME entrance animates over many frames. The first growth frame starts a
+/// normal reveal; later growth frames only correct the position with a
+/// zero-duration reveal, so the field tracks the final viewport without
+/// restarting the animation on every frame.
+///
 /// Inside a [RhineShell] the inset is read from [RhineShellScope.layout],
 /// because [Scaffold] strips the bottom inset from the [MediaQuery] its body
 /// sees. Outside a shell the widget falls back to
@@ -59,13 +64,11 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
   /// bottom inset on every frame of its own entrance animation.
   static const double _insetDelta = 8.0;
 
-  /// Fraction of the viewport where the focused field is parked.
-  static const double _revealAlignment = 0.55;
-
   double _lastInset = 0.0;
   double _stableInset = 0.0;
   bool _armed = true;
   bool _scheduled = false;
+  int _generation = 0;
 
   @override
   void didChangeDependencies() {
@@ -77,12 +80,12 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
   void didUpdateWidget(covariant RhineKeyboardAutoScroll oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
-      // Re-sync instead of zeroing: an already open keyboard must not look
-      // like a fresh growth on the next dependency change. The armed flag
-      // starts a new episode for the new controller.
-      _lastInset = _inset();
-      _stableInset = _lastInset;
-      _armed = true;
+      // Drop a reveal queued for the old controller instead of re-syncing the
+      // insets: re-syncing could swallow a growth that lands in the same frame
+      // as the swap. Leaving the baselines alone also means an already open
+      // keyboard stays a baseline, not a fresh growth.
+      _generation += 1;
+      _scheduled = false;
     }
   }
 
@@ -103,46 +106,57 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
 
   void _handleInsets() {
     final double inset = _inset();
-    final bool settled = (inset - _lastInset).abs() < 0.5;
+    final double previous = _lastInset;
     _lastInset = inset;
+    final bool settled = (inset - previous).abs() < 0.5;
     if (settled) {
       // The IME has come to rest (open or closed): remember this as the
-      // baseline and allow the next growth to trigger one reveal.
+      // baseline and allow the next growth to trigger a reveal.
       _stableInset = inset;
       _armed = true;
       return;
     }
-    if (inset + _insetDelta < _stableInset) {
-      // The keyboard collapsed in one step (no intermediate frames). Re-arm
-      // here, otherwise the next opening would never be allowed to scroll.
+    if (inset < previous) {
+      // Keyboard closing (in one step or frame by frame) or bouncing back.
+      // Compare against the previous frame, not the stale stable baseline:
+      // a collapse to zero that started from a settled baseline would
+      // otherwise never re-arm, and the next opening would not reveal.
       _stableInset = inset;
       _armed = true;
       return;
     }
-    if (!_armed || inset - _stableInset <= _insetDelta) {
+    if (inset - _stableInset <= _insetDelta) {
       return;
     }
-    // The IME animates in many small steps; revealing once per entrance keeps
-    // the scroll from restarting on every frame of that animation.
-    _armed = false;
-    _scheduleReveal();
+    if (_armed) {
+      // The IME animates in many small steps. Animate once per entrance so
+      // the scroll does not restart on every frame.
+      _armed = false;
+      _scheduleReveal(animate: true);
+      return;
+    }
+    // Still growing: correct with a zero-duration reveal for the current
+    // viewport. The first frame only sees a partially open keyboard, so
+    // without this the field can stay hidden behind the final inset.
+    _scheduleReveal(animate: false);
   }
 
-  void _scheduleReveal() {
+  void _scheduleReveal({required bool animate}) {
     if (_scheduled) {
       return;
     }
     _scheduled = true;
+    final int generation = _generation;
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
       _scheduled = false;
-      if (!mounted) {
+      if (!mounted || generation != _generation) {
         return;
       }
-      _reveal();
+      _reveal(animate: animate);
     });
   }
 
-  void _reveal() {
+  void _reveal({required bool animate}) {
     final BuildContext? focused = FocusManager.instance.primaryFocus?.context;
     if (focused != null &&
         focused.mounted &&
@@ -152,17 +166,18 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
     }
     final ScrollableState? scrollable =
         focused == null || !focused.mounted ? null : Scrollable.maybeOf(focused);
+    final Duration duration = animate ? _duration : Duration.zero;
     if (scrollable != null && scrollable.position.haveDimensions) {
       Scrollable.ensureVisible(
         focused!,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: _duration,
+        duration: duration,
         curve: Curves.easeOutCubic,
       );
       return;
     }
     if (widget.scrollToEndWhenUnfocused) {
-      _scrollToEnd();
+      _scrollToEnd(animate: animate);
     }
   }
 
@@ -171,7 +186,7 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
     return reduceMotion ? Duration.zero : widget.duration;
   }
 
-  void _scrollToEnd() {
+  void _scrollToEnd({required bool animate}) {
     final ScrollController controller = widget.controller;
     if (controller.positions.length != 1) {
       return;
@@ -183,7 +198,7 @@ class _RhineKeyboardAutoScrollState extends State<RhineKeyboardAutoScroll> {
     if (position.maxScrollExtent <= position.pixels) {
       return;
     }
-    if (_duration == Duration.zero) {
+    if (!animate || _duration == Duration.zero) {
       controller.jumpTo(position.maxScrollExtent);
       return;
     }
