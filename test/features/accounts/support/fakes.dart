@@ -124,6 +124,7 @@ class FakeLoginGateway implements LoginGateway {
 
   final List<AccountScope> logoutScopes = <AccountScope>[];
   Object? logoutError;
+  Completer<void>? logoutGate;
 
   @override
   Future<QrTicket> createQr({
@@ -226,6 +227,10 @@ class FakeLoginGateway implements LoginGateway {
   @override
   Future<void> logout(AccountScope scope) async {
     logoutScopes.add(scope);
+    final gate = logoutGate;
+    if (gate != null) {
+      await gate.future;
+    }
     final error = logoutError;
     if (error != null) {
       throw error;

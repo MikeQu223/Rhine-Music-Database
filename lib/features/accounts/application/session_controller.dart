@@ -6,6 +6,8 @@
 /// - 登录失效只更新账号与提示，不清除本机歌单等用户数据。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../../domain/models/account.dart';
@@ -79,6 +81,15 @@ class SessionController extends ChangeNotifier {
 
   /// 偏好写入串行化：并发切换时，后发起的作用域必须最后落盘。
   Future<void> _preferenceWrites = Future<void>.value();
+
+  /// 每个作用域进行中的退出。按作用域隔离，避免多个平台并发退出时互相覆盖；
+  /// 同一作用域的重复退出共享同一次权威凭据删除。
+  final Map<AccountScope, Future<void>> _logoutFutures =
+      <AccountScope, Future<void>>{};
+
+  /// 指定作用域是否有退出正在进行（含清缓存阶段）。
+  bool _isLogoutPending(AccountScope scope) =>
+      _logoutFutures.containsKey(scope);
 
   AccountScope get scope => _scope;
 
@@ -224,6 +235,29 @@ class SessionController extends ChangeNotifier {
       return;
     }
 
+    final pending = _logoutFutures[scope];
+    if (pending != null) {
+      // 该作用域正在退出：绝不能先读仍可能存在的旧 signed-in 缓存或发起恢复，
+      // 否则切走再切回会把已删除凭据的旧身份重新显示出来。先让退出收敛，
+      // 成功时缓存已被清理，读取结果自然回到未登录。
+      if (token == _generation && scope == _scope) {
+        _account = Account.guest(scope.provider);
+        _restoring = false;
+        _loginExpired = false;
+        _error = null;
+        _status = _logoutPendingStatus;
+        _notify();
+      }
+      try {
+        await pending;
+      } catch (_) {
+        // 退出本身不向调用方抛错；这里只为避免意外异常阻断后续加载。
+      }
+      if (token != _generation || scope != _scope) {
+        return;
+      }
+    }
+
     final cached = await _store.read(scope);
     if (token != _generation) {
       return;
@@ -300,7 +334,8 @@ class SessionController extends ChangeNotifier {
     if (_disposed ||
         !scope.supportsLogin ||
         !_account.isSignedIn ||
-        _restoring) {
+        _restoring ||
+        _isLogoutPending(scope)) {
       return;
     }
     final token = _generation;
@@ -324,7 +359,8 @@ class SessionController extends ChangeNotifier {
     AccountScope scope,
     Account account,
   ) async {
-    if (_disposed || scope != _scope) {
+    if (_disposed || scope != _scope || _isLogoutPending(scope)) {
+      // 退出期间到达的登录结果不能写回，否则会与权威凭据删除交叉。
       return;
     }
     if (account.provider != scope.provider || !account.isSignedIn) {
@@ -347,6 +383,10 @@ class SessionController extends ChangeNotifier {
     if (method.provider != _scope.provider || method.edition != _scope.edition) {
       return false;
     }
+    if (_isLogoutPending(_scope)) {
+      // 退出删除凭据期间不接受新登录，避免随后删除刚写入的凭据。
+      return false;
+    }
     if (method.isQr) {
       await login.startQr(method);
     } else {
@@ -359,43 +399,116 @@ class SessionController extends ChangeNotifier {
 
   Future<void> resetLogin() => login.reset();
 
-  /// 退出登录：清账号缓存、停止播放、清最近播放（由 onLogout 承担）。
-  Future<void> logout() async {
+  static const String _logoutPendingStatus = '正在退出登录…';
+  static const String _logoutFailedStatus = '退出登录失败，退出未完成，请重试';
+  static const String _logoutRetryMessage = '退出登录失败，请重试';
+  static const String _logoutCacheWarning = '本机账号缓存未清理，重启后可能显示旧账号信息';
+
+  /// 退出登录：先删除权威凭据，再清本机账号缓存。
+  ///
+  /// 公共签名保持 [Future<void>]；结果通过 [status] 与 [error] 表达。权威凭据
+  /// 删除失败时不抛异常，保留账号与登录态，界面应显示退出未完成并允许重试。
+  Future<void> logout() {
+    if (_disposed) {
+      return Future<void>.value();
+    }
     final scope = _scope;
     if (!scope.supportsLogin) {
-      return;
+      return Future<void>.value();
     }
+    final pending = _logoutFutures[scope];
+    if (pending != null) {
+      // 同一作用域已有退出在途：共享这次权威删除。退出一经发起就拥有该作用域
+      // 的转换权，切走再切回也不重复删除；新登录在 pending 期间被拒绝。
+      return pending;
+    }
+    final future = _performLogout(scope);
+    _logoutFutures[scope] = future;
+    unawaited(
+      future
+          .whenComplete(() {
+            if (identical(_logoutFutures[scope], future)) {
+              _logoutFutures.remove(scope);
+            }
+          })
+          .catchError((Object _) {}),
+    );
+    return future;
+  }
+
+  Future<void> _performLogout(AccountScope scope) async {
     final token = ++_generation;
     await login.reset();
-    try {
-      await _store.clear(scope);
-    } catch (_) {
-      // 本机缓存清理失败不能阻塞退出：内存会话必须立即失效。
+    if (_disposed) {
+      return;
     }
+    // 退出一经发起就拥有该作用域的转换权：即使期间切源，也要完成权威删除并
+    // 清理 captured scope 的元数据；UI/回调只在仍处于该代际与作用域时更新。
     try {
+      // 权威凭据删除失败时必须保留账号，绝不假报退出成功。
       await _gateway.logout(scope);
-    } catch (_) {
-      // 本地退出优先；上游会话失效不应阻止用户退出。
+    } catch (error) {
+      if (_disposed || token != _generation || scope != _scope) {
+        return;
+      }
+      _restoring = false;
+      _status = _logoutFailedStatus;
+      _error = _logoutFailureDetail(error);
+      _notify();
+      return;
     }
     if (_disposed) {
       return;
     }
-    if (token == _generation && scope == _scope) {
-      ++_revision;
-      _account = Account.guest(scope.provider);
-      _restoring = false;
-      _loginExpired = false;
-      _error = null;
-      _status = '已退出登录';
-      _notify();
+    var cacheCleared = true;
+    try {
+      // 即使当前作用域已切走，也要清掉 captured scope 的旧元数据；
+      // 权威凭据已删除，保留旧 slot 会让旧账号在下次加载时复活。
+      await _store.clear(scope);
+    } catch (_) {
+      // 本机元数据缓存与权威凭据是两回事：失败单独提示，不影响登出结论。
+      cacheCleared = false;
     }
-    onLogout?.call(scope);
+    if (_disposed || token != _generation || scope != _scope) {
+      // 切源/重新登录/释放之后的迟到成功不得改写新作用域状态；上面的
+      // captured scope 清理已经完成，不会留下可复活的旧账号元数据。
+      return;
+    }
+    ++_revision;
+    _account = Account.guest(scope.provider);
+    _restoring = false;
+    _loginExpired = false;
+    _status = '已退出登录';
+    _error = cacheCleared ? null : _logoutCacheWarning;
+    _notify();
+    try {
+      // 已登出后停止播放/清最近播放由调用方承担；回调异常不改变登出结论。
+      onLogout?.call(scope);
+    } catch (_) {}
+    return;
+  }
+
+  static String _logoutFailureDetail(Object error) {
+    if (error is MusicFailure) {
+      final message = error.message.trim();
+      if (message.isNotEmpty) {
+        return message;
+      }
+    }
+    // 未知异常不向界面泄漏内部实现细节。
+    return _logoutRetryMessage;
   }
 
   /// 下游接口返回 301/401/800 时调用：只失效账号，不清本机歌单缓存。
   Future<void> markLoginExpired() async {
     final scope = _scope;
     if (_disposed || !scope.supportsLogin || !_account.isSignedIn) {
+      return;
+    }
+    if (_isLogoutPending(scope)) {
+      // 退出拥有该作用域的转换优先级：pending 期间 401 不得推进代际，否则
+      // 退出成功会被判为迟到而跳过 onLogout/状态/缓存清理。若退出最终失败，
+      // pending 解除后本方法仍按正常路径生效。
       return;
     }
     // 使在途的恢复/刷新失效，避免失效标记被迟到的成功响应覆盖。

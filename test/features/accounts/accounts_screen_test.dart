@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/domain/music_failure.dart';
 import 'package:rhine_music_database/domain/provider.dart';
 import 'package:rhine_music_database/features/accounts/application/session_controller.dart';
 import 'package:rhine_music_database/features/accounts/domain/account_scope.dart';
@@ -157,6 +158,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.isSignedIn, isFalse);
     expect(find.text('未登录'), findsWidgets);
+  });
+
+  testWidgets('权威退出失败时保留账号并显示可重试提示', (tester) async {
+    final gateway = FakeLoginGateway()
+      ..smsAccount = signedIn(
+        MusicProvider.netease,
+        uid: 'sms-1',
+        nickname: '短信用户',
+      );
+    final session = await pumpScreen(tester, gateway: gateway);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('accounts.login.method.neteaseSms')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('accounts.login.phone')),
+      '13800138000',
+    );
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('accounts.login.captcha')),
+      '1234',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('accounts.login.submit')));
+    await tester.pumpAndSettle();
+    expect(session.isSignedIn, isTrue);
+    gateway.logoutError = failure(
+      MusicFailureKind.network,
+      message: 'keystore delete failed',
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('accounts.logout')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('accounts.logout.confirm')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(session.isSignedIn, isTrue);
+    expect(find.text('短信用户'), findsWidgets);
+    expect(find.textContaining('退出登录失败'), findsOneWidget);
+    expect(find.text('keystore delete failed'), findsOneWidget);
   });
 
   testWidgets('酷狗概念版选择后显示独立的扫码方式', (tester) async {
