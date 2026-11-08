@@ -21,7 +21,7 @@ device-gated 项状态均为「未验证」。
 | `android/app/build.gradle.kts` | `minSdk=24`（不用 `flutter.minSdkVersion`）、`abiFilters=arm64-v8a`、`-DANDROID_STL=c++_shared`；配置时 libnode 存在才注册 CMake（`cmakeConfigured`）；release `verifyM0NativeInputs` 校验 libnode 的字节数/SHA-256 与 `bundle.json` 每个条目；JVM 单测依赖 |
 | `android/app/src/main/cpp/CMakeLists.txt` | IMPORTED `rhine_node` 只链接 `jniLibs/arm64-v8a/libnode.so`；`nodehost` 使用 `-Wl,-z,max-page-size=16384`；缺少 `liblog` 时配置期 `FATAL_ERROR` |
 | `android/app/src/main/cpp/nodehost.cpp` | JNI 入口：8 MiB 栈 pthread → `node::Start(4, argv)`；argv 生命周期覆盖运行时；logcat 记录退出码；`onRuntimeExited(I)V` 回调；`ReadString` 先按 UTF-16 拒 U+0000，失败清 pending exception；失败路径先回滚 claim 再打不分配日志 |
-| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；`attach` 在 messenger 相同且通道已存在时直接返回，仅在 messenger 变化时重绑 |
+| `android/app/src/main/kotlin/rhine/music/database/node/NodeHost.kt` | MethodChannel `rhine.music.database/nodehost`、EventChannel `.../events`；prepare/start/status；staging→rename 原子切换；`nativeStart` 返回 false 时状态回 `READY`，可重试；`attach` 在 messenger 相同且通道已存在时直接返回；首次挂载或 messenger 变化时重绑 |
 | `.../node/NodeBundle.kt` | `bundle.json` 白名单、路径穿越防护、逐文件 size+sha256、版本戳；拒绝把 `bundle.json`/`.bundle-stamp.json` 作为内容条目；必需 `MusicBridge/ios-runtime.cjs`、`MusicBridge/worker.cjs` |
 | `.../node/NodeStartRequest.kt` | port 1..65535、token 长度 16..512 且仅可打印 ASCII `0x21..0x7E` |
 | `.../MainActivity.kt` | `super.onCreate` 之后调用 `WindowCompat.setDecorFitsSystemWindows(window,false)`（避免 FlutterActivity 在 super 末尾覆盖 legacy visibility）；API<35 系统栏透明，API 28+ 刘海 `shortEdges`；`FlutterEngineCache` 复用 `rhine-main-engine`；`configureFlutterEngine` 中 `NodeHost.attach` |
@@ -57,6 +57,9 @@ device-gated 项状态均为「未验证」。
 - `968c69d` 修正 edge-to-edge 的清单状态
 - `896a5dc` 隔离 bundle 暂存目录并加固解压缓存
 - `65a8137` 区分 16 KB 检查的工具缺失与产物不合格
+- `1bb463d` 记录 bundle 暂存与 16KB 检查状态
+- `80be9fe` 保留崩溃回退目录并显式忽略构建产物
+- `8d2d7ad` 补齐 M0 检查清单的提交与设备边界
 
 ## 2. 构建前置（本任务均未执行）
 
@@ -91,7 +94,7 @@ device-gated 项状态均为「未验证」。
 
    缺少 libnode 时 debug 仍可出纯 Dart 包（无 Node）；release 会被 `verifyM0NativeInputs` 拒绝。
    若准备 libnode 之前已经 sync 过 Gradle，必须重新 sync：`cmakeConfigured` 在配置阶段求值，
-   否则 release 包可能没有 nodehost。本阶段只打 `arm64-v8a`；主机 x86_64 上的标准 Android 15
+   否则 `verifyM0NativeInputs` 会直接拒绝 release（不会产出缺 nodehost 的包）。本阶段只打 `arm64-v8a`；主机 x86_64 上的标准 Android 15
    模拟器是 x86_64，装不上该 APK，M0 #1/#2/#5/#6 需 arm64 真机或 arm64 AVD。
 
 ## 3. M0 退出标准逐项
@@ -103,7 +106,7 @@ device-gated 项状态均为「未验证」。
 | 3 | 网易云一首 ≥30s 暂停/继续/seek、锁屏媒体控制 | 真机播放 + 锁屏/通知栏操作 | 阻塞：`just_audio`/`audio_service` 未接入；无设备 |
 | 4 | 锁屏队列自动续播 ≥2 首 | 真机播放队列 + 锁屏等待 | 阻塞：队列/`audio_service` 未实现；无设备 |
 | 5 | 竖/横屏保持 + 旋转 10 次不崩 | 真机旋转；Manifest 未固定方向 | 未验证（无设备）；播放不中断还依赖 #3 |
-| 6 | Android 15 16KB 页模拟器能加载 libnode | 先跑 `bash scripts/check-libnode-16kb.sh` 静态筛查，再在 16KB 页 AVD 安装启动；失败则重编 nodejs-mobile | **静态预检失败**：4 个 LOAD 段 Align=0x1000 < 0x4000（exit 1）；设备验证仍待执行 |
+| 6 | Android 15 16KB 页模拟器能加载 libnode | `bash scripts/check-libnode-16kb.sh` 已失败；AVD 仅作确认，预计同样失败，需先重编/替换 nodejs-mobile 产物 | **静态预检失败**：4 个 LOAD 段 Align=0x1000 不是 0x4000 的整数倍（exit 1）；设备验证仍待执行 |
 
 ## 4. 已知风险 / 待办
 
@@ -146,7 +149,7 @@ device-gated 项状态均为「未验证」。
    不随 Activity 重建。
 9. **明文流量**：未设置全局 `usesCleartextTraffic`，只记录不改；loopback 由 Node 原生 socket 连接，
    不受 Android 网络安全配置拦截。
-10. **单元测试未执行**：按约束没有跑 Gradle/JVM 测试；静态检查覆盖了签名、路径与状态机，但不能替代执行。
+10. **单元测试未执行**：按约束没有跑 Gradle/JVM 测试；代码走查覆盖了 JNI 签名、路径与状态机，但不能替代执行。
 11. **release gate 的输入依赖**：`verifyM0NativeInputs` 读取 `vendor/nodejs-mobile/android-source.json`
     的 `libnodeBytes`/`libnodeSha256`；这两个字段缺失或与 `libnode.so` 不符会拒绝 release。
 12. **nativeStart 失败只回传布尔**：Kotlin 只能区分成功/false，具体原因（端口、路径、claim、线程创建）
@@ -165,7 +168,8 @@ device-gated 项状态均为「未验证」。
 ## 5. 依赖与边界
 
 - 原生二进制：nodejs-mobile v18.20.4 的 `libnode.so`，62,475,584 字节，
-  SHA-256 `7c907316beb6e78e34495926c9ac1befe079369b14650d508ea812929258250c`，只链接不重编。
+  SHA-256 `7c907316beb6e78e34495926c9ac1befe079369b14650d508ea812929258250c`。本轮只链接预编译产物、
+  未重编；M0 #6 的 16KB 合规化需另起重编 nodejs-mobile 或换用合规产物。
 - JS 资源：`scripts/bundle-bridge.cjs`（`RHINE_ANDROID_BUILD=1`）+ `MusicBridge/ios-runtime.cjs`
   + `data/`、`modules/`，布局与 Qt resources 一致（`MusicBridge/` 与 `data/` 同级）。
 - 不改：Dart `lib/`、`pubspec.yaml`、`main.dart`、计划文件；不改签名与包名。
