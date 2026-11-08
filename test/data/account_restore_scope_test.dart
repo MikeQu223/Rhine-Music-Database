@@ -284,7 +284,8 @@ void main() {
     expect(account!.uid, '42');
     expect(accountRequests, 2);
     expect(store.writes, isEmpty);
-    expect(logs, contains('credential.restore.superseded netease/standard'));
+    // 第一条被第二次 restoreCookies 的 generation bump 取消，detail 会带 cancelled。
+    expect(logs.any((line) => line.contains('credential.restore.superseded netease/standard')), isTrue);
   });
 
   test('登录成功后迟到的 restore 失效响应不清会话、不删新凭据', () async {
@@ -357,6 +358,7 @@ void main() {
       cookies: <String, String>{'MUSIC_U': 'lite'},
     );
     final gateway = MusicGateway(channel: FakeBridgeChannel());
+    gateway.restoreCookies(<String, String>{'MUSIC_U': 'stored'});
     final repository = GatewayAccountRepository(gateway, credentials: store);
 
     await repository.logout();
@@ -398,6 +400,7 @@ void main() {
     store.deleteError = StateError('SECRET-DELETE');
     final logs = <String>[];
     final gateway = MusicGateway(channel: FakeBridgeChannel());
+    gateway.restoreCookies(<String, String>{'MUSIC_U': 'stored'});
     final repository =
         GatewayAccountRepository(gateway, credentials: store, log: logs.add);
 
