@@ -66,7 +66,10 @@ class MusicGateway {
   final Map<String, String> _cookies = <String, String>{};
   final Map<String, Map<String, Object?>> _privateCredentials =
       <String, Map<String, Object?>>{};
-  List<Object?> _qqSessions = const <Object?>[];
+  // QQ 会话按来源隔离：netease/kugou 的响应不能改写 QQ 的会话，
+  // 也不能把 QQ 会话随其他来源的请求发出去。
+  final Map<MusicProvider, List<Object?>> _qqSessionsByProvider =
+      <MusicProvider, List<Object?>>{};
   final Map<String, Map<String, Object?>> _kugouByEdition =
       <String, Map<String, Object?>>{};
 
@@ -109,7 +112,10 @@ class MusicGateway {
   /// 设备只会拿到不透明 key，真正的酷狗凭据留在内存里等待 CredentialStore 取走。
   List<String> get credentialKeys => List<String>.unmodifiable(_privateCredentials.keys);
 
-  List<Object?> get qqSessions => List<Object?>.unmodifiable(_qqSessions);
+  List<Object?> get qqSessions {
+    final sessions = _qqSessionsByProvider[_provider];
+    return List<Object?>.unmodifiable(sessions ?? const <Object?>[]);
+  }
 
   /// 当前 edition 的酷狗凭据副本；仅供安全存储持久化使用。
   Map<String, Object?>? get currentKugouCredential {
@@ -166,7 +172,8 @@ class MusicGateway {
         _cookies[key] = value;
       }
     });
-    _qqSessions = List<Object?>.unmodifiable(qqSessions);
+    _qqSessionsByProvider[_provider] =
+        List<Object?>.unmodifiable(qqSessions);
     _bumpGeneration('恢复登录凭据');
   }
 
@@ -181,7 +188,7 @@ class MusicGateway {
     _bumpGeneration(reason);
     _token = null;
     _cookies.clear();
-    _qqSessions = const <Object?>[];
+    _qqSessionsByProvider.remove(_provider);
     _kugouByEdition.clear();
   }
 
@@ -333,9 +340,6 @@ class MusicGateway {
     if (outgoingCookies.isNotEmpty) {
       payload['cookies'] = outgoingCookies;
     }
-    if (_qqSessions.isNotEmpty) {
-      payload['qqSessions'] = _qqSessions;
-    }
     try {
       _channel.send(payload);
     } catch (error) {
@@ -374,7 +378,7 @@ class MusicGateway {
     final body = envelope.body;
     final code = body['code'] is num ? asInt(body['code']) : 200;
     // 先吸收 cookie：301/401/800 等失败响应也可能携带刷新或清空登录态的 Set-Cookie。
-    _acceptCookies(envelope);
+    _acceptCookies(envelope, target: pending.target);
     if (!pending.allowedCodes.contains(code)) {
       pending.completer.completeError(MusicFailure.fromBody(body));
       return;
@@ -392,7 +396,7 @@ class MusicGateway {
     pending.completer.complete(Map<String, Object?>.from(body));
   }
 
-  void _acceptCookies(BridgeEnvelope envelope) {
+  void _acceptCookies(BridgeEnvelope envelope, {required String target}) {
     envelope.cookies.forEach((key, value) {
       // "__" 前缀是 Host/Bridge 的内部键（如 __kugou、__qqSessions），不进 cookie jar。
       if (key.startsWith('__')) {
@@ -406,8 +410,9 @@ class MusicGateway {
     });
     // 字段缺席 = 本条响应不涉及 QQ 会话；显式空数组 = 清空（退出登录）。
     // 只判 isNotEmpty 会让旧会话在退出后一直残留并随请求重发。
-    if (envelope.hasQqSessions) {
-      _qqSessions = List<Object?>.unmodifiable(envelope.qqSessions);
+    if (envelope.hasQqSessions && _isQqTarget(target)) {
+      _qqSessionsByProvider[MusicProvider.qq] =
+          List<Object?>.unmodifiable(envelope.qqSessions);
     }
     final credential = envelope.kugouCredentials;
     if (credential != null) {
@@ -417,6 +422,13 @@ class MusicGateway {
       _privateCredentials[key] = Map<String, Object?>.unmodifiable(credential);
       _kugouByEdition[_edition] = Map<String, Object?>.unmodifiable(credential);
     }
+  }
+
+  bool _isQqTarget(String target) {
+    return target == '/qq' ||
+        target.startsWith('/qq/') ||
+        target == '/native/qq' ||
+        target.startsWith('/native/qq/');
   }
 
   Map<String, Object?>? takeKugouCredential(String key) {
@@ -431,8 +443,13 @@ class MusicGateway {
         result[key] = value;
       }
     });
-    if (_qqSessions.isNotEmpty) {
-      result['__qqSessions'] = _qqSessions;
+    if (_provider == MusicProvider.qq) {
+      // QQ 请求必须始终显式携带会话数组（包括空数组）。worker 用
+      // 「字段缺席」表示保留当前会话，用「明确数组」表示同步；退出登录后
+      // 若省略该键，worker 会把旧会话继续带回来。
+      final sessions =
+          _qqSessionsByProvider[MusicProvider.qq] ?? const <Object?>[];
+      result['__qqSessions'] = List<Object?>.from(sessions);
     }
     final kugou = _kugouByEdition[_edition];
     if (kugou != null && _provider == MusicProvider.kugou) {

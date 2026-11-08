@@ -49,6 +49,16 @@ const writes = new Set([
 let ready;
 let server;
 let sessions = [];
+/**
+ * 每次 dispatch 前同步 Flutter 下发的会话数组。
+ * 只有明确数组才覆盖；字段缺席表示本条请求不涉及会话，保留 worker 现有状态。
+ */
+function applyIncomingSessions(message) {
+    const incoming = message.cookies?.__qqSessions;
+    if (Array.isArray(incoming)) {
+        sessions = incoming;
+    }
+}
 function failureMessage(status, body, write) {
     if (status === 401) {
         return 'QQ 登录已失效，请重新登录';
@@ -234,6 +244,7 @@ async function dispatch(message) {
         throw error;
     });
     const { port, secret } = await ready;
+    applyIncomingSessions(message);
     if (route === '/getTopLists' || route === '/getRanks') {
         return charts(route, message.params || {});
     }
