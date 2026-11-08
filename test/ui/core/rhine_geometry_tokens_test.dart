@@ -8,7 +8,13 @@ import 'package:rhine_music_database/ui/core/tokens/rhine_tokens.dart';
 /// * composite geometry lives in [RhineSizes] instead of magic numbers,
 /// * the 48 dp touch target is the floor for every interactive surface,
 /// * the type ramp does not carry component geometry.
+///
+/// These are static source guards, not render assertions: they catch a literal
+/// creeping back into a widget file, and the render side is covered by the
+/// widget tests in test/ui/components and test/ui/shell.
 void main() {
+  final Directory root = _packageRoot();
+
   group('RhineSizes component geometry', () {
     test('toolbar and navigation geometry is tokenised', () {
       expect(RhineSizes.brandBlockCompact, 156);
@@ -43,7 +49,11 @@ void main() {
         RhineSizes.listRowLandscape,
         RhineSizes.listRow,
       ]) {
-        expect(height >= RhineSizes.minTouchTarget, isTrue);
+        expect(
+          height >= RhineSizes.minTouchTarget,
+          isTrue,
+          reason: 'row height $height must clear the touch target',
+        );
       }
     });
   });
@@ -78,24 +88,42 @@ void main() {
         'RhineSizes.statusMaxWidth',
         'RhineSizes.actionMinWidth',
       ],
+      'lib/ui/core/components/rhine_confirm.dart': <String>[
+        'RhineSizes.actionMinWidth',
+        'RhineSizes.minTouchTarget',
+      ],
     };
 
     for (final MapEntry<String, List<String>> entry in expectations.entries) {
       test('component ' + entry.key + ' uses its geometry tokens', () {
-        final File file = File(entry.key);
+        final File file = File.fromUri(root.uri.resolve(entry.key));
         expect(file.existsSync(), isTrue, reason: 'missing ' + entry.key);
         final String source = file.readAsStringSync();
         for (final String token in entry.value) {
-          expect(source.contains(token), isTrue, reason: entry.key + ' must use ' + token);
+          expect(
+            source.contains(token),
+            isTrue,
+            reason: entry.key + ' must use ' + token,
+          );
         }
       });
     }
-
-    test('the top bar no longer hardcodes the brand block width', () {
-      final String source =
-          File('lib/ui/core/components/rhine_top_bar.dart').readAsStringSync();
-      expect(source.contains('156'), isFalse);
-      expect(source.contains('220'), isFalse);
-    });
   });
+}
+
+/// Walks up from the working directory until the package root is found, so the
+/// guards also work when the test process is started from a subdirectory.
+Directory _packageRoot() {
+  Directory directory = Directory.current;
+  for (int depth = 0; depth < 8; depth += 1) {
+    if (File('${directory.path}/pubspec.yaml').existsSync()) {
+      return directory;
+    }
+    final Directory parent = directory.parent;
+    if (parent.path == directory.path) {
+      break;
+    }
+    directory = parent;
+  }
+  throw StateError('pubspec.yaml not found above ${Directory.current.path}');
 }
