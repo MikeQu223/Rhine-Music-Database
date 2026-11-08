@@ -81,8 +81,8 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey<String>('lyrics.offset-later')));
     await tester.pump();
-    expect(controller.offset, const Duration(milliseconds: 500));
-    expect(find.text('+0.5s'), findsOneWidget);
+    expect(controller.offset, const Duration(milliseconds: -500));
+    expect(find.text('-0.5s'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('lyrics.offset-reset')));
     await tester.pump();
@@ -130,7 +130,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('lyrics.offset-promote')));
     await tester.pumpAndSettle();
 
-    expect(controller.globalOffset, const Duration(milliseconds: 500));
-    expect(find.text('全局 0.5s'), findsOneWidget);
+    expect(controller.globalOffset, const Duration(milliseconds: -500));
+    expect(find.text('全局 -0.5s'), findsOneWidget);
   });
 }

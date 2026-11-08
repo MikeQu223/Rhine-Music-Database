@@ -59,7 +59,9 @@ class _AppShellState extends State<AppShell> {
               child: RhineErrorState(
                 title: '启动失败',
                 message: composition.bootError?.toString() ?? '桥接运行时未能启动',
-                onRetry: () => unawaited(composition.retryBoot()),
+                onRetry: composition.canRetryBoot
+                    ? () => unawaited(composition.retryBoot())
+                    : null,
               ),
             ),
           );
@@ -167,10 +169,10 @@ class _AppShellState extends State<AppShell> {
     await composition.router.push<void>(
       SirenManagementPage(
         controller: composition.sirenCollections,
-        resolveTracks: composition.gateway.songs,
+        resolveTracks: composition.sirenSongs,
         playTracks: (Track track, List<Track> queue) =>
             composition.actions.startPlaylistAt(track, queue: queue),
-        canPlay: () => composition.gateway.provider == MusicProvider.siren,
+        canPlay: () => composition.scope.provider == MusicProvider.siren,
       ),
     );
   }
@@ -296,9 +298,24 @@ class _PlayerBar extends StatelessWidget {
   }
 
   Future<void> _toggleLiked(BuildContext context, Track track) async {
-    final bool liked = _isLiked(track);
     try {
-      await composition.actions.toggleLiked(track, liked: liked);
+      if (track.provider == MusicProvider.siren.wire) {
+        await composition.actions.toggleLiked(
+          track,
+          liked: !_isLiked(track),
+        );
+      } else {
+        final bool saved = await composition.library.like(track);
+        if (!saved) {
+          final String message = composition.library.state.error.isNotEmpty
+              ? composition.library.state.error
+              : composition.library.state.status;
+          throw MusicFailure(
+            kind: MusicFailureKind.provider,
+            message: message.isEmpty ? '红心操作失败' : message,
+          );
+        }
+      }
     } on MusicFailure catch (failure) {
       if (!context.mounted) {
         return;

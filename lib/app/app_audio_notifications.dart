@@ -109,6 +109,8 @@ class AppPlaybackNotifications {
     _disposed = true;
     playback.removeListener(_sync);
     queue.removeListener(_sync);
+    // 先解绑引擎回调，再清空通知，避免 dispose 后仍有通知按钮回调打到已释放控制器。
+    port.bind();
     port.clear();
     port.dispose();
   }

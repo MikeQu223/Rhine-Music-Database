@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../domain/domain.dart';
@@ -117,7 +118,9 @@ class _LyricsPageState extends State<LyricsPage> {
 
   bool _following = true;
   bool _followScheduled = false;
+  int? _pendingFollowIndex;
   int? _followedIndex;
+  String? _renderedTrackKey;
 
   @override
   void initState() {
@@ -140,12 +143,21 @@ class _LyricsPageState extends State<LyricsPage> {
       animation: widget.controller,
       builder: (BuildContext context, _) {
         final LyricsController controller = widget.controller;
+        final String? trackKey = controller.track?.key;
+        if (trackKey != _renderedTrackKey) {
+          _renderedTrackKey = trackKey;
+          _followedIndex = null;
+          _pendingFollowIndex = null;
+          _lineKeys.clear();
+        }
         if (controller.hasTiming) {
           _scheduleFollow(controller.activeIndex);
         }
         return Scaffold(
           appBar: AppBar(
-            title: Text(widget.track?.title ?? '歌词'),
+            title: Text(
+              controller.track?.title ?? widget.track?.title ?? '歌词',
+            ),
             leading: IconButton(
               key: const ValueKey<String>('lyrics.back'),
               icon: const Icon(Icons.arrow_back),
@@ -186,12 +198,9 @@ class _LyricsPageState extends State<LyricsPage> {
             Text(controller.errorMessage ?? '歌词载入失败'),
             const SizedBox(height: 12),
             FilledButton(
-              onPressed: () {
-                final Track? track = widget.track;
-                if (track != null) {
-                  unawaited(controller.retry());
-                }
-              },
+              onPressed: widget.track == null
+                  ? null
+                  : () => unawaited(controller.retry()),
               child: const Text('重试'),
             ),
           ],
@@ -204,9 +213,11 @@ class _LyricsPageState extends State<LyricsPage> {
         child: Text(controller.plainText.isEmpty ? '暂无歌词' : controller.plainText),
       );
     }
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: ListView.builder(
+    return Listener(
+      onPointerSignal: _onPointerSignal,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: ListView.builder(
         key: const ValueKey<String>('lyrics.lines'),
         controller: _scroll,
         itemCount: controller.lines.length,
@@ -239,7 +250,8 @@ class _LyricsPageState extends State<LyricsPage> {
               }
             },
           );
-        },
+          },
+        ),
       ),
     );
   }
@@ -274,13 +286,7 @@ class _LyricsPageState extends State<LyricsPage> {
                       }
                     : null,
                 items: <DropdownMenuItem<String>>[
-                  for (final String item in const <String>[
-                    'auto',
-                    'local',
-                    'netease',
-                    'qq',
-                    'kugou',
-                  ])
+                  for (final String item in LyricsController.knownSources)
                     DropdownMenuItem<String>(
                       value: item,
                       child: Text(_sourceLabel(item)),
@@ -291,7 +297,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-earlier'),
                 tooltip: '歌词提前 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
                     : null,
                 icon: const Icon(Icons.remove_circle_outline),
               ),
@@ -300,7 +306,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-later'),
                 tooltip: '歌词延后 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
                     : null,
                 icon: const Icon(Icons.add_circle_outline),
               ),
@@ -326,17 +332,19 @@ class _LyricsPageState extends State<LyricsPage> {
               IconButton(
                 key: const ValueKey<String>('lyrics.follow'),
                 tooltip: _following ? '暂停跟随' : '恢复跟随',
-                onPressed: () {
-                  setState(() {
-                    _following = !_following;
-                    if (_following) {
-                      _followedIndex = null;
-                    }
-                  });
-                  if (_following) {
-                    _scheduleFollow(controller.activeIndex);
-                  }
-                },
+                onPressed: controller.hasTiming
+                    ? () {
+                        setState(() {
+                          _following = !_following;
+                          if (_following) {
+                            _followedIndex = null;
+                          }
+                        });
+                        if (_following) {
+                          _scheduleFollow(controller.activeIndex);
+                        }
+                      }
+                    : null,
                 icon: Icon(_following ? Icons.my_location : Icons.location_searching),
               ),
             ],
@@ -355,24 +363,83 @@ class _LyricsPageState extends State<LyricsPage> {
         (notification is ScrollUpdateNotification &&
             notification.dragDetails != null);
     if (userDriven) {
-      setState(() {
-        _following = false;
-      });
+      _stopFollowing();
     }
     return false;
   }
 
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent) {
+      _stopFollowing();
+    }
+  }
+
+  void _stopFollowing() {
+    if (!_following) {
+      return;
+    }
+    setState(() {
+      _following = false;
+    });
+  }
+
   void _scheduleFollow(int? index) {
-    if (!_following || index == null || index == _followedIndex || _followScheduled) {
+    if (!_following || index == null) {
+      return;
+    }
+    if (_followScheduled) {
+      _pendingFollowIndex = index;
+      return;
+    }
+    if (index == _followedIndex) {
       return;
     }
     _followScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _followScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      final int? requested = _pendingFollowIndex ?? index;
+      _pendingFollowIndex = null;
+      if (!_following || requested == null || requested == _followedIndex) {
+        return;
+      }
+      _followTo(requested);
+    });
+  }
+
+  void _followTo(int index) {
+    final GlobalKey key = _lineKeys.putIfAbsent(index, () => GlobalKey());
+    final BuildContext? lineContext = key.currentContext;
+    if (lineContext != null) {
+      _followedIndex = index;
+      unawaited(Scrollable.ensureVisible(
+        lineContext,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+      return;
+    }
+    // ListView.builder 尚未创建目标行时，先把视口挪到大致位置，随后逐帧重试精确定位。
+    if (!_scroll.hasClients) {
+      return;
+    }
+    final double target = (index * 64.0)
+        .clamp(0.0, _scroll.position.maxScrollExtent)
+        .toDouble();
+    if ((_scroll.position.pixels - target).abs() > 0.5) {
+      _scroll.jumpTo(target);
+    }
+    _retryFollow(index, key, 4);
+  }
+
+  void _retryFollow(int index, GlobalKey key, int attempts) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_following || index == _followedIndex) {
         return;
       }
-      final GlobalKey key = _lineKeys.putIfAbsent(index, () => GlobalKey());
       final BuildContext? lineContext = key.currentContext;
       if (lineContext != null) {
         _followedIndex = index;
@@ -384,28 +451,8 @@ class _LyricsPageState extends State<LyricsPage> {
         ));
         return;
       }
-      // ListView.builder 尚未创建目标行时，先把视口挪到大致位置，下一帧再精确居中。
-      if (_scroll.hasClients) {
-        final double target = (index * 64.0)
-            .clamp(0.0, _scroll.position.maxScrollExtent)
-            .toDouble();
-        _scroll.jumpTo(target);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_following || index == _followedIndex) {
-            return;
-          }
-          final BuildContext? retryContext = key.currentContext;
-          if (retryContext == null) {
-            return;
-          }
-          _followedIndex = index;
-          unawaited(Scrollable.ensureVisible(
-            retryContext,
-            alignment: 0.5,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-          ));
-        });
+      if (attempts > 1) {
+        _retryFollow(index, key, attempts - 1);
       }
     });
   }
