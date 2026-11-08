@@ -142,7 +142,8 @@ void main() {
       },
     }));
 
-    final store = FileJsonCacheStore(root);
+    final fixedNow = DateTime.utc(2026, 6, 1);
+    final store = FileJsonCacheStore(root, clock: () => fixedNow);
 
     expect(await store.get('ok'), 'v');
     expect(await store.get('overflow'), isNull);

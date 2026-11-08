@@ -168,7 +168,7 @@ void main() {
     final resolver = paths();
     await resolver.cache();
     for (var index = 0; index < 16; index++) {
-      await File(_join(cache.path, 'file-' + index.toString())).writeAsString('cache');
+      await File(_join(cache.path, 'file-$index')).writeAsString('cache');
     }
 
     await Future.wait(<Future<void>>[
