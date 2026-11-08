@@ -145,6 +145,40 @@ void main() {
     expect(await supportFile.readAsString(), '{"theme":"dark"}');
   });
 
+  test('clearCache 单个监听器抛错不跳过其余监听器也不误报失败', () async {
+    final resolver = paths();
+    await resolver.cache();
+    await File(_join(cache.path, 'cached.bin')).writeAsString('cache');
+    final calls = <String>[];
+    resolver.addClearListener(() async {
+      calls.add('first');
+      throw StateError('listener failed');
+    });
+    resolver.addClearListener(() async {
+      calls.add('second');
+    });
+
+    await resolver.clearCache();
+
+    expect(calls, <String>['first', 'second']);
+    expect(await cache.list().isEmpty, isTrue);
+  });
+
+  test('并发 clearCache 不因实体先被另一方删除而失败', () async {
+    final resolver = paths();
+    await resolver.cache();
+    for (var index = 0; index < 16; index++) {
+      await File(_join(cache.path, 'file-' + index.toString())).writeAsString('cache');
+    }
+
+    await Future.wait(<Future<void>>[
+      resolver.clearCache(),
+      resolver.clearCache(),
+    ]);
+
+    expect(await cache.list().isEmpty, isTrue);
+  });
+
   test('clearCache 不跟随符号链接', () async {
     if (Platform.isWindows) {
       return;
