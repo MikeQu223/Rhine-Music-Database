@@ -2,6 +2,8 @@
 /// 交给 [FileJsonCacheStore]。
 library;
 
+import 'dart:async';
+
 import '../../data/cache_store.dart';
 import 'file_json_cache_store.dart';
 import 'platform_cache_paths.dart';
@@ -20,6 +22,7 @@ class PlatformCacheStoreFactory {
   final Map<String, Future<JsonCacheStore>> _stores =
       <String, Future<JsonCacheStore>>{};
   bool _listening = false;
+  Future<void>? _invalidating;
 
   /// 在 cache 根下创建（或复用）[namespace] 单段子目录并打开缓存。
   ///
@@ -32,6 +35,10 @@ class PlatformCacheStoreFactory {
     DateTime Function()? clock,
     void Function(String message)? log,
   }) async {
+    final pending = _invalidating;
+    if (pending != null) {
+      await pending;
+    }
     final existing = _stores[namespace];
     if (existing != null) {
       return existing;
@@ -56,6 +63,10 @@ class PlatformCacheStoreFactory {
 
   /// 停止监听并清理所有存活实例；测试或应用退出时使用。
   Future<void> dispose() async {
+    final pending = _invalidating;
+    if (pending != null) {
+      await pending;
+    }
     if (_listening) {
       paths.removeClearListener(_invalidate);
       _listening = false;
@@ -95,9 +106,26 @@ class PlatformCacheStoreFactory {
     );
   }
 
-  Future<void> _invalidate() async {
+  Future<void> _invalidate() {
+    final pending = _invalidating;
+    if (pending != null) {
+      return pending;
+    }
     final stores = _stores.values.toList();
+    final future = _clearStores(stores);
+    // 先立起屏障再清空映射：失效期间 open 必须等待旧实例 clear 完成，
+    // 否则会与旧索引的删除交错，产生同目录的第二个实例。
+    _invalidating = future;
     _stores.clear();
+    unawaited(future.whenComplete(() {
+      if (identical(_invalidating, future)) {
+        _invalidating = null;
+      }
+    }));
+    return future;
+  }
+
+  Future<void> _clearStores(List<Future<JsonCacheStore>> stores) async {
     for (final future in stores) {
       try {
         final store = await future;

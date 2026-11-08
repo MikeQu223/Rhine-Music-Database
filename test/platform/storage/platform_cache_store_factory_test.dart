@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/data/cache_store.dart';
 import 'package:rhine_music_database/platform/storage/file_json_cache_store.dart';
 import 'package:rhine_music_database/platform/storage/platform_cache_paths.dart';
 import 'package:rhine_music_database/platform/storage/platform_cache_store_factory.dart';
@@ -9,14 +10,14 @@ void main() {
   late Directory sandbox;
   late Directory support;
   late Directory cache;
-  late PlatformCachePaths paths;
+  late _CountingPaths paths;
   late PlatformCacheStoreFactory factory;
 
   setUp(() async {
     sandbox = await Directory.systemTemp.createTemp('rhine_cache_factory_');
     support = Directory(_join(sandbox.path, 'support'));
     cache = Directory(_join(sandbox.path, 'cache'));
-    paths = PlatformCachePaths(
+    paths = _CountingPaths(
       supportDirectory: () async => support,
       cacheDirectory: () async => cache,
     );
@@ -126,6 +127,30 @@ void main() {
     expect(await fresh.get('b'), 'v2');
   });
 
+  test('清理进行中 open 等待失效完成后再创建实例', () async {
+    Future<JsonCacheStore>? pendingOpen;
+    final store = await factory.open(
+      namespace: 'race',
+      log: (message) {
+        if (message == 'cache.clear' && pendingOpen == null) {
+          pendingOpen = factory.open(namespace: 'race');
+        }
+      },
+    );
+    await store.put('a', 'v');
+    paths.addClearListener(() async {
+      paths.clearFinished = true;
+    });
+
+    await paths.clearCache();
+
+    final reopened = await pendingOpen!;
+    expect(paths.subdirectoryCalls, 2);
+    expect(paths.createdAfterClear, isTrue);
+    expect(identical(store, reopened), isFalse);
+    expect(await reopened.get('a'), isNull);
+  });
+
   test('dispose 后重新 open 得到新实例', () async {
     final first = await factory.open(namespace: 'disposed');
     await first.put('a', 'v');
@@ -141,3 +166,26 @@ String _join(String base, String name) =>
     base.endsWith(Platform.pathSeparator)
         ? base + name
         : base + Platform.pathSeparator + name;
+
+class _CountingPaths extends PlatformCachePaths {
+  _CountingPaths({
+    required PlatformDirectoryProvider supportDirectory,
+    required PlatformDirectoryProvider cacheDirectory,
+  }) : super(
+          supportDirectory: supportDirectory,
+          cacheDirectory: cacheDirectory,
+        );
+
+  int subdirectoryCalls = 0;
+  bool clearFinished = false;
+  bool createdAfterClear = false;
+
+  @override
+  Future<Directory> cacheSubdirectory(String name) {
+    subdirectoryCalls++;
+    if (name == 'race' && subdirectoryCalls > 1) {
+      createdAfterClear = clearFinished;
+    }
+    return super.cacheSubdirectory(name);
+  }
+}
