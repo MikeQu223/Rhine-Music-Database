@@ -70,16 +70,18 @@
 | N-04 | ABI | 只打 `arm64-v8a`（模拟器另加 `x86_64`），不夹带其他 ABI | 解包 APK 后列出 `lib/<abi>/` 目录（不用管道） | ____ | 未验证 |
 | N-05 | libnode 下载包哈希 | 下载包 `nodejs-mobile-v18.20.4-android.zip` 的 SHA-256 必须等于 `android-source.json` 的 `sha256`（`bd7321…c2af`），版本 18.20.4 | 对**下载 zip**执行 `sha256sum`，与清单逐字比对 | ____ | 未验证 |
 | N-05b | libnode.so 自身哈希 | 解包出的 `bin/arm64-v8a/libnode.so` 版本为 18.20.4；记录其自身 SHA-256 作为证据（`android-source.json` 未提供该字段） | `sha256sum libnode.so` 并记录；不得拿 zip 哈希冒充 | ____ | 未验证 |
-| N-06 | 16 KB 对齐 | `readelf -lW` 的 LOAD 段 `Align 0x4000`；APK `zipalign -c -P 16` 通过 | 对 `libnode.so` 与 APK 各执行一次 | ____ | 未验证 |
+| N-06 | 16 KB 对齐 | `readelf -lW` 的 LOAD 段 `Align 0x4000`；APK `zipalign -c -P 16` 通过 | 对 `libnode.so` 与 APK 各执行一次 | ____ | 未验证（阻塞：B-05） |
 | N-07 | 原生依赖随包 | `readelf -d` 的 `NEEDED` 全部在 APK 内；`libc++_shared.so` 每个 ABI 各一份，不重复打包 | `readelf -d` + `unzip -l` 交叉核对 | ____ | 未验证 |
 | N-08 | NDK/CMake | 版本锁定；`externalNativeBuild` 只编 `nodehost`，不在 Flutter 插件内再编一份 Node | 读 Gradle/CMakeLists；检查插件原生构建 | ____ | 未验证 |
-| N-09 | 桥接产物 | `bundle-bridge.cjs`（`RHINE_ANDROID_BUILD=1`）+ `ios-runtime.cjs` + `data/` 版本/哈希固定；首启解压到 `filesDir/node/` 并校验 | 产物清单 + 首启日志 | ____ | 未验证 |
-| N-10 | 3D 开关 | manifest `EnableFlutterGPU=true`、`ImpellerBackend=vulkan`；release 构建实测生效，不依赖 `flutter run` | 读 manifest；release 启动日志/截图 | ____ | 未验证 |
-| N-11 | 依赖锁定 | `pubspec.lock`、Gradle 依赖树可导出；版本锁定；无未审计预编译库 | 导出依赖树并与插件审计表逐项对齐 | ____ | 未验证 |
+| N-09 | 桥接产物 | `bundle-bridge.cjs`（`RHINE_ANDROID_BUILD=1`）+ `ios-runtime.cjs` + `data/` 版本/哈希固定；首启解压到 `filesDir/node/` 并校验 | 产物清单 + 首启日志 | ____ | 未验证（阻塞：B-07） |
+| N-10 | 3D 开关 | manifest `EnableFlutterGPU=true`、`ImpellerBackend=vulkan`；release 构建实测生效，不依赖 `flutter run` | 读 manifest；release 启动日志/截图 | ____ | 未验证（阻塞：B-06） |
+| N-11 | 依赖锁定 | `pubspec.lock`、Gradle 依赖树可导出；版本锁定；无未审计预编译库 | 导出依赖树并与插件审计表逐项对齐 | ____ | 未验证（阻塞：B-04） |
 | N-12 | 无第二套遥测/不改包名签名 | 不接会改包名/签名或引入第二套遥测的插件 | 审计表 + V-21 静态扫描 | ____ | 未验证 |
 | N-13 | 许可证随包 | nodejs-mobile、上游协议模块、3D 引擎许可证可滚动阅读 | 安装后关于页/许可证页逐项核对 | ____ | 未验证 |
 
 - **判定边界**：N-01…N-13（`N-05` 拆为 `N-05`/`N-05b`，共 14 项）属于依赖/原生交付门禁，不替代 V-21 抓包，也不替代功能验收；`能编译`、`CI 绿` 均不能判通过。
+
+> 已知静态事实（不替代执行，见 README §4）：`libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000`，`scripts/check-libnode-16kb.sh` 仍失败（B-05）；7 个插件在 `pubspec.lock` 中 0 条（B-04）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成（B-07）；release 强 Vulkan 未证实（B-06）。N-06/N-09/N-10/N-11 在对应阻塞解除前不得判通过。
 
 ## 4. 第三方许可证展示
 
