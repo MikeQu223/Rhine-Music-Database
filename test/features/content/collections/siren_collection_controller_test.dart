@@ -119,7 +119,7 @@ void main() {
       await controller.load();
 
       expect(controller.failure?.kind, MusicFailureKind.runtimeUnavailable);
-      expect(controller.status, startsWith('本地收藏读取失败：'));
+      expect(controller.status, '本地收藏读取失败');
     });
   });
 
@@ -139,6 +139,33 @@ void main() {
       expect(controller.likedIds, isEmpty);
       expect(controller.status, '已取消收藏');
       expect(store.saves, hasLength(2));
+    });
+
+    test('读取失败后不写盘，避免覆盖磁盘上的旧收藏', () async {
+      final store = FakeStore()..loadError = MusicFailure.network('离线');
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+
+      expect(await controller.toggleLike('t1'), isFalse);
+
+      expect(store.saves, isEmpty);
+      expect(controller.likedCount, 0);
+      expect(controller.failure?.kind, MusicFailureKind.network);
+    });
+
+    test('并发写盘被拒绝，只有第一次生效', () async {
+      final store = FakeStore();
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+      await controller.load();
+
+      final first = controller.toggleLike('a');
+      final second = controller.toggleLike('b');
+
+      expect(await first, isTrue);
+      expect(await second, isFalse);
+      expect(controller.likedIds, <String>['a']);
+      expect(store.saves, hasLength(1));
     });
 
     test('状态未变化不写盘', () async {
@@ -182,7 +209,7 @@ void main() {
 
       expect(controller.likedCount, 0);
       expect(controller.failure?.kind, MusicFailureKind.runtimeUnavailable);
-      expect(controller.status, startsWith('本地收藏保存失败：'));
+      expect(controller.status, '本地收藏保存失败');
     });
   });
 
@@ -201,6 +228,24 @@ void main() {
       expect(controller.playlistById('local-x')?.name, '通勤');
       expect(controller.status, '已创建歌单「通勤」');
       expect(store.saves, hasLength(1));
+    });
+
+    test('歌单名过长或数量达到上限时拒绝', () async {
+      final many = <LocalPlaylist>[
+        for (var index = 0; index < 200; index += 1)
+          LocalPlaylist(id: 'p$index', name: 'P$index', createdAt: index),
+      ];
+      final store = FakeStore(
+        value: LocalCollections(provider: MusicProvider.siren, playlists: many),
+      );
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+      await controller.load();
+
+      expect(await controller.createPlaylist(List<String>.filled(101, '长').join()), isNull);
+      expect(controller.status, '歌单名过长');
+      expect(await controller.createPlaylist('新歌单'), isNull);
+      expect(controller.status, '歌单数量已达上限');
     });
 
     test('空名称与重复 id 不写盘', () async {
@@ -253,6 +298,8 @@ void main() {
       expect(controller.playlistById('p1')?.trackIds, isEmpty);
       expect(controller.status, '已从歌单「通勤」移除');
       expect(await controller.removeFromPlaylist('p1', 't1'), isTrue);
+      expect(store.saves, hasLength(3));
+      expect(await controller.removeFromPlaylist('p1', ''), isFalse);
       expect(store.saves, hasLength(3));
 
       expect(await controller.addToPlaylist('missing', 't1'), isFalse);
