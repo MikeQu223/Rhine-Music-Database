@@ -26,25 +26,30 @@ Widget _build({
         disableAnimations: disableAnimations,
       ),
       child: SizedBox.expand(
-        child: RhineKeyboardAutoScroll(
-          controller: controller,
-          child: SingleChildScrollView(
+        // 真实壳层里 Scaffold 会按 viewInsets 缩短滚动视口；测试必须复现
+        // 这一点，否则分帧增长时每帧的 reveal 目标不变，旧实现也能通过。
+        child: Padding(
+          padding: EdgeInsets.only(bottom: inset),
+          child: RhineKeyboardAutoScroll(
             controller: controller,
-            child: Column(
-              children: <Widget>[
-                for (int i = 0; i < leadingRows; i += 1)
-                  SizedBox(height: 60, child: Text('row $i')),
-                if (revealFocus != null)
-                  SizedBox(
-                    height: 60,
-                    child: Focus(
-                      focusNode: revealFocus,
-                      child: const Text('focused field', key: ValueKey<String>('focused-field')),
+            child: SingleChildScrollView(
+              controller: controller,
+              child: Column(
+                children: <Widget>[
+                  for (int i = 0; i < leadingRows; i += 1)
+                    SizedBox(height: 60, child: Text('row $i')),
+                  if (revealFocus != null)
+                    SizedBox(
+                      height: 60,
+                      child: Focus(
+                        focusNode: revealFocus,
+                        child: const Text('focused field', key: ValueKey<String>('focused-field')),
+                      ),
                     ),
-                  ),
-                for (int i = 0; i < trailingRows; i += 1)
-                  SizedBox(height: 60, child: Text('tail $i')),
-              ],
+                  for (int i = 0; i < trailingRows; i += 1)
+                    SizedBox(height: 60, child: Text('tail $i')),
+                ],
+              ),
             ),
           ),
         ),
@@ -165,7 +170,7 @@ void main() {
     expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
   });
 
-  testWidgets('a new controller resets the inset bookkeeping', (WidgetTester tester) async {
+  testWidgets('a new controller keeps the inset bookkeeping', (WidgetTester tester) async {
     _useWindow(tester);
     final ScrollController first = ScrollController();
     addTearDown(first.dispose);
