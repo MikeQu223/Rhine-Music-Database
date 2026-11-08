@@ -18,6 +18,8 @@ void main() {
 
     test('label 与筛选维度', () {
       expect(DiscoverTab.playlists.label, '推荐歌单');
+      expect(DiscoverTab.albums.label, '新专辑');
+      expect(DiscoverTab.history.label, '历史');
       expect(DiscoverTab.newSongs.label, '新歌速递');
       expect(DiscoverTab.newSongs.usesArea, isTrue);
       expect(DiscoverTab.playlists.usesArea, isFalse);
@@ -30,6 +32,7 @@ void main() {
       expect(DiscoverTab.guess.requiresLogin, isTrue);
       expect(DiscoverTab.playlists.requiresLogin, isFalse);
       expect(DiscoverTab.artists.neteaseOnly, isTrue);
+      expect(DiscoverTab.artists.requiresLogin, isTrue);
       expect(DiscoverTab.charts.neteaseOnly, isFalse);
       expect(DiscoverTab.history.local, isTrue);
       expect(DiscoverTab.playlists.local, isFalse);
@@ -45,18 +48,18 @@ void main() {
       expect(DiscoverTab.tryParse(3), isNull);
     });
 
-    test('tab 栏顺序与 guess 的兼容位', () {
+    test('tab 栏顺序对齐 Qt（QQ 的 guess/new-songs 在 daily 之后）', () {
       expect(DiscoverTab.bar, <DiscoverTab>[
         DiscoverTab.playlists,
         DiscoverTab.daily,
+        DiscoverTab.guess,
+        DiscoverTab.newSongs,
         DiscoverTab.charts,
         DiscoverTab.albums,
         DiscoverTab.categories,
         DiscoverTab.artists,
-        DiscoverTab.newSongs,
         DiscoverTab.history,
       ]);
-      expect(DiscoverTab.bar.contains(DiscoverTab.guess), isFalse);
     });
 
     test('visible 只保留支持且有栏位的 tab，并保持栏位顺序', () {
@@ -65,13 +68,18 @@ void main() {
         DiscoverTab.playlists,
         DiscoverTab.guess,
       ]);
-      expect(visible, <DiscoverTab>[DiscoverTab.playlists, DiscoverTab.history]);
+      expect(visible, <DiscoverTab>[
+        DiscoverTab.playlists,
+        DiscoverTab.guess,
+        DiscoverTab.history,
+      ]);
       expect(() => visible.add(DiscoverTab.charts), throwsUnsupportedError);
     });
 
     test('本地音乐没有发现流', () {
       expect(DiscoverTab.providerHasDiscover(MusicProvider.netease), isTrue);
-      expect(DiscoverTab.providerHasDiscover(MusicProvider.siren), isTrue);
+      expect(DiscoverTab.providerHasDiscover(MusicProvider.siren), isFalse);
+      expect(DiscoverTab.providerHasDiscover(MusicProvider.qq), isTrue);
       expect(DiscoverTab.providerHasDiscover(MusicProvider.local), isFalse);
     });
   });

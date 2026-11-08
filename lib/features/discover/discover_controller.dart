@@ -117,8 +117,11 @@ class DiscoverController extends ChangeNotifier {
   PageResult<MediaItem>? get lastPage => _lastPage;
 
   /// 切换 tab：清空内容后重新读取；需要登录的 tab 只提示不发请求。
+  ///
+  /// 与 Qt 一致，重复点击当前 tab 也会重新拉取（点击即刷新）。
   Future<void> selectTab(DiscoverTab tab) async {
-    if (_tab == tab && (_busyOrLoaded())) {
+    // 正在加载时重复点同一个 tab 忽略；切换别的 tab 允许取消旧请求。
+    if (_tab == tab && busy) {
       return;
     }
     _tab = tab;
@@ -126,7 +129,6 @@ class DiscoverController extends ChangeNotifier {
     _items.clear();
     _offset = 0;
     _more = false;
-    _areas = const <DiscoverArea>[];
     _lastPage = null;
     if (!seam.supports(tab)) {
       _status = '不支持的发现类别';
@@ -134,7 +136,7 @@ class DiscoverController extends ChangeNotifier {
       return;
     }
     if (tab.requiresLogin && !_signedIn) {
-      _status = '登录后查看${tab.label}';
+      _status = _gateMessage(tab);
       _notify();
       return;
     }
@@ -143,8 +145,6 @@ class DiscoverController extends ChangeNotifier {
     }
     await _load(append: false);
   }
-
-  bool _busyOrLoaded() => busy || _items.isNotEmpty;
 
   /// 切换分类；只在分类歌单 tab 生效。
   Future<void> selectCategory(String category) async {
@@ -164,10 +164,27 @@ class DiscoverController extends ChangeNotifier {
     await _load(append: false);
   }
 
+  /// 页面首次挂载时调用：未加载过且非忙碌时读取当前 tab。
+  Future<void> initialize() async {
+    if (busy || _items.isNotEmpty || _status != null) {
+      return;
+    }
+    final available = tabs;
+    if (available.isEmpty) {
+      _status = '不支持的发现类别';
+      _notify();
+      return;
+    }
+    if (!available.contains(_tab)) {
+      _tab = available.first;
+    }
+    await selectTab(_tab);
+  }
+
   /// 首次进入或下拉刷新。
   Future<void> refresh() async {
     if (_tab.requiresLogin && !_signedIn) {
-      _status = '登录后查看${_tab.label}';
+      _status = _gateMessage(_tab);
       _notify();
       return;
     }
@@ -182,9 +199,9 @@ class DiscoverController extends ChangeNotifier {
     await _load(append: true);
   }
 
-  /// 失败后重试当前页。
+  /// 失败后重试当前页；分页失败时保留已加载内容并继续追加。
   Future<void> retry() async {
-    await _load(append: false);
+    await _load(append: _items.isNotEmpty);
   }
 
   Future<void> _load({required bool append}) async {
@@ -198,7 +215,7 @@ class DiscoverController extends ChangeNotifier {
       _items.clear();
       _offset = 0;
       _more = false;
-      _areas = const <DiscoverArea>[];
+      // 地区列表保留：响应未带 areas 时仍可切回默认地区。
     }
     _loading = !append;
     _loadingMore = append;
@@ -310,10 +327,16 @@ class DiscoverController extends ChangeNotifier {
       }
       _categories
         ..clear()
-        ..addAll(values);
+        ..addAll(_normalizeCategories(values));
     } on MusicFailure catch (failure) {
       if (!_disposed) {
+        _failure = failure;
         _status = failure.message;
+      }
+    } catch (error) {
+      if (!_disposed) {
+        _failure = MusicFailure.runtimeUnavailable();
+        _status = '分类读取失败：$error';
       }
     } finally {
       if (!_disposed) {
@@ -323,12 +346,24 @@ class DiscoverController extends ChangeNotifier {
     }
   }
 
-  /// 登录状态变化后刷新权限相关的 tab。
+  /// 登录状态变化：退出登录时按 Qt 的 cancel() 语义复位发现页。
   void setSignedIn(bool value) {
     if (_signedIn == value) {
       return;
     }
     _signedIn = value;
+    if (!value) {
+      _tab = DiscoverTab.playlists;
+      _category = discoverAllCategory;
+      _area = discoverDefaultArea;
+      _items.clear();
+      _areas = const <DiscoverArea>[];
+      _offset = 0;
+      _more = false;
+      _lastPage = null;
+      _status = null;
+      _failure = null;
+    }
     _notify();
   }
 
@@ -340,6 +375,24 @@ class DiscoverController extends ChangeNotifier {
     _failure = null;
     _notify();
   }
+
+  /// 网易云 /playlist/catlist 的 sub 项只有 name；用 name 合成 id 并去重。
+  List<MediaCategory> _normalizeCategories(List<MediaCategory> values) {
+    final result = <MediaCategory>[];
+    final seen = <String>{};
+    for (final entry in values) {
+      final id = entry.id.trim().isEmpty ? entry.name.trim() : entry.id.trim();
+      final name = entry.name.trim().isEmpty ? entry.id.trim() : entry.name.trim();
+      if (id.isEmpty || !seen.add(id)) {
+        continue;
+      }
+      result.add(MediaCategory(id: id, name: name));
+    }
+    return result;
+  }
+
+  String _gateMessage(DiscoverTab tab) =>
+      tab == DiscoverTab.guess ? '登录后查看每日推荐' : '登录后查看${tab.label}';
 
   List<MediaItem> _merge(List<MediaItem> current, List<MediaItem> incoming) {
     final seen = <String>{};
