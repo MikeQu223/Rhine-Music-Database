@@ -25,6 +25,7 @@ class AppDetailPageHost extends StatefulWidget {
     required this.router,
     this.liked = false,
     this.autoplay,
+    this.coverProvider,
   });
 
   final MediaItem item;
@@ -37,6 +38,9 @@ class AppDetailPageHost extends StatefulWidget {
 
   /// 进入详情自动播放开关的运行时读取器；为空表示不自动播放。
   final bool Function()? autoplay;
+
+  /// 封面解码入口；为空时详情页使用占位，不触网。
+  final ImageProvider<Object>? Function(String url)? coverProvider;
 
   @override
   State<AppDetailPageHost> createState() => _AppDetailPageHostState();
@@ -140,6 +144,9 @@ class _AppDetailPageHostState extends State<AppDetailPageHost> {
     }
     return ContentDetailPage(
       controller: controller,
+      coverImage: controller.item.cover.isEmpty
+          ? null
+          : widget.coverProvider?.call(controller.item.cover),
       onBack: () => Navigator.of(context).maybePop(),
       onOpenCover: () => widget.router.openCover(controller.item),
       onOpenAlbum: (Album album) => widget.router.openAlbum(album),
