@@ -5,6 +5,7 @@ import 'dart:io';
 
 import '../bootstrap/node_host_bridge_channel.dart';
 import '../bootstrap/node_host_platform.dart';
+import '../cache/scoped_response_cache.dart';
 import '../data/cache_store.dart';
 import '../data/session_store.dart';
 import '../data/settings_store.dart';
@@ -16,6 +17,7 @@ import '../platform/shared_preferences_key_value_store.dart';
 import '../platform/storage/platform_cache_paths.dart';
 import '../platform/storage/platform_cache_store_factory.dart';
 import '../platform/storage/secure_credential_store.dart';
+import '../ui/core/images/rhine_cover_cache.dart';
 import 'app_audio_notifications.dart';
 import 'app_composition.dart';
 import 'app_storage.dart';
@@ -36,6 +38,7 @@ Future<AppComposition> createProductionComposition({
   JustAudioEngine? audioRef;
   NodeHostBridgeChannel? channelRef;
   PlatformCacheStoreFactory? cacheFactoryRef;
+  RhineCoverCache? coverRef;
   try {
     final SharedPreferencesKeyValueStore storage =
         await SharedPreferencesKeyValueStore.open(log: log);
@@ -51,6 +54,15 @@ Future<AppComposition> createProductionComposition({
     cacheFactoryRef = cacheFactory;
     final JsonCacheStore cacheStore = await cacheFactory.open(
       namespace: 'lyrics',
+      log: log,
+    );
+    // 响应缓存独占一个磁盘命名空间，避免歌词缓存清理误删详情/分页响应。
+    final JsonCacheStore responseStore = await cacheFactory.open(
+      namespace: 'responses',
+      log: log,
+    );
+    final ScopedResponseCache responseCache = ScopedResponseCache(
+      responseStore,
       log: log,
     );
     final SessionStore sessionStore = SessionStore(
@@ -76,6 +88,10 @@ Future<AppComposition> createProductionComposition({
     );
     channelRef = channel;
 
+    // 官方封面缓存默认 backend：provider 解析与磁盘预取都在真实插件上执行。
+    final RhineCoverCache coverCache = RhineCoverCache(log: log);
+    coverRef = coverCache;
+
     return AppComposition(
       storage: storage,
       credentials: credentials,
@@ -90,6 +106,8 @@ Future<AppComposition> createProductionComposition({
       initialScope: initialScope,
       sessionStore: sessionStore,
       cacheStore: cacheStore,
+      responseCache: responseCache,
+      coverCache: coverCache,
       clearPersistedCaches: () async {
         // 只清应用拥有的缓存根与搜索历史；support/凭据/偏好/收藏绝不触碰。
         await paths.clearCache();
@@ -111,6 +129,14 @@ Future<AppComposition> createProductionComposition({
     if (cacheFactory != null) {
       try {
         await cacheFactory.dispose();
+      } catch (_) {
+        // 清理失败不能覆盖原始装配错误。
+      }
+    }
+    final RhineCoverCache? covers = coverRef;
+    if (covers != null) {
+      try {
+        await covers.dispose();
       } catch (_) {
         // 清理失败不能覆盖原始装配错误。
       }
