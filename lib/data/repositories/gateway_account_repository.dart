@@ -111,8 +111,8 @@ class GatewayAccountRepository implements AccountRepository {
     if (record == null) {
       return null;
     }
-    if (record.provider != scope.provider) {
-      // 存储按 provider+edition 取记录；来源不一致说明槽位串台，宁可不恢复也不跨账号吸收。
+    if (record.provider != scope.provider || record.edition != scope.edition) {
+      // 存储按 provider+edition 取记录；来源键不一致说明槽位串台，宁可不恢复也不跨账号/跨版本吸收。
       _log?.call('credential.restore.mismatch ' + scope.label);
       return null;
     }

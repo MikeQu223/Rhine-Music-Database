@@ -509,6 +509,32 @@ void main() {
     expect(logs, contains('credential.restore.empty netease/standard'));
   });
 
+  test('restore 遇到同平台跨版本槽位时不吸收凭据', () async {
+    final store = ScopedCredentialStore();
+    store.records[scopeKey(MusicProvider.kugou, 'lite')] = const CredentialRecord(
+      provider: MusicProvider.kugou,
+      edition: 'standard',
+      uid: '7',
+      kugouCredential: <String, Object?>{'token': 'KUGOU-STANDARD'},
+    );
+    final logs = <String>[];
+    final channel = FakeBridgeChannel();
+    channel.onSend = (request, ch) => fail('不应发出请求');
+    final gateway = MusicGateway(
+      channel: channel,
+      provider: MusicProvider.kugou,
+      edition: 'lite',
+    );
+    final repository =
+        GatewayAccountRepository(gateway, credentials: store, log: logs.add);
+
+    expect(await repository.restore(), isNull);
+    expect(channel.sent, isEmpty);
+    expect(gateway.currentKugouCredential, isNull);
+    expect(store.deletes, isEmpty);
+    expect(logs, contains('credential.restore.mismatch kugou/lite'));
+  });
+
   test('酷狗恢复写入发起时的 edition 桶', () async {
     final store = ScopedCredentialStore();
     store.records[scopeKey(MusicProvider.kugou, 'lite')] = const CredentialRecord(
