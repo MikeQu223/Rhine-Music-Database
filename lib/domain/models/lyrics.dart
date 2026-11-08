@@ -180,7 +180,7 @@ class LyricDocument {
     if (lines.isEmpty) {
       return null;
     }
-    // Qt 侧把文件 offset 叠加到播放位置后与行时间戳比较。
+    // 正向偏移与 Qt 一致：position + documentOffset，正值让歌词整体后移。
     final target = position + offset;
     var index = -1;
     for (var cursor = 0; cursor < lines.length; cursor++) {
