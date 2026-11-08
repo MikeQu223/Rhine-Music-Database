@@ -3,14 +3,12 @@ library;
 
 import 'package:flutter/material.dart';
 
-import '../data/repositories/gateway_repositories.dart';
 import '../domain/domain.dart';
 import '../domain/repositories/repositories.dart';
 import '../features/content/content.dart';
 import '../features/library/domain/library_gateway.dart';
 import '../features/playback/playback_controller.dart';
 import '../features/queue/queue.dart';
-import '../bridge/music_gateway.dart';
 import 'app_detail_actions.dart';
 import 'app_router.dart';
 
@@ -22,7 +20,6 @@ class AppMediaActions implements DetailActionHost {
   AppMediaActions({
     required this.playback,
     required this.queue,
-    required this.gateway,
     required this.detailRepository,
     required this.library,
     required this.siren,
@@ -30,12 +27,12 @@ class AppMediaActions implements DetailActionHost {
     required this.router,
     required this.onAddToPlaylist,
     required this.clipboard,
+    required this.setSubscribed,
     this.appendOnPlay,
   });
 
   final PlaybackController playback;
   final PlaybackQueueController queue;
-  final MusicGateway Function() gateway;
   final DetailRepository Function() detailRepository;
   final LibraryGateway Function() library;
   final SirenCollectionController siren;
@@ -43,6 +40,7 @@ class AppMediaActions implements DetailActionHost {
   final AppRouter router;
   final PlaylistAddHandler onAddToPlaylist;
   final ClipboardWriter clipboard;
+  final Future<void> Function(MediaItem item, bool subscribed) setSubscribed;
 
   /// 设置项「点击播放单曲」为 append 时保留当前队列，只把新曲目追加并播它。
   final bool Function()? appendOnPlay;
@@ -200,13 +198,8 @@ class AppMediaActions implements DetailActionHost {
   Future<void> copyDetailLink(MediaItem item) => clipboard(linkOf(item));
 
   @override
-  Future<void> setDetailSubscribed(MediaItem item, {required bool subscribed}) async {
-    await GatewayLibraryRepository(gateway()).setSubscribed(
-      item.kind.wire,
-      item.id,
-      subscribed,
-    );
-  }
+  Future<void> setDetailSubscribed(MediaItem item, {required bool subscribed}) =>
+      setSubscribed(item, subscribed);
 
   @override
   Future<void> removeDetailFromPlaylist(MediaItem item) async {

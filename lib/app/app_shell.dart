@@ -167,10 +167,10 @@ class _AppShellState extends State<AppShell> {
     await composition.router.push<void>(
       SirenManagementPage(
         controller: composition.sirenCollections,
-        resolveTracks: composition.gateway.songs,
+        resolveTracks: composition.resolveTracks,
         playTracks: (Track track, List<Track> queue) =>
             composition.actions.startPlaylistAt(track, queue: queue),
-        canPlay: () => composition.gateway.provider == MusicProvider.siren,
+        canPlay: () => composition.scope.provider == MusicProvider.siren,
       ),
     );
   }
