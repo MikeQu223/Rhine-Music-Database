@@ -8,6 +8,7 @@
 - stage2 提交：`3ab2189`（build: 登记播放与存储依赖占位并补齐资源审计）
 - 后续文档修订：`3ab2189..HEAD` 区间内的若干纯 docs 提交（`git log --oneline 3ab2189..HEAD` 可查；以当前树 HEAD 内容为准）
 - stage7（本树）：6 个 `any` 占位改为精确已检视版本、注册 `Resources/boot-lettering-art.json`，并按本树 manifest/Gradle 现状订正 §4.4 的 R1/R2/R3/R4/R6/R8/R9/R10 与 §1、§7（§4.5 为版本证据表）
+- stage8（本树）：按本树 `pubspec.yaml` 实际行号修正文档内四处引用，并补 `shared_preferences` 归档与平台包证据（§4.5）；`pubspec.yaml` 取值未改
 - 工具链（仅用于约束数值比对，非解析结果）：Dart `3.13.7` / Flutter `3.47.8`
 - 审查方式：**纯静态**。未运行 `flutter` / `dart` / `pub` / `build` / `test` / `analyze` / `gradle` / `adb` / 真机；本阶段同样未运行。
 
@@ -28,7 +29,7 @@
 5. **字体内部名差异非阻塞**：四个 OTF 的内部 family 是 `"Rhine MiSans"`（有空格），pubspec 声明为 `RhineMiSans`（无空格）；Flutter 以 pubspec family 为准，M2 token 使用的正是 `RhineMiSans`，资产路径逐一匹配。
 6. **全量清点完成**：`Assets/` 共 49 个文件（61,913,310 B / 59.05 MiB），注册其中 9 个（4 个 3D + 5 个字体，合计 35,178,936 B）；另有 `Assets/` 之外的 `Resources/boot-lettering-art.json`（39,328 B，§2.5）已注册，故注册总量为 10 个文件 / 35,218,264 B。`Assets/` 其余 40 个（26,734,374 B）为 Qt 遗留参考/角标/图标主图/字形元数据与 2 个重复 GLB；因 `assets:` 逐文件列举、无目录通配，它们不会被分包进 APK（见 §2.4）。
 7. **Android 侧：权限已补，前台服务仍缺（R2/R8/R9，范围外）**：本树 `android/app/src/main/AndroidManifest.xml:4-9` 已声明 `INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`、`WAKE_LOCK`，`:15` 设 `android:allowBackup="false"`，`minSdk = 24`（`android/app/build.gradle.kts:159`）。仍缺：`<service com.ryanheise.audioservice.AudioService>`、`MediaButtonReceiver`、明文流量策略（无 `res/xml/`），release 仍用 debug 签名（`:188`）；`POST_NOTIFICATIONS` 的运行时申请未实现。这些归属 audio/Android owner，本次只记录不改（§4.4）。
-8. **boot lettering 已注册（stage7）**：`Resources/boot-lettering-art.json` 进入 `flutter.assets`（`pubspec.yaml:123`），asset key 即路径本身；`lib/` 尚无人读取（`grep -rn boot-lettering lib/` 零命中），消费端属 boot/app owner（§2.5）。
+8. **boot lettering 已注册（stage7）**：`Resources/boot-lettering-art.json` 进入 `flutter.assets`（`pubspec.yaml:127`），asset key 即路径本身；`lib/` 尚无人读取（`grep -rn boot-lettering lib/` 零命中），消费端属 boot/app owner（§2.5）。
 
 > 证据文件位置：本隔离树（分支 `flutter-final-config`）不含计划与 gate 文档。计划位于仓库主 checkout 的
 > `docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`，M0.5 gate 位于
@@ -77,9 +78,9 @@
 
 ### 2.3 pubspec 注册位置
 
-- 3D 资产：`pubspec.yaml:110-114`，逐文件列出，未使用目录通配。
-- boot lettering：`pubspec.yaml:123`（`- Resources/boot-lettering-art.json`），位于 `Assets/` 之外的仓库路径，key 即路径本身（§2.5）。
-- 字体：`pubspec.yaml:128-142`，两个 family（`128` 为 `fonts:`，`142` 为最后一条 `weight: 400`）；RhineMiSans 四个 weight 与文件一一对应，NotoSansSymbols2 单 weight 400。
+- 3D 资产：`pubspec.yaml:114-118`（`114` 为 `assets:`，`115-118` 为四个 3D 条目），逐文件列出，未使用目录通配。
+- boot lettering：`pubspec.yaml:127`（`- Resources/boot-lettering-art.json`），位于 `Assets/` 之外的仓库路径，key 即路径本身（§2.5）。
+- 字体：`pubspec.yaml:132-146`，两个 family（`132` 为 `fonts:`，`146` 为最后一条 `weight: 400`）；RhineMiSans 四个 weight 与文件一一对应，NotoSansSymbols2 单 weight 400。
 - 没有添加 `assets:` 目录级通配，避免把未来未审查的文件自动打包。
 
 ### 2.4 全量清点：49 个 Assets 文件 + 1 个 Resources 文件 vs 10 个注册
@@ -100,7 +101,7 @@
 
 未注册理由与风险控制：
 
-1. **无目录通配**：`pubspec.yaml:110-114` 逐文件列举，故 49-9 = **40 个未注册文件不会进入 APK**。若改写成 `Assets/` 或 `Assets/previews/` 通配，会把 17,836,292 B 参考截图与 6,908,860 B 重复 GLB 一起打进包，这是本次坚持逐文件列举的直接收益。
+1. **无目录通配**：`pubspec.yaml:114-118` 逐文件列举，故 49-9 = **40 个未注册文件不会进入 APK**。若改写成 `Assets/` 或 `Assets/previews/` 通配，会把 17,836,292 B 参考截图与 6,908,860 B 重复 GLB 一起打进包，这是本次坚持逐文件列举的直接收益。
 2. **`Assets/icons/` 是构建期主图**：运行期由 Android 资源打包（`android/app/src/main/AndroidManifest.xml:14` 的 `android:icon="@mipmap/ic_launcher"`；`res/mipmap-*dpi/ic_launcher.png` 为已缩放副本，MD5/SHA 与 `Assets/icons/icon-32.png` 不同），Flutter 侧不需要 `assets:` 声明。
 3. **`Assets/models/` 是历史副本**：SHA-256 与 `Assets/android-3d/` 完全一致（`d411170676f55a32…` = assembly 3,343,744 B；`dda42b9b3b471d11…` = cassette 3,565,116 B）。本任务不删资产文件（不属 pubspec 所有权），只保证不注册、不双引用。
 4. **`Assets/fonts/` 两个元数据文件**：`misans-glyphs.json` 是逐字 advance/path 的字形表（Qt 自绘文本用），`music-fonts.version` 记录 `full-misans-4.003-v1`；Flutter 走 `TextPainter`/字体引擎，不需要这两份数据。
@@ -182,7 +183,7 @@
 | `path_provider` | §3.4 / §3.8 | 缓存/数据目录 | 无（0/27） | `2.1.6`（精确） | 约束已定，lock 未解析 |
 | `cached_network_image` | §3.8 | 封面图磁盘/内存缓存 | 无（0/27） | `3.4.1`（精确） | 约束已定，lock 未解析 |
 
-对应 `pubspec.yaml:74-80`（版本、environment 与归档 sha256 见 §4.5）。“约束已定”只表示版本决策已作出并附静态证据，**不表示已解析、已安装或已兼容**：lock 内这 7 个包仍是 0 条记录。
+对应 `pubspec.yaml:78-84`（版本、environment 与归档 sha256 见 §4.5）。“约束已定”只表示版本决策已作出并附静态证据，**不表示已解析、已安装或已兼容**：lock 内这 7 个包仍是 0 条记录。
 
 ### 4.2 约束声明已定，lock 为什么仍是原样
 
@@ -214,7 +215,7 @@
 | R3 | `minSdk` 已固定为 24 | `android/app/build.gradle.kts:159` 为 `minSdk = 24`（注释明确不复用 `flutter.minSdkVersion`）；`:148` `compileSdk`、`:160` `targetSdk` 仍继承 Flutter 默认 | 下限满足 audio_session 0.2.4 与 flutter_secure_storage 11.2.0 的 24；但 `compileSdk`/`targetSdk` 继承值仍随 Flutter 漂移，若新插件要求更高 `compileSdk`（如 path_provider_android 的 jni）需显式抬升 | 依赖 owner + Android owner |
 | R4 | `ndkVersion` 仍继承默认 | `android/app/build.gradle.kts:149` 为 `ndkVersion = flutter.ndkVersion`；`:165` 为 `abiFilters += listOf("arm64-v8a")` | path_provider_android 经 `jni` 1.1.1 带 CMake `libdartjni.so`，NDK 与 ABI 需在构建阶段实测（本次未验证） | Android owner |
 | R5 | R8/ProGuard 规则未验证 | 未做 release 构建 | 播放/存储插件若被裁剪会在 release 崩溃 | B4 阶段 |
-| R6 | 精确 pin 阻止自动升级 | `pubspec.yaml:74-80` | 上游补丁/安全更新不会自动进入，每次升级必须显式改 pubspec 并重跑本审计；换来的是解析落点固定在已检视归档 | 依赖 owner |
+| R6 | 精确 pin 阻止自动升级 | `pubspec.yaml:78-84` | 上游补丁/安全更新不会自动进入，每次升级必须显式改 pubspec 并重跑本审计；换来的是解析落点固定在已检视归档 | 依赖 owner |
 | R7 | 传递依赖会扩张 lock 清点 | `cached_network_image` 经 `flutter_cache_manager` 引入额外包 | §3 的 27 包清点在 lock 重生成后必然失效，必须重新清点 | B2 |
 | R8 | 明文流量策略仍未定 | main manifest 无 `usesCleartextTraffic`；`android/app/src/main/res/` 下仍无 `xml/` 目录（2026-11-08 复核），即无 `network_security_config.xml` | 若流播放/封面下载走 `http://` 回环或内网地址：平台侧 HTTP 栈（ExoPlayer / OkHttp / WebView）受该策略约束会被拦，而 Dart `dart:io HttpClient` 不查该策略、需按实际实现逐通道核对；debug/profile 同样受影响。控制面已限定只授权 audio owner 在 `res/xml/network_security_config.xml` 为 localhost/127.0.0.1 放行 | audio owner（授权范围内） |
 | R9 | release 仍使用 debug 签名 | `android/app/build.gradle.kts:188` 为 `signingConfig = signingConfigs.getByName("debug")` | release 包不能用于发布；计划 `:552` 明确“签名不改、沿用脚手架 debug”，故这是既定策略而非疏漏，但密钥管理仍未建立 | M0 Android owner |
@@ -234,7 +235,7 @@
 | `audio_service` | `0.18.19` | sdk `^3.6.0` / flutter `>=3.27.0` | `95f3267f3449eb5cf71c8fcf1d556f57af1e898e2dc5815fb168d1843653edb7` |
 | `audio_session` | `0.2.4` | sdk `^3.6.0` / flutter `>=3.27.0` | `f9e7711a0e24ca8b40f5d7ac374c3c6e55016f3157912badd18199cdbbca5c4d` |
 | `flutter_secure_storage` | `11.2.0` | sdk `>=3.8.0 <4.0.0` / flutter `>=3.19.0` | `d4e1fb6b2cb524868929e78dc0282fa000554b22060fb53789dc481c9fc95bb8` |
-| `shared_preferences` | `">=2.5.6 <2.5.7"` | sdk `^3.11.0` / flutter `>=3.41.0`（本机 cache 的 2.5.6 归档） | 未记录（本报告未取 pub.dev 归档哈希；environment 依据本机 cache 的 2.5.6 归档） |
+| `shared_preferences` | `">=2.5.6 <2.5.7"` | sdk `^3.11.0` / flutter `>=3.41.0`（pub.dev 2.5.6 元数据，与本机 cache 一致） | `1e85e0dccf5b4a016077fea7dfbb4a7cb39c759ac1596fcf60c06deadb7da91f`（2026-11-08 pub.dev 复核） |
 | `path_provider` | `2.1.6` | sdk `^3.10.0` / flutter `>=3.38.0` | `a7f4874f987173da295a61c181b8ee71dab59b332a486b391babf26a1b884825` |
 | `cached_network_image` | `3.4.1` | sdk `^3.0.0` / flutter `>=3.10.0` | `7c1183e361e5c8b0a0f21a28401eecdbde252441106a9816400dd4c2b2424916` |
 
@@ -244,7 +245,8 @@
 2. `shared_preferences` 留区间：只检视过 2.5.6（sdk `^3.11.0` / flutter `>=3.41.0`）。注意该区间**不约束平台包**：2.5.6 依赖 `shared_preferences_foundation ^2.5.0`，而 foundation 2.6.1（sdk `^3.13.0` / flutter `>=3.47.0`）会引入 `objective_c ^9.6.2`，因此解析仍可能拉到 objective_c 并要求 Flutter 3.47.0。若要把 foundation 钉在已检视版本，需要 `dependency_overrides`，本次未添加。
 3. `cached_network_image` 不取 4.0.x（§4.3）；不引入 `qr_flutter`（§4.3）。
 4. 数值比对（**只是约束下界与工具链的比较，不是解析/兼容结论**）：六个精确 pin 中最高 Flutter 地板是 path_provider 2.1.6 的 `>=3.38.0`；计入 `shared_preferences 2.5.6` 后为 `>=3.41.0`，若解析取到 `shared_preferences_foundation 2.6.1` 则为 `>=3.47.0`（工具链 3.47.8 仅余 0.0.8）；各包 `sdk` 上界均 `<4.0.0`，Dart 3.13.7 满足。
-5. 归档内 Android 构建事实（只读阅读，未构建）：`audio_session 0.2.4` 与 `flutter_secure_storage 11.2.0` 的 `minSdk` 均为 24（与本树 `minSdk = 24` 一致）；`flutter_secure_storage 11.2.0` 依赖 `tink-android 1.23.0`；`path_provider_android` 经 `jni` 1.1.1（本机 cache 版本，未断言为 pub.dev 最新）带 CMake 产物 `libdartjni.so`；`audio_service 0.18.19` 要求宿主声明 `AudioService` 前台服务与 `MediaButtonReceiver`（R2）。
+5. `shared_preferences 2.5.6` 的平台包地板（pub.dev 最新元数据，2026-11-08 只读复核）：`shared_preferences_android 2.5.4` 要求 sdk `^3.12.0` / flutter `>=3.44.0`，依赖 `jni ^1.1.0`；`shared_preferences_foundation 2.6.1` 要求 sdk `^3.13.0` / flutter `>=3.47.0`，依赖 `objective_c ^9.6.2`；`jni` 最新 `1.1.2` 要求 sdk `>=3.3.0 <4.0.0` / flutter `>=3.35.6`。主包固定 2.5.6 并不能约束平台包：解析仍可能把 Flutter 地板抬到 3.47.0（工具链 3.47.8），并把 `jni` / `objective_c` 带入 lock。以上均为版本元数据事实，不是解析结果。
+6. 归档内 Android 构建事实（只读阅读，未构建）：`audio_session 0.2.4` 与 `flutter_secure_storage 11.2.0` 的 `minSdk` 均为 24（与本树 `minSdk = 24` 一致）；`flutter_secure_storage 11.2.0` 依赖 `tink-android 1.23.0`；`path_provider_android` 经 `jni` 1.1.1（本机 cache 版本，未断言为 pub.dev 最新）带 CMake 产物 `libdartjni.so`；`audio_service 0.18.19` 要求宿主声明 `AudioService` 前台服务与 `MediaButtonReceiver`（R2）。
 
 **不能据此声称**：7 个包能一起解析成功、AGP 9.1.0 配置期能通过、Dart/Kotlin 能编译、设备上能播放。这些都属 B2/B4 的获准执行阶段。
 
@@ -315,5 +317,6 @@ M0.5 gate 当前状态（`.agents/worktrees/flutter-m0-android/.agents/worktrees
 | stage5 | `4623ccf` | R2 补 `audio_service` 的 Activity 基类 / service / `MediaButtonReceiver` 要求；新增 R9 release 使用 debug 签名；定义非阻塞编号 N2；修正 §0 的基线标注与提交范围表述；§3.8 范围补到 `:429` |
 | stage6 | 本条所在提交（追加以 HEAD 为准） | 修 R3 的 compileSdk 行号 `:11`→`:9` 并按计划 `:552` 补 `minSdk 24`；重写 R8 拦截机制（平台 HTTP 栈受约束、`dart:io` 不受）；新增 R10 `allowBackup`、B6 gate 同步项；B5 补齐权限集并把 `POST_NOTIFICATIONS` 拆为声明+运行时请求；§2.2/§5.4 补 transmission 材质清单与环境/IBL 验收；回填 stage4/stage5 SHA |
 | stage7 | `06f1187`（首发）与随后的审查修订提交 | 6 个 `any` → 精确已检视版本（§4.5）、`shared_preferences` 保持区间；注册 `Resources/boot-lettering-art.json`（§2.5）；重写 §4.1–§4.5；按本树 manifest/Gradle 现状订正 R1/R2/R3/R4/R6/R8/R9/R10 及 §1/§7；lock 未改 |
+| stage8 | 本条所在提交（以 `git log` 为准） | 修正 §1/§2.3/§4.1/§4.4 内与本树实际不符的 pubspec 行号（`:123`→`:127`、`:110-114`→`:114-118`、`:128-142`→`:132-146`、`:74-80`→`:78-84`）；补 `shared_preferences` 2.5.6 的 pub.dev 归档 sha256 与平台包地板证据（§4.5 第 5 条）；未改 pubspec 取值/Lock
 
 基线：`89493eb`。
