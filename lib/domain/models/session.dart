@@ -81,7 +81,9 @@ class BrowseSnapshot {
   final String keyword;
   final String searchKind;
   /// 选中车道键；若该车道有记录偏移，键须与 [laneOffsets] 中的键一致。
-  /// 空串表示未选择；旧档把车道写成数字序号（0 表示未选择），读入时归一。
+  /// 空串表示未选择。Dart 旧模型把车道写成 int（默认 0），读入时 0 归为未选择；
+  /// 字符串原样保留（'0' 仍是 '0'）。Qt 会话的 0 是「搜索结果」列，将来若导入
+  /// Qt 档不能沿用本条归一，须保留 '0'。
   final String selectedLane;
   final Map<String, int> laneOffsets;
   final String discoverTab;
@@ -126,9 +128,9 @@ class BrowseSnapshot {
     );
   }
 
-  /// 兼容旧档的数字车道序号：统一成 laneOffsets 的字符串键。
-  /// 旧模型默认 0 且从未赋其它值，故 0 按未选择读回；非有限数字
-  /// （1e401 解码成 Infinity）也拒收，避免 toInt 抛错拖垮整档恢复。
+  /// 兼容 Dart 旧模型的数字车道序号：字符串原样返回；数字（有限）向零截断后
+  /// 转十进制字符串，≤0 归为空串（旧模型默认 0 且 lib 内从无其它赋值）。
+  /// 非有限数字（1e401 解码成 Infinity）拒收，避免 toInt 抛错拖垮整档恢复。
   static String _laneKey(Object? value) {
     if (value is String) {
       return value;
