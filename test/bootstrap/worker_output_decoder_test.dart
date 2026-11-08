@@ -170,7 +170,7 @@ void main() {
     test('accepts a line exactly at the byte limit but not one byte over', () {
       final WorkerOutputDecoder decoder = WorkerOutputDecoder(maxLineBytes: 32);
       final WorkerOutputBatch exact = decoder.add(<int>[
-        ...utf8.encode(List<String>.filled(32, '1').join()),
+        ...utf8.encode(List<String>.filled(32, 'x').join()),
         0x0a,
       ]);
       expect(exact.rejections.single.reason, WorkerOutputRejectionReason.malformedJson);
