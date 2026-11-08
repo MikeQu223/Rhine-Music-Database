@@ -16,6 +16,9 @@ void main() {
     const kugou = CredentialRecord(provider: MusicProvider.kugou, edition: 'lite', uid: '7',
         kugouCredential: <String, Object?>{'token': 'secret'});
     expect(kugou.hasLogin, isTrue);
+    const emptyKugou = CredentialRecord(provider: MusicProvider.kugou, edition: 'lite', uid: '7',
+        kugouCredential: <String, Object?>{});
+    expect(emptyKugou.hasLogin, isFalse);
   });
 
   test('redactedSummary 不包含凭据值', () {

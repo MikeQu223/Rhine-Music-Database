@@ -87,8 +87,11 @@ class SessionStore {
   /// 保存前检查体积；超限时保留旧档而不是覆盖成半截文件。
   Future<bool> save(SessionSnapshot snapshot) async {
     final encoded = jsonEncode(snapshot.toJson());
-    if (encoded.length > maxBytes) {
-      _log?.call('session.too-large ' + encoded.length.toString());
+    // 上限对齐 Qt 的 64MB 文件字节；Dart 的 String.length 是 UTF-16 码元数，
+    // 中文/emoji 会少算，必须按 UTF-8 字节判断。
+    final bytes = utf8.encode(encoded).length;
+    if (bytes > maxBytes) {
+      _log?.call('session.too-large ' + bytes.toString());
       return false;
     }
     await _document.write(encoded);

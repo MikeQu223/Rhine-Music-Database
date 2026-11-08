@@ -11,11 +11,11 @@ class AppSettings {
     this.provider = MusicProvider.netease,
     this.kugouEdition = 'standard',
     this.quality = AudioQuality.defaultQuality,
-    this.alternateSource = true,
+    this.alternateSource = false,
     this.localCoverCache = true,
-    this.theme = 'system',
+    this.theme = 'light',
     this.motion = true,
-    this.startupAnimation = true,
+    this.startupAnimation = false,
   });
 
   final MusicProvider provider;
@@ -24,7 +24,7 @@ class AppSettings {
   final bool alternateSource;
   final bool localCoverCache;
 
-  /// system / light / dark，沿用 Qt 版主题枚举。
+  /// system / light / dark，沿用 Qt 版主题枚举；Qt 缺省回落 light。
   final String theme;
   final bool motion;
   final bool startupAnimation;
@@ -86,7 +86,10 @@ class SettingsStore {
   static const String keyEdition = 'kugou-edition';
   static const String keyQuality = 'quality';
   static const String keyAlternate = 'alternate-source';
-  static const String keyLocalCover = 'local-cover-cache';
+
+  /// Qt 的 local-cover-cache 键存封面 URL 映射 JSON（MusicPlayer.cpp 写 "{}"），
+  /// 不是布尔开关；Flutter 的封面缓存开关另用 -enabled 后缀，避免覆盖 Qt 数据。
+  static const String keyLocalCover = 'local-cover-cache-enabled';
   static const String keyTheme = 'theme';
   static const String keyMotion = 'motion';
   static const String keyStartup = 'startup-animation';
@@ -102,11 +105,13 @@ class SettingsStore {
       provider: provider,
       kugouEdition: edition,
       quality: quality,
-      alternateSource: (await _store.read(keyAlternate)) != 'off',
+      // Qt 只认 on/off（SettingsSchema.cpp）；未写入视为关闭。
+      alternateSource: (await _store.read(keyAlternate)) == 'on',
       localCoverCache: (await _store.read(keyLocalCover)) != 'off',
-      theme: await _store.read(keyTheme) ?? 'system',
-      motion: (await _store.read(keyMotion)) != 'off',
-      startupAnimation: (await _store.read(keyStartup)) != 'off',
+      theme: await _store.read(keyTheme) ?? 'light',
+      // Qt 存 full/reduced（NativeHudController.cpp），未写入视为完整动效。
+      motion: (await _store.read(keyMotion)) != 'reduced',
+      startupAnimation: (await _store.read(keyStartup)) == 'on',
     );
   }
 
@@ -117,7 +122,7 @@ class SettingsStore {
     await _store.write(keyAlternate, settings.alternateSource ? 'on' : 'off');
     await _store.write(keyLocalCover, settings.localCoverCache ? 'on' : 'off');
     await _store.write(keyTheme, settings.theme);
-    await _store.write(keyMotion, settings.motion ? 'on' : 'off');
+    await _store.write(keyMotion, settings.motion ? 'full' : 'reduced');
     await _store.write(keyStartup, settings.startupAnimation ? 'on' : 'off');
   }
 
