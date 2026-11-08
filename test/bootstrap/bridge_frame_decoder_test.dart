@@ -393,6 +393,17 @@ void main() {
     }
   });
 
+  test('首帧 token 是空串也按握手失败终止', () {
+    final decoder = BridgeFrameDecoder(session: 's1');
+    final frames = decoder.add(frameOf(<String, Object?>{'token': ''}));
+
+    final rejected = frames.single as BridgeFrameRejected;
+    expect(rejected.terminal, isTrue);
+    expect(rejected.reason, '首帧不是 {token} 握手');
+    expect(decoder.handshakeComplete, isFalse);
+    expect(decoder.isTerminated, isTrue);
+  });
+
   test('一帧跨两批到达也能拼回', () {
     final decoder = BridgeFrameDecoder(session: 's1');
     decoder.add(frameOf(<String, Object?>{'token': 'tok'}));

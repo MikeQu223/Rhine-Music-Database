@@ -102,7 +102,7 @@ final class BridgeOutputFrame extends BridgeRuntimeFrame {
 
 /// `type=stderr`：worker stderr 的原始字节；会话过滤之前交付，旧 Worker 的崩溃现场
 /// 只能靠它留下来（BridgeProcessAndroid.cpp:248–253）。注意 iOS 宿主没有 stderr 分支
-/// （BridgeProcessIOS.cpp 里不存在），且 ios-runtime.cjs:62 只在 stderrLog 为真时才转发，
+/// （BridgeProcessIOS.cpp 里不存在），且 ios-runtime.cjs:60 只在 stderrLog 为真时才转发，
 /// 所以这条帧实际只出现在 Android / 显式开启 stderrLog 的链路上。
 final class BridgeStderrFrame extends BridgeRuntimeFrame {
   const BridgeStderrFrame({required this.session, required this.bytes});
