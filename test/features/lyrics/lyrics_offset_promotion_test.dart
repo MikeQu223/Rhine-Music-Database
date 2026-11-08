@@ -32,6 +32,43 @@ void main() {
     expect(restarted.globalOffset, const Duration(seconds: 2));
   });
 
+  test('提升采用含全局基线的绝对偏移，不做二次叠加', () async {
+    final preferences = MemoryPreferencesStore(<String, Object?>{
+      LyricsController.globalOffsetKey: 3000,
+    });
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: simpleDocument()),
+      preferences: preferences,
+    );
+    await controller.load(makeTrack('a'));
+    expect(controller.offset, const Duration(seconds: 3));
+
+    controller.adjustOffset(const Duration(seconds: 2));
+    expect(controller.offset, const Duration(seconds: 5));
+
+    await controller.promoteOffsetToGlobal();
+    await settleLyrics();
+
+    expect(controller.globalOffset, const Duration(seconds: 5));
+    expect(controller.offset, const Duration(seconds: 5));
+    expect(preferences.getInt(LyricsController.globalOffsetKey), 5000);
+  });
+
+  test('提升后清除单曲调整标记，全局变更重新同步本曲', () async {
+    final controller = LyricsController(
+      repository: FakeLyricsRepository(document: simpleDocument()),
+    );
+    await controller.load(makeTrack('a'));
+    controller.adjustOffset(const Duration(seconds: 2));
+
+    await controller.promoteOffsetToGlobal();
+    await settleLyrics();
+    await controller.applyGlobalOffset(Duration.zero);
+
+    expect(controller.globalOffset, Duration.zero);
+    expect(controller.offset, Duration.zero);
+  });
+
   test('提升时按 ±10 秒夹取', () async {
     final preferences = MemoryPreferencesStore(<String, Object?>{
       LyricsController.globalOffsetKey: 8000,

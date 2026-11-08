@@ -9,5 +9,9 @@ extension LyricsOffsetPromotion on LyricsController {
   ///
   /// 复用现有 setter 完成夹取、偏好写入与通知；带参数的
   /// [LyricsController.applyGlobalOffset] 仍用于设置页直接指定全局值。
-  Future<void> promoteOffsetToGlobal() => applyGlobalOffset(offset);
+  ///
+  /// 提升后清除单曲调整标记：本曲偏移已经是全局基线，设置页再改全局值时应
+  /// 重新同步本曲（Qt 侧没有这个标记，Dart 侧必须显式清理）。
+  Future<void> promoteOffsetToGlobal() =>
+      applyGlobalOffset(offset, markTrackSynced: true);
 }
