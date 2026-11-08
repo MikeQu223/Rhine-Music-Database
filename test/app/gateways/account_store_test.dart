@@ -86,6 +86,19 @@ void main() {
       expect(values.values, isEmpty);
     });
 
+    test('未登录缓存视为无效', () async {
+      await values.write(KeyValueAccountStore.keyFor(netease), '{}');
+
+      expect(await store.read(netease), isNull);
+    });
+
+    test('拒绝缓存未登录账号', () async {
+      const guest = Account(provider: MusicProvider.netease, nickname: '未登录');
+
+      await expectLater(store.write(netease, guest), throwsA(isA<MusicFailure>()));
+      expect(values.values, isEmpty);
+    });
+
     test('clear 只删除当前作用域', () async {
       const neteaseAccount = Account(
         provider: MusicProvider.netease,
@@ -121,6 +134,14 @@ void main() {
       final values = InMemoryKeyValueStore();
       final preferences = KeyValueSessionPreferences(values);
       await values.write(KeyValueSessionPreferences.storageKey, '   ');
+
+      expect(await preferences.readScope(), isNull);
+    });
+
+    test('未知作用域不静默回退到网易云', () async {
+      final values = InMemoryKeyValueStore();
+      final preferences = KeyValueSessionPreferences(values);
+      await values.write(KeyValueSessionPreferences.storageKey, 'unknown-scope');
 
       expect(await preferences.readScope(), isNull);
     });

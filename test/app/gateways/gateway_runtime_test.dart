@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/app/gateways/gateway_runtime.dart';
 import 'package:rhine_music_database/data/credential_store.dart';
@@ -6,6 +8,17 @@ import 'package:rhine_music_database/features/accounts/domain/account_scope.dart
 
 import '../../support/fake_bridge_channel.dart';
 
+/// 同步抛错的通道，用于验证失败 Future 不会永久滞留。
+class _SyncThrowingChannel extends FakeBridgeChannel {
+  int attempts = 0;
+
+  @override
+  Future<void> start() {
+    attempts += 1;
+    throw StateError('channel start failed synchronously');
+  }
+}
+
 class _MemoryCredentialStore implements CredentialStore {
   final Map<String, CredentialRecord> records = <String, CredentialRecord>{};
   int reads = 0;
@@ -13,6 +26,8 @@ class _MemoryCredentialStore implements CredentialStore {
   int deletes = 0;
   bool failReads = false;
   bool failWrites = false;
+  bool failDeletes = false;
+  Completer<void>? readGate;
 
   String _key(MusicProvider provider, String edition) => provider.wire + ':' + edition;
 
@@ -22,7 +37,13 @@ class _MemoryCredentialStore implements CredentialStore {
     if (failReads) {
       throw StateError('secure store offline');
     }
-    return records[_key(provider, edition)];
+    // 先取快照再等待，模拟"读完但尚未应用"期间发生的登出。
+    final record = records[_key(provider, edition)];
+    final gate = readGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    return record;
   }
 
   @override
@@ -37,6 +58,9 @@ class _MemoryCredentialStore implements CredentialStore {
   @override
   Future<void> delete(MusicProvider provider, {String edition = 'standard'}) async {
     deletes += 1;
+    if (failDeletes) {
+      throw StateError('keychain busy');
+    }
     records.remove(_key(provider, edition));
   }
 
@@ -208,6 +232,134 @@ void main() {
       expect(harness.credentials.writes, 1);
       expect(harness.credentials.records, isEmpty);
 
+      await harness.runtime.dispose();
+    });
+
+    test('平台与作用域不一致时拒绝保存', () async {
+      final harness = _Harness();
+      await harness.runtime.ready(netease);
+      const account = Account(provider: MusicProvider.qq, uid: '1', authenticated: true);
+
+      await expectLater(
+        harness.runtime.saveCredentials(netease, account),
+        throwsA(isA<MusicFailure>()),
+      );
+      expect(harness.credentials.writes, 0);
+      await harness.runtime.dispose();
+    });
+
+    test('QQ 会话 cookie 经桥接写入后可保存与恢复', () async {
+      final harness = _Harness();
+      const qq = AccountScope(MusicProvider.qq);
+      final gateway = await harness.runtime.ready(qq);
+      gateway.restoreCookies(
+        <String, String>{'qqmusic_session': 'qq-token'},
+        qqSessions: <Object?>[
+          <String, Object?>{'uin': '1'},
+        ],
+      );
+      const account = Account(provider: MusicProvider.qq, uid: '1', authenticated: true);
+
+      await harness.runtime.saveCredentials(qq, account);
+
+      final saved = harness.credentials.records['qq:standard'];
+      expect(saved, isNotNull);
+      expect(saved?.hasLogin, isTrue);
+      expect(saved?.cookies['qqmusic_session'], 'qq-token');
+      expect(saved?.qqSessions, hasLength(1));
+      await harness.runtime.dispose();
+    });
+
+    test('酷狗两个版本的凭据分别保存', () async {
+      final harness = _Harness();
+      const standard = AccountScope(MusicProvider.kugou);
+      const concept = AccountScope(MusicProvider.kugou, edition: KugouEdition.concept);
+      final standardGateway = await harness.runtime.ready(standard);
+      final conceptGateway = await harness.runtime.ready(concept);
+      standardGateway.restoreKugouCredential('standard', <String, Object?>{'token': 's'});
+      conceptGateway.restoreKugouCredential('lite', <String, Object?>{'token': 'l'});
+
+      await harness.runtime.saveCredentials(
+        standard,
+        const Account(provider: MusicProvider.kugou, uid: 's', authenticated: true),
+      );
+      await harness.runtime.saveCredentials(
+        concept,
+        const Account(provider: MusicProvider.kugou, uid: 'l', authenticated: true),
+      );
+
+      expect(harness.credentials.records['kugou:standard']?.kugouCredential?['token'], 's');
+      expect(harness.credentials.records['kugou:lite']?.kugouCredential?['token'], 'l');
+      await harness.runtime.dispose();
+    });
+
+    test('删除凭据失败时保留抑制标记，不用残留记录复活', () async {
+      final harness = _Harness();
+      harness.credentials.records['netease:standard'] = const CredentialRecord(
+        provider: MusicProvider.netease,
+        edition: 'standard',
+        uid: '9',
+        cookies: <String, String>{'MUSIC_U': 'secure-token'},
+      );
+      final gateway = await harness.runtime.ready(netease);
+      harness.credentials.failDeletes = true;
+
+      await expectLater(harness.runtime.forget(netease), throwsStateError);
+
+      expect(harness.credentials.records.containsKey('netease:standard'), isTrue);
+      await harness.runtime.ready(netease);
+      expect(gateway.cookies, isEmpty);
+      expect(harness.credentials.reads, 1);
+      await harness.runtime.dispose();
+    });
+
+    test('登出后到达的旧凭据不会装回网关', () async {
+      final harness = _Harness();
+      harness.credentials.records['netease:standard'] = const CredentialRecord(
+        provider: MusicProvider.netease,
+        edition: 'standard',
+        uid: '9',
+        cookies: <String, String>{'MUSIC_U': 'stale'},
+      );
+      final gate = Completer<void>();
+      harness.credentials.readGate = gate;
+
+      final readyFuture = harness.runtime.ready(netease);
+      await Future<void>.delayed(Duration.zero);
+      expect(harness.credentials.reads, 1);
+
+      await harness.runtime.forget(netease);
+      gate.complete();
+      final gateway = await readyFuture;
+
+      expect(gateway.cookies, isEmpty);
+      await harness.runtime.dispose();
+    });
+
+    test('启动同步抛错后清掉失败 Future，下次仍会重试', () async {
+      final channel = _SyncThrowingChannel();
+      final runtime = GatewayRuntime(
+        channelFactory: (_) => channel,
+        credentials: _MemoryCredentialStore(),
+      );
+
+      await expectLater(runtime.ready(netease), throwsStateError);
+      await expectLater(runtime.ready(netease), throwsStateError);
+
+      expect(channel.attempts, 2);
+      await runtime.dispose();
+    });
+
+    test('dispose 并发调用幂等', () async {
+      final harness = _Harness();
+      await harness.runtime.ready(netease);
+
+      await Future.wait(<Future<void>>[
+        harness.runtime.dispose(),
+        harness.runtime.dispose(),
+      ]);
+
+      expect(harness.channels.single.closed, isTrue);
       await harness.runtime.dispose();
     });
 
