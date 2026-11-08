@@ -26,10 +26,15 @@ class RhineLicenseDocument {
   final String assetPath;
 }
 
-/// Complete license and attribution set bundled under `assets/legal/`.
+/// Complete text license and attribution set bundled under `assets/legal/`.
 ///
-/// Keep this list in sync with `assets/legal/` and the source audit at
+/// Keep this text list in sync with the text assets in `assets/legal/` and the
+/// source audit at
 /// `docs/superpowers/reports/2026-11-08-flutter-plugin-source-audit.md`.
+///
+/// `assets/legal/LICENSE-misans.pdf` is bundled separately as an original
+/// binary PDF; it is not a text asset and must not be added to this list,
+/// because [loadRhineLicenseAsset] loads text with `rootBundle.loadString`.
 const List<RhineLicenseDocument> rhineLicenseDocuments =
     <RhineLicenseDocument>[
   RhineLicenseDocument(
