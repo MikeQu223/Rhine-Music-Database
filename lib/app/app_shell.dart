@@ -187,12 +187,15 @@ class _AppShellState extends State<AppShell> {
     return composition.router.openQueue(
       composition.queue,
       onSelect: (int row) {
-        final List<Track> items = composition.queue.items;
+        final List<QueueItem> items = composition.queue.items;
         if (row < 0 || row >= items.length) {
           return;
         }
+        final List<Track> tracks = items
+            .map((QueueItem item) => item.track)
+            .toList(growable: false);
         unawaited(
-          composition.actions.startPlaylistAt(items[row], queue: items),
+          composition.actions.startPlaylistAt(tracks[row], queue: tracks),
         );
       },
       onClearUpcoming: composition.queue.clearUpcoming,
