@@ -54,13 +54,15 @@ abstract interface class SceneInputSink {
 final class SceneInputMapper {
   double _zoomBaseline = 1.0;
   int _pointerCount = 0;
-  bool _awaitBaseline = false;
+  bool _needsBaseline = true;
 
   /// 手势开始/结束或切换触点时调用。
+  ///
+  /// 下一帧只重建基线，不把新手势的第一段位移当成旋转/平移。
   void reset() {
     _zoomBaseline = 1.0;
     _pointerCount = 0;
-    _awaitBaseline = false;
+    _needsBaseline = true;
   }
 
   /// [scale] 是 Flutter 手势累计缩放；[dx]/[dy] 是焦点位移（逻辑像素）。
@@ -70,31 +72,42 @@ final class SceneInputMapper {
     required double dx,
     required double dy,
   }) {
-    if (pointerCount <= 1) {
+    if (pointerCount < 0) {
+      throw ArgumentError.value(pointerCount, 'pointerCount');
+    }
+    if (!dx.isFinite || !dy.isFinite) {
+      throw ArgumentError('dx/dy must be finite');
+    }
+    final validScale = scale.isFinite && scale > 0.0;
+    if (pointerCount != _pointerCount) {
       _pointerCount = pointerCount;
+      _zoomBaseline = pointerCount >= 2 && validScale ? scale : 1.0;
+      _needsBaseline = pointerCount >= 2 && !validScale;
+      // 换指/手势起始帧只建立基线，不把新手势的第一段位移当旋转/平移。
+      return const <SceneInputEvent>[];
+    }
+    if (pointerCount <= 1) {
       _zoomBaseline = 1.0;
+      _needsBaseline = true;
       if (dx == 0.0 && dy == 0.0) {
         return const <SceneInputEvent>[];
       }
-      return <SceneInputEvent>[SceneRotateInput(dx: dx, dy: dy)];
+      return List<SceneInputEvent>.unmodifiable(<SceneInputEvent>[
+        SceneRotateInput(dx: dx, dy: dy),
+      ]);
     }
     if (pointerCount > SceneInputContract.maxPointers) {
-      _pointerCount = pointerCount;
-      _zoomBaseline = 1.0;
+      _needsBaseline = true;
       return const <SceneInputEvent>[];
     }
-    final validScale = scale.isFinite && scale > 0.0;
-    if (_pointerCount != pointerCount || !validScale) {
-      _pointerCount = pointerCount;
-      _zoomBaseline = validScale ? scale : 1.0;
-      // scale 非法时基线不可用，下一帧只重建基线，避免把累计缩放当成单帧增量。
-      _awaitBaseline = !validScale;
-      // 双指起始帧只建立基线，不把换指位移当成平移。
+    if (!validScale) {
+      // 不把非法帧的 scale 当成新基线，下一合法帧重新锚定。
+      _needsBaseline = true;
       return const <SceneInputEvent>[];
     }
-    if (_awaitBaseline) {
-      _awaitBaseline = false;
+    if (_needsBaseline) {
       _zoomBaseline = scale;
+      _needsBaseline = false;
       return const <SceneInputEvent>[];
     }
     final zoom = scale / _zoomBaseline;
@@ -112,7 +125,7 @@ abstract final class SceneInputContract {
   /// Qt `NativeViewer::pointerMove` 的水平旋转灵敏度。
   static const double rotateSensitivity = 0.65;
 
-  /// Qt 滚轮缩放：`radius *= pow(0.95, 0.7 * abs(delta) * 0.01)`。
+  /// Qt 滚轮缩放底数：`scale = pow(0.95, 0.7 * abs(delta) * 0.01) < 1`。
   static const double wheelZoomBase = 0.95;
   static const double wheelZoomExponent = 0.7;
   static const double wheelZoomScale = 0.01;
@@ -127,9 +140,6 @@ abstract final class SceneInputContract {
   /// Qt 平移使用的垂直 FOV。
   static const double verticalFovDegrees = 34.0;
 
-  /// Qt Overlay 丢弃异常平移帧的阈值（相对舞台尺寸）。
-  static const double maxPanStageFraction = 0.4;
-
   /// Qt 俯仰角最小绝对值，避免极点奇异。
   static const double minPitch = 1e-6;
 
@@ -137,7 +147,7 @@ abstract final class SceneInputContract {
   static const int maxPointers = 2;
 
   /// Qt 俯仰角上限。
-  static double get maxPitch => math.pi - minPitch;
+  static const double maxPitch = math.pi - minPitch;
 
   /// Qt `theta -= 2*pi*dx*0.65/height`。
   static double rotateRadiansForPixels({
@@ -145,12 +155,17 @@ abstract final class SceneInputContract {
     required double viewportHeight,
   }) {
     _checkPositiveFinite(viewportHeight, 'viewportHeight');
+    if (!dx.isFinite) {
+      throw ArgumentError.value(dx, 'dx');
+    }
     return -2.0 * math.pi * dx * rotateSensitivity / viewportHeight;
   }
 
   /// Qt 滚轮缩放返回的是轨道半径因子：`radius *= delta < 0 ? scale : 1 / scale`，
   /// 其中 `scale = pow(0.95, 0.7 * abs(delta) * 0.01) < 1`。
   /// 因此正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大），调用方无需再翻符号。
+  ///
+  /// 首版没有滚轮/按键事件入口；本函数只作为设备阶段的对照契约向量，不声称已接线。
   static double radiusFactorForWheelDelta(double delta) {
     if (!delta.isFinite) {
       throw ArgumentError.value(delta, 'delta');
@@ -187,6 +202,14 @@ abstract final class SceneInputContract {
       throw ArgumentError.value(radius, 'radius');
     }
     return radius.clamp(minOrbitRadius, maxOrbitRadius).toDouble();
+  }
+
+  /// Qt `m_target` 的模长夹紧；方向由设备层按 right/up 合成后保留。
+  static double clampPanDistance(double distance) {
+    if (!distance.isFinite || distance < 0.0) {
+      throw ArgumentError.value(distance, 'distance');
+    }
+    return distance.clamp(0.0, maxPanDistance).toDouble();
   }
 
   static double clampPitch(double pitch) {

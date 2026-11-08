@@ -92,6 +92,46 @@ void main() {
         throwsA(isA<SceneFixtureException>()),
       );
     });
+
+    test('拒绝未对齐、JSON 非首 chunk 与尾部多余字节', () async {
+      final bytes = await repoSceneAssetSource().read(SceneAssetPaths.assembly);
+      final data = ByteData.sublistView(bytes);
+      final jsonLength = data.getUint32(12, Endian.little);
+
+      final misaligned = Uint8List.fromList(bytes);
+      ByteData.sublistView(misaligned).setUint32(
+            12,
+            jsonLength + 1,
+            Endian.little,
+          );
+      expect(
+        () => SceneGlbDescriptor.parse('misaligned.glb', misaligned),
+        throwsA(isA<SceneFixtureException>()),
+      );
+
+      final jsonNotFirst = Uint8List.fromList(bytes);
+      ByteData.sublistView(jsonNotFirst).setUint32(
+            16,
+            0x004E4942,
+            Endian.little,
+          );
+      expect(
+        () => SceneGlbDescriptor.parse('json-not-first.glb', jsonNotFirst),
+        throwsA(isA<SceneFixtureException>()),
+      );
+
+      final trailing = Uint8List(bytes.length + 4);
+      trailing.setAll(0, bytes);
+      ByteData.sublistView(trailing).setUint32(
+            8,
+            trailing.length,
+            Endian.little,
+          );
+      expect(
+        () => SceneGlbDescriptor.parse('trailing.glb', trailing),
+        throwsA(isA<SceneFixtureException>()),
+      );
+    });
   });
 
   group('SceneFixture', () {
