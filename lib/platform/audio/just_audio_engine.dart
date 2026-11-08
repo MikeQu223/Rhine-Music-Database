@@ -178,6 +178,10 @@ class JustAudioEngine implements AudioEngine {
     // Stop the previous source before replacing it so a failed load can never
     // leave the old track audibly playing under new metadata.
     await _pausePlayback();
+    // 暂停旧音源期间可能又开始了新的 load/stop；此时绝不能把旧音源装回播放器。
+    if (_disposed || generation != _sourceGeneration) {
+      return;
+    }
 
     try {
       final duration = await transport.load(
@@ -476,6 +480,10 @@ class JustAudioEngine implements AudioEngine {
     if (_disposed) {
       return;
     }
+    // 换源窗口内旧音源的 completed 不得写进新音源；新音源完成后由后续事件正常上报。
+    if (_loadingSource && state.processingState == ProcessingState.completed) {
+      return;
+    }
     _playing = state.playing;
     _processingState = state.processingState;
     _completed = state.processingState == ProcessingState.completed;
@@ -496,9 +504,11 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onDuration(Duration? duration) {
-    // 换源期间时长以 setAudioSource 的返回值为准，避免沿用旧音源时长。
+    // 换源期间时长以 setAudioSource 的返回值为准，避免沿用旧音源时长；
+    // 停止后没有音源，迟到事件同样不接受。
     if (_disposed ||
         _loadingSource ||
+        !_hasSource ||
         duration == null ||
         duration <= Duration.zero) {
       return;
@@ -509,6 +519,10 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onPlayerError(PlayerException error) {
+    // 换源窗口内的错误由 load 的 catch 统一上报，避免旧音源的错误覆盖新音源。
+    if (_loadingSource) {
+      return;
+    }
     _reportPlaybackError(error);
   }
 
@@ -524,7 +538,9 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     await _applyVolume();
-    if (_disposed || (generation != null && generation != _sourceGeneration)) {
+    if (_disposed ||
+        (generation != null && generation != _sourceGeneration) ||
+        (generation == null && !_hasSource)) {
       return;
     }
     unawaited(_ensureNotificationPermission());
@@ -532,10 +548,13 @@ class JustAudioEngine implements AudioEngine {
     if (transport == null) {
       return;
     }
-    unawaited(_playTransport(transport));
+    unawaited(_playTransport(transport, generation: generation));
   }
 
-  Future<void> _playTransport(JustAudioTransport transport) async {
+  Future<void> _playTransport(
+    JustAudioTransport transport, {
+    int? generation,
+  }) async {
     try {
       // `play()` only completes when playback is paused, stopped or finished,
       // so it is intentionally detached from the caller's future.
@@ -543,6 +562,10 @@ class JustAudioEngine implements AudioEngine {
     } on PlayerInterruptedException {
       // Another load/pause/stop superseded this play request; not an error.
     } catch (error) {
+      // 旧音源的播放失败不能污染已经换上的新音源状态。
+      if (generation != null && generation != _sourceGeneration) {
+        return;
+      }
       _reportPlaybackError(error);
     }
   }
