@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:rhine_music_database/domain/domain.dart';
+import 'package:rhine_music_database/features/playback/playback.dart';
 
 import 'support/fixture_app.dart';
 import 'support/fixtures.dart';
