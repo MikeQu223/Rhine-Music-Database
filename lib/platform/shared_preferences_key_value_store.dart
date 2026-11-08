@@ -14,6 +14,7 @@ import '../data/key_value_store.dart';
 /// [SharedPreferences]）。抽出来是为了让测试注入"平台返回 false / 抛异常 /
 /// reload 也失败"的后端，覆盖本适配器的失败分支；宿主代码不应实现或直接
 /// 引用它。
+@visibleForTesting
 abstract interface class PreferencesBackend {
   Object? get(String key);
 
@@ -48,10 +49,11 @@ class _PluginPreferencesBackend implements PreferencesBackend {
 ///
 /// 语义约定：
 /// - [read]：缺失键返回 `null`；空字符串是合法值，与缺失区分；
-/// - [write]：平台未报失败才完成。平台返回 `false` 时以 [StateError] 失败并
-///   调用 `reload()` 让插件缓存回到平台真实状态，避免"缓存有值、磁盘没有"；
-///   平台抛出的异常原样传出。若 `reload()` 也失败，缓存可能仍留着那个未持久化
-///   的值——已记 `prefs.reload-failed`，且不会替换调用方看到的原始错误。
+/// - [write]：平台未报失败才完成。平台返回 `false` 时以 [StateError] 失败，
+///   平台抛出的异常原样传出；两种情况都会调用 `reload()` 让插件缓存回到平台
+///   真实状态，避免"缓存有值、磁盘没有"。若 `reload()` 也失败，缓存可能仍留着
+///   那个未持久化的值——已记 `prefs.reload-failed`，且不会替换调用方看到的
+///   原始错误。
 /// - [remove]：删除缺失键是合法空操作，失败处理与 [write] 相同。
 /// - 失败分支的日志（便于审计）：`prefs.<write|remove>-failed <key>: <error>`；
 ///   `reload()` 自身失败再记一条 `prefs.reload-failed <key>: <error>`，后者
