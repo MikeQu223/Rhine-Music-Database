@@ -216,6 +216,22 @@ void main() {
       expect(identical(controller.scrollControllerFor(0), controller.scrollControllerFor(1)), isFalse);
     });
 
+    test('pending restore is empty until a layout change records an offset', () {
+      final RhineShellController controller = RhineShellController();
+      addTearDown(controller.dispose);
+      controller.scrollControllerFor(0);
+
+      expect(controller.pendingScrollRestore, isFalse);
+
+      // No scrollable is attached, so nothing is recorded and nothing is owed.
+      controller.invalidateLayout();
+      controller.restoreScrollOffsets();
+      expect(controller.pendingScrollRestore, isFalse);
+
+      controller.cancelScrollRestore();
+      expect(controller.pendingScrollRestore, isFalse);
+    });
+
     test('restoreScrollOffsets is inert without clients and without a layout change', () {
       final RhineShellController controller = RhineShellController();
       addTearDown(controller.dispose);
