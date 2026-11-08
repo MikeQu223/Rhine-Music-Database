@@ -233,6 +233,57 @@ void main() {
     );
   });
 
+  test('曲目页键区分 kind，并可按条目前缀失效', () async {
+    final ScopedResponseCache cache = ScopedResponseCache(MemoryJsonCacheStore());
+    final ResponseCacheClient client = _client(cache);
+    const MediaItem playlist = MediaItem(
+      provider: 'netease',
+      kind: MediaKind.playlist,
+      id: '42',
+      title: '歌单',
+    );
+    const MediaItem album = MediaItem(
+      provider: 'netease',
+      kind: MediaKind.album,
+      id: '42',
+      title: '专辑',
+    );
+    expect(
+      ResponseCacheKeys.trackPage(playlist, 0),
+      isNot(ResponseCacheKeys.trackPage(album, 0)),
+    );
+
+    final Map<String, int> loads = <String, int>{};
+    Future<PageResult<Track>> read(MediaItem item) {
+      loads[item.kind.wire] = (loads[item.kind.wire] ?? 0) + 1;
+      return client.readThrough<PageResult<Track>>(
+        scope: _scope,
+        key: ResponseCacheKeys.trackPage(item, 0),
+        ttl: const Duration(hours: 1),
+        decode: decodeTrackPage,
+        encode: encodeMediaPage,
+        load: () async => const PageResult<Track>(
+          items: <Track>[
+            Track(provider: 'netease', id: '1', title: '曲目'),
+          ],
+        ),
+      );
+    }
+
+    await read(playlist);
+    await read(album);
+    await read(playlist);
+    expect(loads['playlist'], 1);
+    expect(loads['album'], 1);
+
+    final int invalidated =
+        await client.invalidatePrefix(_scope, ResponseCacheKeys.trackPagePrefix(playlist));
+    expect(invalidated, 1);
+    await read(playlist);
+    expect(loads['playlist'], 2);
+    expect(loads['album'], 1);
+  });
+
   test('搜索键带查询长度，竖线查询不会撞键', () {
     final String first = ResponseCacheKeys.search(
       MusicProvider.netease,

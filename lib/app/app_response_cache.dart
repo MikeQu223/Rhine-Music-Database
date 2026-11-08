@@ -37,32 +37,55 @@ String responseCacheScopeKey(AccountScope scope, {String? uid}) {
 }
 
 /// 请求键：参数顺序固定，不参与作用域判断。
+///
+/// 版本前缀随键格式变化；旧进程写下的键不会被新版本误读。
 class ResponseCacheKeys {
   const ResponseCacheKeys._();
 
+  static const String version = 'v2';
+
+  static const String likedPrefix = version + '|library|liked|';
+  static const String playlistsPrefix = version + '|library|playlists|';
+  static const String albumsPrefix = version + '|library|albums|';
+  static const String artistsPrefix = version + '|library|artists|';
+
   static String detail(MediaItem item) =>
-      'detail|' + item.provider + '|' + item.kind.wire + '|' + item.id;
+      version + '|detail|' + item.provider + '|' + item.kind.wire + '|' + item.id;
 
   static String artistAlbums(String artistId, int offset) =>
-      'artist-albums|' + artistId + '|' + offset;
+      version + '|artist-albums|' + artistId + '|' + offset;
 
-  static String wiki(String id) => 'wiki|' + id;
+  static String wiki(String id) => version + '|wiki|' + id;
+
+  /// 曲目页包含 kind：同 provider 下 album/playlist/artist 的 id 可能相同。
+  static String trackPagePrefix(MediaItem item) =>
+      version +
+      '|tracks|' +
+      item.provider +
+      '|' +
+      item.kind.wire +
+      '|' +
+      item.id +
+      '|';
 
   static String trackPage(MediaItem item, int offset) =>
-      'tracks|' + item.provider + '|' + item.id + '|' + offset;
+      trackPagePrefix(item) + offset;
 
-  static String likedTracks(int offset) => 'library|liked|' + offset;
+  static String likedTracks(int offset) => likedPrefix + offset;
 
-  static String playlists(int offset) => 'library|playlists|' + offset;
+  static String playlists(int offset) => playlistsPrefix + offset;
 
-  static String collectedAlbums(int offset) => 'library|albums|' + offset;
+  static String collectedAlbums(int offset) => albumsPrefix + offset;
 
-  static String collectedArtists(int offset) => 'library|artists|' + offset;
+  static String collectedArtists(int offset) => artistsPrefix + offset;
+
+  static String playlistPrefix(String playlistId) =>
+      version + '|library|playlist|' + playlistId + '|';
 
   static String playlistTracks(String playlistId, int offset) =>
-      'library|playlist|' + playlistId + '|' + offset;
+      playlistPrefix(playlistId) + offset;
 
-  static String discover(DiscoverRequest request) => 'discover|' +
+  static String discover(DiscoverRequest request) => version + '|discover|' +
       _canonicalJson(<Object?>[
         request.mode.name,
         request.tab.wire,
@@ -77,7 +100,7 @@ class ResponseCacheKeys {
         request.params,
       ]);
 
-  static const String discoverCategories = 'discover|categories';
+  static const String discoverCategories = version + '|discover|categories';
 
   static String search(
     MusicProvider provider,
@@ -85,7 +108,7 @@ class ResponseCacheKeys {
     String query,
     int offset,
   ) =>
-      'search|' +
+      version + '|search|' +
       provider.wire +
       '|' +
       kind.wire +
@@ -116,7 +139,17 @@ String _canonicalJson(Object? value) {
   if (value is Iterable) {
     return '[' + value.map(_canonicalJson).join(',') + ']';
   }
-  return jsonEncode(value);
+  try {
+    return jsonEncode(value);
+  } on JsonUnsupportedObjectError {
+    // 发现页参数理论上都是 JSON 标量；出现不可编码对象时不能拖垮请求。
+    // 用实例身份标记避免与其它不可编码值复用同键；该次请求只可能 miss。
+    return '<unsupported:' +
+        value.runtimeType.toString() +
+        '@' +
+        identityHashCode(value).toString() +
+        '>';
+  }
 }
 
 /// 永不写入磁盘的字段：播放直链、凭据与签名。键名统一小写比较。
@@ -249,9 +282,9 @@ DetailResult decodeDetailResult(Object? json) {
   return DetailResult(value: value, tracks: tracks);
 }
 
-/// 面向适配器的薄封装：统一作用域键并把失效失败降级为日志。
+/// 面向适配器的薄封装：统一作用域键、记录本进程发出的键，并把失效失败降级为日志。
 class ResponseCacheClient {
-  const ResponseCacheClient({
+  ResponseCacheClient({
     required this.cache,
     required this.scopeKeyOf,
     this.log,
@@ -261,6 +294,24 @@ class ResponseCacheClient {
   final String Function(AccountScope scope) scopeKeyOf;
   final void Function(String message)? log;
 
+  /// 本进程已发出的缓存键，按作用域分组；写操作只失效这些键。
+  final Map<String, Set<String>> _issuedKeys = <String, Set<String>>{};
+
+  void _remember(String scopeKey, String key) {
+    _issuedKeys.putIfAbsent(scopeKey, () => <String>{}).add(key);
+  }
+
+  void _forget(String scopeKey, String key) {
+    final Set<String>? keys = _issuedKeys[scopeKey];
+    if (keys == null) {
+      return;
+    }
+    keys.remove(key);
+    if (keys.isEmpty) {
+      _issuedKeys.remove(scopeKey);
+    }
+  }
+
   Future<T> readThrough<T>({
     required AccountScope scope,
     required String key,
@@ -269,8 +320,10 @@ class ResponseCacheClient {
     required Object? Function(T value) encode,
     required Future<T> Function() load,
   }) {
+    final String scopeKey = scopeKeyOf(scope);
+    _remember(scopeKey, key);
     return cache.readThrough<T>(
-      scopeKey: scopeKeyOf(scope),
+      scopeKey: scopeKey,
       key: key,
       ttl: ttl,
       decode: decode,
@@ -279,15 +332,42 @@ class ResponseCacheClient {
     );
   }
 
-  /// 清空底层响应缓存（保留 store 自身，避免与歌词缓存共用连接时误删）。
-  Future<void> clear() => cache.clear();
+  /// 清空该 helper 的整个 store；生产入口为响应缓存单独开 namespace，
+  /// 不与歌词 store 共用。清理成功后才丢弃本进程的键登记。
+  Future<void> clear() async {
+    await cache.clear();
+    _issuedKeys.clear();
+  }
 
-  /// 写入变更后失效指定键；清理失败只记录，不影响已成功的用户动作。
-  Future<void> invalidate(AccountScope scope, String key) async {
+  /// 写入变更后失效指定键；清理失败只记录并保留登记，供下一次写操作重试。
+  Future<bool> invalidate(AccountScope scope, String key) async {
+    final String scopeKey = scopeKeyOf(scope);
     try {
-      await cache.invalidate(scopeKey: scopeKeyOf(scope), key: key);
+      await cache.invalidate(scopeKey: scopeKey, key: key);
+      _forget(scopeKey, key);
+      return true;
     } catch (error) {
       log?.call('response-cache.invalidate-failed ' + key + ': ' + error.toString());
+      return false;
     }
+  }
+
+  /// 失效本进程发出过、且以 [prefix] 开头的作用域内键；返回成功数量。
+  Future<int> invalidatePrefix(AccountScope scope, String prefix) async {
+    final String scopeKey = scopeKeyOf(scope);
+    final Set<String>? keys = _issuedKeys[scopeKey];
+    if (keys == null || keys.isEmpty) {
+      return 0;
+    }
+    final List<String> matched = keys
+        .where((String key) => key.startsWith(prefix))
+        .toList(growable: false);
+    var invalidated = 0;
+    for (final String key in matched) {
+      if (await invalidate(scope, key)) {
+        invalidated++;
+      }
+    }
+    return invalidated;
   }
 }
