@@ -134,7 +134,7 @@ class _RhineModalContent extends StatefulWidget {
 }
 
 class _RhineModalContentState extends State<_RhineModalContent> {
-  final FocusNode _scopeNode = FocusNode(debugLabel: 'RhineModalScope');
+  final FocusScopeNode _scopeNode = FocusScopeNode(debugLabel: 'RhineModalScope');
   FocusNode? _restoreFocus;
 
   @override

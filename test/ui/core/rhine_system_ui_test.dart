@@ -32,13 +32,6 @@ void main() {
     );
   }
 
-  bool sawOverlayStyle() {
-    return calls.any(
-      (MethodCall call) =>
-          call.method == 'SystemChrome.setSystemUIOverlayStyle',
-    );
-  }
-
   /// The innermost declared style wins, and `find.byType` walks the tree in
   /// depth-first order, so the last region is the one the engine samples.
   SystemUiOverlayStyle declaredStyle(WidgetTester tester) {
@@ -70,7 +63,10 @@ void main() {
     expect(style.systemStatusBarContrastEnforced, isFalse);
     expect(style.systemNavigationBarContrastEnforced, isFalse);
     expect(sawEdgeToEdge(), isTrue);
-    expect(sawOverlayStyle(), isTrue);
+    // SystemChrome dedupes equal styles across tests, so "a message was sent"
+    // depends on execution order. Assert the cached style instead: both the
+    // imperative apply and the per-frame sampling leave it on this value.
+    expect(SystemChrome.latestStyle?.statusBarIconBrightness, Brightness.light);
   });
 
   testWidgets('light scheme keeps dark icons and never paints a scrim',
@@ -109,33 +105,43 @@ void main() {
     expect(declaredStyle(tester).statusBarIconBrightness, Brightness.light);
 
     // Leaving the tree drops the inner annotation; the enclosing region is
-    // authoritative again without any imperative restore call.
+    // authoritative again without any imperative restore call. didUpdateWidget
+    // compares colours by value and stays silent here, so the only remaining
+    // writer is RenderView's per-frame sampling of the annotation layer.
+    calls.clear();
     await tester.pumpWidget(build(withInner: false));
-    expect(declaredStyle(tester).statusBarIconBrightness, Brightness.dark);
+    final MethodCall sampled = calls.lastWhere(
+      (MethodCall call) =>
+          call.method == 'SystemChrome.setSystemUIOverlayStyle',
+    );
+    final Brightness sampledIcons = declaredStyle(tester).statusBarIconBrightness;
+    expect(sampled.arguments['statusBarIconBrightness'], '$sampledIcons');
+    expect(sampledIcons, Brightness.dark);
   });
 
   testWidgets(
     'scope requests edge-to-edge again when the flag is enabled later',
     (WidgetTester tester) async {
-    final RhineColors colors = RhineColors.resolve(Brightness.dark);
-    Widget build({required bool edgeToEdge}) {
-      return MaterialApp(
-        home: RhineSystemUiScope(
-          colors: colors,
-          edgeToEdge: edgeToEdge,
-          child: const SizedBox.expand(),
-        ),
-      );
-    }
+      final RhineColors colors = RhineColors.resolve(Brightness.dark);
+      Widget build({required bool edgeToEdge}) {
+        return MaterialApp(
+          home: RhineSystemUiScope(
+            colors: colors,
+            edgeToEdge: edgeToEdge,
+            child: const SizedBox.expand(),
+          ),
+        );
+      }
 
-    await tester.pumpWidget(build(edgeToEdge: false));
-    calls.clear();
+      await tester.pumpWidget(build(edgeToEdge: false));
+      calls.clear();
 
-    await tester.pumpWidget(build(edgeToEdge: true));
-    await tester.pump();
+      await tester.pumpWidget(build(edgeToEdge: true));
+      await tester.pump();
 
-    expect(sawEdgeToEdge(), isTrue);
-  });
+      expect(sawEdgeToEdge(), isTrue);
+    },
+  );
 
   testWidgets('annotated region carries the same style for desktop hosts',
       (WidgetTester tester) async {
