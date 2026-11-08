@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 
 import '../domain/domain.dart';
 import '../features/accounts/presentation/accounts_screen.dart';
-import '../features/content/startup/boot_animation_view.dart';
 import '../features/discover/discover_page.dart';
 import '../features/library/presentation/library_screen.dart';
 import '../features/search/presentation/search_screen.dart';
@@ -17,7 +16,9 @@ import '../ui/core/components/rhine_player_bar.dart';
 import '../ui/core/components/rhine_status_views.dart';
 import '../ui/shell/rhine_shell.dart';
 import '../ui/shell/rhine_shell_controller.dart';
+import 'app_boot_gate.dart';
 import 'app_composition.dart';
+import 'app_siren_page.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key, required this.composition});
@@ -30,7 +31,6 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   final RhineShellController _controller = RhineShellController();
-  bool _bootFinished = false;
 
   AppComposition get composition => widget.composition;
 
@@ -64,17 +64,12 @@ class _AppShellState extends State<AppShell> {
             ),
           );
         }
-        final bool animateBoot = composition.effects.startupAnimation.value;
-        if (animateBoot && !_bootFinished) {
-          return BootAnimationView(
-            key: const ValueKey<String>('app.boot'),
-            restartToken: composition.effects.replayToken.value,
-            reducedMotion: composition.effects.reducedMotion.value,
-            onFinished: () => setState(() => _bootFinished = true),
-            onSkip: () => setState(() => _bootFinished = true),
-          );
-        }
-        return _buildShell(context);
+        return AppBootGate(
+          enabled: composition.effects.startupAnimation.value,
+          replayToken: composition.effects.replayToken.value,
+          reducedMotion: composition.effects.reducedMotion.value,
+          child: _buildShell(context),
+        );
       },
     );
   }
@@ -96,11 +91,22 @@ class _AppShellState extends State<AppShell> {
       sections: sections,
       libraryName: 'RHINE ARCHIVE',
       totalLabel: _totalLabel(),
-      topBarTrailing: IconButton(
-        key: const ValueKey<String>('shell.account'),
-        tooltip: '账号',
-        icon: const Icon(Icons.account_circle_outlined),
-        onPressed: () => unawaited(_openAccounts()),
+      topBarTrailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          IconButton(
+            key: const ValueKey<String>('shell.siren'),
+            tooltip: '塞壬收藏',
+            icon: const Icon(Icons.library_add_check_outlined),
+            onPressed: () => unawaited(_openSiren()),
+          ),
+          IconButton(
+            key: const ValueKey<String>('shell.account'),
+            tooltip: '账号',
+            icon: const Icon(Icons.account_circle_outlined),
+            onPressed: () => unawaited(_openAccounts()),
+          ),
+        ],
       ),
       playerBar: _PlayerBar(composition: composition),
       indexBuilder: (BuildContext context, int index) {
@@ -155,6 +161,18 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _openAccounts() async {
     await composition.router.push<void>(AccountsScreen(session: composition.session));
+  }
+
+  Future<void> _openSiren() async {
+    await composition.router.push<void>(
+      SirenManagementPage(
+        controller: composition.sirenCollections,
+        resolveTracks: composition.gateway.songs,
+        playTracks: (Track track, List<Track> queue) =>
+            composition.actions.startPlaylistAt(track, queue: queue),
+        canPlay: () => composition.gateway.provider == MusicProvider.siren,
+      ),
+    );
   }
 
   Future<void> _openQueue() {
