@@ -1,0 +1,602 @@
+import 'dart:async';
+
+import '../data/session_store.dart';
+import '../domain/domain.dart';
+import '../features/accounts/domain/account_scope.dart';
+
+/// 会话文件归属：平台 + 酷狗版本 + 账号 uid。
+///
+/// 非酷狗平台的 edition 统一按标准版处理。uid 为空表示游客；恢复时游客档
+/// 不会被登录账号沿用，登录档也不会被游客或另一个 uid 沿用。
+class SessionScope {
+  const SessionScope({
+    required this.provider,
+    required this.edition,
+    required this.uid,
+  });
+
+  factory SessionScope.fromAccountScope(
+    AccountScope scope, {
+    required String uid,
+  }) =>
+      SessionScope(
+        provider: scope.provider,
+        edition: scope.provider == MusicProvider.kugou
+            ? scope.edition
+            : KugouEdition.standard,
+        uid: uid.trim(),
+      );
+
+  final MusicProvider provider;
+  final KugouEdition edition;
+  final String uid;
+
+  /// 非酷狗平台不区分版本，避免调用方传入概念版造成假隔离。
+  KugouEdition get effectiveEdition =>
+      provider == MusicProvider.kugou ? edition : KugouEdition.standard;
+
+  bool sameOwner(SessionScope other) =>
+      provider == other.provider &&
+      effectiveEdition == other.effectiveEdition &&
+      uid.trim() == other.uid.trim();
+
+  @override
+  bool operator ==(Object other) => other is SessionScope && sameOwner(other);
+
+  @override
+  int get hashCode => Object.hash(provider, effectiveEdition, uid.trim());
+
+  @override
+  String toString() =>
+      'SessionScope(' + provider.wire + ', ' + effectiveEdition.wire + ', ' +
+      (uid.isEmpty ? 'guest' : uid) + ')';
+}
+
+/// 持久化层错误。保存链只上报，不向调用方抛异常，因此一次失败不会毒化后续写。
+class SessionPersistenceError {
+  const SessionPersistenceError(
+    this.message, {
+    this.cause,
+    this.stackTrace,
+  });
+
+  final String message;
+  final Object? cause;
+  final StackTrace? stackTrace;
+
+  @override
+  String toString() => 'SessionPersistenceError(' + message + ')';
+}
+
+enum SessionRestoreOutcome {
+  restored,
+  noSnapshot,
+  rejectedProvider,
+  rejectedEdition,
+  rejectedAccount,
+  staleScope,
+  staleUserIntent,
+  readFailed,
+  applyFailed,
+  disposed,
+}
+
+class SessionRestoreResult {
+  const SessionRestoreResult(
+    this.outcome, {
+    this.snapshot,
+    this.error,
+  });
+
+  final SessionRestoreOutcome outcome;
+  final SessionSnapshot? snapshot;
+  final SessionPersistenceError? error;
+
+  bool get restored => outcome == SessionRestoreOutcome.restored;
+}
+
+/// 进程重启会话持久化 helper。
+///
+/// app 组合根只需要在账号 initialize 之后调用 [restore]，并在播放/浏览状态变化
+/// 或生命周期暂停时调用 [requestSave]；账号或播放意图变化时调用 [noteUserIntent]。
+/// 本类不持有 SessionController，也不会自动切换账号。
+class SessionPersistenceController {
+  SessionPersistenceController({
+    required SessionStore store,
+    required SessionSnapshot Function() capturePlayback,
+    required SessionScope Function() readScope,
+    BrowseSnapshot Function()? readBrowse,
+    void Function(SessionPersistenceError error)? onError,
+  })  : _store = store,
+        _capturePlayback = capturePlayback,
+        _readScope = readScope,
+        _readBrowse = readBrowse,
+        _onError = onError;
+
+  final SessionStore _store;
+  final SessionSnapshot Function() _capturePlayback;
+  final SessionScope Function() _readScope;
+  final BrowseSnapshot Function()? _readBrowse;
+  final void Function(SessionPersistenceError error)? _onError;
+
+  SessionSnapshot? _pending;
+  final List<Completer<void>> _waiters = <Completer<void>>[];
+  Completer<void>? _idle;
+  bool _draining = false;
+  bool _disposed = false;
+  SessionPersistenceError? _lastError;
+  int _userIntentGeneration = 0;
+  SessionScope? _lastCaptureScope;
+  String? _discardedPlaybackKey;
+
+  SessionPersistenceError? get lastError => _lastError;
+
+  bool get isDisposed => _disposed;
+
+  bool get isSaving => _draining || _pending != null;
+
+  /// 读取当前 scope、播放快照与浏览快照，补上归属字段。
+  ///
+  /// 若 scope 在两次 capture 之间变化，而播放器仍是旧账号/旧版本的内容，则
+  /// 本次快照丢弃播放部分，避免把旧队列写到新账号名下。内容指纹用于防止
+  /// 连续 capture 时旧播放内容被第二次 capture 误放行。
+  SessionSnapshot capture() {
+    final scope = _readScope();
+    final playback = _capturePlayback();
+    final changed =
+        _lastCaptureScope != null && !_lastCaptureScope!.sameOwner(scope);
+    final playbackKey = playback.hasPlayback ? _playbackKey(playback) : null;
+    final providerMismatch = playback.provider != scope.provider;
+    final stalePlayback =
+        _discardedPlaybackKey != null && _discardedPlaybackKey == playbackKey;
+    final discard = changed || providerMismatch || stalePlayback;
+
+    SessionSnapshot snapshot;
+    if (discard) {
+      snapshot = SessionSnapshot.empty(scope.provider);
+      _discardedPlaybackKey = playbackKey;
+    } else {
+      snapshot = playback;
+      _discardedPlaybackKey = null;
+    }
+
+    snapshot = snapshot.copyWith(
+      edition: scope.effectiveEdition.wire,
+      uid: scope.uid.trim(),
+    );
+
+    final BrowseSnapshot? browse = _readBrowse?.call();
+    if (browse != null) {
+      snapshot = snapshot.copyWith(
+        browse: browse.provider == scope.provider
+            ? browse
+            : BrowseSnapshot(provider: scope.provider),
+      );
+    } else if (discard) {
+      snapshot = snapshot.copyWith(
+        browse: BrowseSnapshot(provider: scope.provider),
+      );
+    }
+
+    snapshot = _sanitizeSnapshot(snapshot);
+    _lastCaptureScope = scope;
+    return snapshot;
+  }
+
+  /// 请求保存当前快照。多次请求会合并为最后一次；保存严格串行。
+  Future<void> requestSave() {
+    if (_disposed) {
+      return Future<void>.value();
+    }
+
+    final SessionSnapshot snapshot;
+    try {
+      snapshot = capture();
+    } catch (error, stackTrace) {
+      _report(SessionPersistenceError(
+        'session.capture-failed',
+        cause: error,
+        stackTrace: stackTrace,
+      ));
+      return Future<void>.value();
+    }
+
+    _pending = snapshot;
+    final waiter = Completer<void>();
+    _waiters.add(waiter);
+    _kickDrain();
+    return waiter.future;
+  }
+
+  /// 等待当前保存链彻底空闲；不会主动产生新快照。
+  Future<void> flush() {
+    if (!_draining && _pending == null) {
+      return Future<void>.value();
+    }
+    final idle = _idle ??= Completer<void>();
+    return idle.future;
+  }
+
+  /// 停止接收新保存，等待已排队快照落盘；可重复调用。
+  Future<void> dispose() {
+    if (_disposed) {
+      return flush();
+    }
+    _disposed = true;
+    return flush();
+  }
+
+  /// 通知 helper 用户已经产生新的播放/账号意图，使迟到 restore 失效。
+  void noteUserIntent() {
+    _userIntentGeneration++;
+  }
+
+  /// 先 load，再核对当前 scope 与用户意图，最后才调用 [apply]。
+  ///
+  /// [apply] 应同时恢复播放与浏览状态，例如：
+  /// await playback.restoreSessionState(snapshot);
+  /// await browse.restore(snapshot.browse);
+  /// 本方法不会切换账号；跨账号、跨酷狗版本或 scope 已变化的快照一律拒绝。
+  ///
+  /// 真实的异步边界：helper 在调用 [apply] 前后检查 [noteUserIntent] 代次，
+  /// 但 [apply] 内部若已有同步写入（PlaybackController.restoreSessionState 会先
+  /// 同步替换 provider/queue，再 await play），helper 无法回滚。调用方应把
+  /// restore 与用户播放操作串行化；否则依赖 PlaybackController 自己的 generation
+  /// 让迟到的异步加载失效，并在 restore 返回 staleUserIntent 时清理/重放用户意图。
+  Future<SessionRestoreResult> restore({
+    required Future<void> Function(SessionSnapshot snapshot) apply,
+  }) async {
+    if (_disposed) {
+      return const SessionRestoreResult(SessionRestoreOutcome.disposed);
+    }
+
+    final SessionScope expected;
+    try {
+      expected = _readScope();
+    } catch (error, stackTrace) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.readFailed,
+        error: SessionPersistenceError(
+          'session.restore-scope-failed',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+    _lastCaptureScope = expected;
+    final int intent = _userIntentGeneration;
+
+    final SessionSnapshot? snapshot;
+    try {
+      snapshot = await _store.load();
+    } catch (error, stackTrace) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.readFailed,
+        error: SessionPersistenceError(
+          'session.restore-read-failed',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+
+    if (_disposed) {
+      return const SessionRestoreResult(SessionRestoreOutcome.disposed);
+    }
+
+    final SessionScope current;
+    try {
+      current = _readScope();
+    } catch (error, stackTrace) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.readFailed,
+        error: SessionPersistenceError(
+          'session.restore-scope-failed',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+
+    if (!current.sameOwner(expected)) {
+      return const SessionRestoreResult(SessionRestoreOutcome.staleScope);
+    }
+    if (_userIntentGeneration != intent) {
+      return const SessionRestoreResult(SessionRestoreOutcome.staleUserIntent);
+    }
+    if (snapshot == null) {
+      return const SessionRestoreResult(SessionRestoreOutcome.noSnapshot);
+    }
+
+    final SessionRestoreOutcome? rejection = _ownerRejection(snapshot, current);
+    if (rejection != null) {
+      return SessionRestoreResult(rejection, snapshot: snapshot);
+    }
+
+    // 最后一个无 await 的窗口：从这里到 apply 同步入口之间不能再有用户意图插入。
+    if (_userIntentGeneration != intent) {
+      return const SessionRestoreResult(SessionRestoreOutcome.staleUserIntent);
+    }
+
+    try {
+      await apply(snapshot);
+    } catch (error, stackTrace) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.applyFailed,
+        snapshot: snapshot,
+        error: SessionPersistenceError(
+          'session.restore-apply-failed',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+
+    if (_userIntentGeneration != intent) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.staleUserIntent,
+        snapshot: snapshot,
+      );
+    }
+    return SessionRestoreResult(
+      SessionRestoreOutcome.restored,
+      snapshot: snapshot,
+    );
+  }
+
+  void _kickDrain() {
+    if (_draining) {
+      return;
+    }
+    _draining = true;
+    unawaited(_drain());
+  }
+
+  Future<void> _drain() async {
+    try {
+      while (true) {
+        final SessionSnapshot? snapshot = _pending;
+        if (snapshot == null) {
+          break;
+        }
+        _pending = null;
+
+        final List<Completer<void>> waiters =
+            List<Completer<void>>.of(_waiters);
+        _waiters.clear();
+
+        try {
+          final bool saved = await _store.save(snapshot);
+          if (!saved) {
+            _report(const SessionPersistenceError('session.too-large'));
+          }
+        } catch (error, stackTrace) {
+          _report(SessionPersistenceError(
+            'session.write-failed',
+            cause: error,
+            stackTrace: stackTrace,
+          ));
+        }
+
+        for (final waiter in waiters) {
+          if (!waiter.isCompleted) {
+            waiter.complete();
+          }
+        }
+      }
+    } finally {
+      _draining = false;
+      _settleIdle();
+    }
+  }
+
+  void _settleIdle() {
+    if (_draining || _pending != null) {
+      return;
+    }
+    final Completer<void>? idle = _idle;
+    _idle = null;
+    if (idle != null && !idle.isCompleted) {
+      idle.complete();
+    }
+    final List<Completer<void>> waiters =
+        List<Completer<void>>.of(_waiters);
+    _waiters.clear();
+    for (final waiter in waiters) {
+      if (!waiter.isCompleted) {
+        waiter.complete();
+      }
+    }
+  }
+
+  SessionRestoreOutcome? _ownerRejection(
+    SessionSnapshot snapshot,
+    SessionScope scope,
+  ) {
+    if (snapshot.provider != scope.provider) {
+      return SessionRestoreOutcome.rejectedProvider;
+    }
+
+    final KugouEdition? savedEdition = KugouEdition.tryParse(snapshot.edition);
+    if (scope.provider == MusicProvider.kugou) {
+      if (savedEdition == null || savedEdition != scope.effectiveEdition) {
+        return SessionRestoreOutcome.rejectedEdition;
+      }
+    } else if (savedEdition != KugouEdition.standard) {
+      return SessionRestoreOutcome.rejectedEdition;
+    }
+
+    if (snapshot.uid.trim() != scope.uid.trim()) {
+      return SessionRestoreOutcome.rejectedAccount;
+    }
+    return null;
+  }
+
+  void _report(SessionPersistenceError error) {
+    _lastError = error;
+    final void Function(SessionPersistenceError error)? sink = _onError;
+    if (sink == null) {
+      return;
+    }
+    try {
+      sink(error);
+    } catch (_) {
+      // 日志 sink 自身异常不能影响保存链。
+    }
+  }
+
+  String _playbackKey(SessionSnapshot snapshot) {
+    final StringBuffer buffer = StringBuffer()
+      ..write(snapshot.provider.wire)
+      ..write('|')
+      ..write(snapshot.current?.key ?? '')
+      ..write('|');
+    for (final QueueItem item in snapshot.queue) {
+      buffer
+        ..write(item.id)
+        ..write('|');
+    }
+    return buffer.toString();
+  }
+
+  /// 会话文件不应携带凭据；Track.extra 是平台私有字段，必须过滤敏感键。
+  SessionSnapshot _sanitizeSnapshot(SessionSnapshot snapshot) {
+    final Track? current = snapshot.current == null
+        ? null
+        : _sanitizeTrack(snapshot.current!);
+    final List<QueueItem> queue = <QueueItem>[];
+    bool queueChanged = false;
+    for (final QueueItem item in snapshot.queue) {
+      final Track track = _sanitizeTrack(item.track);
+      if (!identical(track, item.track)) {
+        queueChanged = true;
+      }
+      queue.add(queueChanged ? QueueItem(track: track) : item);
+    }
+    final BrowseSnapshot browse = _sanitizeBrowse(snapshot.browse);
+    if (identical(current, snapshot.current) &&
+        !queueChanged &&
+        identical(browse, snapshot.browse)) {
+      return snapshot;
+    }
+    return snapshot.copyWith(
+      current: current,
+      queue: queue,
+      browse: browse,
+    );
+  }
+
+  Track _sanitizeTrack(Track track) {
+    final Map<String, Object?> extra = _sanitizeExtra(track.extra);
+    if (identical(extra, track.extra)) {
+      return track;
+    }
+    return track.copyWith(extra: extra);
+  }
+
+  MediaItem _sanitizeMediaItem(MediaItem item) {
+    final Map<String, Object?> extra = _sanitizeExtra(item.extra);
+    if (identical(extra, item.extra)) {
+      return item;
+    }
+    return item.copyWith(extra: extra);
+  }
+
+  BrowseSnapshot _sanitizeBrowse(BrowseSnapshot browse) {
+    final MediaItem? current = browse.current == null
+        ? null
+        : _sanitizeMediaItem(browse.current!);
+    if (identical(current, browse.current)) {
+      return browse;
+    }
+    return BrowseSnapshot(
+      provider: browse.provider,
+      tab: browse.tab,
+      keyword: browse.keyword,
+      searchKind: browse.searchKind,
+      selectedLane: browse.selectedLane,
+      laneOffsets: browse.laneOffsets,
+      discoverTab: browse.discoverTab,
+      discoverOffset: browse.discoverOffset,
+      discoverCategory: browse.discoverCategory,
+      newSongArea: browse.newSongArea,
+      current: current,
+    );
+  }
+
+  Map<String, Object?> _sanitizeExtra(Map<String, Object?> extra) {
+    if (extra.isEmpty) {
+      return extra;
+    }
+    final Object? sanitized = _sanitizeValue(extra);
+    if (identical(sanitized, extra)) {
+      return extra;
+    }
+    return sanitized as Map<String, Object?>;
+  }
+
+  /// 凭据可能藏在平台 extra 的嵌套 map/list 里，递归按 key 名过滤。
+  Object? _sanitizeValue(Object? value) {
+    if (value is Map) {
+      final Map<Object?, Object?> cleaned = <Object?, Object?>{};
+      bool changed = false;
+      for (final MapEntry<Object?, Object?> entry in value.entries) {
+        final Object? key = entry.key;
+        if (key is String && _isSensitiveKey(key)) {
+          changed = true;
+          continue;
+        }
+        final Object? child = _sanitizeValue(entry.value);
+        if (!identical(child, entry.value)) {
+          changed = true;
+        }
+        cleaned[key] = child;
+      }
+      if (!changed) {
+        return value;
+      }
+      return Map<String, Object?>.unmodifiable(
+        cleaned.map<String, Object?>(
+          (Object? key, Object? child) =>
+              MapEntry<String, Object?>(key.toString(), child),
+        ),
+      );
+    }
+    if (value is List) {
+      final List<Object?> cleaned = <Object?>[];
+      bool changed = false;
+      for (final Object? item in value) {
+        final Object? child = _sanitizeValue(item);
+        if (!identical(child, item)) {
+          changed = true;
+        }
+        cleaned.add(child);
+      }
+      if (!changed) {
+        return value;
+      }
+      return List<Object?>.unmodifiable(cleaned);
+    }
+    return value;
+  }
+
+  bool _isSensitiveKey(String key) {
+    final String normalized = key.toLowerCase();
+    for (final String fragment in _sensitiveKeyFragments) {
+      if (normalized.contains(fragment)) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+const List<String> _sensitiveKeyFragments = <String>[
+  'cookie',
+  'token',
+  'password',
+  'passwd',
+  'authorization',
+  'credential',
+  'secret',
+];
