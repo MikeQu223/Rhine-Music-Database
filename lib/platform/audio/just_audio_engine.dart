@@ -89,6 +89,9 @@ class JustAudioEngine implements AudioEngine {
   bool _loadingSource = false;
   // 每次换源/停止都会自增；旧音源的异步结果凭此判断是否已被取代。
   int _sourceGeneration = 0;
+  // 换源期间用户主动按下的暂停/播放意图；load 尾部据此覆盖调用时冻结的 startPaused。
+  bool _pauseRequestedWhileLoading = false;
+  bool _playRequestedWhileLoading = false;
   Duration? _duration;
   bool _playing = false;
   bool _completed = false;
@@ -159,6 +162,8 @@ class JustAudioEngine implements AudioEngine {
     }
 
     final generation = ++_sourceGeneration;
+    _pauseRequestedWhileLoading = false;
+    _playRequestedWhileLoading = false;
     _policy.onScopeSwitch();
     _hasSource = true;
     _completed = false;
@@ -198,22 +203,32 @@ class JustAudioEngine implements AudioEngine {
         _duration = duration;
       }
     } catch (error) {
-      if (!_disposed && generation == _sourceGeneration) {
-        _loadingSource = false;
-        _hasSource = false;
-        _playing = false;
-        _completed = false;
-        _duration = null;
-        _processingState = ProcessingState.idle;
-        _emit(error: error, recoverable: isRetryablePlaybackError(error));
+      if (_disposed || generation != _sourceGeneration) {
+        // 已被 stop() 或新的 load 取代：这是调用方主动取消，不向控制器抛错。
+        return;
       }
+      _loadingSource = false;
+      _hasSource = false;
+      _playing = false;
+      _completed = false;
+      _duration = null;
+      _processingState = ProcessingState.idle;
+      _emit(error: error, recoverable: isRetryablePlaybackError(error));
+      // 加载失败时通知不能停留在 loading；否则媒体通知/前台服务会一直显示加载中。
+      _publishNotificationError(error);
       rethrow;
     }
 
     // 旧音源在换源窗口内发出的 completed 不能算到新音源头上。
     _completed = false;
 
-    if (request.startPaused) {
+    // 以换源期间最后一次用户意图为准，而不是调用 load 时冻结的 startPaused。
+    final shouldPause = request.startPaused
+        ? !_playRequestedWhileLoading
+        : _pauseRequestedWhileLoading;
+    _pauseRequestedWhileLoading = false;
+    _playRequestedWhileLoading = false;
+    if (shouldPause) {
       _policy.onExplicitPause();
       await _pausePlayback();
     } else {
@@ -233,6 +248,12 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     _policy.onExplicitPlay();
+    if (_loadingSource) {
+      // 新音源仍在加载：先记录用户意图，由 load 尾部起播，避免拉起旧音源。
+      _playRequestedWhileLoading = true;
+      _pauseRequestedWhileLoading = false;
+      return;
+    }
     _completed = false;
     _emit();
     _publishNotificationState();
@@ -245,6 +266,11 @@ class JustAudioEngine implements AudioEngine {
       return;
     }
     _policy.onExplicitPause();
+    if (_loadingSource) {
+      // 慢速加载中用户按了暂停：记录意图，load 尾部不得再自动起播。
+      _pauseRequestedWhileLoading = true;
+      _playRequestedWhileLoading = false;
+    }
     await _pausePlayback();
     _emit();
     _publishNotificationState();
@@ -259,6 +285,7 @@ class JustAudioEngine implements AudioEngine {
     if (transport == null) {
       return;
     }
+    final generation = _sourceGeneration;
     final target = _clampPosition(position);
     _position = target;
     _emit();
@@ -266,6 +293,10 @@ class JustAudioEngine implements AudioEngine {
     try {
       await transport.seek(target);
     } catch (error) {
+      // 换源/停止后旧 seek 的失败不能算到新音源头上。
+      if (_disposed || !_hasSource || generation != _sourceGeneration) {
+        return;
+      }
       _reportPlaybackError(error);
     }
   }
@@ -477,7 +508,8 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onPlayerState(PlayerState state) {
-    if (_disposed) {
+    // 停止或加载失败后没有音源，迟到的旧音源事件不得再改写状态。
+    if (_disposed || !_hasSource) {
       return;
     }
     // 换源窗口内旧音源的 completed 不得写进新音源；新音源完成后由后续事件正常上报。
@@ -519,8 +551,8 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _onPlayerError(PlayerException error) {
-    // 换源窗口内的错误由 load 的 catch 统一上报，避免旧音源的错误覆盖新音源。
-    if (_loadingSource) {
+    // 换源窗口内的错误由 load 的 catch 统一上报；停止/失败后没有音源，迟到错误同样忽略。
+    if (_disposed || !_hasSource || _loadingSource) {
       return;
     }
     _reportPlaybackError(error);
@@ -677,7 +709,8 @@ class JustAudioEngine implements AudioEngine {
   }
 
   void _publishNotificationError(Object error) {
-    final code = error is PlayerException ? error.code : -1;
+    // PlayerException.code 是 int?；error 态断言要求 errorCode 非空。
+    final code = error is PlayerException ? (error.code ?? -1) : -1;
     final message = error is PlayerException
         ? (error.message ?? error.toString())
         : error.toString();
