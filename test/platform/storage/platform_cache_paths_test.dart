@@ -48,7 +48,7 @@ void main() {
 
   test('cacheSubdirectory 拒绝路径穿越与空段', () async {
     final resolver = paths();
-    const invalid = <String>[
+    final invalid = <String>[
       '',
       '.',
       '..',
