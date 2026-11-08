@@ -1,6 +1,8 @@
 # Flutter Android M0 原生集成检查清单
 
 范围：本 worktree 的 M0 原生承载（Manifest/Gradle/CMake/JNI/Kotlin 宿主/首启资源）。
+计划文件在主 checkout：`/home/aibeto/code/Rhine-Music-Database/docs/superpowers/plans/2026-11-08-flutter-android-rewrite.md`
+（本 worktree 不含 `plans/`，按任务约束未修改计划）。
 **本清单是待执行清单，不是 gate 通过证明**：按任务约束，本阶段没有运行 flutter/dart、Gradle、
 adb 或任何真机/模拟器验证，JVM 单测也只编写未执行。除 §3 #6 已有静态失败证据外，其余
 device-gated 项状态均为「未验证」。
@@ -33,6 +35,7 @@ device-gated 项状态均为「未验证」。
 - `89493eb` 初始化 Flutter 项目结构并配置 Android 平台
 - `d0bdd0b` 阶段一（Manifest/Gradle/CMake/JNI）
 - `a904d98` 阶段二（Kotlin 宿主 + 单测）
+- `1e40339` 阶段三（原生输入准备脚本 + M0 检查清单）
 - `629d854` 收紧 nodehost 的 JNI 入参与脚本可读性校验
 - `b33bf72` 修正 nodehost 字符串读取的 JNI 异常与 NUL 校验
 - `17fdde5` 加固 NodeHost 生命周期与 NodeBundle 清单校验
@@ -57,8 +60,10 @@ device-gated 项状态均为「未验证」。
 
 ## 2. 构建前置（本任务均未执行）
 
-1. 安装 Node 依赖并生成桥接源：在仓库根运行
+1. 安装 Node 依赖并生成桥接源：先在仓库根运行 `npm ci`（提供 esbuild；根 `npm install` 不会创建
+   `output/resources/MusicBridge/node_modules`），再运行
    `RHINE_ANDROID_BUILD=1 node scripts/build.cjs --resources-only`（需要 `output/resources/MusicBridge/node_modules`）。
+   需要 Node >= 16.7（`fs.cpSync`）与 curl >= 7.71（`--retry-all-errors`）；bundle-bridge 的 esbuild target 是 node18。
 2. 主机工具：`curl`、`unzip`、JDK 17、Android SDK/NDK（Flutter 自带版本即可）、`llvm-readelf` 或 `readelf`。
 3. 生成原生输入：
 
@@ -86,7 +91,8 @@ device-gated 项状态均为「未验证」。
 
    缺少 libnode 时 debug 仍可出纯 Dart 包（无 Node）；release 会被 `verifyM0NativeInputs` 拒绝。
    若准备 libnode 之前已经 sync 过 Gradle，必须重新 sync：`cmakeConfigured` 在配置阶段求值，
-   否则 release 包可能没有 nodehost。
+   否则 release 包可能没有 nodehost。本阶段只打 `arm64-v8a`；主机 x86_64 上的标准 Android 15
+   模拟器是 x86_64，装不上该 APK，M0 #1/#2/#5/#6 需 arm64 真机或 arm64 AVD。
 
 ## 3. M0 退出标准逐项
 
@@ -113,8 +119,9 @@ device-gated 项状态均为「未验证」。
    `runtime_exited`，只能由系统杀进程重来。
 3. **16KB 页（当前 blocker）**：nodehost 已链接 16KB 对齐参数，但预编译 `libnode.so`
    （62,475,584 字节，SHA-256 `7c907316beb6e78e34495926c9ac1befe079369b14650d508ea812929258250c`）
-   的 4 个 LOAD 段 Align 均为 `0x1000`；`check-libnode-16kb.sh` 已在本机对真实产物执行并以
-   exit 1 结束。`-Wl,-z,max-page-size=16384` 只作用于 nodehost，不会改变 libnode；
+   的 4 个 LOAD 段 Align 均为 `0x1000`。审查时对 nodejs-mobile v18.20.4 归档解出的 libnode
+   执行静态 `readelf` 得到该结果；本 worktree 当前未生成 `jniLibs/`，直接跑脚本会先报缺文件。
+   `-Wl,-z,max-page-size=16384` 只作用于 nodehost，不会改变 libnode；
    M0 #6 必须重编 nodejs-mobile 或换用合规产物，而不是改 APK 对齐。
    release gate 只校验字节数/SHA 与 `bundle.json`，**不包含 LOAD 段页对齐**，因此 gate 绿
    不等于 #6 通过；`check-libnode-16kb.sh` 必须作为独立必跑项。
@@ -122,7 +129,7 @@ device-gated 项状态均为「未验证」。
    确认 APK 内同时存在 `lib/arm64-v8a/libc++_shared.so` 与 `libnode.so`、`libnodehost.so`。
    `llvm-readelf -d` 对真实 libnode 实测 `NEEDED` 为 `libm.so`、`libdl.so`、`liblog.so`、
    `libc++_shared.so`、`libc.so`；除 `libc++_shared.so` 外均由系统提供。
-5. **首启解压体积**：`worker.cjs` 约 14 MB + upstream/data；当前每次 bundleVersion/versionCode
+5. **首启解压体积**：`worker.cjs` 约 14 MB（估计值，随构建变化）+ upstream/data；当前每次 bundleVersion/versionCode
    变化都全量重解压，M0 接受，后续可做差分。
 6. **Gradle Kotlin 插件**：`android.builtInKotlin=false`，原模板未显式应用 KGP，本次在
    `android/app/build.gradle.kts` 补了 `org.jetbrains.kotlin.android`；需 Gradle sync 后确认无版本冲突。
