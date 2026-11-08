@@ -6,6 +6,7 @@
 library;
 
 import '../bridge/music_gateway.dart';
+import '../data/cache_store.dart';
 import '../data/repositories/gateway_repositories.dart';
 import '../domain/domain.dart';
 import '../domain/repositories/detail_repository.dart';
@@ -183,10 +184,21 @@ class RuntimePlaybackResolver implements PlaybackResolver {
 
 /// 歌词端口：来源切换到其它平台时，用该平台作用域的租约请求。
 class RuntimeLyricsRepository implements LyricsRepository {
-  RuntimeLyricsRepository(this._runtime, this._scopeOf);
+  RuntimeLyricsRepository(
+    this._runtime,
+    this._scopeOf, {
+    JsonCacheStore? cacheStore,
+    void Function(String message)? log,
+  })  : _cacheStore = cacheStore,
+        _log = log;
+
+  /// 文件缓存里歌词的最大存活时间；过期后仍会由源请求刷新。
+  static const Duration _cacheTtl = Duration(days: 7);
 
   final GatewayRuntime _runtime;
   final AccountScope Function() _scopeOf;
+  final JsonCacheStore? _cacheStore;
+  final void Function(String message)? _log;
 
   GatewayLyricsRepository? _repository;
   MusicGateway? _repositoryGateway;
@@ -200,7 +212,7 @@ class RuntimeLyricsRepository implements LyricsRepository {
   }
 
   @override
-  Future<LyricDocument?> fetch(Track track, {String? source}) {
+  Future<LyricDocument?> fetch(Track track, {String? source}) async {
     final String requested = (source ?? '').trim();
     if (requested == 'local') {
       throw MusicFailure.unsupported('本地歌词来源尚未接入');
@@ -213,10 +225,61 @@ class RuntimeLyricsRepository implements LyricsRepository {
     final AccountScope scope = provider == null
         ? _scopeForWire(track.provider, current)
         : _scopeForProvider(provider, current);
-    return _runtime.withGateway(
+    // scope.key 区分酷狗标准版/概念版，避免两个版本共用歌词缓存。
+    final String cacheKey = 'lyrics:' +
+        scope.key +
+        ':' +
+        track.id +
+        ':' +
+        (requested.isEmpty ? 'auto' : requested);
+    final LyricDocument? cached = await _readCache(cacheKey);
+    if (cached != null) {
+      return cached;
+    }
+    final LyricDocument document = await _runtime.withGateway(
       scope,
       (MusicGateway gateway) => _repositoryFor(gateway).lyrics(track),
     );
+    await _writeCache(cacheKey, document);
+    return document;
+  }
+
+  Future<LyricDocument?> _readCache(String key) async {
+    final JsonCacheStore? cache = _cacheStore;
+    if (cache == null) {
+      return null;
+    }
+    try {
+      final Object? raw = await cache.get(key);
+      if (raw == null) {
+        return null;
+      }
+      final LyricDocument document = LyricDocument.fromJson(raw);
+      return isValidLyricDocument(document) ? document : null;
+    } catch (error) {
+      _log?.call('lyrics.cache-read-failed ' + key + ': ' + error.toString());
+      return null;
+    }
+  }
+
+  Future<void> _writeCache(String key, LyricDocument document) async {
+    final JsonCacheStore? cache = _cacheStore;
+    if (cache == null || !isValidLyricDocument(document)) {
+      return;
+    }
+    try {
+      await cache.put(key, document.toJson(), ttl: _cacheTtl);
+    } catch (error) {
+      _log?.call('lyrics.cache-write-failed ' + key + ': ' + error.toString());
+    }
+  }
+
+  /// 只清理歌词自己的文件缓存；失败向上抛，由清缓存入口如实报告。
+  Future<void> clearCache() async {
+    final JsonCacheStore? cache = _cacheStore;
+    if (cache != null) {
+      await cache.clear();
+    }
   }
 }
 

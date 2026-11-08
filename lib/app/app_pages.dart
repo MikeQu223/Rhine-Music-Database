@@ -118,12 +118,32 @@ class _LyricsPageState extends State<LyricsPage> {
   bool _following = true;
   bool _followScheduled = false;
   int? _followedIndex;
+  int? _pendingFollowIndex;
 
   @override
   void initState() {
     super.initState();
     final Track? track = widget.track;
     if (track != null) {
+      unawaited(widget.controller.load(track));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant LyricsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track?.id != widget.track?.id ||
+        oldWidget.track?.provider != widget.track?.provider) {
+      // 换曲后旧行的 GlobalKey 与跟随索引不能跨曲复用。
+      _lineKeys.clear();
+      _followedIndex = null;
+      _pendingFollowIndex = null;
+      _followScheduled = false;
+      _following = true;
+    }
+    final Track? track = widget.track;
+    if (track != null && (oldWidget.track?.id != track.id ||
+        oldWidget.track?.provider != track.provider)) {
       unawaited(widget.controller.load(track));
     }
   }
@@ -291,7 +311,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-earlier'),
                 tooltip: '歌词提前 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
                     : null,
                 icon: const Icon(Icons.remove_circle_outline),
               ),
@@ -300,7 +320,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 key: const ValueKey<String>('lyrics.offset-later'),
                 tooltip: '歌词延后 0.5 秒',
                 onPressed: enabled
-                    ? () => controller.adjustOffset(const Duration(milliseconds: 500))
+                    ? () => controller.adjustOffset(const Duration(milliseconds: -500))
                     : null,
                 icon: const Icon(Icons.add_circle_outline),
               ),
@@ -363,51 +383,80 @@ class _LyricsPageState extends State<LyricsPage> {
   }
 
   void _scheduleFollow(int? index) {
-    if (!_following || index == null || index == _followedIndex || _followScheduled) {
+    if (!_following || index == null) {
+      return;
+    }
+    if (index == _followedIndex && !_followScheduled) {
+      return;
+    }
+    // 同一帧内 activeIndex 可能多次前进：只记录最新目标，post-frame 读取它，
+    // 不能把首次调用时的旧 index 闭包带进回调。
+    _pendingFollowIndex = index;
+    if (_followScheduled) {
       return;
     }
     _followScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _followScheduled = false;
-      if (!mounted || !_following || index == _followedIndex) {
+      if (!mounted || !_following) {
         return;
       }
-      final GlobalKey key = _lineKeys.putIfAbsent(index, () => GlobalKey());
-      final BuildContext? lineContext = key.currentContext;
-      if (lineContext != null) {
-        _followedIndex = index;
-        unawaited(Scrollable.ensureVisible(
-          lineContext,
-          alignment: 0.5,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        ));
+      final int? target = _pendingFollowIndex;
+      _pendingFollowIndex = null;
+      if (target == null || target == _followedIndex) {
         return;
       }
-      // ListView.builder 尚未创建目标行时，先把视口挪到大致位置，下一帧再精确居中。
-      if (_scroll.hasClients) {
-        final double target = (index * 64.0)
-            .clamp(0.0, _scroll.position.maxScrollExtent)
-            .toDouble();
-        _scroll.jumpTo(target);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_following || index == _followedIndex) {
-            return;
-          }
-          final BuildContext? retryContext = key.currentContext;
-          if (retryContext == null) {
-            return;
-          }
-          _followedIndex = index;
-          unawaited(Scrollable.ensureVisible(
-            retryContext,
-            alignment: 0.5,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-          ));
-        });
-      }
+      _centerLine(target);
     });
+  }
+
+  void _centerLine(int index) {
+    final GlobalKey key = _lineKeys.putIfAbsent(index, () => GlobalKey());
+    final BuildContext? lineContext = key.currentContext;
+    if (lineContext != null) {
+      _followedIndex = index;
+      unawaited(Scrollable.ensureVisible(
+        lineContext,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+      _flushPendingFollow();
+      return;
+    }
+    // ListView.builder 尚未创建目标行时，先把视口挪到大致位置，下一帧再精确居中。
+    if (!_scroll.hasClients) {
+      return;
+    }
+    final double target = (index * 64.0)
+        .clamp(0.0, _scroll.position.maxScrollExtent)
+        .toDouble();
+    _scroll.jumpTo(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_following) {
+        return;
+      }
+      final BuildContext? retryContext = key.currentContext;
+      if (retryContext == null) {
+        _flushPendingFollow();
+        return;
+      }
+      _followedIndex = index;
+      unawaited(Scrollable.ensureVisible(
+        retryContext,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+      _flushPendingFollow();
+    });
+  }
+
+  void _flushPendingFollow() {
+    final int? pending = _pendingFollowIndex;
+    if (pending != null && pending != _followedIndex) {
+      _scheduleFollow(pending);
+    }
   }
 
   static String _sourceLabel(String source) {

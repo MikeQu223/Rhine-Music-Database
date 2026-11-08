@@ -8,6 +8,7 @@ import '../features/accounts/accounts.dart';
 import '../features/content/content.dart';
 import '../features/lyrics/lyrics_controller.dart';
 import '../features/queue/queue.dart';
+import '../legal/rhine_licenses.dart';
 import '../ui/core/motion/rhine_transitions.dart';
 import 'app_detail_page_host.dart';
 import 'app_pages.dart';
@@ -62,6 +63,9 @@ class AppRouter {
   Future<void> openAccounts(SessionController session) async {
     await push<void>(AccountsScreen(session: session));
   }
+
+  /// 开源许可页自身会防御性注册许可文本，入口不依赖 main 的注册顺序。
+  Future<void> openLicenses() => push<void>(const RhineLicensePage());
 
   Future<void> openQueue(
     PlaybackQueueController controller, {

@@ -54,12 +54,14 @@ class _AppShellState extends State<AppShell> {
           return const Scaffold(body: Center(child: RhineLoadingState(label: '正在准备音乐库')));
         }
         if (composition.bootPhase == BootPhase.failed) {
+          final Object? error = composition.bootError;
+          final bool retryable = error is MusicFailure ? error.retryable : true;
           return Scaffold(
             body: Center(
               child: RhineErrorState(
                 title: '启动失败',
-                message: composition.bootError?.toString() ?? '桥接运行时未能启动',
-                onRetry: () => unawaited(composition.retryBoot()),
+                message: error?.toString() ?? '桥接运行时未能启动',
+                onRetry: retryable ? () => unawaited(composition.retryBoot()) : null,
               ),
             ),
           );
@@ -105,6 +107,12 @@ class _AppShellState extends State<AppShell> {
             tooltip: '账号',
             icon: const Icon(Icons.account_circle_outlined),
             onPressed: () => unawaited(_openAccounts()),
+          ),
+          IconButton(
+            key: const ValueKey<String>('shell.licenses'),
+            tooltip: '开源许可',
+            icon: const Icon(Icons.description_outlined),
+            onPressed: () => unawaited(composition.router.openLicenses()),
           ),
         ],
       ),
@@ -246,7 +254,7 @@ class _PlayerBar extends StatelessWidget {
                 ),
                 TextButton(
                   key: const ValueKey<String>('shell.player.like'),
-                  onPressed: current == null
+                  onPressed: current == null || !_canToggle(current)
                       ? null
                       : () => unawaited(_toggleLiked(context, current)),
                   child: Icon(
@@ -295,10 +303,33 @@ class _PlayerBar extends StatelessWidget {
     return composition.library.state.likedStatus(track) ?? false;
   }
 
+  bool _canToggle(Track track) {
+    if (track.provider == MusicProvider.siren.wire) {
+      return composition.sirenCollections.loaded;
+    }
+    return true;
+  }
+
   Future<void> _toggleLiked(BuildContext context, Track track) async {
     final bool liked = _isLiked(track);
     try {
-      await composition.actions.toggleLiked(track, liked: liked);
+      if (track.provider == MusicProvider.siren.wire) {
+        // 塞壬动作要求 TARGET 状态，不能把当前值原样回写。
+        await composition.actions.toggleLiked(track, liked: !liked);
+        return;
+      }
+      // 在线平台必须走同一个 LibraryController，共享乐观更新与通知。
+      final bool saved = await composition.library.like(track);
+      if (!saved && context.mounted) {
+        final String message = composition.library.state.error.isNotEmpty
+            ? composition.library.state.error
+            : composition.library.state.status;
+        if (message.isNotEmpty) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(message)));
+        }
+      }
     } on MusicFailure catch (failure) {
       if (!context.mounted) {
         return;
