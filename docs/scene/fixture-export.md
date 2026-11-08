@@ -87,14 +87,14 @@ Qt 引擎运行时其实已经把这些数据放在 `Scene::drawBuffers`：
 
 Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotion.cpp:160-176`），`NativeSceneUpdate` 把它压成每实例 4 字节 float32；而 Flutter 候选 `SceneDrawRecord.fromJson` 要求 `themes` 的每个值 `is int`（`lib/scene/scene_fixture.dart:259-327`，candidate worktree）。
 
-导出器**不做四舍五入、不截断、不把 0.5 写成 0 或 1**。只要任一 float32 不等于精确的 0 或 1，整个导出失败，错误包含 draw id、实例下标和实际值。这样只有主题已经落定的帧才能生成当前候选可解析的 artifact；过渡帧不会产生“能加载但主题被抹平”的 fixture。
+导出器**不做四舍五入、不截断、不把 0.5 写成 0 或 1**。只要任一 float32 不等于精确的 0 或 1，整个导出失败，错误包含 draw id、实例下标和实际值。这样过渡帧不会产生“能加载但主题被抹平”的 fixture。注意：`themes` 只是本导出器新增的 per-instance 字段；`frame` 其它字段仍逐字复制，不重新量化。当前候选的 `SceneDrawRecord.fromJson` 还对 `quality`/`subdued`/`order` 等使用 `_int`（candidate `lib/scene/scene_fixture.dart:315/319`，`_int` 在 669-675 要求 `is int`）；现有 fixture 的卡片 `quality` 是 `0.9999999469966433` 这类浮点数，候选会在该字段拒绝。这是 scene owner 需单独处理的解析兼容性问题，不能由本导出器静默改写，也不能仅凭本 artifact 断言候选可解析。
 
 同样，`draw.theme` 必须是整数 0 或 1；非整数或越界直接失败。
 
 ### 2.3 实例 id 与 count
 
 - `count` 必须是正 int32，且严格等于 `matrices.size() / 64`。
-- `themes` 为空，或严格为 `count * 4` 字节；非空但长度不符直接失败。
+- `themes` 为空只允许 `count == 1`（floor / NativeCards 的 `draw.theme` 回退）；`count > 1` 且为空显式失败，避免把多实例主题静默压成单一 `draw.theme`。非空时必须严格为 `count * 4` 字节，长度不符直接失败。
 - `ids` 为空，或严格为 `count` 项；空是合法的“无身份”，写出空数组与 `instanceIdsComplete: false`，不伪造 id。
 - 每个 draw 必须按其 `id` 在 `Scene::drawBuffers` 中找到缓冲。找不到就整体失败；绝不回退到 `draw.matrices` 或 `matrixBuffer`，也绝不合成 identity。
 
@@ -109,10 +109,10 @@ Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotio
 - 按 id 找不到 native `SceneDrawData`；
 - matrices 字节数不等于 `count * 64`；
 - 任一矩阵 float32 非有限（NaN/Inf）；
-- themes 非空但字节数不等于 `count * 4`、任一值非有限或不是精确 0/1；
+- themes 为空但 `count > 1`；themes 非空但字节数不等于 `count * 4`、任一值非有限或不是精确 0/1；
 - ids 非空但条数不等于 count。
 
-`write(path, document, error)` 用 `QSaveFile` 写同目录临时文件，`commit()` 成功才替换目标；打开、写入或 commit 失败都会 `cancelWriting()` 并返回 false。`Engine::snapshot` 在构建前移除上一次的 `qt-scene-fixture.json`，所以本次失败时目录里不会留下与当前 `qt-state.json` 不匹配的旧 artifact；失败只写 `qCritical` 日志，不创建半截文件。
+`write(path, document, error)` 用 `QSaveFile` 写同目录临时文件，`commit()` 成功才替换目标；写入或 commit 失败会显式 `cancelWriting()` 并返回 false，打开失败不会创建目标文件。`Engine::snapshot` 在构建前移除上一次的 `qt-scene-fixture.json`，所以本次失败时目录里不会留下与当前 `qt-state.json` 不匹配的旧 artifact；失败只写 `qCritical` 日志，不创建半截文件。
 
 原有 `qt-state.json` 的写入路径和内容不变；新增导出不替代它。
 
@@ -122,6 +122,7 @@ Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotio
 - 候选 `SceneFixture` 要求顶层 `rays` 非空（`lib/scene/scene_fixture.dart:609-611`），所以 `qt-scene-fixture.json` **不能直接**作为完整 fixture 加载。
 - 合并方式只能是：保留原 fixture 的 `rays`，把 `frame` 替换为捕获文件中的 `frame`。不要复制整个 `qt-scene-fixture.json`，也不要用它覆盖 `Resources` 或 `Assets`。
 - `instanceIds` / `instanceIdsComplete` 是导出器新增的元数据，当前 Flutter 解析器不消费，但不会替代 `matrices/themes`。
+- 候选当前 `_int` 还要求 `quality`/`subdued`/`order` 等为整数；现有 fixture 的卡片 `quality` 为 `0.9999999469966433`（或 `1`），导出器原样复制 `frame`，不会量化这些字段。即使 `themes` 落定，候选仍可能在该字段拒绝；这是 scene 解析契约的独立问题。
 - mesh sentinel `-1/-6/-7` 仍没有 GLB 映射；候选应继续记录为 unmapped，不能从本 artifact 推断几何。材质参数虽随 frame 复制，但纹理/材质负载没有导出；动画、关键帧和运动历史也没有导出。
 
 ## 5. 以后获准运行 Qt snapshot 时如何取得完整数据
@@ -145,7 +146,7 @@ Qt 的 `ThemeWave::sample` / `background` 返回连续 double 0..1（`SceneMotio
 | --- | --- |
 | `Qt/src/SceneFixtureExport.h` | header-only 纯数据 helper：`SceneFixtureExport::build` / `write` |
 | `Qt/src/Engine.cpp` | `Engine::snapshot` 末尾最小附加调用；原 `qt-state.json` 行为不变 |
-| `Qt/tests/scene_fixture_export_test.cpp` | 合成 floor/instanced 数据、坏数据失败分支与 `QSaveFile` 原子写用例；未注册 CMake、未执行 |
+| `Qt/tests/scene_fixture_export_test.cpp` | 合成 floor/instanced 数据、坏数据失败分支与 `QSaveFile` 成功/不存在目录打开失败用例（未验证已有目标在 commit 失败时的保留）；未注册 CMake、未执行 |
 | `docs/scene/fixture-export.md` | 本契约 |
 
 API：

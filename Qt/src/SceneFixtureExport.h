@@ -30,6 +30,8 @@
 
 namespace SceneFixtureExport {
 
+static_assert(sizeof(float) == 4, "SceneFixtureExport requires 32-bit float buffers");
+
 inline constexpr char kSchema[] = "rhine.qt-scene-fixture/1";
 inline constexpr qint64 kMatrixBytes = qint64(16 * sizeof(float));
 inline constexpr qint64 kThemeBytes = qint64(sizeof(float));
@@ -95,10 +97,8 @@ inline bool materializeMatrices(const QByteArray &bytes, int count, int drawId,
                      .arg(expected);
         return false;
     }
-    matrices->reserve(count);
     for (int instance = 0; instance < count; ++instance) {
         QJsonArray matrix;
-        matrix.reserve(16);
         for (int element = 0; element < 16; ++element) {
             float value = 0;
             const qint64 offset = qint64(instance) * kMatrixBytes + qint64(element) * kThemeBytes;
@@ -127,10 +127,20 @@ inline bool materializeMatrices(const QByteArray &bytes, int count, int drawId,
 inline bool materializeThemes(const QByteArray &bytes, int count, int drawId,
                               QJsonArray *themes, QString *error)
 {
-    themes->clear();
+    *themes = QJsonArray();
     if (bytes.isEmpty()) {
-        // NativeCards 的单实例 draw 不写 per-instance themes；渲染器使用 draw.theme。
-        // 这是生产者的真实状态，不是丢失数据，由 export.drawThemeFallbackCount 记录。
+        // 只有单实例 draw（floor / NativeCards part）可以合法地没有 per-instance
+        // themes，此时渲染器使用 draw.theme。count>1 的空 themes 会被误当成
+        // “全部实例同一主题”，因此必须显式失败，不能静默扁平化。
+        if (count != 1) {
+            *error = QStringLiteral(
+                         "draw %1 has count %2 but no per-instance theme bytes; empty themes are "
+                         "only valid for a single-instance draw")
+                         .arg(drawId)
+                         .arg(count);
+            return false;
+        }
+        // NativeCards / floor 的真实状态：由 draw.theme 决定，export.drawThemeFallbackCount 记录。
         return true;
     }
     const qint64 expected = qint64(count) * kThemeBytes;
@@ -143,7 +153,6 @@ inline bool materializeThemes(const QByteArray &bytes, int count, int drawId,
                      .arg(expected);
         return false;
     }
-    themes->reserve(count);
     for (int instance = 0; instance < count; ++instance) {
         float value = 0;
         if (!readFloat32(bytes, qint64(instance) * kThemeBytes, &value)) {
@@ -175,7 +184,7 @@ inline bool materializeThemes(const QByteArray &bytes, int count, int drawId,
 inline bool materializeIds(const QVector<quint32> &ids, int count, int drawId,
                            QJsonArray *out, QString *error)
 {
-    out->clear();
+    *out = QJsonArray();
     if (ids.isEmpty()) {
         return true;
     }
@@ -186,7 +195,6 @@ inline bool materializeIds(const QVector<quint32> &ids, int count, int drawId,
                      .arg(count);
         return false;
     }
-    out->reserve(count);
     for (const quint32 id : ids) {
         out->append(QJsonValue(qint64(id)));
     }
@@ -356,8 +364,8 @@ inline Result build(const QJsonObject &frame, const SceneDrawBuffers &buffers)
     return {true, {}, document};
 }
 
-// 原子替换：QSaveFile 先写同目录临时文件，commit 成功才替换目标；任何失败都
-// cancelWriting，不留下半截 qt-scene-fixture.json。
+// 原子替换：QSaveFile 先写同目录临时文件，commit 成功才替换目标；写入/commit
+// 失败会 cancelWriting，打开失败不会创建目标文件，不留下半截 qt-scene-fixture.json。
 inline bool write(const QString &path, const QJsonObject &document, QString *error)
 {
     if (error) {
@@ -386,8 +394,10 @@ inline bool write(const QString &path, const QJsonObject &document, QString *err
         return false;
     }
     if (!file.commit()) {
+        const QString commitError = file.errorString();
+        file.cancelWriting();
         if (error) {
-            *error = QStringLiteral("cannot commit %1: %2").arg(path, file.errorString());
+            *error = QStringLiteral("cannot commit %1: %2").arg(path, commitError);
         }
         return false;
     }
