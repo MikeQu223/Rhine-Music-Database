@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io' show Platform;
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart'
@@ -74,6 +73,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
   final bool rejectIncompleteFixture;
 
   Future<void>? _initializeFuture;
+  Future<void>? _loadFuture;
   Scene? _scene;
   SceneView? _view;
   FixtureCamera? _camera;
@@ -82,6 +82,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
   Node? _assemblyRoot;
   Node? _coverPivot;
   Node? _discPivot;
+  Node? _assemblyOther;
   final List<SceneDrawBinding> _bindings = <SceneDrawBinding>[];
   final List<SceneDrawRecord> _unmappedDraws = <SceneDrawRecord>[];
   String? _selectedSlotId;
@@ -174,8 +175,26 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     _scene = scene;
   }
 
+  /// 串行化同一 entry 上的 load；后端已串行，这里保证直接调用也不会
+  /// 并发 import 同一对 GLB 后在 generation 失效时留下未使用的 GPU 资源。
   @override
-  Future<void> load(SceneFixture fixture) async {
+  Future<void> load(SceneFixture fixture) {
+    final previous = _loadFuture;
+    final future = previous == null
+        ? _load(fixture)
+        : previous.then<void>(
+            (_) => _load(fixture),
+            onError: (Object _) => _load(fixture),
+          );
+    _loadFuture = future;
+    return future.whenComplete(() {
+      if (identical(_loadFuture, future)) {
+        _loadFuture = null;
+      }
+    });
+  }
+
+  Future<void> _load(SceneFixture fixture) async {
     await initialize();
     if (_disposed) {
       throw const SceneUnavailable(SceneUnavailableReason.backendDisposed);
@@ -201,6 +220,9 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
       cassetteBytes,
       SceneAssetPaths.cassette,
     );
+    if (rejectIncompleteFixture) {
+      _rejectIncompleteBeforeImport(fixture, cassetteLayout);
+    }
     final importedAssembly = await Node.fromGlbBytes(
       assemblyBytes,
       onWarning: _ignoreImportWarning,
@@ -223,6 +245,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     final coverPivot = Node(name: 'fixture-cover');
     final discPivot = Node(name: 'fixture-disc');
     final otherAssembly = Node(name: 'fixture-assembly-other');
+    otherAssembly.visible = false;
 
     _buildAssemblyParts(
       importedAssembly,
@@ -288,6 +311,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     _assemblyRoot = assemblyRoot;
     _coverPivot = coverPivot;
     _discPivot = discPivot;
+    _assemblyOther = otherAssembly;
     _bindings
       ..clear()
       ..addAll(bindings);
@@ -317,14 +341,23 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     final discPivot = _discPivot;
     if (discPivot != null) {
       discPivot.localTransform = Matrix4.rotationY(state.discAngle);
+      // 当前 archive fixture 没有合成唱片 draw；旋转保留在节点上，
+      // 但不把隐藏的 optical assembly 冒充可见 fixture 唱片。
+      discPivot.visible = false;
     }
     final isCover = state.moment == SceneMoment.coverFront ||
         state.moment == SceneMoment.coverBack;
     final coverPivot = _coverPivot;
     if (coverPivot != null) {
-      coverPivot.localTransform = state.moment == SceneMoment.coverBack
-          ? Matrix4.rotationY(math.pi)
-          : Matrix4.identity();
+      // coverBack 由相机绕目标转到背面；不再同时旋转 cover 枢轴，
+      // 否则相机和封面同向转 180°，相对朝向不变，仍看到正面。
+      coverPivot.localTransform = Matrix4.identity();
+      coverPivot.visible = isCover;
+    }
+    // cover 态只显示 cover 组，避免把 optical/other 组当作封面内容。
+    final assemblyOther = _assemblyOther;
+    if (assemblyOther != null) {
+      assemblyOther.visible = false;
     }
     final assemblyRoot = _assemblyRoot;
     if (assemblyRoot != null) {
@@ -397,13 +430,75 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     _assemblyRoot = null;
     _coverPivot = null;
     _discPivot = null;
+    _assemblyOther = null;
     _bindings.clear();
     _unmappedDraws.clear();
-    _scene?.dispose();
+    final pendingLoad = _loadFuture;
+    if (pendingLoad == null) {
+      _disposeScene();
+    } else {
+      // 不能在 Node.fromGlbBytes 仍使用 GPU 上下文时销毁 Scene；等当前
+      // load 结束（成功或失败）后再释放。后端也会延迟 entry.dispose，
+      // 这里覆盖直接调用 entry 的路径。
+      pendingLoad.then<void>(
+        (_) => _disposeScene(),
+        onError: (Object _) => _disposeScene(),
+      );
+    }
+  }
+
+  void _disposeScene() {
+    final scene = _scene;
     _scene = null;
+    scene?.dispose();
+  }
+
+  /// fail-closed 时在导入 GLB 纹理/几何之前拒绝已知不完整 fixture。
+  ///
+  /// 当前 fixture 缺少 257/296 实例矩阵并有 sentinel mesh；先解析 GLB JSON
+  /// 即可判断，无需为一次注定失败的 load 创建并泄漏纹理/几何。
+  static void _rejectIncompleteBeforeImport(
+    SceneFixture fixture,
+    _GlbLayout cassetteLayout,
+  ) {
+    final meshes = cassetteLayout.nodeMesh.whereType<int>().toSet();
+    var missingMatrices = 0;
+    var unmapped = 0;
+    for (final draw in fixture.frame.draws) {
+      final mapped = draw.asset == 'cassette' &&
+          draw.mesh >= 0 &&
+          meshes.contains(draw.mesh);
+      if (!mapped) {
+        unmapped += 1;
+        continue;
+      }
+      if (draw.instanced && draw.matrices.isEmpty) {
+        missingMatrices += 1;
+      }
+    }
+    if (missingMatrices == 0 && unmapped == 0) {
+      return;
+    }
+    throw SceneUnavailable(
+      SceneUnavailableReason.fixtureInvalid,
+      detail: 'fixture 缺少 draw 实例矩阵或几何映射：'
+          '$missingMatrices 条实例矩阵缺失，$unmapped 条无映射；'
+          '在导入 GLB 纹理/几何前拒绝把 identity 当正式布局',
+    );
+  }
+
+  static void _requireFlatLayout(_GlbLayout layout) {
+    if (!layout.isFlatDefaultScene) {
+      throw const SceneUnavailable(
+        SceneUnavailableReason.fixtureInvalid,
+        detail: '候选只支持扁平的默认 scene：node.children 为空且 scene.nodes 按 0..n-1 顺序；'
+            '层级或重排 GLB 必须显式拒绝，不能按索引静默错配',
+      );
+    }
   }
 
   static Map<int, Node> _meshSources(Node importedRoot, _GlbLayout layout) {
+    _requireFlatLayout(layout);
     final children = importedRoot.children;
     if (children.length != layout.nodeMesh.length) {
       throw const SceneUnavailable(
@@ -428,6 +523,7 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     required Node discPivot,
     required Node other,
   }) {
+    _requireFlatLayout(layout);
     final children = importedRoot.children;
     if (children.length != layout.nodeMesh.length) {
       throw const SceneUnavailable(
@@ -465,7 +561,14 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     );
     node.renderOrder = draw.order.toDouble();
     node.castsShadows = draw.castShadow;
+    node.visible = !draw.shadowOnly;
     if (draw.matrices.isNotEmpty) {
+      if (sourceMesh.primitives.length != 1) {
+        throw const SceneUnavailable(
+          SceneUnavailableReason.fixtureInvalid,
+          detail: '实例化 draw 要求 GLB mesh 只有一个 primitive；不能静默丢弃其余 primitive',
+        );
+      }
       final geometry = sourceMesh.primitives.first.geometry;
       final instanced = InstancedMesh(geometry: geometry, material: material);
       for (final matrix in draw.matrices) {
@@ -497,6 +600,9 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
     material.roughnessFactor = draw.roughness;
     material.alphaMode =
         draw.transparent ? AlphaMode.blend : AlphaMode.opaque;
+    // Qt draw side: 2 = double-sided，0 = back-face cull；1 是 picking 语义，
+    // 不在 PBR 渲染路径。flutter_scene 对透明材质始终背面剔除。
+    material.doubleSided = draw.side == 2;
     material.ior = draw.ior;
     material.clearcoat = draw.clearcoat;
     material.clearcoatRoughness = draw.clearcoatRoughness;
@@ -515,22 +621,41 @@ final class FlutterSceneVulkanEntry implements VulkanSceneEntry, SceneInputSink 
   static final Matrix4 _glbRootMirror = Matrix4.identity()
     ..setEntry(2, 2, -1.0);
 
-  static void _ignoreImportWarning(String message) {
+  static void _ignoreImportWarning(GltfImportWarning warning) {
     // 候选入口不把 importer 警告变成静默成功；当前仅保留一个可审计空实现。
   }
 }
 
 /// 仅解析 GLB JSON chunk 的 node->mesh/assemblyPart 表，用于按 draw 映射几何。
 final class _GlbLayout {
-  const _GlbLayout(this.nodeMesh, this.nodePart);
+  const _GlbLayout(
+    this.nodeMesh,
+    this.nodePart,
+    this.nodeChildCount,
+    this.sceneRoots,
+  );
 
   factory _GlbLayout.parse(Uint8List bytes, String assetPath) {
     if (bytes.length < 20) {
       throw SceneFixtureException('GLB 太短，无法读取 JSON chunk', assetPath: assetPath);
     }
     final data = ByteData.sublistView(bytes);
+    if (data.getUint32(0, Endian.little) != 0x46546C67) {
+      throw SceneFixtureException('GLB magic 不是 glTF', assetPath: assetPath);
+    }
+    if (data.getUint32(4, Endian.little) != 2) {
+      throw SceneFixtureException('GLB 版本必须是 2', assetPath: assetPath);
+    }
+    final declaredLength = data.getUint32(8, Endian.little);
+    if (declaredLength < 20 || declaredLength > bytes.length) {
+      throw SceneFixtureException('GLB 文件长度越界', assetPath: assetPath);
+    }
     final jsonLength = data.getUint32(12, Endian.little);
-    if (jsonLength == 0 || 20 + jsonLength > bytes.length) {
+    final chunkType = data.getUint32(16, Endian.little);
+    if (chunkType != 0x4E4F534A) {
+      throw SceneFixtureException('GLB 首 chunk 不是 JSON', assetPath: assetPath);
+    }
+    if (jsonLength == 0 || 20 + jsonLength > declaredLength) {
       throw SceneFixtureException('GLB JSON chunk 越界', assetPath: assetPath);
     }
     final jsonBytes = Uint8List.sublistView(bytes, 20, 20 + jsonLength);
@@ -544,6 +669,7 @@ final class _GlbLayout {
     }
     final meshes = <int?>[];
     final parts = <String?>[];
+    final childCounts = <int>[];
     for (final rawNode in nodes) {
       if (rawNode is! Map) {
         throw SceneFixtureException('GLB node 不是对象', assetPath: assetPath);
@@ -553,13 +679,46 @@ final class _GlbLayout {
       final extras = rawNode['extras'];
       final rawPart = extras is Map ? extras['assemblyPart'] : null;
       parts.add(rawPart is String ? rawPart : null);
+      final rawChildren = rawNode['children'];
+      childCounts.add(rawChildren is List ? rawChildren.length : 0);
+    }
+    final sceneRoots = <int>[];
+    final scenes = decoded['scenes'];
+    if (scenes is List && scenes.isNotEmpty && scenes.first is Map) {
+      final rawRoots = (scenes.first as Map)['nodes'];
+      if (rawRoots is List) {
+        for (final rawRoot in rawRoots) {
+          if (rawRoot is! int) {
+            throw SceneFixtureException('GLB scene.nodes 必须是整数', assetPath: assetPath);
+          }
+          sceneRoots.add(rawRoot);
+        }
+      }
     }
     return _GlbLayout(
       List<int?>.unmodifiable(meshes),
       List<String?>.unmodifiable(parts),
+      List<int>.unmodifiable(childCounts),
+      List<int>.unmodifiable(sceneRoots),
     );
   }
 
   final List<int?> nodeMesh;
   final List<String?> nodePart;
+  final List<int> nodeChildCount;
+  final List<int> sceneRoots;
+
+  /// 当前候选只按扁平 GLB 的 node/scene 顺序做 1:1 映射。
+  /// 层级或 scene 顺序变化必须显式失败，不能静默按索引错配。
+  bool get isFlatDefaultScene {
+    if (sceneRoots.length != nodeMesh.length) {
+      return false;
+    }
+    for (var index = 0; index < nodeMesh.length; index += 1) {
+      if (nodeChildCount[index] != 0 || sceneRoots[index] != index) {
+        return false;
+      }
+    }
+    return true;
+  }
 }

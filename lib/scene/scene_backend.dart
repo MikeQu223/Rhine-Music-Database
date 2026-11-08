@@ -98,7 +98,7 @@ final class VulkanSceneBackend implements SceneBackend, SceneInputTarget {
 
   @override
   SceneInputSink? get inputSink {
-    if (_disposed || _fixture == null) {
+    if (_disposed || !_available || _fixture == null) {
       return null;
     }
     final entry = _entry;

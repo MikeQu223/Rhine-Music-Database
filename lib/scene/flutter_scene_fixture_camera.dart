@@ -13,7 +13,7 @@ import 'scene_state.dart';
 /// 再由 Scene.reversedDepth 在 raster 路径反转深度。因此这里必须保留
 /// 标准 P01，而不是把 Qt 的 [-1, 1] 矩阵直接交给 Scene。
 final class FixtureProjection extends CameraProjection {
-  FixtureProjection._(this.matrix);
+  FixtureProjection._(this.matrix, this.baseAspect);
 
   /// 从 scene-fixture.json 的列主序 OpenGL 投影构造标准 P01。
   factory FixtureProjection.fromOpenGl(List<double> raw) {
@@ -33,15 +33,28 @@ final class FixtureProjection extends CameraProjection {
     matrix.setEntry(2, 3, raw[14] / 2.0);
     matrix.setEntry(3, 2, 1.0);
     matrix.setEntry(3, 3, 0.0);
-    return FixtureProjection._(matrix);
+    final baseAspect = raw[0].abs() <= 1e-9
+        ? 16.0 / 9.0
+        : (raw[5].abs() / raw[0].abs()).clamp(0.1, 10.0).toDouble();
+    return FixtureProjection._(matrix, baseAspect);
   }
 
-  /// 标准 [0, 1] 深度下的列主序投影。
+  /// 标准 [0, 1] 深度下的列主序投影；对应 fixture 的 baseAspect。
   final Matrix4 matrix;
+
+  /// fixture 原始 projection 的宽高比；由 m11/m00 反推，只用于非基准视口。
+  final double baseAspect;
 
   @override
   Matrix4 getProjectionMatrix(double aspectRatio, {Vector2? jitter}) {
-    return Matrix4.copy(matrix);
+    if (!aspectRatio.isFinite || aspectRatio <= 0.0) {
+      return Matrix4.copy(matrix);
+    }
+    final projection = Matrix4.copy(matrix);
+    // 保持 fixture 的垂直 FOV；水平缩放随目标宽高比调整，避免非 16:9
+    // 视口把固定投影横向拉伸。jitter 由引擎 TAA 使用，当前不启用。
+    projection.storage[0] = projection.storage[0] * baseAspect / aspectRatio;
+    return projection;
   }
 }
 

@@ -88,6 +88,13 @@ final class SceneInputMapper {
     if (!dx.isFinite || !dy.isFinite) {
       throw ArgumentError('dx/dy must be finite');
     }
+    // 无触点时必须保持空事件；不能把残留的 dx/dy 当成单指旋转。
+    if (pointerCount == 0) {
+      _pointerCount = 0;
+      _zoomBaseline = 1.0;
+      _needsBaseline = true;
+      return const <SceneInputEvent>[];
+    }
     final validScale = scale.isFinite && scale > 0.0;
     if (pointerCount != _pointerCount) {
       _pointerCount = pointerCount;

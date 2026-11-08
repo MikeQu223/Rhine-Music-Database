@@ -51,6 +51,23 @@ void main() {
     expect(matrix.storage[15], 0.0);
   });
 
+  test('fixture projection keeps vertical FOV when viewport aspect changes', () async {
+    final fixture = await loadRepoSceneFixture();
+    final camera = FixtureCamera(fixture.frame);
+    final projection = camera.projection as FixtureProjection;
+    final matrix = projection.matrix;
+
+    final atFixtureAspect = projection.getProjectionMatrix(
+      projection.baseAspect,
+    );
+    expect(atFixtureAspect.storage[0], closeTo(matrix.storage[0], 1e-9));
+    expect(atFixtureAspect.storage[5], closeTo(matrix.storage[5], 1e-9));
+
+    final wider = projection.getProjectionMatrix(projection.baseAspect * 2.0);
+    expect(wider.storage[0], closeTo(matrix.storage[0] / 2.0, 1e-9));
+    expect(wider.storage[5], closeTo(matrix.storage[5], 1e-9));
+  });
+
   test('orbit, zoom, pan and reset mutate the same camera instance', () async {
     final fixture = await loadRepoSceneFixture();
     final camera = FixtureCamera(fixture.frame);
