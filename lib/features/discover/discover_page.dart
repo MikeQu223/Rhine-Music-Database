@@ -1,13 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:rhine_music_database/domain/domain.dart';
 
 import 'discover_controller.dart';
-import 'discover_tab.dart';
 
 /// 发现页：tab、分类/地区筛选与分页列表。
 ///
 /// 只渲染 [DiscoverController] 的状态并通过注入回调交回交互，不直接访问来源。
-class DiscoverPage extends StatelessWidget {
+class DiscoverPage extends StatefulWidget {
   const DiscoverPage({
     super.key,
     required this.controller,
@@ -16,6 +17,29 @@ class DiscoverPage extends StatelessWidget {
 
   final DiscoverController controller;
   final void Function(MediaItem item)? onOpenItem;
+
+  @override
+  State<DiscoverPage> createState() => _DiscoverPageState();
+}
+
+class _DiscoverPageState extends State<DiscoverPage> {
+  DiscoverController get controller => widget.controller;
+  void Function(MediaItem item)? get onOpenItem => widget.onOpenItem;
+
+  @override
+  void initState() {
+    super.initState();
+    // 页面自举：宿主只需创建控制器，首次挂载即读取当前 tab。
+    unawaited(controller.initialize());
+  }
+
+  @override
+  void didUpdateWidget(covariant DiscoverPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != controller) {
+      unawaited(controller.initialize());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

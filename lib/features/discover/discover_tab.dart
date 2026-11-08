@@ -9,11 +9,11 @@ enum DiscoverTab {
   daily('daily', '每日推荐'),
   guess('guess', '猜你喜欢'),
   charts('charts', '排行榜'),
-  albums('albums', '新碟'),
+  albums('albums', '新专辑'),
   categories('categories', '分类歌单'),
   artists('artists', '收藏歌手'),
   newSongs('new-songs', '新歌速递'),
-  history('history', '最近播放');
+  history('history', '历史');
 
   const DiscoverTab(this.wire, this.label);
 
@@ -22,7 +22,9 @@ enum DiscoverTab {
 
   /// 每日推荐与猜你喜欢需要账号；未登录时只提示，不发请求。
   bool get requiresLogin =>
-      this == DiscoverTab.daily || this == DiscoverTab.guess;
+      this == DiscoverTab.daily ||
+      this == DiscoverTab.guess ||
+      this == DiscoverTab.artists;
 
   /// 收藏歌手只对网易云开放（Qt 端同样只允许 netease 账号）。
   bool get neteaseOnly => this == DiscoverTab.artists;
@@ -36,15 +38,16 @@ enum DiscoverTab {
   /// 分类歌单按分类筛选，分类列表来自 categories 接口。
   bool get usesCategory => this == DiscoverTab.categories;
 
-  /// tab 栏默认顺序；[guess] 仅保留 wire 兼容，不出现在栏内。
+  /// tab 栏默认顺序；与 Qt 一致：QQ 的“猜你喜欢/新歌速递”插在每日推荐之后。
   static const List<DiscoverTab> bar = <DiscoverTab>[
     playlists,
     daily,
+    guess,
+    newSongs,
     charts,
     albums,
     categories,
     artists,
-    newSongs,
     history,
   ];
 
@@ -71,7 +74,9 @@ enum DiscoverTab {
     );
   }
 
-  /// 本地音乐没有发现流。
+  /// 本地音乐与塞壬官网没有发现流；塞壬走内容模块的本地收藏。
   static bool providerHasDiscover(MusicProvider provider) =>
-      provider != MusicProvider.local;
+      provider == MusicProvider.netease ||
+      provider == MusicProvider.qq ||
+      provider == MusicProvider.kugou;
 }

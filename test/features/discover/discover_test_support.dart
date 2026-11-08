@@ -111,6 +111,8 @@ DiscoverController buildDiscoverController({
   FakeCategoryGateway? categories,
   DiscoverHistoryLoader? history,
   bool signedIn = false,
+  String category = discoverAllCategory,
+  String area = discoverDefaultArea,
 }) {
   final pageGateway = gateway ?? FakeDiscoverGateway();
   return DiscoverController(
@@ -119,5 +121,7 @@ DiscoverController buildDiscoverController({
     loadCategories: categories?.load,
     loadHistory: history,
     signedIn: signedIn,
+    category: category,
+    area: area,
   );
 }
