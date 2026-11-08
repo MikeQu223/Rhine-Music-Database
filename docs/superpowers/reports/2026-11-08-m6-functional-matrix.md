@@ -661,7 +661,7 @@
 | TG-01 | 单元与 fixture 测试 | §7 交付物 5；§4/M6 | `flutter test`（含 fixture 回放；以项目脚本为准） | 全部通过；失败/跳过逐条记录；覆盖登录状态机与平台隔离 fixture | 未执行（未验证；阻塞：B-04） | `evidence/TG-01/` |
 | TG-02 | 集成闭环测试 | §7 交付物 5；§5.1 | `flutter test integration_test`（连接设备；以项目脚本为准） | 关键闭环通过；记录设备型号、系统版本、构建 SHA | 未执行（未验证；阻塞：B-01 设备未连接） | `evidence/TG-02/` |
 
-> 阻塞图例：B-01 = Android 设备未连接；B-02 = M0.5 A/B 未定；B-03 = M0–M5 Gate 记录未汇入；B-04 = `pubspec.lock` 未重生成（7 个插件 0 条）；B-05 = `libnode.so` 16 KB 对齐静态失败；B-06 = release 强 Vulkan 未证实；B-07 = `jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成；M0.5 = Flutter GPU 引擎候选 A/B 未选定（与 B-02 同源）。
+> 阻塞图例：B-01 = Android 设备未连接；B-02 = M0.5 A/B 未定；B-03 = M0–M5 Gate 记录未汇入；B-04 = `pubspec.lock` 未重生成（8 个直接依赖 0 条：7 个已审计插件 + `qr_flutter`）；B-05 = `libnode.so` 16 KB 对齐静态失败；B-06 = release 强 Vulkan 未证实；B-07 = `jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成；M0.5 = Flutter GPU 引擎候选 A/B 未选定（与 B-02 同源）。
 
 ### 6.3 设备门禁
 
