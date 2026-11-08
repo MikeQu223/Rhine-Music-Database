@@ -87,14 +87,14 @@ class AppSettingsEffects implements SettingsEffects {
   @override
   void applyAlternative(String value) {
     final bool enabled = _on(value);
-    alternative.value = enabled;
     _requireRuntime('替代音源').applyAlternative(enabled);
+    alternative.value = enabled;
   }
 
   @override
   void applyQuality(AudioQuality value) {
-    quality.value = value;
     _requireRuntime('音质').applyQuality(value);
+    quality.value = value;
   }
 
   @override
