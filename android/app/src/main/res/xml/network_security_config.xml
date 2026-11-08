@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只为 just_audio 的本机回环代理放行明文：音频流走 127.0.0.1:<随机端口>。
+     其余域名沿用系统默认（targetSdk 28+ 禁止明文），不设置全局
+     android:usesCleartextTraffic=true，也不把明文范围扩大到任何远端域名。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
