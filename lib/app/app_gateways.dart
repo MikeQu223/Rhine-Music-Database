@@ -541,13 +541,18 @@ class RuntimeLibraryGateway implements LibraryGateway {
   Future<void> deletePlaylist(Account account, Playlist playlist) async {
     final AccountScope scope = _scopeOf();
     await _bridgeFor(scope).deletePlaylist(account, playlist);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
     await _invalidatePrefixes(
       scope,
       <String>[
         ResponseCacheKeys.playlistsPrefix,
         ResponseCacheKeys.playlistPrefix(playlist.id),
-        ResponseCacheKeys.trackPagePrefix(playlist),
       ],
+    );
+    // 曲目页键由详情/播放仓储按条目 provider 作用域发出，必须按同一作用域失效。
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
     );
     await _invalidateItemDetail(scope, playlist);
   }
@@ -556,13 +561,17 @@ class RuntimeLibraryGateway implements LibraryGateway {
   Future<void> addTrack(Account account, Playlist playlist, Track track) async {
     final AccountScope scope = _scopeOf();
     await _bridgeFor(scope).addTrack(account, playlist, track);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
     await _invalidatePrefixes(
       scope,
       <String>[
         ResponseCacheKeys.playlistsPrefix,
         ResponseCacheKeys.playlistPrefix(playlist.id),
-        ResponseCacheKeys.trackPagePrefix(playlist),
       ],
+    );
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
     );
     await _invalidateItemDetail(scope, playlist);
   }
@@ -571,13 +580,17 @@ class RuntimeLibraryGateway implements LibraryGateway {
   Future<void> removeTrack(Account account, Playlist playlist, Track track) async {
     final AccountScope scope = _scopeOf();
     await _bridgeFor(scope).removeTrack(account, playlist, track);
+    final AccountScope itemScope = _scopeForWire(playlist.provider, scope);
     await _invalidatePrefixes(
       scope,
       <String>[
         ResponseCacheKeys.playlistsPrefix,
         ResponseCacheKeys.playlistPrefix(playlist.id),
-        ResponseCacheKeys.trackPagePrefix(playlist),
       ],
+    );
+    await _invalidatePrefixes(
+      itemScope,
+      <String>[ResponseCacheKeys.trackPagePrefix(playlist)],
     );
     await _invalidateItemDetail(scope, playlist);
   }
