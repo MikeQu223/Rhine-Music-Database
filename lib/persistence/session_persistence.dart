@@ -131,6 +131,10 @@ class SessionPersistenceController {
   bool _playbackPoisoned = false;
   bool _restoring = false;
   bool _applying = false;
+
+  /// 标记 apply 执行所在的 Zone；只有 apply 内部调用 requestSave 才能立即
+  /// 返回，外部调用者仍须等待 restore 结束后的真实保存。
+  static final Object _applyZoneKey = Object();
   bool _saveDeferredDuringRestore = false;
   final List<Completer<void>> _deferredSaveWaiters = <Completer<void>>[];
   Future<SessionRestoreResult>? _restoreInFlight;
@@ -205,16 +209,17 @@ class SessionPersistenceController {
   /// 请求保存当前快照。多次请求会合并为最后一次；保存严格串行。
   ///
   /// restore 执行期间不抓取半应用状态：请求会合并为 restore 结束后的一次
-  /// 保存，返回的 future 在该保存完成后结束。若请求来自 apply 内部，则立即
-  /// 返回，避免等待一个只能等 apply 返回后才执行的保存而死锁；实际保存仍会
-  /// 在 restore 结束后进行。
+  /// 保存，返回的 future 在该保存完成后结束。若请求来自 apply 内部（同一
+  /// Zone），则立即返回，避免等待一个只能等 apply 返回后才执行的保存而
+  /// 死锁；外部调用仍等待 restore 结束后的实际保存。实际保存会在 restore
+  /// 结束后进行。
   Future<void> requestSave() {
     if (_disposed) {
       return Future<void>.value();
     }
     if (_restoring) {
       _saveDeferredDuringRestore = true;
-      if (_applying) {
+      if (_applying && Zone.current[_applyZoneKey] == true) {
         return Future<void>.value();
       }
       final Completer<void> waiter = Completer<void>();
@@ -464,7 +469,10 @@ class SessionPersistenceController {
 
     _applying = true;
     try {
-      await apply(snapshot);
+      await runZoned(
+        () => apply(snapshot),
+        zoneValues: <Object?, Object?>{_applyZoneKey: true},
+      );
     } catch (error, stackTrace) {
       // apply 可能已同步替换 provider/queue 后才抛错；下一次 capture 不能把
       // 半应用状态归到当前账号。
