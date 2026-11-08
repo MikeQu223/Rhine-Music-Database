@@ -13,14 +13,15 @@ import '../domain/domain.dart';
 import '../features/accounts/domain/account_scope.dart';
 import '../features/discover/discover_route.dart';
 
-/// 缓存存活时间：详情/曲目较长，个人库与搜索较短，分类页较长。
+/// 缓存存活时间：详情/维基较长，曲目页与个人库较短，分类页较长。
 class ResponseCacheTtls {
   const ResponseCacheTtls._();
 
   static const Duration detail = Duration(hours: 12);
   static const Duration artistAlbums = Duration(hours: 6);
   static const Duration wiki = Duration(hours: 24);
-  static const Duration trackPage = Duration(hours: 6);
+  // 曲目页会被歌单增删改影响；TTL 与进程内失效登记互为兜底。
+  static const Duration trackPage = Duration(minutes: 10);
   static const Duration libraryPage = Duration(minutes: 5);
   static const Duration discoverPage = Duration(minutes: 10);
   static const Duration discoverCategories = Duration(hours: 24);
@@ -166,6 +167,22 @@ const Set<String> _forbiddenCacheKeys = <String>{
   'secret',
   'signature',
   'sign',
+  'apikey',
+  'api_key',
+  'accesstoken',
+  'refreshtoken',
+  'session',
+  'sessionid',
+  'session_id',
+  'credential',
+  'credentials',
+  'privatekey',
+  'private_key',
+  'accesskey',
+  'access_key',
+  'secretkey',
+  'secret_key',
+  'auth',
 };
 
 bool _isForbiddenCacheKey(String key) {
@@ -174,7 +191,17 @@ bool _isForbiddenCacheKey(String key) {
     return true;
   }
   // 递归去掉所有 *Url 字段（playUrl/picUrl 等），保留封面字段 cover。
-  return lower.endsWith('url') || lower.endsWith('_url');
+  return lower.endsWith('url') ||
+      lower.endsWith('_url') ||
+      lower.endsWith('token') ||
+      lower.endsWith('secret') ||
+      lower.endsWith('password') ||
+      lower.endsWith('apikey') ||
+      lower.endsWith('api_key') ||
+      lower.endsWith('credential') ||
+      lower.endsWith('credentials') ||
+      lower.endsWith('sessionid') ||
+      lower.endsWith('session_id');
 }
 
 Object? _sanitizeForCache(Object? value) {
@@ -221,7 +248,7 @@ Object? encodeMediaPage(PageResult<MediaItem> page) => <String, Object?>{
       'more': page.more,
       'category': page.category,
       'areas': page.areas
-          .map((DiscoverArea area) => area.toJson())
+          .map((DiscoverArea area) => _sanitizeForCache(area.toJson()))
           .toList(growable: false),
     };
 
@@ -244,8 +271,9 @@ PageResult<MediaItem> decodeMediaPage(Object? json) {
   );
 }
 
-Object? encodeMediaCategories(List<MediaCategory> values) =>
-    values.map((MediaCategory value) => value.toJson()).toList(growable: false);
+Object? encodeMediaCategories(List<MediaCategory> values) => values
+    .map((MediaCategory value) => _sanitizeForCache(value.toJson()))
+    .toList(growable: false);
 
 List<MediaCategory> decodeMediaCategories(Object? json) => List<MediaCategory>.unmodifiable(
       asJsonList(json).map(MediaCategory.fromJson),
@@ -297,8 +325,16 @@ class ResponseCacheClient {
   /// 本进程已发出的缓存键，按作用域分组；写操作只失效这些键。
   final Map<String, Set<String>> _issuedKeys = <String, Set<String>>{};
 
+  /// 单作用域登记上限；超出后丢弃最早登记的键，仅影响失效覆盖率，
+  /// 磁盘条目仍由 TTL 兜底，不会无限增长。
+  static const int _maxIssuedKeysPerScope = 512;
+
   void _remember(String scopeKey, String key) {
-    _issuedKeys.putIfAbsent(scopeKey, () => <String>{}).add(key);
+    final Set<String> keys = _issuedKeys.putIfAbsent(scopeKey, () => <String>{});
+    if (!keys.contains(key) && keys.length >= _maxIssuedKeysPerScope) {
+      keys.remove(keys.first);
+    }
+    keys.add(key);
   }
 
   void _forget(String scopeKey, String key) {

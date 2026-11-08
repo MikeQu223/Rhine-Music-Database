@@ -36,7 +36,7 @@ DetailResult _detail(String title) => DetailResult(
     );
 
 void main() {
-  test('磁盘读穿：第二次读取不再回源', () async {
+  test('存储读穿：第二次读取不再回源', () async {
     final ScopedResponseCache cache = ScopedResponseCache(MemoryJsonCacheStore());
     final ResponseCacheClient client = _client(cache);
     var loads = 0;
@@ -154,6 +154,8 @@ void main() {
         'play_url': 'https://example.com/secret-play-2.mp3',
         'token': 'secret-token',
         'cookie': 'secret-cookie',
+        'apiKey': 'secret-api-key',
+        'session': 'secret-session',
         'nested': <String, Object?>{
           'downloadUrl': 'https://example.com/secret-download.mp3',
           'album': '保留',
@@ -169,6 +171,8 @@ void main() {
     expect(text.contains('secret-play'), isFalse);
     expect(text.contains('secret-token'), isFalse);
     expect(text.contains('secret-cookie'), isFalse);
+    expect(text.contains('secret-api-key'), isFalse);
+    expect(text.contains('secret-session'), isFalse);
     expect(text.contains('secret-download'), isFalse);
   });
 
@@ -284,6 +288,67 @@ void main() {
     expect(loads['album'], 1);
   });
 
+  test('损坏的存储条目按 miss 回源', () async {
+    final ScopedResponseCache cache = ScopedResponseCache(MemoryJsonCacheStore());
+    final ResponseCacheClient client = _client(cache);
+    var loads = 0;
+
+    String decode(Object? json) {
+      if (json is! String) {
+        throw const FormatException('不是字符串');
+      }
+      return json;
+    }
+
+    Object? encode(String value) => <String, Object?>{'wrapped': value};
+
+    Future<String> read() => client.readThrough<String>(
+          scope: _scope,
+          key: 'decode|corrupt',
+          ttl: const Duration(minutes: 5),
+          decode: decode,
+          encode: encode,
+          load: () async {
+            loads++;
+            return 'value-' + loads.toString();
+          },
+        );
+
+    expect(await read(), 'value-1');
+    expect(loads, 1);
+    expect(await read(), 'value-2');
+    expect(loads, 2);
+  });
+
+  test('失效失败保留键登记，恢复后仍可失效', () async {
+    final _FailingInvalidateCache cache =
+        _FailingInvalidateCache(MemoryJsonCacheStore());
+    final ResponseCacheClient client = _client(cache);
+    var loads = 0;
+
+    Future<String> read() => client.readThrough<String>(
+          scope: _scope,
+          key: 'invalidate|retry',
+          ttl: const Duration(minutes: 5),
+          decode: (Object? json) => json! as String,
+          encode: (String value) => value,
+          load: () async {
+            loads++;
+            return 'value-' + loads.toString();
+          },
+        );
+
+    await read();
+    await read();
+    expect(loads, 1);
+
+    expect(await client.invalidate(_scope, 'invalidate|retry'), isFalse);
+    cache.fail = false;
+    expect(await client.invalidatePrefix(_scope, ''), 1);
+    expect(await read(), 'value-2');
+    expect(loads, 2);
+  });
+
   test('搜索键带查询长度，竖线查询不会撞键', () {
     final String first = ResponseCacheKeys.search(
       MusicProvider.netease,
@@ -300,4 +365,18 @@ void main() {
 
     expect(first, isNot(second));
   });
+}
+
+class _FailingInvalidateCache extends ScopedResponseCache {
+  _FailingInvalidateCache(JsonCacheStore store) : super(store);
+
+  bool fail = true;
+
+  @override
+  Future<void> invalidate({required String scopeKey, required String key}) async {
+    if (fail) {
+      throw StateError('invalidate failed');
+    }
+    await super.invalidate(scopeKey: scopeKey, key: key);
+  }
 }
