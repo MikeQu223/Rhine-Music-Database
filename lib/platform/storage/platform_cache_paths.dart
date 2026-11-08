@@ -11,6 +11,8 @@ import 'package:path_provider/path_provider.dart';
 /// 可注入的目录提供器，便于在不触碰平台通道的情况下测试。
 typedef PlatformDirectoryProvider = Future<Directory> Function();
 
+typedef PlatformCacheClearListener = Future<void> Function();
+
 /// 平台目录与缓存清理边界。
 class PlatformCachePaths {
   PlatformCachePaths({
@@ -21,6 +23,17 @@ class PlatformCachePaths {
 
   final PlatformDirectoryProvider _supportProvider;
   final PlatformDirectoryProvider _cacheProvider;
+  final List<PlatformCacheClearListener> _clearListeners =
+      <PlatformCacheClearListener>[];
+
+  /// 注册缓存清理监听器；清理成功后用于通知存活缓存实例失效。
+  void addClearListener(PlatformCacheClearListener listener) {
+    _clearListeners.add(listener);
+  }
+
+  void removeClearListener(PlatformCacheClearListener listener) {
+    _clearListeners.remove(listener);
+  }
 
   static final RegExp _segmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
 
@@ -48,12 +61,22 @@ class PlatformCachePaths {
   ///
   /// 不触碰 support 目录或 secure storage；符号链接只删除链接本身。
   Future<void> clearCache() async {
-    final resolved = await cache();
+    final resolved = await _resolve(_cacheProvider);
+    if (!await resolved.exists()) {
+      // 清理不存在的缓存不应产生副作用。
+      return;
+    }
     // 归一化后再做边界判断与删除，避免 provider 返回带 `..` 的路径
     // 绕过“文件系统根目录”与 support 包含关系检查。
     final root = Directory(_normalize(resolved.path));
+    final rootType = await FileSystemEntity.type(root.path, followLinks: false);
+    if (rootType == FileSystemEntityType.link) {
+      throw StateError('缓存根不能是符号链接，拒绝清理');
+    }
+    final rootReal = await _realPath(root.path);
     final support = await _supportProvider();
-    if (_samePath(root.path, support.path) || _isWithin(root.path, support.path)) {
+    final supportReal = await _realPath(support.path);
+    if (_samePath(rootReal, supportReal) || _isWithin(rootReal, supportReal)) {
       throw StateError('缓存目录不能包含支持目录，拒绝清理');
     }
     if (root.parent.path == root.path) {
@@ -62,21 +85,37 @@ class PlatformCachePaths {
     await for (final entity in root.list(followLinks: false)) {
       await _deleteEntity(entity);
     }
+    for (final listener in List<PlatformCacheClearListener>.of(_clearListeners)) {
+      await listener();
+    }
   }
 
   /// target 是否位于缓存根内（按绝对路径与 `.`/`..` 归一化判断）。
   Future<bool> isInsideCache(String path) async {
-    final root = await cache();
+    final root = await _resolve(_cacheProvider);
     return _isWithin(root.path, path);
   }
 
   Future<Directory> _ensure(PlatformDirectoryProvider provider, String label) async {
-    final directory = await provider();
+    final directory = await _resolve(provider);
     await directory.create(recursive: true);
     if (!await directory.exists()) {
-      throw FileSystemException('无法创建应用目录', directory.path);
+      throw FileSystemException('无法创建应用$label目录', directory.path);
     }
     return directory;
+  }
+
+  static Future<Directory> _resolve(PlatformDirectoryProvider provider) async {
+    final directory = await provider();
+    return Directory(_normalize(directory.path));
+  }
+
+  static Future<String> _realPath(String path) async {
+    try {
+      return await File(path).resolveSymbolicLinks();
+    } on FileSystemException {
+      return _normalize(path);
+    }
   }
 
   static Future<void> _deleteEntity(FileSystemEntity entity) async {
@@ -103,14 +142,31 @@ class PlatformCachePaths {
           : base + Platform.pathSeparator + segment;
 
   static bool _samePath(String left, String right) =>
-      _normalize(left) == _normalize(right);
+      _comparisonPath(left) == _comparisonPath(right);
+
+  static String _comparisonPath(String path) {
+    final normalized = _trimTrailingSeparator(_normalize(path));
+    return Platform.isWindows || Platform.isMacOS
+        ? normalized.toLowerCase()
+        : normalized;
+  }
+
+  static String _trimTrailingSeparator(String path) {
+    final separator = Platform.pathSeparator;
+    return path.length > 1 && path.endsWith(separator)
+        ? path.substring(0, path.length - 1)
+        : path;
+  }
 
   static bool _isWithin(String rootPath, String targetPath) {
-    final root = _normalize(rootPath);
-    final target = _normalize(targetPath);
+    final root = _comparisonPath(rootPath);
+    final target = _comparisonPath(targetPath);
     final separator = Platform.pathSeparator;
     final rootWithoutSeparator =
         root.endsWith(separator) ? root.substring(0, root.length - 1) : root;
+    if (rootWithoutSeparator.isEmpty) {
+      return target.startsWith(separator);
+    }
     return target == rootWithoutSeparator ||
         target.startsWith(rootWithoutSeparator + separator);
   }

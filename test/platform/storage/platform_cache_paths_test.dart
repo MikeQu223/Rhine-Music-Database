@@ -69,6 +69,51 @@ void main() {
     expect(await Directory(_join(cache.path, '..', 'escape')).exists(), isFalse);
   });
 
+  test('cacheSubdirectory 接受 64 字符上界并拒绝 65 字符', () async {
+    final resolver = paths();
+    final upper = await resolver.cacheSubdirectory('a' * 64);
+    expect(await upper.exists(), isTrue);
+
+    await expectLater(
+      resolver.cacheSubdirectory('a' * 65),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
+
+  test('clearCache 对不存在的 cache 不产生创建副作用', () async {
+    final resolver = paths();
+    await resolver.clearCache();
+
+    expect(await cache.exists(), isFalse);
+    expect(await support.exists(), isFalse);
+  });
+
+  test('clearCache 拒绝文件系统根目录', () async {
+    final root = Directory(Platform.isWindows ? 'C:\\' : '/');
+    final resolver = PlatformCachePaths(
+      supportDirectory: () async => support,
+      cacheDirectory: () async => root,
+    );
+
+    await expectLater(resolver.clearCache(), throwsA(isA<StateError>()));
+  });
+
+  test('clearCache 拒绝指向目录的缓存根链接', () async {
+    if (Platform.isWindows) {
+      return;
+    }
+    final target = Directory(_join(sandbox.path, 'cache_target'));
+    await target.create();
+    final marker = File(_join(target.path, 'keep.txt'));
+    await marker.writeAsString('keep');
+    final link = Link(cache.path);
+    await link.create(target.path);
+    final resolver = paths();
+
+    await expectLater(resolver.clearCache(), throwsA(isA<StateError>()));
+    expect(await marker.readAsString(), 'keep');
+  });
+
   test('isInsideCache 归一化 . 与 .. 后判断边界', () async {
     final resolver = paths();
     await resolver.cache();
