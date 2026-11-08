@@ -101,7 +101,7 @@ void main() {
     );
     gateway.accounts['kugou:standard'] =
         signedIn(MusicProvider.kugou, uid: 'k-standard');
-    gateway.accounts['kugou:concept'] =
+    gateway.accounts['kugou:lite'] =
         signedIn(MusicProvider.kugou, uid: 'k-concept');
 
     await session.initialize();
