@@ -62,6 +62,9 @@ class FileJsonCacheStore implements JsonCacheStore {
   Future<void> _tail = Future<void>.value();
 
   static const String indexFileName = 'cache.json';
+
+  /// DateTime 支持的毫秒时间戳范围是 ±8640000000000000；越界会抛错。
+  static const int _maxEpochMilliseconds = 8640000000000000;
   static final RegExp _controlPattern = RegExp(r'[\x00-\x1F\x7F]');
 
   File get _file => File(_join(root.path, indexFileName));
@@ -219,7 +222,12 @@ class FileJsonCacheStore implements JsonCacheStore {
         final expiresAt = value['expiresAt'];
         final usedAt = value['usedAt'];
         final bytes = value['bytes'];
-        if (expiresAt is! int || usedAt is! int || bytes is! int || bytes < 0) {
+        if (expiresAt is! int ||
+            usedAt is! int ||
+            bytes is! int ||
+            bytes < 0 ||
+            !_isValidEpoch(expiresAt) ||
+            !_isValidEpoch(usedAt)) {
           invalid++;
           continue;
         }
@@ -379,6 +387,9 @@ class FileJsonCacheStore implements JsonCacheStore {
   }
 
   static bool _isValidKey(String key) => key.isNotEmpty && key.length <= 1024;
+
+  static bool _isValidEpoch(int milliseconds) =>
+      milliseconds >= -_maxEpochMilliseconds && milliseconds <= _maxEpochMilliseconds;
 
   static String _display(String key) {
     final safe = key.replaceAll(_controlPattern, '?');

@@ -82,11 +82,30 @@ class PlatformCachePaths {
     if (root.parent.path == root.path) {
       throw StateError('拒绝清理文件系统根目录');
     }
-    await for (final entity in root.list(followLinks: false)) {
-      await _deleteEntity(entity);
+    Object? deleteFailure;
+    StackTrace? deleteStackTrace;
+    try {
+      await for (final entity in root.list(followLinks: false)) {
+        await _deleteEntity(entity);
+      }
+    } on FileSystemException catch (error, stackTrace) {
+      // 并发清理可能让根目录在列举途中消失；此时磁盘上已无内容可清。
+      if (await root.exists()) {
+        deleteFailure = error;
+        deleteStackTrace = stackTrace;
+      }
+    } finally {
+      for (final listener in List<PlatformCacheClearListener>.of(_clearListeners)) {
+        try {
+          await listener();
+        } catch (_) {
+          // 单个监听器失败只影响自身内存镜像，不能跳过其余监听器，
+          // 也不能把已经完成的磁盘清理误报为失败。
+        }
+      }
     }
-    for (final listener in List<PlatformCacheClearListener>.of(_clearListeners)) {
-      await listener();
+    if (deleteFailure != null) {
+      Error.throwWithStackTrace(deleteFailure, deleteStackTrace!);
     }
   }
 
@@ -119,20 +138,29 @@ class PlatformCachePaths {
   }
 
   static Future<void> _deleteEntity(FileSystemEntity entity) async {
-    final type = await FileSystemEntity.type(entity.path, followLinks: false);
-    if (type == FileSystemEntityType.directory) {
-      await for (final child in Directory(entity.path).list(followLinks: false)) {
-        await _deleteEntity(child);
+    try {
+      final type = await FileSystemEntity.type(entity.path, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        await for (final child in Directory(entity.path).list(followLinks: false)) {
+          await _deleteEntity(child);
+        }
+        await Directory(entity.path).delete();
+        return;
       }
-      await Directory(entity.path).delete();
-      return;
-    }
-    if (type == FileSystemEntityType.link) {
-      await Link(entity.path).delete();
-      return;
-    }
-    if (type != FileSystemEntityType.notFound) {
-      await entity.delete();
+      if (type == FileSystemEntityType.link) {
+        await Link(entity.path).delete();
+        return;
+      }
+      if (type != FileSystemEntityType.notFound) {
+        await entity.delete();
+      }
+    } on FileSystemException {
+      // 并发清理可能让实体在 type 与 delete 之间消失；只要它已不存在就视为
+      // 删除成功，其余真实 I/O 失败继续上抛，由 clearCache 通知监听器后报告。
+      if (await FileSystemEntity.type(entity.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        rethrow;
+      }
     }
   }
 

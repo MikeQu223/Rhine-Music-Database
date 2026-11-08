@@ -116,6 +116,41 @@ void main() {
     expect(reopened.stats.entries, 0);
   });
 
+  test('索引时间戳越界按非法条目丢弃且不影响其余条目', () async {
+    final index = File(root.path + Platform.pathSeparator + FileJsonCacheStore.indexFileName);
+    await index.writeAsString(jsonEncode(<String, Object?>{
+      'version': 1,
+      'entries': <String, Object?>{
+        'overflow': <String, Object?>{
+          'value': 'bad',
+          'expiresAt': 8640000000000001,
+          'usedAt': 0,
+          'bytes': 3,
+        },
+        'underflow': <String, Object?>{
+          'value': 'bad',
+          'expiresAt': DateTime.utc(2030).millisecondsSinceEpoch,
+          'usedAt': -8640000000000001,
+          'bytes': 3,
+        },
+        'ok': <String, Object?>{
+          'value': 'v',
+          'expiresAt': DateTime.utc(2030).millisecondsSinceEpoch,
+          'usedAt': DateTime.utc(2026).millisecondsSinceEpoch,
+          'bytes': 3,
+        },
+      },
+    }));
+
+    final store = FileJsonCacheStore(root);
+
+    expect(await store.get('ok'), 'v');
+    expect(await store.get('overflow'), isNull);
+    expect(await store.get('underflow'), isNull);
+    expect(store.stats.entries, 1);
+    expect(store.log.any((line) => line.startsWith('cache.index-invalid ')), isTrue);
+  });
+
   test('总字节超限时淘汰最久未使用项', () async {
     final store = FileJsonCacheStore(root, maxBytes: 10);
     await store.put('a', '1234567');
