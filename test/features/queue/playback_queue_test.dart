@@ -244,12 +244,12 @@ void main() {
   });
 
   group('navigate 模式导航', () {
-    test('空队列与 0 方向返回 -1', () {
+    test('空队列返回 -1，0 方向回到当前行', () {
       expect(PlaybackQueue().navigate(1), -1);
 
       final queue = PlaybackQueue();
       queue.replace(<Object?>[makeTrack('a')], selected: makeTrack('a'));
-      expect(queue.navigate(0), -1);
+      expect(queue.navigate(0), 0);
     });
 
     test('列表循环：末尾下一首回到开头，开头上一首绕到末尾', () {
