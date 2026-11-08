@@ -66,6 +66,8 @@ class ScopedResponseCache {
       _log('scoped-response.key-too-long');
       return Future<T>.sync(load);
     }
+    final clearGeneration = _clearGeneration;
+    final keyGeneration = _keyGenerations[storageKey] ?? 0;
     final existing = _flights[storageKey];
     if (existing != null) {
       return _join<T>(
@@ -75,12 +77,12 @@ class ScopedResponseCache {
         decode: decode,
         encode: encode,
         load: load,
+        clearGeneration: clearGeneration,
+        keyGeneration: keyGeneration,
       );
     }
     final flight = _Flight();
     _flights[storageKey] = flight;
-    final clearGeneration = _clearGeneration;
-    final keyGeneration = _keyGenerations[storageKey] ?? 0;
     unawaited(_populate<T>(
       flight,
       storageKey: storageKey,
@@ -98,6 +100,8 @@ class ScopedResponseCache {
       decode: decode,
       encode: encode,
       load: load,
+      clearGeneration: clearGeneration,
+      keyGeneration: keyGeneration,
     );
   }
 
@@ -174,6 +178,8 @@ class ScopedResponseCache {
     required T Function(Object?) decode,
     required Object? Function(T) encode,
     required Future<T> Function() load,
+    required int clearGeneration,
+    required int keyGeneration,
   }) async {
     final _FlightResult result;
     try {
@@ -195,8 +201,8 @@ class ScopedResponseCache {
       decode: decode,
       encode: encode,
       load: load,
-      clearGeneration: _clearGeneration,
-      keyGeneration: _keyGenerations[storageKey] ?? 0,
+      clearGeneration: clearGeneration,
+      keyGeneration: keyGeneration,
     );
     return fallback.resolve<T>(decode);
   }
@@ -249,7 +255,7 @@ class ScopedResponseCache {
         _log('scoped-response.cache-write-failed');
       }
     }
-    return encodable
+    return encoded != null
         ? _FlightResult.shared(value: loaded, raw: encoded)
         : _FlightResult.unshareable(value: loaded);
   }
