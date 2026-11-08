@@ -117,6 +117,7 @@ flutter:
   # (flutter_scene vs just_graphics_engine/glint_engine/flutter3d) is untested
   # on device and no engine is selected; see the config-assets audit.
   assets:
+    - assets/legal/
     - Assets/android-3d/archive-assembly.glb
     - Assets/android-3d/archive-cassette.glb
     - Assets/android-3d/scene-fixture.json
