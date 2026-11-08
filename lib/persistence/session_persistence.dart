@@ -147,9 +147,11 @@ class SessionPersistenceController {
         _lastCaptureScope != null && !_lastCaptureScope!.sameOwner(scope);
     final playbackKey = playback.hasPlayback ? _playbackKey(playback) : null;
     final providerMismatch = playback.provider != scope.provider;
+    final restoreRejected = _discardedPlaybackKey == _discardRestoreKey;
     final stalePlayback =
         _discardedPlaybackKey != null && _discardedPlaybackKey == playbackKey;
-    final discard = changed || providerMismatch || stalePlayback;
+    final discard =
+        changed || providerMismatch || restoreRejected || stalePlayback;
 
     SessionSnapshot snapshot;
     if (discard) {
@@ -165,14 +167,14 @@ class SessionPersistenceController {
       uid: scope.uid.trim(),
     );
 
-    final BrowseSnapshot? browse = _readBrowse?.call();
+    final BrowseSnapshot? browse = discard ? null : _readBrowse?.call();
     if (browse != null) {
       snapshot = snapshot.copyWith(
         browse: browse.provider == scope.provider
             ? browse
             : BrowseSnapshot(provider: scope.provider),
       );
-    } else if (discard) {
+    } else if (discard || snapshot.browse.provider != scope.provider) {
       snapshot = snapshot.copyWith(
         browse: BrowseSnapshot(provider: scope.provider),
       );
@@ -227,15 +229,20 @@ class SessionPersistenceController {
   }
 
   /// 通知 helper 用户已经产生新的播放/账号意图，使迟到 restore 失效。
-  void noteUserIntent() {
+  ///
+  /// [playbackChanged] 为 true 表示用户实际切换了播放内容（而不仅是账号/版本），
+  /// 用于解除对旧内容指纹的保守丢弃；切号时应保持 false。
+  void noteUserIntent({bool playbackChanged = false}) {
     _userIntentGeneration++;
+    if (playbackChanged) {
+      _discardedPlaybackKey = null;
+    }
   }
 
   /// 先 load，再核对当前 scope 与用户意图，最后才调用 [apply]。
   ///
-  /// [apply] 应同时恢复播放与浏览状态，例如：
-  /// await playback.restoreSessionState(snapshot);
-  /// await browse.restore(snapshot.browse);
+  /// [apply] 应同时恢复播放与浏览状态，例如先 await playback.restoreSessionState(snapshot)，
+  /// 若 app 有自己的 browse 恢复入口，再在那里应用 snapshot.browse。
   /// 本方法不会切换账号；跨账号、跨酷狗版本或 scope 已变化的快照一律拒绝。
   ///
   /// 真实的异步边界：helper 在调用 [apply] 前后检查 [noteUserIntent] 代次，
@@ -243,11 +250,24 @@ class SessionPersistenceController {
   /// 同步替换 provider/queue，再 await play），helper 无法回滚。调用方应把
   /// restore 与用户播放操作串行化；否则依赖 PlaybackController 自己的 generation
   /// 让迟到的异步加载失效，并在 restore 返回 staleUserIntent 时清理/重放用户意图。
+  ///
+  /// restore 开始时会 flush 既有保存链；执行期间调用方不应再 requestSave 旧播放
+  /// 快照，否则该快照可能在 apply 之后落盘。用户新播放意图应在 apply 之后保存。
   Future<SessionRestoreResult> restore({
     required Future<void> Function(SessionSnapshot snapshot) apply,
   }) async {
     if (_disposed) {
       return const SessionRestoreResult(SessionRestoreOutcome.disposed);
+    }
+
+    final int intent = _userIntentGeneration;
+    // 先让恢复前的保存链落盘；否则旧快照可能在 apply 之后才写出，覆盖恢复状态。
+    await flush();
+    if (_disposed) {
+      return const SessionRestoreResult(SessionRestoreOutcome.disposed);
+    }
+    if (_userIntentGeneration != intent) {
+      return const SessionRestoreResult(SessionRestoreOutcome.staleUserIntent);
     }
 
     final SessionScope expected;
@@ -263,9 +283,8 @@ class SessionPersistenceController {
         ),
       );
     }
-    _lastCaptureScope = expected;
-    final int intent = _userIntentGeneration;
-
+    // 不预写 _lastCaptureScope：restore 被拒绝时播放器仍可能属于旧 scope，
+    // 预写会让后续 capture 把旧播放错误归到新账号。
     final SessionSnapshot? snapshot;
     try {
       snapshot = await _store.load();
@@ -299,6 +318,7 @@ class SessionPersistenceController {
     }
 
     if (!current.sameOwner(expected)) {
+      _markPlaybackForDiscard(current);
       return const SessionRestoreResult(SessionRestoreOutcome.staleScope);
     }
     if (_userIntentGeneration != intent) {
@@ -310,6 +330,7 @@ class SessionPersistenceController {
 
     final SessionRestoreOutcome? rejection = _ownerRejection(snapshot, current);
     if (rejection != null) {
+      _markPlaybackForDiscard(current);
       return SessionRestoreResult(rejection, snapshot: snapshot);
     }
 
@@ -331,6 +352,30 @@ class SessionPersistenceController {
         ),
       );
     }
+
+    final SessionScope appliedScope;
+    try {
+      appliedScope = _readScope();
+    } catch (error, stackTrace) {
+      return SessionRestoreResult(
+        SessionRestoreOutcome.readFailed,
+        snapshot: snapshot,
+        error: SessionPersistenceError(
+          'session.restore-scope-failed',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+    if (!appliedScope.sameOwner(current)) {
+      _markPlaybackForDiscard(appliedScope);
+      return SessionRestoreResult(
+        SessionRestoreOutcome.staleScope,
+        snapshot: snapshot,
+      );
+    }
+    _lastCaptureScope = appliedScope;
+    _discardedPlaybackKey = null;
 
     if (_userIntentGeneration != intent) {
       return SessionRestoreResult(
@@ -391,7 +436,11 @@ class SessionPersistenceController {
   }
 
   void _settleIdle() {
-    if (_draining || _pending != null) {
+    if (_draining) {
+      return;
+    }
+    if (_pending != null) {
+      _kickDrain();
       return;
     }
     final Completer<void>? idle = _idle;
@@ -409,6 +458,15 @@ class SessionPersistenceController {
     }
   }
 
+  static const String _discardRestoreKey = '!restore-rejected!';
+
+  /// 恢复被拒绝或作用域变化时，下一次 capture 必须丢弃当前播放，避免旧账号
+  /// 或旧版本内容被归到新 scope。使用哨兵键，不依赖 capturePlayback 成败。
+  void _markPlaybackForDiscard(SessionScope scope) {
+    _lastCaptureScope = scope;
+    _discardedPlaybackKey = _discardRestoreKey;
+  }
+
   SessionRestoreOutcome? _ownerRejection(
     SessionSnapshot snapshot,
     SessionScope scope,
@@ -417,9 +475,10 @@ class SessionPersistenceController {
       return SessionRestoreOutcome.rejectedProvider;
     }
 
-    final KugouEdition? savedEdition = KugouEdition.tryParse(snapshot.edition);
+    final KugouEdition savedEdition =
+        KugouEdition.tryParse(snapshot.edition) ?? KugouEdition.standard;
     if (scope.provider == MusicProvider.kugou) {
-      if (savedEdition == null || savedEdition != scope.effectiveEdition) {
+      if (savedEdition != scope.effectiveEdition) {
         return SessionRestoreOutcome.rejectedEdition;
       }
     } else if (savedEdition != KugouEdition.standard) {
