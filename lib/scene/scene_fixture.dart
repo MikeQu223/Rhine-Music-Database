@@ -27,6 +27,42 @@ final class SceneFixtureException implements Exception {
   }
 }
 
+/// fixture 文档的 schema 类别。
+///
+/// 旧资产 fixture 没有顶层 `schema`，必须携带非空 `rays`；Qt 导出器
+/// 生成的 `rhine.qt-scene-fixture/1` 只保证 frame 的原生 drawBuffers
+/// 字段，不包含 rays。
+enum SceneFixtureSchema {
+  /// Assets/android-3d/scene-fixture.json 及同形的旧资产。
+  asset,
+
+  /// `rhine.qt-scene-fixture/1` 离线导出；缺失能力必须显式诊断。
+  qtExport,
+}
+
+/// 已解析但未捕获的能力；不是加载失败，也不允许被静默忽略。
+enum SceneFixtureDiagnosticCode {
+  /// 导出 schema 不含 rays；不能凭空生成光束数据。
+  raysUnavailable,
+
+  /// 导出没有嵌入几何；draw.asset/mesh 仍引用既有 GLB。
+  geometryNotCaptured,
+
+  /// 导出没有嵌入纹理/材质负载。
+  materialsNotCaptured,
+
+  /// 导出只有单帧，没有关键帧或运动历史。
+  animationNotCaptured,
+}
+
+/// 一条显式的未捕获能力诊断。
+final class SceneFixtureDiagnostic {
+  const SceneFixtureDiagnostic({required this.code, required this.message});
+
+  final SceneFixtureDiagnosticCode code;
+  final String message;
+}
+
 /// 一个已校验的 GLB 容器摘要。
 ///
 /// 只解析容器头和 glTF JSON 的计数，不创建 GPU 资源。M0.5 静态阶段用它
@@ -254,6 +290,8 @@ final class SceneDrawRecord {
     required this.thickness,
     required this.transmission,
     required this.transparent,
+    this.instanceIds = const <int>[],
+    this.instanceIdsComplete = false,
   });
 
   factory SceneDrawRecord.fromJson(Map<String, dynamic> json) {
@@ -283,6 +321,27 @@ final class SceneDrawRecord {
       }
       themes.add(value);
     }
+    final instanceIds = <int>[];
+    if (json.containsKey('instanceIds')) {
+      final rawInstanceIds = json['instanceIds'];
+      if (rawInstanceIds is! List) {
+        throw SceneFixtureException('draw.instanceIds 必须是数组');
+      }
+      for (final value in rawInstanceIds) {
+        if (value is! int) {
+          throw SceneFixtureException('draw.instanceIds 必须包含整数');
+        }
+        instanceIds.add(value);
+      }
+    }
+    var instanceIdsComplete = false;
+    if (json.containsKey('instanceIdsComplete')) {
+      final value = json['instanceIdsComplete'];
+      if (value is! bool) {
+        throw SceneFixtureException('draw.instanceIdsComplete 必须是布尔值');
+      }
+      instanceIdsComplete = value;
+    }
     final rawMusicKey = json['musicKey'];
     if (rawMusicKey != null && rawMusicKey is! String) {
       throw SceneFixtureException('draw.musicKey 必须是字符串或 null');
@@ -301,6 +360,8 @@ final class SceneDrawRecord {
       floor: _boolean(json, 'floor'),
       id: _int(json, 'id'),
       instanced: _boolean(json, 'instanced'),
+      instanceIds: List<int>.unmodifiable(instanceIds),
+      instanceIdsComplete: instanceIdsComplete,
       ior: _number(json, 'ior'),
       label: _boolean(json, 'label'),
       matrices: List<List<double>>.unmodifiable(matrices),
@@ -312,7 +373,7 @@ final class SceneDrawRecord {
       name: _text(json, 'name'),
       opacity: _number(json, 'opacity'),
       order: _int(json, 'order'),
-      quality: _int(json, 'quality'),
+      quality: _unitNumber(json, 'quality'),
       roughness: _number(json, 'roughness'),
       shadowOnly: _boolean(json, 'shadowOnly'),
       side: _int(json, 'side'),
@@ -339,6 +400,12 @@ final class SceneDrawRecord {
   final bool floor;
   final int id;
   final bool instanced;
+
+  /// 导出器写入的实例稳定 id；空列表表示没有身份，不能从矩阵或顺序合成。
+  final List<int> instanceIds;
+
+  /// [instanceIds] 是否覆盖全部实例；旧资产没有该字段时为 false。
+  final bool instanceIdsComplete;
   final double ior;
   final bool label;
   final List<List<double>> matrices;
@@ -350,7 +417,9 @@ final class SceneDrawRecord {
   final String name;
   final double opacity;
   final int order;
-  final int quality;
+
+  /// Qt 归档把 actor quality 作为连续 float32 复制；不能用 int 量化。
+  final double quality;
   final double roughness;
   final bool shadowOnly;
   final int side;
@@ -558,11 +627,15 @@ final class SceneSlotCatalog {
   }
 }
 
-/// M0.5 的完整静态场景输入。
+/// M0.5 的静态场景输入。
 ///
 /// [load] 会读取并校验两个 GLB、scene-fixture.json 和 slots.json，不创建
 /// 任何 GPU 资源。设备未就绪、或 pubspec 未注册资产时，调用方应把异常
 /// 转为 SceneUnavailable，不能改用 2D 资源。
+///
+/// 旧资产 schema 必须携带非空 rays；Qt 导出 schema 只保证 frame 的原生
+/// 矩阵/主题字段，rays 缺失时 [rayCount] 为 null 且 [diagnostics] 显式
+/// 记录未捕获能力，不能把该导出当作完整 fixture。
 final class SceneFixture {
   const SceneFixture({
     required this.assets,
@@ -570,15 +643,27 @@ final class SceneFixture {
     required this.cassette,
     required this.frame,
     required this.slots,
-    required this.rayCount,
+    required this.schema,
+    this.rayCount,
+    this.diagnostics = const <SceneFixtureDiagnostic>[],
   });
+
+  static const String qtExportSchemaId = 'rhine.qt-scene-fixture/1';
 
   final SceneAssetSource assets;
   final SceneGlbDescriptor assembly;
   final SceneGlbDescriptor cassette;
   final SceneFrameData frame;
   final SceneSlotCatalog slots;
-  final int rayCount;
+  final SceneFixtureSchema schema;
+
+  /// 旧资产 schema 的 ray 数；Qt 导出未包含 rays 时为 null。
+  final int? rayCount;
+
+  /// 解析成功但导出未捕获的能力；旧资产 schema 为空。
+  final List<SceneFixtureDiagnostic> diagnostics;
+
+  bool get hasRays => rayCount != null;
 
   SceneCamera get camera => SceneCamera.fromFrame(frame);
 
@@ -606,19 +691,109 @@ final class SceneFixture {
     final fixtureJson = _decodeJson(fixtureBytes, SceneAssetPaths.fixture);
     final slotsJson = _decodeJson(slotsBytes, SceneAssetPaths.slots);
     final frameJson = _asMap(fixtureJson['frame'], 'frame', SceneAssetPaths.fixture);
-    final rays = _list(fixtureJson, 'rays');
-    if (rays.isEmpty) {
+    final schema = _fixtureSchema(fixtureJson);
+    final diagnostics = <SceneFixtureDiagnostic>[];
+    if (schema == SceneFixtureSchema.qtExport) {
+      diagnostics.addAll(_exportDiagnostics(fixtureJson));
+    }
+
+    int? rayCount;
+    if (fixtureJson.containsKey('rays')) {
+      final rays = _list(fixtureJson, 'rays');
+      if (rays.isEmpty) {
+        throw SceneFixtureException('rays 不能为空', assetPath: SceneAssetPaths.fixture);
+      }
+      rayCount = rays.length;
+    } else if (schema == SceneFixtureSchema.qtExport) {
+      diagnostics.add(
+        const SceneFixtureDiagnostic(
+          code: SceneFixtureDiagnosticCode.raysUnavailable,
+          message: 'rhine.qt-scene-fixture/1 不包含 rays；光线能力未捕获，'
+              '不能视为完整 fixture',
+        ),
+      );
+    } else {
       throw SceneFixtureException('rays 不能为空', assetPath: SceneAssetPaths.fixture);
     }
+
     return SceneFixture(
       assets: assets,
       assembly: SceneGlbDescriptor.parse(SceneAssetPaths.assembly, assemblyBytes),
       cassette: SceneGlbDescriptor.parse(SceneAssetPaths.cassette, cassetteBytes),
       frame: SceneFrameData.fromJson(frameJson),
       slots: SceneSlotCatalog.fromJson(slotsJson),
-      rayCount: rays.length,
+      schema: schema,
+      rayCount: rayCount,
+      diagnostics: List<SceneFixtureDiagnostic>.unmodifiable(diagnostics),
     );
   }
+}
+
+SceneFixtureSchema _fixtureSchema(Map<String, dynamic> fixtureJson) {
+  if (!fixtureJson.containsKey('schema')) {
+    return SceneFixtureSchema.asset;
+  }
+  final value = fixtureJson['schema'];
+  if (value == SceneFixture.qtExportSchemaId) {
+    return SceneFixtureSchema.qtExport;
+  }
+  if (value is String) {
+    throw SceneFixtureException(
+      '不支持的 scene fixture schema: ' + value,
+      assetPath: SceneAssetPaths.fixture,
+    );
+  }
+  throw SceneFixtureException(
+    'scene fixture schema 必须是字符串',
+    assetPath: SceneAssetPaths.fixture,
+  );
+}
+
+List<SceneFixtureDiagnostic> _exportDiagnostics(
+  Map<String, dynamic> fixtureJson,
+) {
+  final export = _asMap(
+    fixtureJson['export'],
+    'export',
+    SceneAssetPaths.fixture,
+  );
+  const sections = <String, SceneFixtureDiagnosticCode>{
+    'geometry': SceneFixtureDiagnosticCode.geometryNotCaptured,
+    'materials': SceneFixtureDiagnosticCode.materialsNotCaptured,
+    'animation': SceneFixtureDiagnosticCode.animationNotCaptured,
+  };
+  final diagnostics = <SceneFixtureDiagnostic>[];
+  for (final entry in sections.entries) {
+    final section = _asMap(
+      export[entry.key],
+      'export.' + entry.key,
+      SceneAssetPaths.fixture,
+    );
+    final captured = section['captured'];
+    if (captured is! bool) {
+      throw SceneFixtureException(
+        'export.' + entry.key + '.captured 必须是布尔值',
+        assetPath: SceneAssetPaths.fixture,
+      );
+    }
+    if (captured) {
+      continue;
+    }
+    final reason = section['reason'];
+    if (reason is! String || reason.isEmpty) {
+      throw SceneFixtureException(
+        'export.' + entry.key + '.reason 必须是非空字符串',
+        assetPath: SceneAssetPaths.fixture,
+      );
+    }
+    diagnostics.add(
+      SceneFixtureDiagnostic(
+        code: entry.value,
+        message: '导出未捕获 ' + entry.key + ': ' + reason,
+      ),
+    );
+  }
+  return diagnostics;
 }
 
 Map<String, dynamic> _decodeJson(Uint8List bytes, String assetPath) {
@@ -680,6 +855,22 @@ double _number(Map<String, dynamic> json, String key) {
     return value.toDouble();
   }
   throw SceneFixtureException('字段 $key 必须是有限数字');
+}
+
+/// [0, 1] 内的连续数值；int 仍然兼容，但不能丢精度或接受非有限值。
+double _unitNumber(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! num) {
+    throw SceneFixtureException('字段 $key 必须是数字');
+  }
+  if (!value.isFinite) {
+    throw SceneFixtureException('字段 $key 必须是有限数字');
+  }
+  final result = value.toDouble();
+  if (result < 0 || result > 1) {
+    throw SceneFixtureException('字段 $key 必须在 [0, 1] 内');
+  }
+  return result;
 }
 
 bool _boolean(Map<String, dynamic> json, String key) {
