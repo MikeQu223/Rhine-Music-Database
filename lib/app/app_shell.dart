@@ -216,7 +216,7 @@ class _RuntimeStatusPageState extends State<_RuntimeStatusPage> {
       return const _StatusEntry(
         '桥接运行时',
         '未声明启动',
-        '组合根只按 BridgeChannel 契约持有通道，不会调用 start()；'
+        '组合根只按 BridgeChannel 契约持有通道，不负责启动；'
         '通道是否已启动由宿主决定，本页不读取也不声明连通性。',
       );
     }
