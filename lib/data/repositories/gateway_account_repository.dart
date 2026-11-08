@@ -9,6 +9,27 @@ import '../../domain/provider.dart';
 import '../../domain/repositories/account_repository.dart';
 import '../credential_store.dart';
 
+/// 一次账号操作绑定的来源与酷狗版本。
+///
+/// 恢复、持久化与退出都必须以**发起时**的作用域为准：`await` 期间用户可以切换
+/// 来源或版本，迟到的结果不得写进新作用域，更不得删除另一个账号的凭据。
+class _AccountScope {
+  const _AccountScope(this.provider, this.edition);
+
+  final MusicProvider provider;
+  final String edition;
+
+  /// 仅用于脱敏日志；不含 uid/cookie/token。
+  String get label => provider.wire + '/' + edition;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _AccountScope && other.provider == provider && other.edition == edition;
+
+  @override
+  int get hashCode => Object.hash(provider, edition);
+}
+
 class GatewayAccountRepository implements AccountRepository {
   GatewayAccountRepository(
     this._gateway, {
@@ -26,29 +47,115 @@ class GatewayAccountRepository implements AccountRepository {
 
   DateTime? _lastCaptchaAt;
 
+  /// 账号操作代际：restore/login/logout 每次发起都递增。
+  ///
+  /// 只有代际与作用域都未变化的异步结果才允许写 cookie 或删除凭据；后发起的
+  /// 操作取代更早的在途操作，避免「启动恢复」覆盖切换后的账号或误删其凭据。
+  int _epoch = 0;
+
   MusicProvider get _provider => _gateway.provider;
 
+  _AccountScope get _scope => _AccountScope(_gateway.provider, _gateway.edition);
+
+  bool _isCurrent(int epoch, _AccountScope scope) => epoch == _epoch && scope == _scope;
+
+  /// 从安全存储恢复登录态。
+  ///
+  /// 读取期间作用域或代际变化时返回 `null` 且不写任何状态；只有上游明确
+  /// `auth-expired`/`login-expired` 才清除**本请求作用域**的会话与凭据，
+  /// 网络超时、断网、取消、上游格式错误一律保留仍然有效的安全凭据。
   @override
   Future<Account?> restore() async {
     final store = _credentials;
     if (store == null) {
       return null;
     }
-    final record = await store.read(_provider, edition: _gateway.edition);
-    if (record == null || !record.hasLogin) {
+    final epoch = ++_epoch;
+    final scope = _scope;
+    CredentialRecord? record;
+    try {
+      record = await store.read(scope.provider, edition: scope.edition);
+    } catch (error) {
+      // 安全存储读取失败不等于「没有登录态」：保留已有记录，让上层提示可重试，
+      // 绝不因为一次读失败就清掉仍然有效的凭据。
+      if (_isCurrent(epoch, scope)) {
+        _log?.call('credential.restore.read-failed ' + scope.label + ' ' + _describe(error));
+      } else {
+        _log?.call('credential.restore.superseded ' + scope.label);
+      }
+      return null;
+    }
+    if (!_isCurrent(epoch, scope)) {
+      _log?.call('credential.restore.superseded ' + scope.label);
+      return null;
+    }
+    if (record == null) {
+      return null;
+    }
+    if (record.provider != scope.provider) {
+      // 存储按 provider+edition 取记录；来源不一致说明槽位串台，宁可不恢复也不跨账号吸收。
+      _log?.call('credential.restore.mismatch ' + scope.label);
+      return null;
+    }
+    if (!record.hasLogin) {
+      _log?.call('credential.restore.empty ' + scope.label);
       return null;
     }
     _gateway.restoreCookies(record.cookies, qqSessions: record.qqSessions);
     final kugou = record.kugouCredential;
     if (kugou != null) {
-      _gateway.restoreKugouCredential(record.edition, kugou);
+      // 写入发起时的 edition 桶，避免把凭据塞进切换后的版本桶。
+      _gateway.restoreKugouCredential(scope.edition, kugou);
     }
     try {
-      return await _gateway.account();
+      final account = await _gateway.account();
+      if (!_isCurrent(epoch, scope)) {
+        _log?.call('credential.restore.superseded ' + scope.label);
+        return null;
+      }
+      return account;
+    } on MusicFailure catch (failure) {
+      return _handleRestoreFailure(epoch, scope, failure);
     } catch (error) {
-      _log?.call('credential.invalid ' + error.toString());
-      await logout();
+      // 非分类异常（解析、实现缺陷等）不是凭据失效的证据：保留安全存储记录。
+      _log?.call('credential.restore.kept ' + scope.label + ' ' + _describe(error));
       return null;
+    }
+  }
+
+  Future<Account?> _handleRestoreFailure(
+    int epoch,
+    _AccountScope scope,
+    MusicFailure failure,
+  ) async {
+    final detail = scope.label + ' ' + _describe(failure);
+    if (!_isCurrent(epoch, scope)) {
+      // 切换/退出之后才回来的失败：不得清会话，也不得删除新账号的凭据。
+      _log?.call('credential.restore.superseded ' + detail);
+      return null;
+    }
+    if (!failure.isAuthExpired) {
+      // 网络超时/断网/取消/worker 或 runtime 退出/上游格式/风控/限流都不是凭据失效。
+      _log?.call('credential.restore.kept ' + detail);
+      return null;
+    }
+    // 只有明确未登录/凭据过期才清理本请求作用域：作废在途请求并删除该槽位。
+    _log?.call('credential.restore.invalid ' + detail);
+    _gateway.clearSession(reason: '登录凭据已失效');
+    await _deleteScoped(scope);
+    return null;
+  }
+
+  /// 只删除指定作用域的凭据；失败只记录分类，避免恢复流程抛异常。
+  Future<void> _deleteScoped(_AccountScope scope) async {
+    final store = _credentials;
+    if (store == null) {
+      return;
+    }
+    try {
+      await store.delete(scope.provider, edition: scope.edition);
+    } catch (error) {
+      _log?.call('credential.delete-failed ' + scope.label + ' ' + _describe(error));
     }
   }
 
@@ -106,8 +213,10 @@ class GatewayAccountRepository implements AccountRepository {
         ? asString(body['message'])
         : asString(body['msg'], '二维码状态未知');
     if (code == 803) {
+      // 授权成功即开始建立新登录态：作废更早的在途恢复，避免其迟到失败清掉本次会话。
+      final epoch = ++_epoch;
       final account = await _gateway.account();
-      await _persist(account);
+      await _persist(account, epoch: epoch);
       return QrLoginStatus(code: code, message: message, account: account);
     }
     return QrLoginStatus(code: code, message: message);
@@ -159,40 +268,83 @@ class GatewayAccountRepository implements AccountRepository {
     if (!RegExp(r'^[0-9]{4,8}$').hasMatch(captcha)) {
       throw const MusicFailure(kind: MusicFailureKind.provider, message: '验证码格式不正确');
     }
+    // 用户已发起登录：旧的在途恢复立即过期，迟到结果不得清掉新会话。
+    final epoch = ++_epoch;
     await _gateway.raw(
       '/login/cellphone',
       params: <String, Object?>{'phone': phone, 'captcha': captcha, 'countrycode': '86'},
       dedupe: false,
     );
     final account = await _gateway.account();
-    await _persist(account);
+    await _persist(account, epoch: epoch);
     return account;
   }
 
+  /// 退出登录：作废在途请求，并只删除**发起时**作用域的凭据。
+  ///
+  /// 先删安全存储、成功后再清内存会话：删除失败时保留内存会话并向调用方
+  /// 抛错，避免出现「本机已登出、磁盘记录仍在 → 下次启动静默复活」的半登出
+  /// 状态（无跨存储事务，进程在两步之间死亡时仍由进程退出清掉内存态）。
   @override
   Future<void> logout() async {
+    final scope = _scope;
+    // 退出是账号操作的终点：递增代际，任何在途 restore/login 的迟到结果都作废。
+    ++_epoch;
+    final store = _credentials;
+    if (store != null) {
+      try {
+        await store.delete(scope.provider, edition: scope.edition);
+      } catch (error) {
+        _log?.call('credential.delete-failed ' + scope.label + ' ' + _describe(error));
+        rethrow;
+      }
+    }
     _gateway.clearSession();
-    await _credentials?.delete(_provider, edition: _gateway.edition);
   }
 
-  Future<void> _persist(Account account) async {
+  Future<void> _persist(Account account, {required int epoch}) async {
     final store = _credentials;
     if (store == null) {
       return;
     }
-    try {
-      await store.write(CredentialRecord(
-        provider: _provider,
-        edition: _gateway.edition,
-        uid: account.uid,
-        cookies: _gateway.cookies,
-        qqSessions: _gateway.qqSessions,
-        kugouCredential: _gateway.currentKugouCredential,
-        updatedAt: _clock(),
-      ));
-    } catch (error) {
-      // 安全存储不可用时保持本次登录可用，但明确记录未持久化。
-      _log?.call('credential.write-failed ' + error.toString());
+    final scope = _scope;
+    if (!_isCurrent(epoch, scope)) {
+      // 登录期间又发生了切换/恢复/退出：按「最后发起的操作生效」，放弃这次写入。
+      _log?.call('credential.write-skipped ' + scope.label + ' reason=superseded');
+      return;
     }
+    if (account.provider != scope.provider) {
+      _log?.call('credential.write-skipped ' + scope.label + ' reason=scope-mismatch');
+      return;
+    }
+    if (account.uid.isEmpty) {
+      _log?.call('credential.write-skipped ' + scope.label + ' reason=empty-uid');
+      return;
+    }
+    // 快照必须在 await 之前同步取得，避免写入期间会话变化导致跨作用域混合。
+    final record = CredentialRecord(
+      provider: scope.provider,
+      edition: scope.edition,
+      uid: account.uid,
+      cookies: _gateway.cookies,
+      qqSessions: _gateway.qqSessions,
+      kugouCredential: _gateway.currentKugouCredential,
+      updatedAt: _clock(),
+    );
+    try {
+      await store.write(record);
+    } catch (error) {
+      // 安全存储不可用时保持本次登录可用，但明确记录未持久化（不输出异常正文）。
+      _log?.call('credential.write-failed ' + scope.label + ' ' + _describe(error));
+    }
+  }
+
+  /// 日志只允许出现分类与编号：异常正文可能包含 cookie/令牌，绝不外泄。
+  static String _describe(Object error) {
+    if (error is MusicFailure) {
+      final code = error.code;
+      return code == null ? error.kind.wire : error.kind.wire + '/' + code.toString();
+    }
+    return error.runtimeType.toString();
   }
 }
