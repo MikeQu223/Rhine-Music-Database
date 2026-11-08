@@ -12,9 +12,8 @@ abstract interface class SceneAssetSource {
 
 /// 从 Flutter asset bundle 读取场景资源。
 ///
-/// 注意：M0 必须在 pubspec.yaml 注册 `Assets/android-3d/`；本任务不修改
-/// pubspec。未注册时读取会抛出异常，由上层转换为 [SceneUnavailable]，
-/// 不能静默改用 2D 资源。
+/// `Assets/android-3d/**` 已在 `pubspec.yaml:114-118` 注册。未注册时读取会
+/// 抛出异常，由上层转换为 [SceneUnavailable]，不能静默改用 2D 资源。
 final class BundleSceneAssetSource implements SceneAssetSource {
   const BundleSceneAssetSource({AssetBundle? bundle}) : _bundle = bundle;
 

@@ -58,16 +58,18 @@ void main() {
       expect(controller.items.single.id, 'chart');
     });
 
-    test('重复点击当前 tab 不重复请求', () async {
+    test('重复点击当前 tab 会刷新（与 Qt 点击即刷新一致）', () async {
       final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
         buildPage(items: <MediaItem>[buildDiscoverItem(id: 'a')]),
+        buildPage(items: <MediaItem>[buildDiscoverItem(id: 'b')]),
       ]);
       final controller = buildDiscoverController(gateway: gateway);
 
       await controller.selectTab(DiscoverTab.playlists);
       await controller.selectTab(DiscoverTab.playlists);
 
-      expect(gateway.requests, hasLength(1));
+      expect(gateway.requests, hasLength(2));
+      expect(controller.items.single.id, 'b');
     });
 
     test('空页不再提供加载更多', () async {
@@ -108,6 +110,60 @@ void main() {
       expect(controller.isGated, isFalse);
       expect(gateway.requests.single.tab, DiscoverTab.daily);
       expect(controller.items.single.kind, MediaKind.song);
+    });
+
+    test('收藏歌手未登录只提示', () async {
+      final gateway = FakeDiscoverGateway();
+      final controller = buildDiscoverController(gateway: gateway);
+
+      await controller.selectTab(DiscoverTab.artists);
+
+      expect(gateway.requests, isEmpty);
+      expect(controller.status, '登录后查看收藏歌手');
+    });
+
+    test('initialize 选中首个可见 tab 并按需加载', () async {
+      final controller = buildDiscoverController(
+        provider: MusicProvider.local,
+        history: () async => <MediaItem>[
+          buildDiscoverItem(id: 'h1', kind: MediaKind.song, provider: 'local'),
+        ],
+      );
+
+      await controller.initialize();
+
+      expect(controller.tab, DiscoverTab.history);
+      expect(controller.items.single.id, 'h1');
+      expect(controller.status, '已载入 1 条');
+    });
+
+    test('initialize 已有内容时不重复请求', () async {
+      final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
+        buildPage(items: <MediaItem>[buildDiscoverItem(id: 'a')]),
+      ]);
+      final controller = buildDiscoverController(gateway: gateway);
+      await controller.selectTab(DiscoverTab.playlists);
+
+      await controller.initialize();
+
+      expect(gateway.requests, hasLength(1));
+    });
+
+    test('退出登录按 Qt 语义复位发现页', () async {
+      final gateway = FakeDiscoverGateway(pages: <PageResult<MediaItem>>[
+        buildPage(items: <MediaItem>[buildDiscoverItem(id: 'a')]),
+      ]);
+      final controller = buildDiscoverController(gateway: gateway, signedIn: true);
+      await controller.selectTab(DiscoverTab.daily);
+
+      controller.setSignedIn(false);
+
+      expect(controller.signedIn, isFalse);
+      expect(controller.tab, DiscoverTab.playlists);
+      expect(controller.category, discoverAllCategory);
+      expect(controller.area, discoverDefaultArea);
+      expect(controller.items, isEmpty);
+      expect(controller.status, isNull);
     });
 
     test('登录状态变化会通知但不自动请求', () async {
