@@ -23,6 +23,13 @@ class FileLocalCollectionsStore implements LocalCollectionsStore {
     return File('${dir.path}/${provider.wire}.json');
   }
 
+  /// 写盘前确保目录存在（Qt 端同样在保存前 mkpath）。
+  Future<File> _prepare(MusicProvider provider) async {
+    final dir = await directory();
+    await dir.create(recursive: true);
+    return File('${dir.path}/${provider.wire}.json');
+  }
+
   @override
   Future<LocalCollections?> load(MusicProvider provider) async {
     final file = await fileFor(provider);
@@ -35,17 +42,17 @@ class FileLocalCollectionsStore implements LocalCollectionsStore {
 
   @override
   Future<void> save(LocalCollections collections) async {
-    final file = await fileFor(collections.provider);
-    final temp = File('${file.path}.tmp');
-    await temp.writeAsString(codec.encode(collections), flush: true);
+    final file = await _prepare(collections.provider);
+    // 唯一临时名，避免并发写共用同一个 .tmp。
+    final temp = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
     try {
+      await temp.writeAsString(codec.encode(collections), flush: true);
       await temp.rename(file.path);
-    } on FileSystemException {
-      // Windows 上目标存在时 rename 会失败，退回“先删后改名”。
-      if (await file.exists()) {
-        await file.delete();
+    } catch (_) {
+      if (await temp.exists()) {
+        await temp.delete();
       }
-      await temp.rename(file.path);
+      rethrow;
     }
   }
 }
