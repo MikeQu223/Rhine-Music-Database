@@ -183,6 +183,7 @@ class AppComposition extends ChangeNotifier {
       queue: queue,
       detailRepository: () => _detailRepository,
       library: () => _libraryGateway,
+      libraryController: () => library,
       setSubscribed: _libraryGateway.setSubscribed,
       siren: sirenCollections,
       account: () => session.account,
