@@ -36,8 +36,13 @@ void main() {
         .split('\n')
         .where((line) => !line.trimLeft().startsWith('#'))
         .join('\n');
+    // 只匹配 YAML 依赖键（行首缩进后紧跟冒号），description 等正文提及不算；
+    // 注释已在上面整行剥离。
     expect(
-      RegExp(r'\b(?:flutter_scene|three_js|flutter_gl)\b').hasMatch(declared),
+      RegExp(
+        r'^\s*(?:flutter_scene|three_js|flutter_gl)\s*:',
+        multiLine: true,
+      ).hasMatch(declared),
       isFalse,
       reason: 'M0.5 静态阶段不猜测第三方 3D 渲染器依赖',
     );
@@ -53,8 +58,13 @@ void main() {
           .listSync(recursive: true)
           .whereType<File>()
           .where((file) => file.path.endsWith('.dart'))
-          // 本文件用字面量定义上面的禁用词正则与样例字符串，扫描自身必然命中。
-          .where((file) => !file.path.endsWith('scene_contract_test.dart')),
+          // 本文件用字面量定义上面的禁用词正则与样例字符串，扫描自身必然命中；
+          // 用精确路径排除，避免误豁免未来的 *_scene_contract_test.dart。
+          .where(
+            (file) =>
+                file.absolute.path !=
+                File('test/scene/scene_contract_test.dart').absolute.path,
+          ),
     ];
     expect(files, isNotEmpty);
 

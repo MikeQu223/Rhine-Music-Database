@@ -178,15 +178,38 @@ void main() {
       );
     });
 
-    test('非法指针数或非有限位移显式报错', () {
+    test('负指针数显式报错', () {
       final mapper = SceneInputMapper();
       expect(
         () => mapper.map(pointerCount: -1, scale: 1.0, dx: 0.0, dy: 0.0),
         throwsArgumentError,
       );
+    });
+
+    test('非有限位移只丢弃该帧，下一合法帧重新锚定', () {
+      final mapper = SceneInputMapper();
       expect(
-        () => mapper.map(pointerCount: 1, scale: 1.0, dx: double.nan, dy: 0.0),
-        throwsArgumentError,
+        mapper.map(pointerCount: 2, scale: 1.0, dx: 0.0, dy: 0.0),
+        isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 2, scale: 1.2, dx: double.nan, dy: 0.0),
+        isEmpty,
+      );
+      // 非法帧不建立新基线，下一合法帧仍只重建基线。
+      expect(
+        mapper.map(pointerCount: 2, scale: 1.3, dx: 1.0, dy: 1.0),
+        isEmpty,
+      );
+      final events = mapper.map(
+        pointerCount: 2,
+        scale: 1.4,
+        dx: 1.0,
+        dy: 1.0,
+      );
+      expect(
+        (events.first as SceneZoomInput).scale,
+        closeTo(1.4 / 1.3, 1e-12),
       );
     });
 
@@ -206,11 +229,19 @@ void main() {
       );
     });
 
-    test('零触点不发旋转', () {
+    test('零触点不发旋转，0→1 首帧仍丢弃', () {
       final mapper = SceneInputMapper();
       expect(
         mapper.map(pointerCount: 0, scale: 1.0, dx: 5.0, dy: 5.0),
         isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 5.0, dy: 5.0),
+        isEmpty,
+      );
+      expect(
+        mapper.map(pointerCount: 1, scale: 1.0, dx: 5.0, dy: 5.0),
+        hasLength(1),
       );
     });
 
@@ -286,6 +317,10 @@ void main() {
       final scale = math.pow(0.95, 0.7 * 10.0 * 0.01).toDouble();
       // Qt: `radius *= delta < 0 ? scale : 1 / scale`，
       // 正 delta 放大半径（画面缩小），负 delta 缩小半径（画面放大）。
+      expect(
+        SceneInputContract.radiusFactorForWheelDelta(0.0),
+        closeTo(1.0, 1e-12),
+      );
       expect(
         SceneInputContract.radiusFactorForWheelDelta(10.0),
         closeTo(1.0 / scale, 1e-12),
