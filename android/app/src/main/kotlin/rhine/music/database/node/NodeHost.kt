@@ -196,7 +196,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
                             "bundleVersion" to runtime.bundleVersion,
                         ),
                     )
-                    result.success(runtime.toMap())
+                    result.success(runtime.toMap() + ("state" to State.READY.wire))
                 }.onFailure { error ->
                     state = State.FAILED
                     Log.e(TAG, "资源准备失败", error)
@@ -367,7 +367,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             val token = call.argument<Any>("token") as? String
                 ?: throw IllegalArgumentException("token 必须是非空字符串")
             NodeStartRequest.parse(port, token)
-        } catch (error: IllegalArgumentException) {
+        } catch (error: RuntimeException) {
             result.error("invalid_arguments", error.message, null)
             return
         }
@@ -388,7 +388,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
                 return
             }
             State.EXITED -> {
-                result.error("runtime_exited", "libnode 不能在同一进程内重启", lastExitCode)
+                result.error("runtime_exited", "libnode 不能在同一进程内重启", statusMap())
                 return
             }
             else -> Unit
@@ -406,6 +406,7 @@ object NodeHost : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
             // nativeStart 的所有失败路径都会在创建线程前回滚 g_runtime_claimed；
             // 资源仍处于已准备状态，因此回到 READY 允许修正后重试，而不是强制重新解压。
             state = State.READY
+            lastExitCode = null
             result.error("start_failed", "nativeStart 拒绝启动（详见 logcat RhineNodeHost）", null)
             return
         }
