@@ -486,4 +486,93 @@ void main() {
     expect(controller.state.items, hasLength(1));
     expect(controller.state.draft, '新草稿');
   });
+
+  test('取消首屏不是错误或假空态，之后仍可重新搜索', () async {
+    var cancel = true;
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        if (cancel) {
+          throw searchFailure(MusicFailureKind.cancelled);
+        }
+        return searchPage(<MediaItem>[searchItem(MediaKind.song, 'a')]);
+      },
+    );
+    final controller = makeController(gateway);
+
+    await controller.search('x');
+
+    expect(controller.state.cancelled, isTrue);
+    expect(controller.state.error, isEmpty);
+    expect(controller.state.searched, isFalse);
+    expect(controller.state.isEmptyResult, isFalse);
+    expect(controller.state.retryAvailable, isFalse);
+    expect(controller.state.failure, isNull);
+    expect(controller.state.summary, '检索已取消');
+
+    cancel = false;
+    await controller.search('x');
+    expect(controller.state.cancelled, isFalse);
+    expect(controller.state.items.single.id, 'a');
+    expect(controller.state.summary, '找到 1 条结果');
+  });
+
+  test('取消加载更多保留已加载结果并可再次补页', () async {
+    var cancelMore = true;
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        if (request.offset == 0) {
+          return searchPage(
+            <MediaItem>[searchItem(MediaKind.song, 'a')],
+            total: 2,
+            rawCount: 1,
+            more: true,
+          );
+        }
+        if (cancelMore) {
+          throw searchFailure(MusicFailureKind.cancelled);
+        }
+        return searchPage(
+          <MediaItem>[searchItem(MediaKind.song, 'b')],
+          total: 2,
+          rawCount: 1,
+        );
+      },
+    );
+    final controller = makeController(gateway);
+
+    await controller.search('x');
+    await controller.loadMore();
+
+    expect(controller.state.items.single.id, 'a');
+    expect(controller.state.cancelled, isTrue);
+    expect(controller.state.error, isEmpty);
+    expect(controller.state.more, isTrue);
+    expect(controller.canLoadMore, isTrue);
+
+    cancelMore = false;
+    await controller.loadMore();
+    expect(controller.state.items.map((entry) => entry.id), <String>['a', 'b']);
+    expect(controller.state.cancelled, isFalse);
+    expect(controller.state.more, isFalse);
+  });
+
+  test('限流失败保留分类且不提供无意义重试', () async {
+    final gateway = FakeSearchGateway(
+      handler: (request) async {
+        throw searchFailure(
+          MusicFailureKind.rateLimited,
+          message: '请求过于频繁',
+          retryAfter: const Duration(seconds: 30),
+        );
+      },
+    );
+    final controller = makeController(gateway);
+
+    await controller.search('x');
+
+    expect(controller.state.failure?.kind, MusicFailureKind.rateLimited);
+    expect(controller.state.failure?.retryAfter, const Duration(seconds: 30));
+    expect(controller.state.retryAvailable, isFalse);
+    expect(controller.state.error, contains('请求过于频繁'));
+  });
 }

@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../domain/models/library_item.dart';
+import '../../../domain/music_failure.dart';
 import '../application/search_controller.dart';
 import '../domain/search_state.dart';
 import 'widgets/search_result_tile.dart';
@@ -20,6 +21,7 @@ class SearchScreen extends StatefulWidget {
     this.onEnqueue,
     this.onAddToPlaylist,
     this.onCopy,
+    this.onLogin,
   });
 
   final SearchController controller;
@@ -29,6 +31,9 @@ class SearchScreen extends StatefulWidget {
   final ValueChanged<MediaItem>? onEnqueue;
   final ValueChanged<MediaItem>? onAddToPlaylist;
   final ValueChanged<MediaItem>? onCopy;
+
+  /// 登录失效时由外部会话层打开账号页；为空则不显示登录入口。
+  final VoidCallback? onLogin;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -208,6 +213,15 @@ class _SearchScreenState extends State<SearchScreen> {
         return _ErrorPanel(
           state: state,
           onRetry: () => unawaited(widget.controller.retry()),
+          onLogin: widget.onLogin,
+        );
+      }
+      if (state.cancelled) {
+        return const _MessagePanel(
+          key: Key('search.cancelled'),
+          icon: Icons.cancel_outlined,
+          title: '检索已取消',
+          message: '可以修改关键词后重新搜索。',
         );
       }
       if (!state.searched || state.validationError.isNotEmpty) {
@@ -258,6 +272,7 @@ class _SearchScreenState extends State<SearchScreen> {
           _InlineError(
             state: state,
             onRetry: () => unawaited(widget.controller.retry()),
+            onLogin: widget.onLogin,
           ),
       ],
     );
@@ -369,10 +384,15 @@ class _MessagePanel extends StatelessWidget {
 }
 
 class _ErrorPanel extends StatelessWidget {
-  const _ErrorPanel({required this.state, required this.onRetry});
+  const _ErrorPanel({
+    required this.state,
+    required this.onRetry,
+    this.onLogin,
+  });
 
   final SearchState state;
   final VoidCallback onRetry;
+  final VoidCallback? onLogin;
 
   @override
   Widget build(BuildContext context) {
@@ -382,7 +402,7 @@ class _ErrorPanel extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const Icon(Icons.wifi_off, size: 48),
+            Icon(_failureIcon(state.failure), size: 48),
             const SizedBox(height: 12),
             Text(
               state.error,
@@ -390,7 +410,13 @@ class _ErrorPanel extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 12),
-            if (state.retryAvailable)
+            if (state.failure?.isAuthExpired == true && onLogin != null)
+              FilledButton(
+                key: const Key('search.login'),
+                onPressed: onLogin,
+                child: const Text('去登录'),
+              )
+            else if (state.retryAvailable)
               FilledButton(
                 key: const Key('search.retry'),
                 onPressed: onRetry,
@@ -404,10 +430,15 @@ class _ErrorPanel extends StatelessWidget {
 }
 
 class _InlineError extends StatelessWidget {
-  const _InlineError({required this.state, required this.onRetry});
+  const _InlineError({
+    required this.state,
+    required this.onRetry,
+    this.onLogin,
+  });
 
   final SearchState state;
   final VoidCallback onRetry;
+  final VoidCallback? onLogin;
 
   @override
   Widget build(BuildContext context) {
@@ -424,7 +455,13 @@ class _InlineError extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (state.retryAvailable)
+            if (state.failure?.isAuthExpired == true && onLogin != null)
+              TextButton(
+                key: const Key('search.login.more'),
+                onPressed: onLogin,
+                child: const Text('去登录'),
+              )
+            else if (state.retryAvailable)
               TextButton(
                 key: const Key('search.retry.more'),
                 onPressed: onRetry,
@@ -435,4 +472,20 @@ class _InlineError extends StatelessWidget {
       ),
     );
   }
+}
+
+IconData _failureIcon(MusicFailure? failure) {
+  if (failure == null) {
+    return Icons.error_outline;
+  }
+  if (failure.isAuthExpired) {
+    return Icons.lock_outline;
+  }
+  if (failure.kind == MusicFailureKind.rateLimited) {
+    return Icons.hourglass_top;
+  }
+  if (failure.isNetwork) {
+    return Icons.wifi_off;
+  }
+  return Icons.error_outline;
 }
