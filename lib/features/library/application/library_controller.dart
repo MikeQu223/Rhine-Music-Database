@@ -7,6 +7,7 @@ import '../../../domain/models/account.dart';
 import '../../../domain/models/library_item.dart';
 import '../../../domain/models/page_result.dart';
 import '../../../domain/music_failure.dart';
+import '../../../domain/provider.dart';
 import '../domain/library_capabilities.dart';
 import '../domain/library_gateway.dart';
 import '../domain/library_limits.dart';

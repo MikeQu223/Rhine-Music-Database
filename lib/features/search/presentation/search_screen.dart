@@ -3,7 +3,7 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide SearchController;
 
 import '../../../domain/models/library_item.dart';
 import '../../../domain/music_failure.dart';

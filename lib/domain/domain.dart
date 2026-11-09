@@ -3,6 +3,7 @@ library;
 
 export 'library_source.dart';
 export 'models/account.dart';
+export 'models/detail_result.dart';
 export 'models/library_item.dart';
 export 'models/lyrics.dart';
 export 'models/page_result.dart';
