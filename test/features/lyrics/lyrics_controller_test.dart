@@ -207,22 +207,46 @@ void main() {
     expect(repository.sources.last, isNull);
   });
 
-  test('同一曲目非 retry 重载保留单曲偏移并回退缓存', () async {
+  test('同一曲目 retry 失败时回退缓存并保留文档与单曲偏移', () async {
     final repository = FakeLyricsRepository(document: simpleDocument());
     final controller = LyricsController(repository: repository);
     final track = makeTrack('s1');
     await controller.load(track);
+    final cached = controller.document;
     controller.adjustOffset(const Duration(seconds: 2));
+    controller.sync(const Duration(seconds: 3));
+    expect(controller.activeIndex, 1);
 
     repository.failure = StateError('bad');
     await controller.load(track, retry: true);
-    expect(controller.status, LyricsStatus.error);
-    expect(controller.offset, const Duration(seconds: 2));
 
-    repository.failure = null;
-    await controller.load(track);
+    // retry 失败但仍有缓存时必须回退旧歌词：保持 ready，而不是把唯一副本丢成 error。
     expect(controller.status, LyricsStatus.ready);
+    expect(controller.errorMessage, isNull);
+    expect(controller.statusMessage, isEmpty);
+    expect(controller.document, same(cached));
+    expect(controller.lines.first.text, '第一句');
+    expect(controller.cachedKeys, contains('netease:s1'));
+    expect(repository.calls, 2);
+
+    // 偏移保持：行号与点击跳转仍按 2s 单曲偏移换算。
     expect(controller.offset, const Duration(seconds: 2));
+    expect(controller.activeIndex, 1);
+    expect(
+      controller.seekPositionForLine(1),
+      const Duration(seconds: 3),
+    );
+
+    // 真正重试成功后新文档取代缓存，且单曲偏移不被重置。
+    repository.failure = null;
+    repository.document = makeDocument(
+      lines: <LyricLine>[makeLine(0, text: '新第一句')],
+    );
+    await controller.load(track, retry: true);
+    expect(controller.status, LyricsStatus.ready);
+    expect(controller.lines.single.text, '新第一句');
+    expect(controller.offset, const Duration(seconds: 2));
+    expect(repository.calls, 3);
   });
 
   test('空错误文案回落到默认提示', () async {
