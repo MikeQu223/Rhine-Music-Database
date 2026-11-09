@@ -116,7 +116,11 @@ class _AppShellState extends State<AppShell> {
           ),
         ],
       ),
-      playerBar: _PlayerBar(composition: composition, onOpenQueue: _openQueue),
+      playerBar: _PlayerBar(
+        composition: composition,
+        onOpenQueue: _openQueue,
+        onOpenLyrics: _openLyrics,
+      ),
       indexBuilder: (BuildContext context, int index) {
         switch (index) {
           case 0:
@@ -201,13 +205,64 @@ class _AppShellState extends State<AppShell> {
       onClearUpcoming: composition.queue.clearUpcoming,
     );
   }
+
+  /// 两个歌词入口共用：真实当前曲目 + 安全 seek 回调。
+  Future<void> _openLyrics() {
+    return composition.router.openLyrics(
+      composition.lyrics,
+      track: composition.playback.current,
+      onSeek: _seekLyricsTo,
+    );
+  }
+
+  /// 歌词行点击只在可 seek 且时长已知时按比例 seek；加载中/试听未就绪直接忽略，
+  /// 绝不因点击触发新的播放。
+  void _seekLyricsTo(Duration position) {
+    final double? fraction = lyricsSeekFraction(
+      seekable: composition.playback.seekable,
+      duration: composition.playback.duration,
+      position: position,
+    );
+    if (fraction == null) {
+      return;
+    }
+    unawaited(composition.playback.seekFraction(fraction));
+  }
+}
+
+/// 歌词行时间点到 seek 比例的换算：不可 seek、时长未知时返回 null。
+///
+/// 结果始终落在 0..1，试听片段只会 seek 到片段自身时长之内，不会越过 preview；
+/// 函数本身不触碰播放状态，因此点击歌词不会制造播放。
+double? lyricsSeekFraction({
+  required bool seekable,
+  required Duration duration,
+  required Duration position,
+}) {
+  if (!seekable || duration <= Duration.zero) {
+    return null;
+  }
+  final int total = duration.inMilliseconds;
+  final int offset = position.inMilliseconds;
+  if (offset <= 0) {
+    return 0.0;
+  }
+  if (offset >= total) {
+    return 1.0;
+  }
+  return offset / total;
 }
 
 class _PlayerBar extends StatelessWidget {
-  const _PlayerBar({required this.composition, required this.onOpenQueue});
+  const _PlayerBar({
+    required this.composition,
+    required this.onOpenQueue,
+    required this.onOpenLyrics,
+  });
 
   final AppComposition composition;
   final Future<void> Function() onOpenQueue;
+  final Future<void> Function() onOpenLyrics;
 
   @override
   Widget build(BuildContext context) {
@@ -231,9 +286,7 @@ class _PlayerBar extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             GestureDetector(
-              onTap: () => unawaited(
-                composition.router.openLyrics(composition.lyrics, track: current),
-              ),
+              onTap: () => unawaited(onOpenLyrics()),
               onLongPress: () => unawaited(onOpenQueue()),
               child: RhinePlayerBar(
                 title: current?.title ?? '未在播放',
@@ -275,9 +328,7 @@ class _PlayerBar extends StatelessWidget {
                 ),
                 TextButton(
                   key: const ValueKey<String>('shell.player.lyrics'),
-                  onPressed: () => unawaited(
-                    composition.router.openLyrics(composition.lyrics, track: current),
-                  ),
+                  onPressed: () => unawaited(onOpenLyrics()),
                   child: const Text('歌词'),
                 ),
                 TextButton(
