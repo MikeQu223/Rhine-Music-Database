@@ -116,7 +116,7 @@ class _AppShellState extends State<AppShell> {
           ),
         ],
       ),
-      playerBar: _PlayerBar(composition: composition),
+      playerBar: _PlayerBar(composition: composition, onOpenQueue: _openQueue),
       indexBuilder: (BuildContext context, int index) {
         switch (index) {
           case 0:
@@ -204,9 +204,10 @@ class _AppShellState extends State<AppShell> {
 }
 
 class _PlayerBar extends StatelessWidget {
-  const _PlayerBar({required this.composition});
+  const _PlayerBar({required this.composition, required this.onOpenQueue});
 
   final AppComposition composition;
+  final Future<void> Function() onOpenQueue;
 
   @override
   Widget build(BuildContext context) {
@@ -233,7 +234,7 @@ class _PlayerBar extends StatelessWidget {
               onTap: () => unawaited(
                 composition.router.openLyrics(composition.lyrics, track: current),
               ),
-              onLongPress: () => unawaited(_openQueue()),
+              onLongPress: () => unawaited(onOpenQueue()),
               child: RhinePlayerBar(
                 title: current?.title ?? '未在播放',
                 artist: current?.artistsLabel ?? '选择一首歌开始',
@@ -269,7 +270,7 @@ class _PlayerBar extends StatelessWidget {
                 ),
                 TextButton(
                   key: const ValueKey<String>('shell.player.queue'),
-                  onPressed: () => unawaited(_openQueue()),
+                  onPressed: () => unawaited(onOpenQueue()),
                   child: const Text('队列'),
                 ),
                 TextButton(
