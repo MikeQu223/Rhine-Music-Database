@@ -46,12 +46,14 @@ dependencies:
   # M0 §3.8: cached cover images (cached_network_image).
   #
   # These are constraint declarations taken from inspected artifacts, not a
-  # resolution result: pubspec.lock has not been regenerated, so none of these
-  # packages has a locked version or sha256 entry yet. No pub get, Gradle
-  # configuration, build, analyze, test or device run has been performed, and
-  # no compatibility claim is made here. Archive evidence (pub.dev metadata,
-  # archive sha256, Android build file per version) is recorded in
-  # docs/superpowers/reports/2026-11-08-flutter-config-assets.md §4.5.
+  # resolution result at the time they were written (ab89fa7): pubspec.lock had
+  # not then been regenerated and none of these packages had a locked version.
+  # The APK build baseline 4d43410 has since run a real `flutter pub get`
+  # (exit 0) and committed a 111-package lock; 0a1f554 carries that lock and
+  # produced a Dart-level debug APK without NodeHost. No Gradle, analyze, test
+  # or device run has been performed, and no compatibility claim is made here.
+  # Archive evidence (pub.dev metadata, archive sha256, Android build file per
+  # version) is recorded in docs/superpowers/reports/2026-11-08-flutter-config-assets.md §4.5.
   #
   # Exact versions (no `^`) keep resolution on the inspected archives:
   #   just_audio 0.10.6             sdk ^3.6.0  / flutter >=3.27.0
@@ -76,11 +78,10 @@ dependencies:
   # flutter 3.47.0, leaving only a 0.0.8 margin. Pinning foundation would
   # require a dependency_overrides entry, which is not added here.
   #
-  # Still pending and deliberately not done here: `flutter pub get` and lock
-  # regeneration, which would add the plugin closure (jni, objective_c,
-  # sqflite, rxdart, http, uuid, ...) and rewrite existing lock entries such as
-  # meta 1.18.3. Until that runs, pubspec.lock still describes only the
-  # pre-existing package set.
+  # Historical note (ab89fa7): `flutter pub get` and lock regeneration were
+  # deliberately not done at the time these constraints were written. That gap
+  # is closed at the lock layer by baseline 4d43410 (111-package lock, exit 0);
+  # dependency, licence and release audit remain PENDING.
   just_audio: 0.10.6
   audio_service: 0.18.19
   audio_session: 0.2.4
