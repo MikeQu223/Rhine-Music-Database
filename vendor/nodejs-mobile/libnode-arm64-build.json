@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "abi": "arm64-v8a",
+  "name": "Rhine NodeHost arm64 runtime (source-built, 16 KB page compatible)",
+  "license": "licenses/nodejs-mobile/LICENSE",
+  "libnodeSha256": "ff743a32e427755846638cbac71cef8b642aee605aa143fe7aa7ed8f778f2805",
+  "libnodeBytes": 62499848,
+  "source": {
+    "repository": "https://github.com/nodejs-mobile/nodejs-mobile",
+    "commit": "d9552e0e01ed5bdbe12a31d1ce6c0877a4f39580",
+    "nodeVersion": "18.20.4",
+    "archive": "https://codeload.github.com/nodejs-mobile/nodejs-mobile/tar.gz/d9552e0e01ed5bdbe12a31d1ce6c0877a4f39580",
+    "archiveSha256": "e27d6aad2551b47d81fff65fa7027358435fd7a9761869a302baabf4b84b2983",
+    "upstreamFix": "nodejs-mobile main PR #154; .github/workflows/build-mobile.yml sets LDFLAGS=-Wl,-z,max-page-size=16384 and runs ./tools/android_build.sh <ndk> 24 <arch>"
+  },
+  "toolchain": {
+    "ndkRevision": "24.0.8215888",
+    "ndkArchiveSha256": "caac638f060347c9aae994e718ba00bb18413498d8e0ad4e12e1482964032997",
+    "python": "3.11.17",
+    "hostCc": "gcc (GCC) 16.2.1 20260810"
+  },
+  "build": {
+    "script": "scripts/build-libnode-android.sh",
+    "command": "./android-configure <ndk> 24 arm64 && make -j6",
+    "ldflags": "-Wl,-z,max-page-size=16384",
+    "jobs": 6,
+    "builtAt": "2026-11-09T01:52:45Z"
+  },
+  "artifact": {
+    "path": "output/native/arm64-v8a/libnode.so",
+    "sha256": "ff743a32e427755846638cbac71cef8b642aee605aa143fe7aa7ed8f778f2805",
+    "bytes": 62499848,
+    "elfClass": "ELF64",
+    "elfMachine": "AArch64",
+    "elfType": "DYN",
+    "loadAligns": [
+      "0x4000",
+      "0x4000",
+      "0x4000",
+      "0x4000"
+    ],
+    "nodeStartSymbol": "_ZN4node5StartEiPPc",
+    "needed": [
+      "libm.so",
+      "libdl.so",
+      "liblog.so",
+      "libc++_shared.so",
+      "libc.so"
+    ]
+  },
+  "notes": [
+    "libnode.so is generated build output and is not committed; copy it from artifact.path into android/app/src/main/jniLibs/arm64-v8a/libnode.so and verify sha256 before packaging.",
+    "Static ELF alignment evidence only; 16 KB page runtime still requires device verification and is not claimed here.",
+    "Do not substitute the pinned nodejs-mobile v18.20.4 prebuilt libnode (4 KB LOAD alignment, sha256 7c9073…) for this artifact."
+  ]
+}
