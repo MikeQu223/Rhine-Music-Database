@@ -18,6 +18,8 @@ class DetailFact {
 
 /// 详情页需要的外部动作；由 M3/M4 的会话层注入，本模块不实现业务。
 abstract class ContentDetailActions {
+  const ContentDetailActions();
+
   Future<void> play(MediaItem item, {required bool replaceQueue}) async {}
   Future<void> playTrack(Track track, {required List<Track> queue}) async {}
   Future<void> setLiked(Track track, {required bool liked}) async {}
@@ -48,7 +50,7 @@ class ContentDetailController extends ChangeNotifier {
     this.qualityLabel = '',
     this.previewOnly = false,
     bool liked = false,
-    this.subscribed,
+    bool? subscribed,
     bool canLike = true,
     this.canSubscribe = true,
     this.editablePlaylist = false,
@@ -61,7 +63,8 @@ class ContentDetailController extends ChangeNotifier {
     this.fetchMoreAlbums,
     bool albumsMore = false,
     List<Album> moreAlbums = const <Album>[],
-  })  : _canLike = canLike,
+  })  : _subscribed = subscribed,
+        _canLike = canLike,
         _albumsMore = albumsMore,
         _directoryLoading = directoryLoading,
         _trackCount = trackCount,

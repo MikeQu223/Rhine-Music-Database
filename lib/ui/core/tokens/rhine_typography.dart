@@ -33,7 +33,7 @@ abstract final class RhineTypeface {
     'Noto Sans Symbols 2',
   ];
 
-  static const Map<FontWeight, String> assetsByWeight = <FontWeight, String>{
+  static final Map<FontWeight, String> assetsByWeight = <FontWeight, String>{
     light: lightAsset,
     regular: regularAsset,
     demibold: demiboldAsset,

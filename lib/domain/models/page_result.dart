@@ -48,7 +48,7 @@ class DiscoverArea {
 
 class PageResult<T> {
   const PageResult({
-    this.items = const <T>[],
+    this.items = const <Never>[],
     this.total = 0,
     this.rawCount = 0,
     this.more = false,

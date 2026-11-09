@@ -1,5 +1,6 @@
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show lerpDouble;
 
 /// Motion tokens. Durations are intentionally short and quiet: the Qt build
 /// used 80-180 ms fades and 220-300 ms sheet/page settles.

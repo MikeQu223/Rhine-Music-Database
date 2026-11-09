@@ -470,7 +470,7 @@ class SessionPersistenceController {
     _applying = true;
     try {
       await runZoned(
-        () => apply(snapshot),
+        () => apply(snapshot!),
         zoneValues: <Object?, Object?>{_applyZoneKey: true},
       );
     } catch (error, stackTrace) {
