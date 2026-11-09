@@ -156,7 +156,7 @@ final class FixtureCamera extends Camera {
       dx: dx,
       viewportHeight: viewportHeight,
     );
-    _orbitPitch += SceneInputContract.rotateRadiansForPixels(
+    _orbitPitch -= SceneInputContract.rotateRadiansForPixels(
       dx: dy,
       viewportHeight: viewportHeight,
     );
@@ -184,7 +184,7 @@ final class FixtureCamera extends Camera {
     );
     final right = _view.getRow(0).xyz.normalized();
     final up = _view.getRow(1).xyz.normalized();
-    final next = _pan + right * (dx * scale) + up * (-dy * scale);
+    final next = _pan + right * (dx * scale) + up * (dy * scale);
     final maxPan = SceneInputContract.maxPanDistance;
     _pan = next.length > maxPan ? next.normalized() * maxPan : next;
     _userDirty = true;
