@@ -804,6 +804,281 @@ void main() {
     expect(platform.startRequests, hasLength(1), reason: 'start 超时后不得重试');
   });
 
+  test('worker_start_timeout 后旧 worker 仍存活：重试 stop 旧 session，换新 session', () async {
+    await channel.close();
+    channel = NodeHostBridgeChannel(
+      platform: platform,
+      edition: KugouEdition.standard,
+      log: logs.add,
+      workerStartTimeout: const Duration(milliseconds: 200),
+    );
+    final Future<void> firstStart = channel.start();
+    final Future<void> firstFailure = expectLater(
+      firstStart,
+      throwsA(
+        isA<NodeHostBridgeException>().having(
+          (NodeHostBridgeException error) => error.code,
+          'code',
+          'worker_start_timeout',
+        ),
+      ),
+    );
+    final _StartRequest request =
+        await platform.firstStart.future.timeout(const Duration(seconds: 2));
+    final Socket socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(socket.destroy);
+    final _LineReader reader = _LineReader(socket);
+    socket.add(_frame(<String, Object?>{'token': request.token}));
+    final Map<String, Object?> firstStartFrame = await reader.next();
+    expect(firstStartFrame['type'], 'start');
+    final String firstSession = firstStartFrame['session']! as String;
+    // 旧 worker 留一条未完成半行；换 session 后不得拼到新 worker 输出。
+    socket.add(utf8.encode(
+      '{"type":"output","session":"' + firstSession + '","data":"',
+    ));
+    await firstFailure.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isFalse);
+    expect(channel.isFatal, isFalse, reason: 'worker 启动超时不得升级为原生 fatal');
+    expect(platform.startRequests, hasLength(1), reason: '重试不得重开物理 runtime');
+
+    final Future<void> retryStart = channel.start();
+    final Map<String, Object?> stopFrame = await reader.next();
+    expect(stopFrame['type'], 'stop');
+    expect(stopFrame['session'], firstSession);
+    final Map<String, Object?> secondStartFrame = await reader.next();
+    expect(secondStartFrame['type'], 'start');
+    final String secondSession = secondStartFrame['session']! as String;
+    expect(secondSession, isNot(firstSession));
+    expect(channel.generation, 2);
+
+    // runtime terminate 旧 worker 后会以旧 session 回 finished；旧帧必须被丢弃，
+    // 旧 session 的迟到 started 也不能完成新尝试（新 decoder 按 session 过滤）。
+    socket.add(_frame(<String, Object?>{
+      'type': 'finished',
+      'session': firstSession,
+      'exitCode': 0,
+    }));
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': firstSession,
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(channel.isReady, isFalse);
+    expect(channel.isFatal, isFalse);
+
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': secondSession,
+    }));
+    await retryStart.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1), reason: '新 worker 复用同一原生 runtime');
+
+    final Future<BridgeEnvelope> envelopeFuture = channel.envelopes.first;
+    socket.add(_outputFrame(
+      secondSession,
+      '{"id":91,"body":{"ok":true}}\n',
+    ));
+    final BridgeEnvelope envelope =
+        await envelopeFuture.timeout(const Duration(seconds: 2));
+    expect(envelope.id, 91, reason: '旧半行不得污染新 worker 的第一帧');
+    await reader.cancel();
+  });
+
+  test('worker_error 后旧 worker 仍存活：重试 stop 旧 session，换新 session', () async {
+    await channel.close();
+    channel = NodeHostBridgeChannel(
+      platform: platform,
+      edition: KugouEdition.standard,
+      log: logs.add,
+      workerStartTimeout: const Duration(seconds: 5),
+    );
+    final Future<void> firstStart = channel.start();
+    final Future<void> firstFailure = expectLater(
+      firstStart,
+      throwsA(
+        isA<NodeHostBridgeException>().having(
+          (NodeHostBridgeException error) => error.code,
+          'code',
+          'worker_error',
+        ),
+      ),
+    );
+    final _StartRequest request =
+        await platform.firstStart.future.timeout(const Duration(seconds: 2));
+    final Socket socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(socket.destroy);
+    final _LineReader reader = _LineReader(socket);
+    socket.add(_frame(<String, Object?>{'token': request.token}));
+    final Map<String, Object?> firstStartFrame = await reader.next();
+    expect(firstStartFrame['type'], 'start');
+    final String firstSession = firstStartFrame['session']! as String;
+    socket.add(_frame(<String, Object?>{
+      'type': 'error',
+      'session': firstSession,
+      'detail': 'worker boom',
+    }));
+    await firstFailure.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isFalse);
+    expect(channel.isFatal, isFalse, reason: 'worker_error 不得升级为原生 fatal');
+    expect(platform.startRequests, hasLength(1));
+
+    final Future<void> retryStart = channel.start();
+    final Map<String, Object?> stopFrame = await reader.next();
+    expect(stopFrame['type'], 'stop');
+    expect(stopFrame['session'], firstSession);
+    final Map<String, Object?> secondStartFrame = await reader.next();
+    expect(secondStartFrame['type'], 'start');
+    final String secondSession = secondStartFrame['session']! as String;
+    expect(secondSession, isNot(firstSession));
+
+    socket.add(_frame(<String, Object?>{
+      'type': 'finished',
+      'session': firstSession,
+      'exitCode': 1,
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(channel.isFatal, isFalse);
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': secondSession,
+    }));
+    await retryStart.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1));
+    await reader.cancel();
+  });
+
+  test('正常 finished 后再次 start 复用同一 session，不发 stop、不重开原生', () async {
+    final _ReadySocket ready = await _openReady();
+    addTearDown(ready.socket.destroy);
+    final Future<BridgeLifecycleEvent> exited = channel.lifecycle.firstWhere(
+      (BridgeLifecycleEvent event) =>
+          event.kind == BridgeLifecycleKind.workerExited,
+    );
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'finished',
+      'session': ready.session,
+      'exitCode': 0,
+    }));
+    await exited.timeout(const Duration(seconds: 2));
+    final int generation = channel.generation;
+
+    final Future<void> startAgain = channel.start();
+    final Map<String, Object?> startFrame = await ready.reader.next();
+    expect(startFrame['type'], 'start', reason: '正常退出后只重发 start，不得发送 stop');
+    expect(startFrame['session'], ready.session);
+    expect(channel.generation, generation);
+    ready.socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': ready.session,
+    }));
+    await startAgain.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1));
+    await ready.reader.cancel();
+  });
+
+  test('并发 start/restart 共享 future，物理 native start 只发生一次', () async {
+    final Future<void> firstStart = channel.start();
+    final Future<void> secondStart = channel.start();
+    expect(identical(firstStart, secondStart), isTrue);
+    final _StartRequest request =
+        await platform.firstStart.future.timeout(const Duration(seconds: 2));
+    final Socket socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(socket.destroy);
+    final _LineReader reader = _LineReader(socket);
+    socket.add(_frame(<String, Object?>{'token': request.token}));
+    final Map<String, Object?> firstStartFrame = await reader.next();
+    expect(firstStartFrame['type'], 'start');
+    final String session = firstStartFrame['session']! as String;
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': session,
+    }));
+    await Future.wait(<Future<void>>[firstStart, secondStart])
+        .timeout(const Duration(seconds: 2));
+    expect(platform.startRequests, hasLength(1));
+    expect(platform.prepareCalls, 1);
+
+    final Future<void> restartFirst = channel.restart();
+    final Future<void> restartSecond = channel.restart();
+    final Future<void> startDuringRestart = channel.start();
+    expect(identical(restartFirst, restartSecond), isTrue);
+    expect(identical(restartFirst, startDuringRestart), isTrue);
+
+    final Map<String, Object?> stopFrame = await reader.next();
+    expect(stopFrame['type'], 'stop');
+    expect(stopFrame['session'], session);
+    final Map<String, Object?> secondStartFrame = await reader.next();
+    expect(secondStartFrame['type'], 'start');
+    final String nextSession = secondStartFrame['session']! as String;
+    expect(nextSession, isNot(session));
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': nextSession,
+    }));
+    await Future.wait(<Future<void>>[
+      restartFirst,
+      restartSecond,
+      startDuringRestart,
+    ]).timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1), reason: 'restart 复用同一原生 runtime');
+    await reader.cancel();
+  });
+
+  test('start 在途时 restart 等 start 结束后才 stop/start，不重复原生 start', () async {
+    final Future<void> startFuture = channel.start();
+    final _StartRequest request =
+        await platform.firstStart.future.timeout(const Duration(seconds: 2));
+    final Socket socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      request.port,
+    );
+    addTearDown(socket.destroy);
+    final _LineReader reader = _LineReader(socket);
+    socket.add(_frame(<String, Object?>{'token': request.token}));
+    final Map<String, Object?> firstStartFrame = await reader.next();
+    expect(firstStartFrame['type'], 'start');
+    final String session = firstStartFrame['session']! as String;
+
+    final Future<void> restartFuture = channel.restart();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(channel.isReady, isFalse);
+
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': session,
+    }));
+    await startFuture.timeout(const Duration(seconds: 2));
+
+    final Map<String, Object?> stopFrame = await reader.next();
+    expect(stopFrame['type'], 'stop');
+    expect(stopFrame['session'], session);
+    final Map<String, Object?> secondStartFrame = await reader.next();
+    expect(secondStartFrame['type'], 'start');
+    final String nextSession = secondStartFrame['session']! as String;
+    expect(nextSession, isNot(session));
+    socket.add(_frame(<String, Object?>{
+      'type': 'started',
+      'session': nextSession,
+    }));
+    await restartFuture.timeout(const Duration(seconds: 2));
+    expect(channel.isReady, isTrue);
+    expect(platform.startRequests, hasLength(1), reason: 'start 在途时 restart 不得重开原生');
+    await reader.cancel();
+  });
+
   Future<_ReadySocket> _openReady() async {
     final Future<void> startFuture = channel.start();
     final _StartRequest request =
