@@ -5,6 +5,10 @@ set_target_properties(RhineMusicDatabase PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${
 if(WIN32)
     target_link_libraries(RhineMusicDatabase PRIVATE xinput9_1_0)
 endif()
+# T12 候选B：Qt 离屏纹理宿主。必须放在 qt_add_executable() 之后——porting/CMakeLists.txt
+# 只向已存在的 RhineMusicDatabase 追加源文件，不自己建 target。
+add_subdirectory(porting)
+
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(qml/PerformancePanel.qml PROPERTIES QT_RESOURCE_ALIAS PerformancePanel.qml)
 set_source_files_properties(qml/WindowChrome.qml PROPERTIES QT_RESOURCE_ALIAS WindowChrome.qml)
