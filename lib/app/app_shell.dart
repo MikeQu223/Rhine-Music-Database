@@ -253,6 +253,19 @@ double? lyricsSeekFraction({
   return offset / total;
 }
 
+/// 普通播放条进度 seek 的可用性：没有当前曲目、加载中、失败、引擎未就绪或
+/// 时长未知时一律禁用，避免向 PlaybackController 发出无意义或越界请求。
+/// 试听/preview 时 duration 就是片段时长，比例 seek 不会越过片段。
+bool playerSeekEnabled({
+  required bool hasCurrent,
+  required bool seekable,
+  required bool loading,
+  required bool failed,
+  required Duration duration,
+}) {
+  return hasCurrent && seekable && !loading && !failed && duration > Duration.zero;
+}
+
 class _PlayerBar extends StatelessWidget {
   const _PlayerBar({
     required this.composition,
@@ -282,6 +295,13 @@ class _PlayerBar extends StatelessWidget {
             : (position.inMilliseconds / duration.inMilliseconds)
                 .clamp(0.0, 1.0)
                 .toDouble();
+        final bool seekEnabled = playerSeekEnabled(
+          hasCurrent: current != null,
+          seekable: composition.playback.seekable,
+          loading: composition.playback.loading,
+          failed: composition.playback.failed,
+          duration: duration,
+        );
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -298,6 +318,9 @@ class _PlayerBar extends StatelessWidget {
                 onPlayPause: current == null ? null : composition.playback.toggle,
                 onNext: current == null ? null : composition.playback.next,
                 onPrevious: current == null ? null : composition.playback.previous,
+                onSeek: (double fraction) =>
+                    unawaited(composition.playback.seekFraction(fraction)),
+                seekEnabled: seekEnabled,
               ),
             ),
             Row(
