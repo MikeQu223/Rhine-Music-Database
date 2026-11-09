@@ -1175,14 +1175,14 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       text = text.replaceAll(token, '[redacted-token]');
     }
     // Authorization/Cookie 的值可能带空格（Bearer xxx、多个 cookie），整行脱敏。
-    text = text.replaceAll(
+    text = text.replaceAllMapped(
       RegExp(
         r'(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]*',
         caseSensitive: false,
       ),
       (Match match) => (match[1] ?? 'secret') + '=[redacted]',
     );
-    text = text.replaceAll(
+    text = text.replaceAllMapped(
       RegExp(
         r'(token|access_token|refresh_token|password|secret|MUSIC_U|qqmusic_key|kugou_token)\s*[:=]\s*[^\s,;]+',
         caseSensitive: false,
