@@ -415,18 +415,22 @@ class _SmsSection extends StatelessWidget {
           children: <Widget>[
             FilledButton(
               key: const ValueKey<String>('accounts.login.submit'),
-              onPressed: state.phase == LoginPhase.confirming
-                  ? null
-                  : () {
-                      FocusScope.of(context).unfocus();
-                      unawaited(session.login.submitSmsCode(
-                        phone: phone.text,
-                        captcha: captcha.text,
-                      ));
-                    },
-              child: Text(
-                state.phase == LoginPhase.confirming ? '正在登录…' : '登录',
-              ),
+              onPressed:
+                  state.phase == LoginPhase.confirming ||
+                          state.phase == LoginPhase.preparing
+                      ? null
+                      : () {
+                          FocusScope.of(context).unfocus();
+                          unawaited(session.login.submitSmsCode(
+                            phone: phone.text,
+                            captcha: captcha.text,
+                          ));
+                        },
+              child: Text(switch (state.phase) {
+                LoginPhase.confirming => '正在登录…',
+                LoginPhase.preparing => '正在发送…',
+                _ => '登录',
+              }),
             ),
             OutlinedButton(
               key: const ValueKey<String>('accounts.login.cancel'),

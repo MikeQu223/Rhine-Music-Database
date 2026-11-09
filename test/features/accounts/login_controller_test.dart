@@ -149,6 +149,65 @@ void main() {
       expect(controller.state.phase, LoginPhase.idle);
       expect(controller.state.qrKey, isEmpty);
     });
+
+    test('迟到的取消不得覆盖更新一代的二维码', () async {
+      await controller.startQr(LoginMethod.neteaseQr);
+      expect(controller.state.qrKey, 'qr-key');
+
+      gateway.blockCancels = true;
+      final staleCancel = controller.cancel(silent: true);
+      await clock.flushMicrotasks();
+      expect(gateway.cancelGates, hasLength(1));
+
+      gateway.ticket = const QrTicket(key: 'qr-new', image: qrDataUri);
+      final newStart = controller.startQr(LoginMethod.qqQr);
+      await clock.flushMicrotasks();
+      expect(gateway.cancelGates, hasLength(2));
+
+      // 先让新一次开始完成取消并成功创建二维码。
+      gateway.cancelGates[1].complete();
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.waiting);
+      expect(controller.state.qrKey, 'qr-new');
+
+      // 再放行最初的取消：它已过期，不能把新二维码清回 idle。
+      gateway.cancelGates[0].complete();
+      await staleCancel;
+      await newStart;
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.waiting);
+      expect(controller.state.qrKey, 'qr-new');
+      expect(controller.state.status, LoginMethod.qqQr.scanHint);
+    });
+
+    test('重叠的二维码创建会回收被取代的孤儿票据', () async {
+      final firstGate = Completer<QrTicket>();
+      final secondGate = Completer<QrTicket>();
+      gateway.createGates.addAll(<Completer<QrTicket>>[firstGate, secondGate]);
+
+      final first = controller.startQr(LoginMethod.neteaseQr);
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.preparing);
+
+      final second = controller.startQr(LoginMethod.qqQr);
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.preparing);
+
+      // 后发起的创建先完成：它才是当前有效二维码。
+      secondGate.complete(const QrTicket(key: 'second', image: qrDataUri));
+      await clock.flushMicrotasks();
+      expect(controller.state.qrKey, 'second');
+      expect(controller.state.phase, LoginPhase.waiting);
+
+      // 先发起的迟到结果必须被回收，而不是留在上游成为孤儿。
+      firstGate.complete(const QrTicket(key: 'first', image: qrDataUri));
+      await first;
+      await second;
+      await clock.flushMicrotasks();
+      expect(gateway.cancelKeys, <String>['first']);
+      expect(controller.state.qrKey, 'second');
+      expect(controller.state.phase, LoginPhase.waiting);
+    });
   });
 
   group('LoginController 短信', () {
@@ -450,6 +509,36 @@ void main() {
       await clock.flushMicrotasks();
       expect(controller.state.phase, LoginPhase.success);
       expect(controller.state.account?.uid, 'sms-9');
+    });
+
+    test('验证码发送中提交短信登录被忽略', () async {
+      final clock = FakeLoginClock();
+      final gateway = FakeLoginGateway();
+      final controller = LoginController(
+        gateway: gateway,
+        store: newStore(),
+        clock: clock,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.startSms(LoginMethod.neteaseSms);
+      final sendGate = Completer<void>();
+      gateway.sendSmsGate = sendGate;
+      final sending = controller.sendSmsCode('13800138000');
+      await clock.flushMicrotasks();
+      expect(controller.state.phase, LoginPhase.preparing);
+
+      await controller.submitSmsCode(
+        phone: '13800138000',
+        captcha: '1234',
+      );
+      expect(gateway.smsLoginCalls, 0);
+      expect(controller.state.phase, LoginPhase.preparing);
+
+      sendGate.complete();
+      await sending;
+      expect(controller.state.phase, LoginPhase.idle);
+      expect(controller.state.status, contains('验证码已发送'));
     });
 
     test('写入期间取消会回滚迟到缓存并保持取消态', () async {

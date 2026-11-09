@@ -94,6 +94,9 @@ class FakeLoginGateway implements LoginGateway {
   QrTicket ticket = const QrTicket(key: 'qr-key', image: qrDataUri);
   Object? createError;
   Completer<QrTicket>? createGate;
+
+  /// 按调用顺序依次消费的创建门；用于让两次 startQr 的创建结果分别落地。
+  final List<Completer<QrTicket>> createGates = <Completer<QrTicket>>[];
   final List<LoginMethod> createdMethods = <LoginMethod>[];
 
   final List<QrPollResult> pollResults = <QrPollResult>[];
@@ -108,6 +111,7 @@ class FakeLoginGateway implements LoginGateway {
   int sendSmsCalls = 0;
   final List<String> sentPhones = <String>[];
   Object? sendSmsError;
+  Completer<void>? sendSmsGate;
 
   int smsLoginCalls = 0;
   Account? smsAccount;
@@ -135,6 +139,9 @@ class FakeLoginGateway implements LoginGateway {
     final error = createError;
     if (error != null) {
       throw error;
+    }
+    if (createGates.isNotEmpty) {
+      return createGates.removeAt(0).future;
     }
     final gate = createGate;
     if (gate != null) {
@@ -181,6 +188,10 @@ class FakeLoginGateway implements LoginGateway {
     final error = sendSmsError;
     if (error != null) {
       throw error;
+    }
+    final gate = sendSmsGate;
+    if (gate != null) {
+      await gate.future;
     }
   }
 

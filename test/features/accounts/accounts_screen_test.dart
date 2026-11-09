@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/domain/music_failure.dart';
@@ -121,6 +123,47 @@ void main() {
     expect(session.isSignedIn, isTrue);
     expect(find.text('短信用户'), findsWidgets);
     expect(find.text('UID sms-1'), findsOneWidget);
+  });
+
+  testWidgets('短信发送中提交按钮禁用，不会提前发起登录', (tester) async {
+    final gateway = FakeLoginGateway();
+    final session = await pumpScreen(tester, gateway: gateway);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('accounts.login.method.neteaseSms')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('accounts.login.phone')),
+      '13800138000',
+    );
+    await tester.pump();
+
+    final sendGate = Completer<void>();
+    gateway.sendSmsGate = sendGate;
+    await tester.tap(find.byKey(const ValueKey<String>('accounts.login.send')));
+    await tester.pump();
+
+    expect(session.loginState.phase, LoginPhase.preparing);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey<String>('accounts.login.submit')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(find.text('正在发送…'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('accounts.login.submit')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(gateway.smsLoginCalls, 0);
+
+    sendGate.complete();
+    await tester.pumpAndSettle();
+    expect(session.loginState.phase, LoginPhase.idle);
   });
 
   testWidgets('退出登录二次确认并清账号卡片', (tester) async {
