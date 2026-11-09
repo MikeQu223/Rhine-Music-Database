@@ -647,6 +647,59 @@ void main() {
     expect(await store.read(netease), isNotNull);
   });
 
+  test('退出失败切源后切回仍保留账号并重现失败提示', () async {
+    const netease = AccountScope(MusicProvider.netease);
+    const qq = AccountScope.forProvider(MusicProvider.qq);
+    await store.write(netease, signedIn(MusicProvider.netease, uid: 'n-1'));
+    gateway.accounts['netease'] = signedIn(MusicProvider.netease, uid: 'n-1');
+    await store.write(qq, signedIn(MusicProvider.qq, uid: 'q-1'));
+    gateway.accounts['qq'] = signedIn(MusicProvider.qq, uid: 'q-1');
+    await session.initialize();
+
+    final gate = Completer<void>();
+    gateway.logoutGate = gate;
+    final loggingOut = session.logout();
+    await clock.flushMicrotasks();
+
+    await session.switchTo(qq);
+    final qqStatus = session.status;
+
+    gateway.logoutError = failure(
+      MusicFailureKind.network,
+      message: 'keystore delete failed',
+    );
+    gate.complete();
+    await loggingOut;
+    await clock.flushMicrotasks();
+
+    expect(session.provider, MusicProvider.qq);
+    expect(session.status, qqStatus);
+    expect(session.error, isNull);
+    expect(session.isSignedIn, isTrue);
+
+    final fetchedBeforeReturn = gateway.fetchedScopes.length;
+    await session.switchTo(netease);
+
+    // 失败记录按作用域保留：切回后账号不被缓存恢复覆盖，失败提示重新可见。
+    expect(session.isSignedIn, isTrue);
+    expect(session.account.uid, 'n-1');
+    expect(session.status, '退出登录失败，退出未完成，请重试');
+    expect(session.error, contains('keystore delete failed'));
+    expect(gateway.fetchedScopes, hasLength(fetchedBeforeReturn));
+    expect(logouts, isEmpty);
+
+    gateway.logoutGate = null;
+    gateway.logoutError = null;
+    await session.logout();
+    await clock.flushMicrotasks();
+
+    // 成功重试后失败记录清除，回到未登录。
+    expect(session.isSignedIn, isFalse);
+    expect(session.status, '已退出登录');
+    expect(session.error, isNull);
+    expect(await store.read(netease), isNull);
+  });
+
   test('退出进行中切走再切回不恢复旧账号且最终清掉旧缓存', () async {
     const netease = AccountScope(MusicProvider.netease);
     const qq = AccountScope(MusicProvider.qq);
