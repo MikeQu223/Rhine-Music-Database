@@ -1,9 +1,17 @@
 # Flutter Android §7 插件与许可证来源审计
 
-- 状态：源码/许可证打包阶段完成；执行、构建、测试、锁解析、设备与发布审计全部 PENDING。
+- 状态：源码/许可证打包阶段完成；执行、构建、测试、设备、3D 第三方许可证/权限与发布审计全部 PENDING。锁解析属历史缺口：构建基线 `4d43410` 已真实 `flutter pub get`（exit 0）提交 111 包 lock，`0a1f554` 有 debug APK 编译基线但缺 NodeHost；这些均不改变本行其余 PENDING 判定。
 - 工作树：`/home/aibeto/code/Rhine-Music-Database/.agents/worktrees/flutter-license-delivery`，分支 `flutter-license-delivery`，固定基底 `cee8dab91ecf9dec8cdd5cd30673a863e2292165`。
 - 日期：2026-11-08（Asia/Shanghai）。
 - 范围：`lib/legal/**`、`assets/legal/**`、`test/legal/**`、本报告、`pubspec.yaml` 的 `assets/legal/` 单行注册。未修改 app/settings、gateway、feature、native、lock、M6 模板。
+
+> **历史快照与当前覆写（2026-11-09 追加；不改写下文原审计证据）**
+>
+> 本报告固定于基底 `cee8dab91ecf9dec8cdd5cd30673a863e2292165`（工作树 `flutter-license-delivery`），记录该时点的静态审计。当前最终树 `ab89fa7` 已在其后变化：`5dd9b6e` 将候选 A `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接入生产组合根（`lib/app/app_production.dart:108` → `lib/app/app_scene.dart:21-25`）；`pubspec.yaml` 现声明 `flutter_scene: 0.24.3`（line 99）、`flutter_gpu: sdk: flutter`（line 100-101）、`vector_math: 2.4.0`（line 102），`assets/legal/` 注册在 line 134。
+>
+> 因此下文 §3「八个声明插件」、§4「八个包一个都没有」、§7「没有声明 3D 渲染器依赖 / 没有引入任何 3D 包」均只对 `cee8dab` 时点成立，**不适用于当前 HEAD**；当前口径以 `docs/scene/M0.5-3d-gate.md` §0 与 `assets/legal/STATUS-3d-engine.txt` 为准。§4/§7 行号为当时快照、现已漂移，本报告不追改历史证据，也不把历史结论当作当前事实。3D 第三方许可证/权限审计（候选包、传递依赖、NOTICES 实际生成、发布审计）未完成，本文任何“未选型”表述都不得反推为“无 3D 依赖”。
+>
+> 依赖与构建口径（2026-11-09 续作核对）：`ab89fa7` 的 `pubspec.lock` 仅 27 包、11 个声明依赖 0 条、`vector_math` 为 transitive；构建基线 `4d43410` 已真实 `flutter pub get`（exit 0，Flutter 3.47.8 / Dart 3.13.7）提交 111 包 lock，12 项全部 `direct main`，sdks `dart >=3.13.7` / `flutter >=3.47.0`。`0a1f554` 真实产出 debug APK（exit 0，132,124,985 B，sha256 `a95f8a31…5536e79`，compileSdk/targetSdk 36）但**缺 NodeHost**（zip 内无 `lib/arm64-v8a/libnode.so`、无 `assets/node`，`cmakeConfigured=false`），只是 Dart/APK 编译基线。lock 解析与编译成功都不构成 §7 许可证审计/发布审计通过。
 
 ## 1. §7 要求与当前差距
 
@@ -66,9 +74,9 @@ Navigator.of(context).push(
 
 `test/legal/rhine_licenses_test.dart` 已编写：声明文档唯一且完整（长度 10）、每个声明资产可加载为非空文本、注册幂等、缺失资产错误条目、`RhineLicensePage` 包装 Material `LicensePage`。未运行。
 
-`pubspec.yaml` 仅增加一行 `- assets/legal/`（line 120），没有改依赖、版本、lock 或其它配置。
+`pubspec.yaml` 仅增加一行 `- assets/legal/`（历史基线 line 120；当前 HEAD 行号已漂移，见顶部覆写），没有改依赖、版本、lock 或其它配置。
 
-## 3. 八个声明插件
+## 3. 八个声明插件（历史范围：截至 `cee8dab`；当前 HEAD 另声明 `flutter_cache_manager 3.5.0`、`flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`）
 
 下表的“声明版本”是 `pubspec.yaml` 的约束/版本，不是 `pubspec.lock` 已解析版本；后者见 §4。包归档取证自 `/tmp/deps-audit/`（pub.dev 归档副本）；`shared_preferences 2.5.6` 取自 `~/.pub-cache/hosted/pub.dev/shared_preferences-2.5.6`。原生代码计数来自包归档的 `android/`、`darwin/`、`ios/`、`macos/` 文件数（不含 example）。维护状态只用 pub.dev 最新发布日期作代理，未审计仓库提交活跃度。
 
@@ -100,7 +108,7 @@ Navigator.of(context).push(
 
 ## 4. 约束与实际 lock 的区别
 
-- `pubspec.yaml` 声明八个插件，但 `pubspec.lock` 里这八个包一个都没有；lock 目前只包含 Flutter SDK、`cupertino_icons 1.0.9`、`flutter_lints 6.0.0` 及其传递依赖。
+- `pubspec.yaml` 声明八个插件，但 `pubspec.lock` 里这八个包一个都没有；lock 目前只包含 Flutter SDK、`cupertino_icons 1.0.9`、`flutter_lints 6.0.0` 及其传递依赖。（历史基线结论。`ab89fa7` 的 lock 仅 27 包：11 个声明依赖 0 条（上述八项之外还有 `flutter_cache_manager 3.5.0`、`flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`），`vector_math 2.4.0` 为 `dependency: transitive`。当前 HEAD `0a1f554` 已在 `4d43410` 真实 `pub get` 后提交 111 包 lock，上述 11 项与 `vector_math` 全部 `direct main`；lock 解析只解决依赖锁定，不构成 §7 许可证/发布审计通过。）
 - 本阶段没有运行 `flutter pub get`，没有解析 lock，没有安装包，也没有启动任何 package 代码。因此不能声称八个插件在同一 SDK 约束下可共同解析、可构建或可运行。
 - `pubspec.yaml` 注释给出的目标工具链是 Dart 3.13.7 / Flutter 3.47.8（静态注释，不是执行结果）；八个包的实际最新 SDK 约束分别见上表。
 - `shared_preferences` 的平台子包未锁定是明确缺口：pub-cache 里存在多个候选版本，但“存在”不等于“已选”；发布前必须重新解析并审查实际平台实现。
@@ -125,7 +133,9 @@ Navigator.of(context).push(
 
 以下为当前工作树的精确字节数/sha256；在当前工作树内，源文件与副本逐字节一致。仓库文本行尾规范为 LF：QQ LICENSE 与 ATTRIBUTION 的源文件为 CRLF。Git 提交后的 LF blob 为 1057 B（Git blob id `8b23445f4a55ae5f9e38055dec94b27ef2b14150`，内容 sha256 `feb87a2e0c305de3464cc44077da5393c52d8ca6362d37427157d04ec6f4510d`）与 1025 B（Git blob id `17ffa6c1833090755140d9b87e645f6d9decf913`，内容 sha256 `a6ca466071633cf0d640d23c9acecad7947a6de960bae2bb5d8f453a9f9482e6`）；检出后文案不变，仅行尾不同。MiSans PDF 为二进制，Git 不做行尾转换，打包副本的 Git blob id 与源文件同为 `1fe2a6fb53f35da55fe3bf93b14ce2f37bbc2c53`。`git diff --check cee8dab..86faeae` 还会报告 `LICENSE-noto-sans-symbols-2.txt:21` 与 `LICENSE-qq-music-api.txt:3` 的 trailing whitespace；两处均为上游原文，按字节保真保留，未 trim。
 
-| 文件（当前工作树） | 字节 | sha256 |
+> 历史快照说明：本表数值对应 `cee8dab` / `86faeae` 时点的 `flutter-license-delivery` 工作树。2026-11-09 F-DOC 小修更新了 `assets/legal/STATUS-3d-engine.txt` 文本（增补生产接线与未审计口径），该文件当前的字节数/sha256 已不同；其余列出的许可证文件未改。
+
+| 文件（历史工作树） | 字节 | sha256 |
 |---|---:|---|
 | LICENSE-rhine-music-database.txt | 1063 | `b42f104f4b3687773c76efbf990c1ab7b306a8c59035958c0b886dfbbcf2cd91` |
 | LICENSE-nodejs-mobile.txt | 116078 | `66233b87054d6bca9b0c2f23b027bb2caf1ebd961a6f981616d098dade33af34` |
@@ -139,17 +149,18 @@ Navigator.of(context).push(
 | STATUS-3d-engine.txt | 905 | `4ef9d73a41d1f317a9b6c9c404486b855ffcdcf1922d89ad1653f18ac2c8b8ac` |
 | LICENSE-misans.pdf | 79535 | `4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86` |
 
-## 7. 3D 引擎
+## 7. 3D 引擎（历史快照：截至 `cee8dab`；当前 HEAD 覆写见本节末与顶部）
 
-- `pubspec.yaml:116-118` 明确写着：没有声明 3D 渲染器依赖，`flutter_scene` 与 `just_graphics_engine/glint_engine/flutter3d` 的 A/B 未在设备上测试，且没有引擎被选中。
-- 因此本阶段没有引入任何 3D 包，也没有可打包的 3D 引擎许可证。`Assets/android-3d/*.glb` 是随应用打包的场景资产，不是引擎；其存在不能推出引擎已选型。
+- `pubspec.yaml:116-118` 明确写着：没有声明 3D 渲染器依赖，`flutter_scene` 与 `just_graphics_engine/glint_engine/flutter3d` 的 A/B 未在设备上测试，且没有引擎被选中。（`cee8dab` 时点行号；当前 HEAD 的 `pubspec.yaml` 已不同，见顶部覆写。）
+- 因此本阶段（仅 `cee8dab`）没有引入任何 3D 包，也没有可打包的 3D 引擎许可证；当前 HEAD 已声明并生产接线候选 A，见顶部覆写。`Assets/android-3d/*.glb` 是随应用打包的场景资产，不是引擎；其存在不能推出引擎已选型。
 - `assets/legal/STATUS-3d-engine.txt` 明确显示“未选型 / 待审（PENDING）”，并写明不得把候选许可证（包括 `licenses/Three.js-LICENSE`）当作本应用 3D 引擎许可证。
 - 3D A/B、Vulkan、16KB 页大小与设备渲染验证全部 PENDING。§7 的 3D 引擎许可证要求没有在本阶段闭环。
+- **当前 HEAD 覆写（`ab89fa7`）**：`pubspec.yaml:99-102` 已声明 `flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`、`vector_math 2.4.0`；`lib/app/app_scene.dart:21-25` 与 `lib/app/app_production.dart:108` 已把 `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接为生产组合根的唯一 3D entry，生产根无条件 import 候选包进入全 app 编译图。这仍是候选接线：不是 A/B 选定，不是 Vulkan release/视觉/性能/设备验收通过。3D 第三方许可证/权限审计（候选包、传递依赖、NOTICES 实际生成、发布审计）未完成，**不得写“已通过”**；`assets/legal/STATUS-3d-engine.txt` 已同步为“未选型/待审 + 未审计”。
 
 ## 8. 字体、旧桌面组件与其他边界
 
 - **Noto Sans Symbols 2**：OFL 文本已打包为 `LICENSE-noto-sans-symbols-2.txt`；对应字体在 `Assets/fonts/NotoSansSymbols2-Regular.ttf`。
-- **RhineMiSans**：源文件 `licenses/MiSans-license.pdf`（79535 B）已按原始字节复制为 `assets/legal/LICENSE-misans.pdf`，`cmp` 逐字节一致，sha256 `4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86`（§6）；`assets/legal/` 目录注册已覆盖该文件。Flutter `LicensePage` 不能渲染 PDF，因此本阶段没有把它注册为文本 `LicenseEntry`、没有转写或伪造文本；原始 PDF 许可证已随包，运行时包内存在性、权利与发布审计仍为 PENDING。
+- **RhineMiSans**：源文件 `licenses/MiSans-license.pdf`（79535 B）已按原始字节复制为 `assets/legal/LICENSE-misans.pdf`，`cmp` 逐字节一致，sha256 `4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86`（§6）；`assets/legal/` 目录注册只证明该 PDF 随包分发，**不证明应用内可达**。Flutter `LicensePage` 不能渲染 PDF，因此本阶段没有把它注册为文本 `LicenseEntry`、没有转写或伪造文本，也没有添加 PDF 插件或打开入口；按计划允许原始 PDF 随包分发、应用内不展示。运行时包内存在性、权利与发布审计仍为 PENDING。
 - **Flutter 引擎**：Flutter 的 `services/binding.dart:191` 自动注册 `NOTICES` 收集器，依赖包的 LICENSE 由 Flutter 工具生成的 `NOTICES` 提供；本阶段没有手工复制 Flutter 引擎许可证，也没有用 Three.js 文本冒充它。
 - **旧桌面/Android 组件**：Qt、FFmpeg、Microsoft Clarity、Bugly 等属于旧包或桌面构建，不是当前 Flutter 包的依赖；它们的文本仍在仓库 `licenses/` 与 `NOTICE` 中。不能据此宣称新 Flutter 包已覆盖 Qt/FFmpeg 许可证，也不能宣称全量无遥测。
 - **NOTICE 缺陷**：`NOTICE:113` 声称 Node 许可证在 `MusicBridge/NODE-LICENSE`，该路径不存在；实际完整文本是 `licenses/nodejs-mobile/LICENSE`，本阶段已按实际路径打包。该 NOTICE 修正不属于本 scope，留给文档/法务 owner。
@@ -175,7 +186,7 @@ Navigator.of(context).push(
 
 ## 10. 结论
 
-本阶段把 §7 已能证实的许可证文本与 MiSans 原始 PDF 真实打包，并提供了不侵入 app 的窄注册 API 与可复用页面。八个声明插件的用途/许可证/原生代码/可替换性/维护代理已逐项记录；但八个包尚未被 lock 解析，shared_preferences 平台子包未锁，MiSans 原始 PDF 已随包但 LicensePage 不能渲染（运行时存在性/权利/发布审计仍 PENDING），3D 引擎未选型，旧包遥测声明不能被新包继承。因此本报告只声明“源码与许可证打包阶段完成”，不声明构建、测试、发布或全量无遥测通过。
+本阶段把 §7 已能证实的许可证文本与 MiSans 原始 PDF 真实打包，并提供了不侵入 app 的窄注册 API 与可复用页面。八个声明插件的用途/许可证/原生代码/可替换性/维护代理已逐项记录；但八个包尚未被 lock 解析，shared_preferences 平台子包未锁，MiSans 原始 PDF 已随包但 LicensePage 不渲染、应用内无入口（按计划仅随包分发；运行时存在性/权利/发布审计仍 PENDING），3D 引擎未选型（当前 HEAD 已生产接线候选 A，仍不等于选型；3D 第三方许可证/权限审计未完成），旧包遥测声明不能被新包继承。因此本报告只声明“源码与许可证打包阶段完成”，不声明构建、测试、发布或全量无遥测通过。
 
 ## 11. 引用
 
