@@ -6,9 +6,10 @@ import '../tokens/rhine_tokens.dart';
 import 'rhine_icon_button.dart';
 import 'rhine_progress.dart';
 
-/// Bottom playback bar. Portrait phones get the compact 64dp layout; landscape
-/// phones and tablets get the full layout with previous/next controls and
-/// elapsed/total labels.
+/// Bottom playback bar. Portrait phones get the compact layout; landscape
+/// phones and tablets add the large cover and elapsed/total labels. Previous,
+/// play/pause and next are present in every layout, and [onSeek] upgrades the
+/// progress line into an accessible seek slider.
 class RhinePlayerBar extends StatelessWidget {
   const RhinePlayerBar({
     super.key,
@@ -21,6 +22,8 @@ class RhinePlayerBar extends StatelessWidget {
     this.onPlayPause,
     this.onNext,
     this.onPrevious,
+    this.onSeek,
+    this.seekEnabled = true,
     this.expanded,
   });
 
@@ -33,6 +36,8 @@ class RhinePlayerBar extends StatelessWidget {
   final VoidCallback? onPlayPause;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final ValueChanged<double>? onSeek;
+  final bool seekEnabled;
   final bool? expanded;
 
   @override
@@ -65,6 +70,8 @@ class RhinePlayerBar extends StatelessWidget {
                       color: colors.ink,
                       trackColor: colors.rule,
                       semanticLabel: '播放进度',
+                      onSeek: onSeek,
+                      seekEnabled: seekEnabled,
                     ),
                   ),
                   Padding(
@@ -108,7 +115,7 @@ class RhinePlayerBar extends StatelessWidget {
                             ],
                           ),
                         ),
-                        if (full && onPrevious != null)
+                        if (onPrevious != null)
                           RhineIconButton(
                             icon: Icons.skip_previous_rounded,
                             semanticLabel: '上一首',
@@ -120,7 +127,7 @@ class RhinePlayerBar extends StatelessWidget {
                           onPressed: onPlayPause,
                           iconSize: RhineSizes.iconLarge,
                         ),
-                        if (full && onNext != null)
+                        if (onNext != null)
                           RhineIconButton(
                             icon: Icons.skip_next_rounded,
                             semanticLabel: '下一首',
