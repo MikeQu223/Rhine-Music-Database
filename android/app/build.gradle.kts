@@ -207,11 +207,21 @@ if (!libnodeFile.exists()) {
     )
 }
 
+// 16 KB 页对齐是 libnode.so 自身的 ELF 属性，SHA/大小校验不能替代它。
+// 直接复用仓库脚本，release gate 在 preReleaseBuild 前硬失败，避免 4 KB 预编译混入。
+val checkLibnode16Kb = tasks.register<Exec>("checkLibnode16Kb") {
+    group = "verification"
+    description = "M0 gate: 校验 libnode.so 每个 LOAD 段按 16 KB 页对齐。"
+    val script = rootProject.projectDir.parentFile.resolve("scripts/check-libnode-16kb.sh")
+    commandLine("bash", script.absolutePath, libnodeFile.absolutePath)
+}
+
 // release 包必须同时具备 libnode.so 与首启资源清单；debug 允许先跑纯 Dart UI。
 // gate 只做静态输入校验，不替代 unzip -l APK / llvm-readelf -d libnode.so 的产物检查。
 val verifyM0NativeInputs = tasks.register("verifyM0NativeInputs") {
     group = "verification"
     description = "M0 gate: release 构建前校验 libnode.so、bundle.json 与 assets/node 内容。"
+    dependsOn(checkLibnode16Kb)
     doLast {
         val problems = mutableListOf<String>()
         if (!cmakeConfigured) {
@@ -235,8 +245,30 @@ val verifyM0NativeInputs = tasks.register("verifyM0NativeInputs") {
                     problems.add("${sourceFile.path} 解析失败: ${error.message}")
                     null
                 }
-                val expectedSha = (source?.get("libnodeSha256") as? String)?.lowercase()
-                val expectedBytes = (source?.get("libnodeBytes") as? Number)?.toLong()
+                // 本轨道可从受支持源码构建 16 KB libnode；构建 provenance 与产物一起进入
+                // gate 校验，而不是为“本地产物”放宽 SHA/大小检查。
+                val buildProvenanceFile = rootProject.projectDir.parentFile
+                    .resolve("vendor/nodejs-mobile/libnode-arm64-build.json")
+                val buildProvenance = if (buildProvenanceFile.isFile) {
+                    try {
+                        JsonSlurper().parse(buildProvenanceFile) as? Map<*, *>
+                    } catch (error: Exception) {
+                        problems.add("${buildProvenanceFile.path} 解析失败: ${error.message}")
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (buildProvenance != null && (buildProvenance["abi"] as? String) != "arm64-v8a") {
+                    problems.add("${buildProvenanceFile.path} 的 abi 不是 arm64-v8a")
+                }
+                val expectedSha = (
+                    (buildProvenance?.get("libnodeSha256") as? String)
+                        ?: (source?.get("libnodeSha256") as? String)
+                )?.lowercase()
+                val expectedBytes =
+                    (buildProvenance?.get("libnodeBytes") as? Number)?.toLong()
+                        ?: (source?.get("libnodeBytes") as? Number)?.toLong()
                 if (expectedSha.isNullOrBlank() || !Regex("[0-9a-f]{64}").matches(expectedSha)) {
                     problems.add("${sourceFile.path} 缺少合法的 libnodeSha256（不是压缩包的 sha256）")
                 }

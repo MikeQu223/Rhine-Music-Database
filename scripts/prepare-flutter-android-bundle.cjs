@@ -27,6 +27,7 @@ const bridgeSource = path.resolve('output/resources/MusicBridge');
 const bridgeOutput = path.resolve('output/flutter-android-bridge-build');
 const assetsRoot = path.resolve('android/app/src/main/assets/node');
 const libnodeTarget = path.resolve('android/app/src/main/jniLibs', abi, 'libnode.so');
+const buildProvenancePath = path.resolve('vendor/nodejs-mobile/libnode-arm64-build.json');
 
 /** 串行执行外部命令；任何一步非零退出都立即中断。 */
 function run(command, args, options = {}) {
@@ -57,8 +58,87 @@ function sha256File(file) {
     return digest.digest('hex');
 }
 
+/** 读取本轨道源码构建 provenance；不存在时返回 null，回退到 pinned release 下载。 */
+function readBuildProvenance() {
+    if (!fs.existsSync(buildProvenancePath)) {
+        return null;
+    }
+    const manifest = JSON.parse(fs.readFileSync(buildProvenancePath, 'utf8'));
+    if (manifest.format !== 1 || manifest.abi !== abi) {
+        throw new Error(
+            `libnode-arm64-build.json 的 format/abi 与当前目标不一致：${manifest.format} / ${manifest.abi}`,
+        );
+    }
+    if (!/^[0-9a-f]{64}$/.test(manifest.libnodeSha256 || '')) {
+        throw new Error('libnode-arm64-build.json 缺少合法的 libnodeSha256');
+    }
+    if (!Number.isInteger(manifest.libnodeBytes) || manifest.libnodeBytes <= 0) {
+        throw new Error('libnode-arm64-build.json 缺少合法的 libnodeBytes');
+    }
+    if (
+        !manifest.artifact ||
+        typeof manifest.artifact.path !== 'string' ||
+        manifest.artifact.sha256 !== manifest.libnodeSha256 ||
+        manifest.artifact.bytes !== manifest.libnodeBytes
+    ) {
+        throw new Error(
+            'libnode-arm64-build.json 的 artifact.path/指纹与顶层 libnodeSha256/libnodeBytes 不一致',
+        );
+    }
+    if (!/^[0-9a-f]{40}$/.test(manifest.source?.commit || '')) {
+        throw new Error('libnode-arm64-build.json 缺少合法的 source.commit');
+    }
+    return manifest;
+}
+
+/** 使用本轨道从受支持源码构建的 16 KB libnode（产物不入 Git，按 provenance 校验）。 */
+function prepareBuiltLibnode(manifest) {
+    // APK 轨道可把 handoff 的 libnode.so 放在任一受控路径；SHA 仍由 provenance 固定。
+    const artifact = path.resolve(process.env.RHINE_LIBNODE_SO || manifest.artifact.path);
+    if (!fs.existsSync(artifact)) {
+        throw new Error(
+            `缺少源码构建产物 ${path.relative(root, artifact)}；先运行 ` +
+                'ANDROID_NDK_HOME=<ndk-r24> scripts/build-libnode-android.sh（见 libnode-arm64-build.json）',
+        );
+    }
+    const actual = sha256File(artifact);
+    if (actual !== manifest.libnodeSha256) {
+        throw new Error(
+            `源码构建 libnode 校验失败：期望 ${manifest.libnodeSha256}，实际 ${actual}`,
+        );
+    }
+    const bytes = fs.statSync(artifact).size;
+    if (bytes !== manifest.libnodeBytes) {
+        throw new Error(
+            `源码构建 libnode 大小不符：期望 ${manifest.libnodeBytes}，实际 ${bytes}`,
+        );
+    }
+    fs.mkdirSync(path.dirname(libnodeTarget), { recursive: true });
+    const tempTarget = `${libnodeTarget}.tmp`;
+    try {
+        fs.copyFileSync(artifact, tempTarget);
+        if (sha256File(tempTarget) !== manifest.libnodeSha256) {
+            throw new Error(`复制后的 ${tempTarget} 校验失败`);
+        }
+        fs.chmodSync(tempTarget, 0o644);
+        fs.renameSync(tempTarget, libnodeTarget);
+    } catch (error) {
+        fs.rmSync(tempTarget, { force: true });
+        throw error;
+    }
+    console.log(
+        `  libnode.so <- ${manifest.source.commit.slice(0, 12)} 源码构建 provenance ` +
+            `(${(bytes / 1024 / 1024).toFixed(1)} MB, sha ${manifest.libnodeSha256.slice(0, 12)}…)`,
+    );
+}
+
 /** 下载并按 android-source.json 校验 nodejs-mobile 压缩包，然后取出 libnode.so。 */
 function prepareLibnode() {
+    const built = readBuildProvenance();
+    if (built) {
+        prepareBuiltLibnode(built);
+        return;
+    }
     fs.mkdirSync(dependencies, { recursive: true });
     const archive = path.join(dependencies, 'nodejs-mobile-android.zip');
     if (fs.existsSync(archive) && sha256File(archive) !== nodeMobile.sha256) {
