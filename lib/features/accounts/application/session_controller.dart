@@ -87,6 +87,10 @@ class SessionController extends ChangeNotifier {
   final Map<AccountScope, Future<void>> _logoutFutures =
       <AccountScope, Future<void>>{};
 
+  /// 每个作用域最近一次退出失败的详情。失败后可能切源离开，提示不能只存在
+  /// 于当时可见的状态里，否则切回时会被缓存恢复静默覆盖；成功重试/新登录清除。
+  final Map<AccountScope, String> _logoutFailures = <AccountScope, String>{};
+
   /// 指定作用域是否有退出正在进行（含清缓存阶段）。
   bool _isLogoutPending(AccountScope scope) =>
       _logoutFutures.containsKey(scope);
@@ -263,6 +267,17 @@ class SessionController extends ChangeNotifier {
       return;
     }
     _account = cached ?? Account.guest(scope.provider);
+    final logoutFailure = _logoutFailures[scope];
+    if (logoutFailure != null) {
+      // 退出失败后切走再切回：保留账号并重新展示失败提示，也不能用上游恢复
+      // 覆盖它；只有成功重试或新登录才会清除该记录。
+      _restoring = false;
+      _loginExpired = false;
+      _status = _logoutFailedStatus;
+      _error = logoutFailure;
+      _notify();
+      return;
+    }
     if (!_account.isSignedIn) {
       _status = '未登录';
       _restoring = false;
@@ -368,6 +383,7 @@ class SessionController extends ChangeNotifier {
       return;
     }
     // 登录结果比在途的缓存恢复更新：递增 generation 丢弃旧响应。
+    _logoutFailures.remove(scope);
     ++_generation;
     _account = account;
     _restoring = false;
@@ -448,15 +464,19 @@ class SessionController extends ChangeNotifier {
       // 权威凭据删除失败时必须保留账号，绝不假报退出成功。
       await _gateway.logout(scope);
     } catch (error) {
+      // 先记录失败详情，再判断是否还能更新当前可见状态：即使已切源，切回
+      // 该作用域时仍要能重新看到失败提示并保留账号。
+      _logoutFailures[scope] = _logoutFailureDetail(error);
       if (_disposed || token != _generation || scope != _scope) {
         return;
       }
       _restoring = false;
       _status = _logoutFailedStatus;
-      _error = _logoutFailureDetail(error);
+      _error = _logoutFailures[scope];
       _notify();
       return;
     }
+    _logoutFailures.remove(scope);
     if (_disposed) {
       return;
     }
@@ -528,6 +548,7 @@ class SessionController extends ChangeNotifier {
     if (_disposed || token != _generation || scope != _scope) {
       return;
     }
+    _logoutFailures.remove(scope);
     _account = Account(provider: scope.provider, nickname: '登录已失效');
     _restoring = false;
     _loginExpired = true;
