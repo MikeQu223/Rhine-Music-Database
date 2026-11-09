@@ -45,6 +45,9 @@ class LoginController extends ChangeNotifier {
   LoginTimer? _pollTimer;
   LoginTimer? _cooldownTimer;
   int _generation = 0;
+
+  /// 每次开始登录/提交短信的意图号：被更新意图取代的一方不得回写状态。
+  int _startIntent = 0;
   bool _polling = false;
   bool _disposed = false;
 
@@ -57,11 +60,14 @@ class LoginController extends ChangeNotifier {
     if (!method.isQr) {
       throw ArgumentError.value(method, 'method', '不是二维码登录方式');
     }
+    final intent = ++_startIntent;
     if (_state.cooldown > Duration.zero) {
       // 冷却期内不能重新生成，但必须把状态机切到本次选择的方式：
       // 否则面板会拿上一个方式的二维码/文案渲染，形成方式错配。
       _pollTimer?.cancel();
       _pollTimer = null;
+      // 使在途的取消/创建结果失效，避免它们稍后覆盖本次冷却提示。
+      ++_generation;
       _state = _state.copyWith(
         method: method,
         phase: LoginPhase.failed,
@@ -76,7 +82,8 @@ class LoginController extends ChangeNotifier {
       return;
     }
     await cancel(silent: true);
-    if (_disposed) {
+    if (_disposed || intent != _startIntent) {
+      // 等待取消期间已被更新的开始/提交调用取代，不得再写状态。
       return;
     }
     final token = ++_generation;
@@ -95,6 +102,9 @@ class LoginController extends ChangeNotifier {
         timestamp: _timestamp(),
       );
       if (token != _generation || _disposed) {
+        // 创建结果已被取消/新意图取代：上游票据若已生成必须尽力回收，
+        // 否则它会留在服务端成为无人轮询的孤儿二维码。
+        await _cancelOrphanTicket(method, ticket);
         return;
       }
       if (ticket.key.isEmpty) {
@@ -131,13 +141,26 @@ class LoginController extends ChangeNotifier {
     }
   }
 
+  /// 被取代的二维码创建结果：尽力取消上游票据，避免孤儿二维码。
+  Future<void> _cancelOrphanTicket(LoginMethod method, QrTicket ticket) async {
+    if (_disposed || ticket.key.isEmpty || _state.qrKey == ticket.key) {
+      return;
+    }
+    try {
+      await gateway.cancelQr(method: method, key: ticket.key);
+    } catch (_) {
+      // 孤儿票据清理是尽力而为：失败不影响本地状态。
+    }
+  }
+
   /// 进入短信表单；不会自动发短信。
   Future<void> startSms(LoginMethod method) async {
     if (!method.isSms) {
       throw ArgumentError.value(method, 'method', '不是短信登录方式');
     }
+    final intent = ++_startIntent;
     await cancel(silent: true);
-    if (_disposed) {
+    if (_disposed || intent != _startIntent) {
       return;
     }
     ++_generation;
@@ -226,8 +249,10 @@ class LoginController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_state.phase == LoginPhase.confirming) {
-      // 已在提交中：忽略重复点击，避免并发创建两个登录会话。
+    if (_state.phase == LoginPhase.confirming ||
+        _state.phase == LoginPhase.preparing) {
+      // 已在提交或正在发送验证码：忽略重复点击，避免并发创建登录会话
+      // 或在发送未完成时提前提交。
       return;
     }
     final normalizedPhone = phone.trim();
@@ -244,8 +269,9 @@ class LoginController extends ChangeNotifier {
       return;
     }
 
+    final intent = ++_startIntent;
     await cancel(silent: true);
-    if (_disposed) {
+    if (_disposed || intent != _startIntent) {
       return;
     }
     final token = ++_generation;
@@ -279,7 +305,7 @@ class LoginController extends ChangeNotifier {
   Future<void> cancel({bool silent = false}) async {
     final method = _state.method;
     final key = _state.qrKey;
-    ++_generation;
+    final token = ++_generation;
     _pollTimer?.cancel();
     _pollTimer = null;
     _polling = false;
@@ -290,7 +316,8 @@ class LoginController extends ChangeNotifier {
         // 取消是尽力而为：即使上游失败也必须停止本地轮询。
       }
     }
-    if (_disposed) {
+    if (_disposed || token != _generation) {
+      // 等待上游取消期间已有更新的开始/取消动作：本次取消不得回写状态。
       return;
     }
     _state = _state.copyWith(
