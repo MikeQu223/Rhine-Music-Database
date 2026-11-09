@@ -95,7 +95,7 @@ dependencies:
   # cached_network_image's flutter_cache_manager ^3.4.1 constraint.
   flutter_cache_manager: 3.5.0
 
-  # R1537 候选 A 静态依赖：版本已核实；未 pub get/build/设备验证，不构成引擎选定。
+  # R1537 候选 A 依赖：版本已核实，pub get 与 debug APK 编译基线已执行（纯 Dart，无 NodeHost）；仍无 3D 设备验证，不构成引擎选定。
   flutter_scene: 0.24.3
   flutter_gpu:
     sdk: flutter
@@ -128,8 +128,8 @@ flutter:
   # M0 §3.6: fixed 3D scene inputs. Runtime paths are resolved by the M0.5
   # scene seam (flutter-m05-scene worktree); no fallback 2D assets.
   #
-  # 候选 A 的 flutter_scene 依赖仅服务隔离候选文件；引擎 A/B 未实测、未选定，
-  # 默认 fail-closed，不构成运行时 3D 可用或视觉通过声明。
+  # 候选 A 的 flutter_scene 依赖已由 lib/app/app_scene.dart 接入生产组合根（非仅
+  # 隔离候选文件）；引擎 A/B 未实测、未选定，默认 fail-closed，不构成运行时 3D 可用或视觉通过声明。
   assets:
     - assets/legal/
     - Assets/android-3d/archive-assembly.glb

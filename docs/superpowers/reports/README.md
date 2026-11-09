@@ -11,10 +11,11 @@
 
 - **Android 设备未连接**。当前没有可用真机或模拟器；安装、冷启动、播放、旋转、通知、抓包、并排走查均无法执行。
 - **M0（Gate 0）真机门禁未完成**。M0 的 6 条退出标准（安装/冷启动、Node 握手、播放、锁屏续播、方向/旋转、16 KB 页）均无执行证据。
-- **M0.5（Gate 0.5）未完成**。候选 A（`flutter_scene`）与候选 B（`just_graphics_engine` / `glint_engine` / `flutter3d`）尚未选定；6 状态保真度、ΔE2000/SSIM、debug/release、Vulkan 均未执行。
+- **M0.5（Gate 0.5）未完成**。候选 A（`flutter_scene`）与候选 B（`just_graphics_engine` / `glint_engine` / `flutter3d`）尚未选定；6 状态保真度、ΔE2000/SSIM、debug/release、Vulkan 均未执行。候选 A 的 `FlutterSceneVulkanEntry` 已接入生产组合根（见 `docs/scene/M0.5-3d-gate.md` §0），但**接线不等于选定**，A/B 与设备门禁仍未完成。
 - **M6（Gate 6）未完成**。三张矩阵、11 条异常、设备/方向/字体矩阵、登录额度、静态无遥测、差异判定均未执行；本目录只有模板。
 - **V-23 与 M5 的 3D 主视觉接入未完成**。二者依赖 M0.5 的 A/B 结论；当前不能判定通过，也不能按「已对齐」处理。
-- **已知静态阻塞（不依赖设备）**：集成源的 `pubspec.lock` 未重生成（8 个直接依赖 0 条：7 个已审计插件 + `qr_flutter`）；现有 `libnode.so` 4 个 LOAD 段 `Align=0x1000 < 0x4000` 且 `scripts/check-libnode-16kb.sh` 仍失败；release 强 Vulkan 未证实（pinned Flutter 3.47.8 走 `kImpellerAutoselect`）；`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成。详见 §4 `B-04…B-07`；这些事实不构成通过证据。
+- **已知静态阻塞（不依赖设备，2026-11-09 更新）**：`pubspec.lock` 已在构建基线 `4d43410` 由真实 `flutter pub get`（exit 0）重生成并提交，111 个包；历史 `ab89fa7` 的 12 个声明依赖中 11 个 0 条已全部成为 `direct main`，`vector_math 2.4.0` 不再是 transitive，sdks `dart >=3.13.7` / `flutter >=3.47.0`。`0a1f554` 已真实产出 debug APK（exit 0）但**缺 NodeHost**：zip 内无 `lib/arm64-v8a/libnode.so`、无 `assets/node`、`cmakeConfigured=false`，只是 Dart/APK 编译基线；`zipalign -c -P 16` 通过、`libflutter.so` `0x10000`、`libdartjni.so` `0x4000` 仍不等于 native 全链 16 KB。native 轨道已源码构建 16 KB arm64 `libnode`（62,499,848 B、4 LOAD 全 `0x4000`）但**尚未整包**。release 强 Vulkan 未证实（pinned Flutter 3.47.8 走 `kImpellerAutoselect`）。详见 §4 `B-04…B-07`；这些事实不构成通过证据。
+- **生产 3D 接线事实（非选型、非通过）**：候选 A `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 已由 `lib/app/app_scene.dart` 接入 `lib/app/app_production.dart:108` 的生产组合根；`main.dart`→`app.dart`→`app_production.dart`→`app_scene.dart` 为无条件 import，候选包进入整个 app 的生产编译图。依赖解析本就是全局的（`pub get` 解析全部 declared 依赖），历史缺 lock 曾阻塞整个 app 构建（现已真实解析，见上条），不是只影响 3D 页面；生产 import 的新增耦合不改变 A/B 未选定与设备门禁未执行的事实。
 - **整体对齐状态：未完成（NOT ALIGNED）**。在 V-01…V-23 与 V-P1-1…V-P1-4 全部有证据通过、§5.5 全部勾选之前，**禁止**使用「功能对齐完成」「已对齐」「全量对齐完成」「Gate 6 通过」等表述。
 
 > 「未验证」是模板初始值，表示**没有执行或没有证据**，既不是通过，也不是失败。只有按步骤执行、记录观察结果并登记证据后，才能改为「通过」或「失败」。
@@ -23,8 +24,8 @@
 
 | 门禁 | 计划阶段 | 当前状态 | 判定依据 / 阻塞 |
 | --- | --- | --- | --- |
-| Gate 0 | M0 | **未完成（真机门禁）** | Android 设备未连接；§4/M0 六条退出标准未执行；另见 §4 B-04…B-07 |
-| Gate 0.5 | M0.5 | **未完成（A/B 未定）** | 候选 A/B 未选定；6 状态、ΔE2000/SSIM、debug+release、Vulkan 未执行 |
+| Gate 0 | M0 | **未完成（真机门禁）** | Android 设备未连接；虽有 `0a1f554` 的 debug APK 编译基线（不含 NodeHost），§4/M0 六条退出标准均未执行；另见 §4 B-04…B-07 |
+| Gate 0.5 | M0.5 | **未完成（A/B 未定）** | 候选 A/B 未选定（候选 A 已生产接线，见 §0 接线事实）；6 状态、ΔE2000/SSIM、debug+release、Vulkan 未执行 |
 | Gate 1 | M1 | **无验收证据（不得推断通过）** | 本 worktree 不含 M1 Gate 记录 |
 | Gate 2 | M2 | **无验收证据（不得推断通过）** | 本 worktree 不含 M2 Gate 记录 |
 | Gate 3 | M3 | **无验收证据（不得推断通过）** | 本 worktree 不含 M3 Gate 记录 |
@@ -67,7 +68,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 8. **不改计划、不改代码**。本目录只写验收记录；计划原文只读，任何代码/测试/pubspec/Android 变更都不属于本任务。
 9. **门禁判定**：P0 与 P1 全过才算「功能对齐完成」；任一项延期只能标记 Beta（§5.1）。当前不允许标记任何通过。
 10. **登录额度**：网易云扫码/短信各最多 2 次；QQ 扫码、微信扫码、酷狗标准、酷狗概念真机 0 次。超过即停止，改用日志与 fixture（§5.3）。
-11. **3D 前置**：M0.5 未选定 A/B 前，V-23 与 M5 的 3D 主视觉接入不得进入判定；不得用 2D、预烘图、视频或 GLES 回退代替（§1.6 #15、§3.6）。
+11. **3D 前置**：M0.5 未选定 A/B 前（候选 A 生产接线不等于选定），V-23 与 M5 的 3D 主视觉接入不得进入判定；不得用 2D、预烘图、视频或 GLES 回退代替（§1.6 #15、§3.6）。
 12. **证据隐私**：账号 UID、cookie、token、手机号必须脱敏；禁止把凭据写入报告或证据文件。
 
 ## 4. 当前阻塞台账
@@ -77,10 +78,10 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | B-01 | **Android 设备未连接**（无真机/模拟器） | M0、M0.5、M6 真机门禁；所有需真机/抓包的 V/EX/DEV 项（V-05/V-06 真机 0 次，接口/fixture 可离线；V-21 静态部分可离线，抓包需设备） | 连接可用 arm64 设备（Android 12+）与 Android 15 16 KB 页设备/模拟器，记录设备信息 | 未解除 |
 | B-02 | **M0.5 A/B 未定**（`flutter_scene` vs 备选 Flutter GPU 引擎） | V-23、M5 的 3D 主视觉接入、§5.5 第 6 项 | 完成 M0.5 六状态比对并写明选定引擎；若 A/B 全不达阈值，按 §1.6 #15 暂停 3D 并保持整体不宣告完成 | 未解除 |
 | B-03 | **M0–M5 Gate 记录未汇入本 worktree** | M6 的进入条件 | 将 M0–M5 各 Gate 的退出标准证据与结论链接到本目录 | 未解除 |
-| B-04 | **集成源 `pubspec.lock` 未重生成**：8 个直接依赖在 lock 中 0 条（config 快照与 QR 集成已声明依赖，但尚无锁定版本/sha256） | BG-01、BG-02、TG-01、N-11；依赖树/插件审计无法按实际解析导出 | 按实际解析重生成 `pubspec.lock`，核对 8 个直接依赖均有版本/来源；不改 `pubspec.yaml` 取值，不伪造哈希 | 未解除 |
-| B-05 | **`libnode.so` 16 KB 对齐静态失败**：nodejs-mobile v18.20.4 现有预编译 4 个 LOAD 段 `Align=0x1000 < 0x4000`，未重编；`scripts/check-libnode-16kb.sh` 仍失败 | M0 第 6 条、DEV-02、DEV-G7、N-06；Android 15 16 KB 设备无法加载 | 重编/替换为 `Align=0x4000` 的 libnode，`readelf -lW` 与 `zipalign -c -P 16` 通过；在此之前 DEV-02/DEV-G7 不得判通过 | 未解除 |
+| B-04 | **依赖锁（历史阻塞，lock 层已解除）**：历史基线 `ab89fa7` 的 `pubspec.lock` 仅 27 包，12 个声明依赖中 11 个 0 条（`qr_flutter`、`just_audio`、`audio_service`、`audio_session`、`flutter_secure_storage`、`shared_preferences`、`path_provider`、`cached_network_image`、`flutter_cache_manager`、`flutter_scene`、`flutter_gpu`），`vector_math 2.4.0` 为 `dependency: transitive`；`4d43410` 已真实 `flutter pub get`（exit 0）重生成并提交 111 包 lock，12 项全部 `direct main` | BG-01、BG-02、TG-01、N-11；依赖树/插件审计需按实际解析导出 | exit 已达 lock 层：从 `pubspec.yaml` 枚举**全部** declared direct/sdk 依赖，0 缺失、每项有版本/来源且 lock 与 pubspec 一致；不改 `pubspec.yaml` 取值，不伪造哈希。依赖/许可证/发布审计仍 PENDING | **lock 层已解除**（其余依赖审计未解除） |
+| B-05 | **`libnode.so` 16 KB 对齐**：历史预编译 4 个 LOAD 段 `Align=0x1000 < 0x4000`；native 轨道已从 nodejs-mobile main `d9552e0e01ed5bdbe12a31d1ce6c0877a4f39580` 以 `-Wl,-z,max-page-size=16384` 交叉编译出 arm64 `libnode`（62,499,848 B，sha256 `ff743a32e427755846638cbac71cef8b642aee605aa143fe7aa7ed8f778f2805`，4 LOAD 全 `0x4000`），**但尚未整包进 APK**；`0a1f554` 的 APK 内无 libnode，nodehost/`libc++_shared`/设备 runtime 未验证 | M0 第 6 条、DEV-02、DEV-G7、N-06；Android 15 16 KB 设备无法加载 | 分层 gate：产物级已过（readelf 4 LOAD `0x4000`）；整包级需把 libnode/nodehost/libc++ 打进最终 APK 后逐 so 复核，再到 Android 15 16 KB 真机运行；在此之前 DEV-02/DEV-G7 不得判通过 | **未解除（产物级 16KB 已达，整包级未达）** |
 | B-06 | **release 强 Vulkan 未证实**：pinned Flutter 3.47.8 release 走 `kImpellerAutoselect`，manifest `ImpellerBackend=vulkan` 不能强制 | BG-02、V-23、VIS-02、N-10；release 的 3D 路径与 Vulkan-only 无法判定 | release 构建实测确认 Vulkan 生效（启动日志/GPU 信息/截图）；若确认无法强制，记录为 release 未达标并重判 V-23，不得以 manifest 文本代替 | 未解除 |
-| B-07 | **bundle 输入缺失**：`jniLibs/arm64-v8a/libnode.so` 与 `assets/node` 未生成，release gate 不能执行 | BG-01、BG-02、DEV-G7、N-09；构建/首启/桥接产物核对缺输入 | 生成并核对 bundle 产物清单/哈希（含 libnode、assets/node），再执行构建门禁 | 未解除 |
+| B-07 | **bundle 输入未进入 APK**：native 独占树 prepare 已 exit 0（`assets/node` 18 文件 19.9 MB、`jniLibs/arm64-v8a/libnode.so`、bundleVersion `bridge-8c8c478eaa5c`），但 `0a1f554` 的 APK 仍无 `jniLibs/libnode.so` 与 `assets/node`，release gate 不能执行 | BG-01、BG-02、DEV-G7、N-09；构建/首启/桥接产物核对缺输入 | 在 APK 单 writer 树串行整合已审 native handoff 的固定 SHA/清单，重打 APK 并核对包内路径/哈希（含 libnode、assets/node、nodehost、libc++） | 未解除 |
 
 ## 5. §5.5「功能对齐完成」定义核对
 
@@ -93,7 +94,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | 3 | 六种登录的接口/状态机/fixture 完成；网易云两种真机各 ≤2 次，QQ/酷狗四种真机 0 次；塞壬「检索 → 详情 → 播放 → 歌词 → 本地喜欢/歌单」闭环走通 | 登录台账 + V-04/V-05/V-06/V-P1-2 | 未验证 |
 | 4 | 每个入口可达、可返回，无 dead button、无空白页 | V-10、V-17、V-18、V-22、差异走查 | 未验证 |
 | 5 | 杀进程重启恢复平台、账号、播放会话与偏好 | V-02、V-16 | 未验证 |
-| 6 | 3D 六状态与 iOS/macOS 并排达到 §3.6 阈值，效果以 Qt 版为准未削减，且无 2D 替代；仅 Vulkan，无 Vulkan 设备明确显示「3D 不可用」，OpenGL 仅接口预留 | V-23、`2026-11-08-m6-diff-determination.md` §4 | 未验证（M0.5 A/B 未定） |
+| 6 | 3D 六状态与 iOS/macOS 并排达到 §3.6 阈值，效果以 Qt 版为准未削减，且无 2D 替代；仅 Vulkan，无 Vulkan 设备明确显示「3D 不可用」，OpenGL 仅接口预留 | V-23、`2026-11-08-m6-diff-determination.md` §4 | 未验证（M0.5 A/B 未定；候选 A 生产接线≠通过） |
 | 7 | 方向/设备矩阵全部通过 | `2026-11-08-m6-device-orientation-font-matrix.md` | 未验证 |
 | 8 | 异常场景 11 条全部有明确 UI；且无静默失败（§5.1） | `2026-11-08-m6-exception-matrix.md` | 未验证 |
 | 9 | 无遥测（静态依赖扫描 + 抓包） | `2026-11-08-m6-static-no-telemetry-check.md` | 未验证 |
@@ -130,7 +131,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | 6 | `docs/` 本计划 + 验收记录 | 本目录模板已建；实际结果未填 | 本目录 | 未验证 |
 | 7 | 插件审计表（用途/许可证/维护状态/原生代码/可替换性） | 见 `2026-11-08-m6-plugin-license-audit.md` | 同左 | 未验证 |
 | 8 | 构建脚本（debug/release；签名沿用脚手架） | 脚本存在；不新增/修改 keystore | ____ | 未验证 |
-| 9 | 第三方许可证（nodejs-mobile、上游协议模块、3D 引擎）随包或关于页 | 见插件/许可证模板；安装后核对展示 | ____ | 未验证 |
+| 9 | 第三方许可证（nodejs-mobile、上游协议模块、3D 引擎）随包或关于页 | 见插件/许可证模板；安装后核对展示；3D 引擎许可证/权限审计未完成，不得判通过；MiSans PDF 随包但 `LicensePage` 不渲染、无入口（不新增 PDF 插件/UI） | ____ | 未验证 |
 | 10 | 「与 iOS/macOS 的已声明差异」清单（§1.5） | 见 `2026-11-08-m6-diff-determination.md` §1 `S-01…S-06` + README §5.6 `NEG-01…NEG-06` | 同左 | 未验证 |
 
 > 本表状态已统一到 §3 的状态枚举（`未验证`/`通过`/`失败`/`阻塞`/`不适用`）。「目录/文件存在」只证明交付物存在，不等于功能通过；任何一项未验证都阻止 Gate 6 签署通过。
@@ -142,7 +143,7 @@ M6 的依赖是 M0–M5 全部（§4/M6）。当前连 M0 的真机门禁都没�
 | Gate 6 判定 | ☐ 通过　☐ 不通过　**☑ 阻塞（当前）** |
 | 判定人 | ____ |
 | 判定日期 | ____ |
-| 备注 | 在 M0 真机门禁与 M0.5 A/B 完成前，不得签署「通过」；B-04…B-07 未解除前同样不得签署「通过」；不得对外声称整体对齐完成。 |
+| 备注 | 在 M0 真机门禁与 M0.5 A/B 完成前，不得签署「通过」；B-01…B-03、B-05…B-07 未解除（B-04 仅 lock 层已解除）前同样不得签署「通过」；不得对外声称整体对齐完成。 |
 
 ## 8. 编辑与评审说明
 
