@@ -235,7 +235,7 @@ class _RhineShellState extends State<RhineShell> {
         ? _buildTwoPane(context, layout, colors)
         : _buildSinglePane(context, metrics);
 
-    final Widget playerBar = widget.playerBar;
+    final Widget? playerBar = widget.playerBar;
 
     // The modal layer sits outside the safe area so its barrier also covers the
     // status and gesture areas; the sheet itself applies the bottom inset.

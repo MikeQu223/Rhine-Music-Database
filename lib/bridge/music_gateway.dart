@@ -967,8 +967,8 @@ class MusicGateway {
     }
     final value = await callOperation('categories', const <Object?>[]);
     final result = <MediaCategory>[];
-    final raw = value is Map ? value['items'] : value;
-    for (final entry in asJsonList(raw)) {
+    final payload = value is Map ? value['items'] : value;
+    for (final entry in asJsonList(payload)) {
       final category = MediaCategory.fromJson(entry);
       if (category.name.isNotEmpty) {
         result.add(category);

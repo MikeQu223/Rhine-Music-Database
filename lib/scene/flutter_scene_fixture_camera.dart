@@ -157,7 +157,7 @@ final class FixtureCamera extends Camera {
       viewportHeight: viewportHeight,
     );
     _orbitPitch += SceneInputContract.rotateRadiansForPixels(
-      dy: dy,
+      dx: dy,
       viewportHeight: viewportHeight,
     );
     _orbitPitch = _orbitPitch.clamp(-1.45, 1.45).toDouble();
