@@ -41,7 +41,7 @@ class JsonFileKeyValueStore implements KeyValueStore {
   final File file;
   final void Function(String message)? _log;
   Map<String, String>? _cache;
-  Future<void>? _loading;
+  Future<Map<String, String>>? _loading;
 
   Future<Map<String, String>> _load() {
     final cache = _cache;
