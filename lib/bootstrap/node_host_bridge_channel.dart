@@ -120,6 +120,11 @@ final class NodeHostBridgeChannel implements BridgeChannel {
 
   bool _authenticated = false;
   bool _ready = false;
+
+  // 上一轮 worker 启动失败但旧 worker 可能仍存活（worker_start_timeout /
+  // worker_error）时置位：下一次认证态 start 必须先 stop 旧 session 再换新
+  // session，避免旧 finished 以旧 session 回来把新尝试判成“started 前退出”。
+  bool _workerRetireRequired = false;
   bool _fatal = false;
   bool _closed = false;
   int _generation = 0;
@@ -282,7 +287,14 @@ final class NodeHostBridgeChannel implements BridgeChannel {
   Future<void> _runStart(Completer<void> done) async {
     try {
       if (_authenticated && _socket != null) {
-        await _startWorker();
+        if (_workerRetireRequired) {
+          // 旧 worker 可能仍活着：同 session 重发 start 会让 runtime 先 terminate
+          // 旧 worker，旧 finished 随后失败这次新尝试。复用 restart 语义 stop 旧
+          // session + 新 session，旧帧由按 session 过滤的 decoder 丢弃。
+          await _restartWorkerOnSocket();
+        } else {
+          await _startWorker();
+        }
       } else {
         await _openNativeAndWorker();
       }
@@ -408,6 +420,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _server = server;
     _token = NodeHostNativeToken.generate();
     _session = _nextSession();
+    _workerRetireRequired = false;
     _authenticated = false;
     _ready = false;
     _frameDecoder = null;
@@ -740,6 +753,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
           'worker_start_timeout',
           '等待 worker started 超时（' + workerStartTimeout.toString() + '）',
         ),
+        workerMayLive: true,
       );
     });
     try {
@@ -827,6 +841,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
       _log('nodehost: 忽略未请求的 worker started');
       return;
     }
+    _workerRetireRequired = false;
     _workerStartTimer?.cancel();
     _workerStartTimer = null;
     _emitReady();
@@ -865,6 +880,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
           'worker_error',
           sanitized.isEmpty ? 'worker 启动失败' : sanitized,
         ),
+        workerMayLive: true,
       );
       return;
     }
@@ -875,6 +891,8 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     // worker 已退出：先把未以换行结尾的 NDJSON 尾行交付，再处理生命周期。
     // 否则下一次 start 复用同一 decoder 时会把旧尾部拼到新输出前面。
     _flushOutputDecoder();
+    // finished 证明当前 session 的 worker 已死，下一次 start 无需再 retire。
+    _workerRetireRequired = false;
     final Completer<void>? completer = _workerStartCompleter;
     if (completer != null && !completer.isCompleted) {
       _failWorkerStart(
@@ -923,7 +941,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
   }
 
-  void _failWorkerStart(Object error) {
+  void _failWorkerStart(Object error, {bool workerMayLive = false}) {
     // worker_start_timeout 可能发生在 partial line 之后、finished 之前；先交付
     // 尾行并清空 _pending，下一次 start 不会把旧尾部拼到新输出前面。
     _flushOutputDecoder();
@@ -931,6 +949,9 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _workerStartTimer = null;
     final Completer<void>? completer = _workerStartCompleter;
     if (completer != null && !completer.isCompleted) {
+      if (workerMayLive) {
+        _workerRetireRequired = true;
+      }
       completer.completeError(_normalizeError(error));
     }
   }
@@ -972,6 +993,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _flushOutputDecoder();
     _fatal = true;
     _ready = false;
+    _workerRetireRequired = false;
     final String reason = _sanitize(detail);
     _setWiring('运行时不可用', reason);
     final NodeHostBridgeException failure =
@@ -1022,6 +1044,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     }
     _closed = true;
     _ready = false;
+    _workerRetireRequired = false;
     _flushOutputDecoder();
     _setWiring('已关闭', '通道已关闭');
     final NodeHostBridgeException failure =
@@ -1118,6 +1141,7 @@ final class NodeHostBridgeChannel implements BridgeChannel {
     _session = null;
     _authenticated = false;
     _ready = false;
+    _workerRetireRequired = false;
   }
 
   Completer<void> _newCompleter() {
