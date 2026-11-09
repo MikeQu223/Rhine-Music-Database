@@ -54,7 +54,7 @@ class ResponseCacheKeys {
       version + '|detail|' + item.provider + '|' + item.kind.wire + '|' + item.id;
 
   static String artistAlbums(String artistId, int offset) =>
-      version + '|artist-albums|' + artistId + '|' + offset;
+      version + '|artist-albums|' + artistId + '|' + offset.toString();
 
   static String wiki(String id) => version + '|wiki|' + id;
 
@@ -70,21 +70,21 @@ class ResponseCacheKeys {
       '|';
 
   static String trackPage(MediaItem item, int offset) =>
-      trackPagePrefix(item) + offset;
+      trackPagePrefix(item) + offset.toString();
 
-  static String likedTracks(int offset) => likedPrefix + offset;
+  static String likedTracks(int offset) => likedPrefix + offset.toString();
 
-  static String playlists(int offset) => playlistsPrefix + offset;
+  static String playlists(int offset) => playlistsPrefix + offset.toString();
 
-  static String collectedAlbums(int offset) => albumsPrefix + offset;
+  static String collectedAlbums(int offset) => albumsPrefix + offset.toString();
 
-  static String collectedArtists(int offset) => artistsPrefix + offset;
+  static String collectedArtists(int offset) => artistsPrefix + offset.toString();
 
   static String playlistPrefix(String playlistId) =>
       version + '|library|playlist|' + playlistId + '|';
 
   static String playlistTracks(String playlistId, int offset) =>
-      playlistPrefix(playlistId) + offset;
+      playlistPrefix(playlistId) + offset.toString();
 
   static String discover(DiscoverRequest request) => version + '|discover|' +
       _canonicalJson(<Object?>[
@@ -114,9 +114,9 @@ class ResponseCacheKeys {
       '|' +
       kind.wire +
       '|' +
-      offset +
+      offset.toString() +
       '|' +
-      query.length +
+      query.length.toString() +
       '|' +
       query;
 }
