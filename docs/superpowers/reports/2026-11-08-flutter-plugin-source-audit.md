@@ -7,7 +7,7 @@
 
 > **历史快照与当前覆写（2026-11-09 追加；不改写下文原审计证据）**
 >
-> 本报告固定于基底 `cee8dab91ecf9dec8cdd5cd30673a863e2292165`（工作树 `flutter-license-delivery`），记录该时点的静态审计。当前最终树 `ab89fa7` 已在其后变化：`5dd9b6e` 将候选 A `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接入生产组合根（`lib/app/app_production.dart:108` → `lib/app/app_scene.dart:21-25`）；`pubspec.yaml` 现声明 `flutter_scene: 0.24.3`（line 99）、`flutter_gpu: sdk: flutter`（line 100-101）、`vector_math: 2.4.0`（line 102），`assets/legal/` 注册在 line 134。
+> 本报告固定于基底 `cee8dab91ecf9dec8cdd5cd30673a863e2292165`（工作树 `flutter-license-delivery`），记录该时点的静态审计。当前最终树 `ab89fa7` 已在其后变化：`5dd9b6e` 将候选 A `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接入生产组合根（`lib/app/app_production.dart:108` → `lib/app/app_scene.dart:21-25`）；`pubspec.yaml` 现声明 `flutter_scene: 0.24.3`（line 100）、`flutter_gpu: sdk: flutter`（line 101-102）、`vector_math: 2.4.0`（line 103），`assets/legal/` 注册在 line 135（行号按 HEAD `1a9132f`；`ab89fa7` 时点各为 99 / 100-101 / 102 / 134）。
 >
 > 因此下文 §3「八个声明插件」、§4「八个包一个都没有」、§7「没有声明 3D 渲染器依赖 / 没有引入任何 3D 包」均只对 `cee8dab` 时点成立，**不适用于当前 HEAD**；当前口径以 `docs/scene/M0.5-3d-gate.md` §0 与 `assets/legal/STATUS-3d-engine.txt` 为准。§4/§7 行号为当时快照、现已漂移，本报告不追改历史证据，也不把历史结论当作当前事实。3D 第三方许可证/权限审计（候选包、传递依赖、NOTICES 实际生成、发布审计）未完成，本文任何“未选型”表述都不得反推为“无 3D 依赖”。
 >
@@ -108,7 +108,7 @@ Navigator.of(context).push(
 
 ## 4. 约束与实际 lock 的区别
 
-- `pubspec.yaml` 声明八个插件，但 `pubspec.lock` 里这八个包一个都没有；lock 目前只包含 Flutter SDK、`cupertino_icons 1.0.9`、`flutter_lints 6.0.0` 及其传递依赖。（历史基线结论。`ab89fa7` 的 lock 仅 27 包：11 个声明依赖 0 条（上述八项之外还有 `flutter_cache_manager 3.5.0`、`flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`），`vector_math 2.4.0` 为 `dependency: transitive`。当前 HEAD `0a1f554` 已在 `4d43410` 真实 `pub get` 后提交 111 包 lock，上述 11 项与 `vector_math` 全部 `direct main`；lock 解析只解决依赖锁定，不构成 §7 许可证/发布审计通过。）
+- `pubspec.yaml` 声明八个插件，但 `pubspec.lock` 里这八个包一个都没有；lock 目前只包含 Flutter SDK、`cupertino_icons 1.0.9`、`flutter_lints 6.0.0` 及其传递依赖。（历史基线结论。`ab89fa7` 的 lock 仅 27 包：11 个声明依赖 0 条（上述八项之外还有 `flutter_cache_manager 3.5.0`、`flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`），`vector_math 2.4.0` 为 `dependency: transitive`。构建基线 `0a1f554`（本树 HEAD `1a9132f` 仅追加文档/注释提交）的 lock 来自 `4d43410` 的真实 `pub get`，共 111 包，上述 11 项与 `vector_math` 全部 `direct main`；lock 解析只解决依赖锁定，不构成 §7 许可证/发布审计通过。）
 - 本阶段没有运行 `flutter pub get`，没有解析 lock，没有安装包，也没有启动任何 package 代码。因此不能声称八个插件在同一 SDK 约束下可共同解析、可构建或可运行。
 - `pubspec.yaml` 注释给出的目标工具链是 Dart 3.13.7 / Flutter 3.47.8（静态注释，不是执行结果）；八个包的实际最新 SDK 约束分别见上表。
 - `shared_preferences` 的平台子包未锁定是明确缺口：pub-cache 里存在多个候选版本，但“存在”不等于“已选”；发布前必须重新解析并审查实际平台实现。
@@ -155,7 +155,7 @@ Navigator.of(context).push(
 - 因此本阶段（仅 `cee8dab`）没有引入任何 3D 包，也没有可打包的 3D 引擎许可证；当前 HEAD 已声明并生产接线候选 A，见顶部覆写。`Assets/android-3d/*.glb` 是随应用打包的场景资产，不是引擎；其存在不能推出引擎已选型。
 - `assets/legal/STATUS-3d-engine.txt` 明确显示“未选型 / 待审（PENDING）”，并写明不得把候选许可证（包括 `licenses/Three.js-LICENSE`）当作本应用 3D 引擎许可证。
 - 3D A/B、Vulkan、16KB 页大小与设备渲染验证全部 PENDING。§7 的 3D 引擎许可证要求没有在本阶段闭环。
-- **当前 HEAD 覆写（`ab89fa7`）**：`pubspec.yaml:99-102` 已声明 `flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`、`vector_math 2.4.0`；`lib/app/app_scene.dart:21-25` 与 `lib/app/app_production.dart:108` 已把 `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接为生产组合根的唯一 3D entry，生产根无条件 import 候选包进入全 app 编译图。这仍是候选接线：不是 A/B 选定，不是 Vulkan release/视觉/性能/设备验收通过。3D 第三方许可证/权限审计（候选包、传递依赖、NOTICES 实际生成、发布审计）未完成，**不得写“已通过”**；`assets/legal/STATUS-3d-engine.txt` 已同步为“未选型/待审 + 未审计”。
+- **当前 HEAD 覆写（代码树 `ab89fa7`；行号按 `1a9132f`）**：`pubspec.yaml:100-103` 已声明 `flutter_scene 0.24.3`、`flutter_gpu: sdk: flutter`、`vector_math 2.4.0`；`lib/app/app_scene.dart:21-25` 与 `lib/app/app_production.dart:108` 已把 `FlutterSceneVulkanEntry(rejectIncompleteFixture: true)` 接为生产组合根的唯一 3D entry，生产根无条件 import 候选包进入全 app 编译图。这仍是候选接线：不是 A/B 选定，不是 Vulkan release/视觉/性能/设备验收通过。3D 第三方许可证/权限审计（候选包、传递依赖、NOTICES 实际生成、发布审计）未完成，**不得写“已通过”**；`assets/legal/STATUS-3d-engine.txt` 已同步为“未选型/待审 + 未审计”。
 
 ## 8. 字体、旧桌面组件与其他边界
 
