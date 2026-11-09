@@ -57,10 +57,12 @@ class BridgeDiscoverGateway {
           if (!_hasItems(value) && fallback != null) {
             value = _lookup(body, fallback);
           }
-          final parsed = PageResult.fromJson(
-            value,
-            request.kind ?? MediaKind.song,
-          );
+          final kind = request.kind ?? MediaKind.song;
+          // 网易云原始路由直接返回条目数组（result/playlists/albums/data…），
+          // 不是带 items/total 包装的分页 Map；交给 PageResult.fromJson 会解成空页。
+          final parsed = value is List
+              ? _rawListPage(value, body, kind)
+              : PageResult.fromJson(value, kind);
           final moreField = request.moreField;
           if (moreField == null) {
             return parsed;
@@ -76,6 +78,105 @@ class BridgeDiscoverGateway {
         scope,
         (gateway) => GatewayDiscoverRepository(gateway).categories(),
       );
+
+  /// 原始路由的条目数组 → 分页结果。
+  ///
+  /// total 只取上游真实字段（多数路由没有，保持 0）；rawCount 是本次实际返回
+  /// 的条目数（与 Qt MusicDiscover::accept 同口径）；more 留给调用方的
+  /// moreField 再叠加，这里不猜测。
+  static PageResult<MediaItem> _rawListPage(
+    List<Object?> values,
+    Object? body,
+    MediaKind kind,
+  ) {
+    final items = <MediaItem>[];
+    for (final entry in values) {
+      final item = _rawItem(entry, kind);
+      if (item != null) {
+        items.add(item);
+      }
+    }
+    return PageResult<MediaItem>(
+      items: List<MediaItem>.unmodifiable(items),
+      total: asInt(asJsonMap(body)?['total']),
+      rawCount: values.length,
+      more: false,
+    );
+  }
+
+  /// 网易云原始条目归一（Qt MusicData::parse 与 MusicGateway 网易云适配同口径）：
+  /// id 允许数字或字符串，标题取 name，ar/al/creator 等原始字段翻译成公共条目
+  /// JSON 后仍交给 [MediaItemCodec] 复核，单条脏数据只丢自己。
+  static MediaItem? _rawItem(Object? value, MediaKind kind) {
+    final map = asJsonMap(value);
+    if (map == null) {
+      return null;
+    }
+    final id = _identifier(map['id']);
+    final title = asString(map['name']);
+    if (id == null || title.isEmpty) {
+      return null;
+    }
+    final creator = asJsonMap(map['creator']) ?? const <String, Object?>{};
+    final album = asJsonMap(map['al']) ??
+        asJsonMap(map['album']) ??
+        const <String, Object?>{};
+    var rawArtists = map['ar'] ?? map['artists'];
+    if (rawArtists == null && map['artist'] is Map) {
+      rawArtists = <Object?>[map['artist']];
+    }
+    final artists = <Artist>[];
+    for (final entry in asJsonList(rawArtists)) {
+      final artist = asJsonMap(entry);
+      final name = asString(artist?['name']);
+      if (artist == null || name.isEmpty) {
+        continue;
+      }
+      artists.add(Artist(id: _identifier(artist['id']) ?? '', name: name));
+    }
+    final publishTime = asInt(map['publishTime']);
+    final canonical = <String, Object?>{
+      'provider': MusicProvider.netease.wire,
+      'id': id,
+      'title': title,
+      'artist': kind == MediaKind.playlist
+          ? asString(creator['nickname'], '暂无创建者')
+          : artists.map((entry) => entry.name).join(' / '),
+      'artists': artists
+          .map((entry) => entry.toJson())
+          .toList(growable: false),
+      'creatorID': _identifier(creator['userId']) ?? '',
+      'albumID': _identifier(album['id']) ?? '',
+      'album': asString(album['name']),
+      'cover': asString(
+        map['picUrl'],
+        asString(map['coverImgUrl'], asString(album['picUrl'])),
+      ),
+      'description': asString(map['description'], asString(map['briefDesc'])),
+      'date': publishTime <= 0
+          ? ''
+          : DateTime.fromMillisecondsSinceEpoch(publishTime, isUtc: true)
+              .toIso8601String()
+              .substring(0, 10),
+      'duration': asInt(map['dt'], asInt(map['duration'])),
+      'trackCount': asInt(map['trackCount'], asInt(map['size'])),
+      if (kind == MediaKind.playlist) ...<String, Object?>{
+        'specialType': asInt(map['specialType']),
+        'special': asInt(map['specialType']) == 5,
+      },
+    };
+    return MediaItemCodec.parse(canonical, kind);
+  }
+
+  static String? _identifier(Object? value) {
+    if (value is String && value.isNotEmpty) {
+      return value;
+    }
+    if (value is num && value.isFinite) {
+      return value.toInt().toString();
+    }
+    return null;
+  }
 
   static bool _hasItems(Object? value) {
     if (value is List) {
