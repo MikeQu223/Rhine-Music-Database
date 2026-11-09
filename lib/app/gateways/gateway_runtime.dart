@@ -134,6 +134,12 @@ class GatewayRuntime {
           ),
         );
       }
+      if (nested.epoch != _epochOf(normalized)) {
+        // 外层租约在等待期间已被登出/释放：不能再让它把旧账号的会话提交回来。
+        return Future<T>.error(
+          MusicFailure.cancelled('账号或来源已切换，操作已取消'),
+        );
+      }
       return action(_ensureGateway());
     }
 
@@ -217,6 +223,13 @@ class GatewayRuntime {
         message: '账号平台与作用域不一致',
       );
     }
+    final marker = Zone.current[_leaseZoneKey];
+    if (marker is _LeaseMarker &&
+        marker.active &&
+        marker.epoch != _epochOf(normalized)) {
+      // 登录途中已被登出：绝不能再把旧账号与作用域的映射写回去。
+      throw MusicFailure.cancelled('账号或来源已切换，操作已取消');
+    }
     _rememberAccountScope(normalized, account);
   }
 
@@ -224,6 +237,10 @@ class GatewayRuntime {
   ///
   /// 只读取网关实际持有的 cookie / QQ 会话 / 酷狗凭据，不自行合成；未登录、
   /// 快照为空或写盘失败都只记录日志，不打断已经成功的登录。
+  ///
+  /// 提交权限只由「授予本租约时的 epoch」决定：租约在等待期间被登出后，写盘
+  /// 前后的复检都会丢弃这次提交，并把已经落盘的记录删掉；删除失败会如实抛出，
+  /// 因为抑制标记只活在进程内，磁盘残留会在下次启动时把已退出的账号恢复。
   Future<void> saveCredentials(AccountScope scope, Account account) async {
     _ensureAlive();
     final normalized = _normalize(scope);
@@ -238,7 +255,10 @@ class GatewayRuntime {
       return;
     }
     await withGateway(normalized, (gateway) async {
-      _scopeUids[normalized.key] = account.uid;
+      // 提交权限只认授予租约时的 epoch；进入本回调时可能已经在登出之后了。
+      final marker = Zone.current[_leaseZoneKey];
+      final epoch =
+          marker is _LeaseMarker ? marker.epoch : _epochOf(normalized);
       final record = CredentialRecord(
         provider: normalized.provider,
         edition: normalized.edition.wire,
@@ -257,22 +277,36 @@ class GatewayRuntime {
         qqSessions: List<Object?>.from(record.qqSessions),
         kugouCredential: record.kugouCredential,
       );
+      if (_leaseIsStale(normalized, epoch)) {
+        _log?.call(
+          'credential.write-discarded ' + normalized.key + ' stale-lease',
+        );
+        return;
+      }
       try {
         await _credentials.write(record);
-        _suppressed.remove(normalized.key);
-        _restoreSettled.add(normalized.key);
-        _snapshots[normalized.key] = snapshot;
-        final digest = _digest(snapshot);
-        if (digest != null) {
-          _persistedDigests[normalized.key] = digest;
-        }
-        _installedKey = normalized.key;
-        _rememberAccountScope(normalized, account);
       } catch (error) {
         _log?.call(
           'credential.write-failed ' + normalized.key + ' ' + error.toString(),
         );
+        return;
       }
+      // 写盘期间可能已经登出：记录此刻已经在磁盘上，必须删掉再返回。这里仍
+      // 持有当前活动租约，单活动 FIFO 保证不会与更新的登录写入交错。
+      if (_leaseIsStale(normalized, epoch)) {
+        await _discardStaleWrite(normalized, 'stale-after-write');
+        return;
+      }
+      _scopeUids[normalized.key] = account.uid;
+      _suppressed.remove(normalized.key);
+      _restoreSettled.add(normalized.key);
+      _snapshots[normalized.key] = snapshot;
+      final digest = _digest(snapshot);
+      if (digest != null) {
+        _persistedDigests[normalized.key] = digest;
+      }
+      _installedKey = normalized.key;
+      _rememberAccountScope(normalized, account);
     });
   }
 
@@ -313,6 +347,16 @@ class GatewayRuntime {
           normalized.provider,
           edition: normalized.edition.wire,
         );
+        // 删盘期间可能还有旧租约在提交内存态；删除完成后按当前 epoch 再兜底
+        // 清一次。队列是单活动 FIFO，此刻不可能已有合法的新登录写入，因此这
+        // 里既幂等，也不会擦掉后续新登录的凭据。
+        if (!_disposed && epoch == _epochOf(normalized)) {
+          _suppressed.add(normalized.key);
+          _restoreSettled.remove(normalized.key);
+          _snapshots.remove(normalized.key);
+          _scopeUids.remove(normalized.key);
+          _persistedDigests.remove(normalized.key);
+        }
         if (!completer.isCompleted) {
           completer.complete();
         }
@@ -508,7 +552,7 @@ class GatewayRuntime {
 
   Future<void> _execute(_QueuedLease lease) async {
     final scope = lease.scope;
-    final marker = _LeaseMarker(scope);
+    final marker = _LeaseMarker(scope, lease.epoch);
     try {
       if (_disposed) {
         throw StateError('账号运行时已释放');
@@ -539,14 +583,14 @@ class GatewayRuntime {
     } finally {
       // 租约结束后，迟到回调（Timer/Stream）里的 forget 不应再被误判为租约内。
       marker.active = false;
-      // 只有真正完成过恢复/写入的作用域才能拍快照；读安全存储失败时
-      // installedKey 可能未变，但绝不能用一个空会话覆盖可重试的恢复路径。
-      if (!_disposed &&
+      // 只有真正完成过恢复/写入、且租约仍是当前代的作用域才能拍快照。登出会
+      // 递增 epoch 并清空 settled，旧租约的 finally 绝不能再把会话写回磁盘。
+      if (!_leaseIsStale(scope, lease.epoch) &&
           _installedKey == scope.key &&
           _restoreSettled.contains(scope.key)) {
         final captured = _capture(scope);
         if (captured != null) {
-          await _persistRotated(scope, captured);
+          await _persistRotated(scope, captured, lease.epoch);
         }
       }
     }
@@ -681,8 +725,13 @@ class GatewayRuntime {
   Future<void> _persistRotated(
     AccountScope scope,
     _ScopeSnapshot snapshot,
+    int epoch,
   ) async {
     final key = scope.key;
+    if (_leaseIsStale(scope, epoch)) {
+      _log?.call('credential.persist-skipped ' + key + ' stale-lease');
+      return;
+    }
     final uid = _scopeUids[key];
     if (uid == null || uid.isEmpty) {
       return;
@@ -709,14 +758,24 @@ class GatewayRuntime {
     }
     try {
       await _credentials.write(record);
-      _persistedDigests[key] = digest;
-      _snapshots[key] = snapshot;
-      _log?.call('credential.rotated-persisted ' + key);
     } catch (error) {
       _log?.call(
         'credential.persist-failed ' + key + ' ' + error.toString(),
       );
+      return;
     }
+    // 写盘期间可能已经登出：回滚这次轮换，避免磁盘记录在下次启动复活旧账号。
+    if (_leaseIsStale(scope, epoch)) {
+      try {
+        await _discardStaleWrite(scope, 'stale-after-write');
+      } catch (_) {
+        // finally 链路不能抛出：会覆盖租约本身的结果，失败已由日志显式记录。
+      }
+      return;
+    }
+    _persistedDigests[key] = digest;
+    _snapshots[key] = snapshot;
+    _log?.call('credential.rotated-persisted ' + key);
   }
 
   String? _digest(_ScopeSnapshot snapshot) {
@@ -757,6 +816,33 @@ class GatewayRuntime {
     }
   }
 
+  /// 租约是否已因登出/释放作废。
+  ///
+  /// 提交权限只看授予租约时的 epoch，不看抑制标记：抑制期间新登录仍要能写回
+  /// 并解除抑制，只有租约代次落后才必须丢弃。
+  bool _leaseIsStale(AccountScope scope, int epoch) =>
+      _disposed || epoch != _epochOf(scope);
+
+  /// 删掉过期租约刚写下的记录。调用点必须仍持有当前活动租约：队列单活动
+  /// FIFO，不会与更新的登录写入交错，也不会误删后续新凭据。
+  Future<void> _discardStaleWrite(AccountScope scope, String reason) async {
+    try {
+      await _credentials.delete(
+        scope.provider,
+        edition: scope.edition.wire,
+      );
+      _log?.call(
+        'credential.write-discarded ' + scope.key + ' ' + reason,
+      );
+    } catch (error) {
+      // 抑制标记只活在进程内，磁盘残留会在下次启动恢复旧账号；必须如实上报。
+      _log?.call(
+        'credential.discard-failed ' + scope.key + ' ' + error.toString(),
+      );
+      rethrow;
+    }
+  }
+
   int _epochOf(AccountScope scope) => _epochs[scope.key] ?? 0;
 
   AccountScope _normalize(AccountScope scope) => scope.provider.hasEditions
@@ -776,9 +862,12 @@ class GatewayRuntime {
 }
 
 class _LeaseMarker {
-  _LeaseMarker(this.scope);
+  _LeaseMarker(this.scope, this.epoch);
 
   final AccountScope scope;
+
+  /// 授予租约时的登出代数；嵌套快路与 await 之后的提交都用它比对。
+  final int epoch;
   bool active = true;
 }
 
