@@ -46,7 +46,7 @@
 |---|---|
 | 文件自述"不含任何 MethodChannel，也不改 MainActivity" | `MediaSessionHost.kt:51-52` |
 | `lib/platform/` 只有 `qt_platform_view.dart` 与 `update_service.dart`，无 `media_session.dart` | 目录直读 |
-| 除本文件外，android / lib / test 三目录内 token `media_session` 零命中；`docs/flutter-migration` 内只有本文件因书写通道名而自命中 3 处（§1.2 本行、§2.1、§2.5）；仓库其他位置只有计划文档提及待建文件（`docs/superpowers/plans/2026-11-09-qt-to-flutter-parity-plan.md:558`） | grep |
+| 除本文件外，android / lib / test 三目录内 token `media_session` 零命中；`docs/flutter-migration` 内只有本文件因书写通道名而自命中 3 处（§1.2 两处 :48 与 :49、§2.1 通道名表行 :71）；仓库其他位置只有计划文档提及待建文件（`docs/superpowers/plans/2026-11-09-qt-to-flutter-parity-plan.md:558`） | grep |
 | 现存唯一通道是平台视图控制/事件通道 | `lib/platform/qt_platform_view.dart:101-102`、`:105-106`；Kotlin 侧 `QtPlatformViewHost.kt:713` |
 
 ### 1.3 通知请求物理不可达
