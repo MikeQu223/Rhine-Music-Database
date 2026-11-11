@@ -6,15 +6,17 @@
 - 本文件**不修改任何产品源码**：不新增/不修改 Kotlin、Dart、Manifest、Gradle、测试、脚本；不把任何"待接线"写成"已接线"；不构成任何门的通过证据。
 - 证据等级：本文件全部 `file:line` 均为 **E1 直读源码行**；凡标注 **树内不可验证** 的条目为 **E3 外部框架事实**（仓库未 vendored，无法逐行核对）。**E0 真机证据 = 0**。
 
-## 0. 状态串与门（逐字沿用 T16 裁决文件）
+## 0. 状态串与门（状态串逐字沿用；覆盖对象照录 ADR 原文）
 
-门措辞取自 `docs/flutter-migration/02-adjudication.md` §6.1（:117-127），本文件不改写、不降级：
+状态串与覆盖对象均照录 `docs/flutter-migration/02-adjudication.md` §6.1（:117-127）：本文件不改写、不降级，也不删改覆盖对象：
 
-| 门 | 逐字状态串 | 覆盖对象 | 解除条件 |
+| 门 | 逐字状态串 | 覆盖对象（ADR 原文） | 解除条件 |
 |---|---|---|---|
 | 生产接线 | `ARCH_BLOCKED` | 宿主 / 桥 / 平台通道 / 页面接线的真实连线 | 该 ADR 改写为"已裁决"**且**具备同切片实测数据 |
-| 真机取证 | `DEVICE_BLOCKED` | 像素、时序、旋转、通知、按键行为、稳定性 | 一次真机窗口授权并完成同切片采集 |
-| 文本/契约 | 无阻塞（可写不可跑） | 契约、fixture、纯 Dart 领域与数学 | 不需要设备 |
+| 真机取证 | `DEVICE_BLOCKED` | 像素、时序、黄金帧、性能、旋转、稳定性、无障碍树 | 一次真机窗口授权并完成同切片采集 |
+| 文本/契约 | 无阻塞（可写不可跑） | 契约、fixture、纯 Dart 领域与数学、候选源码 | 不需要设备 |
+
+本卡只落在上表既有覆盖对象内：**桥 / 平台通道**（生产接线面）与**通知、按键行为**（真机取证面）；不新增覆盖对象，也不把本卡关注的子集写成 ADR 的全部覆盖范围。
 
 本卡另用三个**调度附注串**，它们只是 `ARCH_BLOCKED` 的等待对象标注，**不是更轻的门**，也不得替换 `ARCH_BLOCKED`：
 
@@ -33,7 +35,7 @@
 | 事实 | 证据 | 结论 |
 |---|---|---|
 | 前台服务已在清单声明，类型 `mediaPlayback` | `android/app/src/main/AndroidManifest.xml:48-51`（:49 name、:51 type） | 声明 ≠ 启动 |
-| `ensureStarted` 只有声明，无任何调用点 | `MediaSessionHost.kt:204-210`；全树 grep 仅命中 :51（注释）与 :204（声明） | 零调用 |
+| `ensureStarted` 只有声明，无任何 Dart/Kotlin 调用点 | `MediaSessionHost.kt:204-210`；`android/app/src/main/kotlin` 内 grep 仅命中 :51（注释）与 :204（声明）；树内其他命中都是 Qt 源码 / 注释 / 文档（如 `Qt/src/AndroidWindow.cpp:79`、`Qt/src/AndroidMediaSession.h:7`、`docs/flutter-migration/01-slice.md:236`、`lib/domain/models/media_snapshot.dart:21,92`），不是 Flutter 侧调用点 | 零调用 |
 | `install` 只有声明，无任何调用点 | `MediaSessionHost.kt:127-133`；`android/app/src/main/kotlin` 下 `grep -rn "\.install("` 为空 | 零调用 |
 | 服务侧仅 `onCreate` 有 `startForeground` 降级 | `MediaPlaybackService.kt:104-110` | 服务自己活着才执行，而服务没人拉起 |
 | `stopWithTask` 保持默认 false | 清单 :42-47 注释（无 `android:stopWithTask` 属性） | 滑掉任务不销毁服务（设计意图，尚无可观察对象） |
@@ -44,7 +46,7 @@
 |---|---|
 | 文件自述"不含任何 MethodChannel，也不改 MainActivity" | `MediaSessionHost.kt:51-52` |
 | `lib/platform/` 只有 `qt_platform_view.dart` 与 `update_service.dart`，无 `media_session.dart` | 目录直读 |
-| 全树 token `media_session` 零命中（android / lib / test / docs/flutter-migration） | grep |
+| 四目录（android / lib / test / docs/flutter-migration）内 token `media_session` 零命中；仓库其他位置只有计划文档提及待建文件（`docs/superpowers/plans/2026-11-09-qt-to-flutter-parity-plan.md:558`） | grep |
 | 现存唯一通道是平台视图控制/事件通道 | `lib/platform/qt_platform_view.dart:101-102`、`:105-106`；Kotlin 侧 `QtPlatformViewHost.kt:713` |
 
 ### 1.3 通知请求物理不可达
@@ -86,7 +88,7 @@
 |---|---|---|---|---|
 | `playing` | `bool` | `playingNow` | 播放态 | `:229-259` |
 | `position` | `int` | `position` | 毫秒；Dart int → Kotlin Long，实现方须按 Long 读取 | 同上 |
-| `duration` | `int` | `duration` | 毫秒；允许 0（表示未知） | 同上 |
+| `duration` | `int` | `duration` | 毫秒；**0 表示"播放已清空"**（应改走 `stop()`），不得读作"时长未知" | 同上 |
 | `title` | `String` | `mediaTitle` | 空串表示无 | 同上 |
 | `artist` | `String` | `mediaArtist` | 空串表示无 | 同上 |
 | `album` | `String` | `mediaAlbum` | 空串表示无 | 同上 |
@@ -94,11 +96,13 @@
 
 实现方须保留现状的"仅当路径变化才解码封面"行为（`:229-259`），否则每帧元数据更新都会重新解码位图。
 
+时长为 0 与 title 为空的清空语义来自现状注释：`MediaSessionHost.kt:222-225`（title 为空或时长为 0 表示播放已清空，由调用方判定后改走 `stop()`），与 `Qt/src/PlatformAndroid.cpp:62-66` 的待机判据一致。
+
 ### 2.4 合法调用点（绑定）
 
 | 允许 | 证据/对照 |
 |---|---|
-| Activity `onStart` / `onResume`（前台生命周期内） | Qt 在窗口配置期调用一次：`Qt/src/AndroidWindow.cpp:79`（首帧前）；回前台重放：`:85-91` |
+| Activity `onStart` / `onResume`（前台生命周期内） | Qt 在窗口配置期调用一次 `ensureStarted`：`Qt/src/AndroidWindow.cpp:79`（首帧前）；`:85-91` 在回到 active 时只重放 `applyWindowShape()` / `showFullScreen()`，**不含** `ensureStarted`，不得当作"回前台重拉服务"的证据 |
 | Dart 侧仅当应用生命周期为 resumed 时发起 | `lib/app/lifecycle.dart:394-425`（active 分支才走端口） |
 
 | 禁止 | 理由 |
@@ -114,7 +118,7 @@ Qt 侧在每次元数据更新时也会再调一次 `ensureStarted`（`Qt/src/Pl
 |---|---|---|
 | 回调名 | `command` | — |
 | 参数 | `action: String` | `drainPending` 的动作串（`:162-198`） |
-| 取值 | `resume` / `pause` / `next` / `prev` / `rhine.media.seek:<ms>` | 服务侧映射 `MediaPlaybackService.kt:118-125`；动作常量 `MediaSessionHost.kt:70-74` |
+| 取值 | `resume` / `pause` / `next` / `prev` / `rhine.media.SEEK:<ms>`（大写 `SEEK`） | 服务侧映射 `MediaPlaybackService.kt:118-125`（:123-125 拼 `ACTION_SEEK + ":" + position`）；动作常量 `MediaSessionHost.kt:70-74`（:74 `ACTION_SEEK = "rhine.media.SEEK"`）；Qt 同名前缀 `Qt/src/NativeApplication.cpp:26-27` |
 | 线程 | 主线程（现状约定：所有入口与回调都在主线程，状态不加锁） | `MediaSessionHost.kt:54-56` |
 | 丢帧语义 | 至多投递一次；异常记日志后继续 | `:162-198` |
 
@@ -143,7 +147,7 @@ Qt 侧在每次元数据更新时也会再调一次 `ensureStarted`（`Qt/src/Pl
 1. 若 IME 可见 → 收起 IME，**消费掉本次返回**，不导航、不退出；
 2. 否则进入下一步（同意守卫或导航）。
 
-现状证据：树内**没有** IME-first 的实现，也没有可供核对的 Qt 输入委托源码——`QtInputDelegate.java` 未 vendored（全树 grep 命中仅注释：`lib/platform/qt_platform_view.dart:37,57,167,177,316`、`integration_test/slice_platformview_test.dart:437,749-764`）。`DEDUP-37` 引用的 `QtInputDelegate.java:524-528` 属**树内不可验证（E3）**，不得当作已核对事实；契约以此规则为目标，但**不声称 Qt 侧已如此实现**。
+现状证据：树内**没有** IME-first 的实现，也没有可供核对的 Qt 输入委托源码——`QtInputDelegate.java` 未 vendored（树内命中均为注释：`QtPlatformViewHost.kt:134`、`:143-145`、`:401-402`、`:575-576`、`:942,948`、`lib/platform/qt_platform_view.dart:37,57,167,177,316`、`integration_test/slice_platformview_test.dart:437,749-764`）。`DEDUP-37` 引用的 `QtInputDelegate.java:524-528` 属**树内不可验证（E3）**，不得当作已核对事实；契约以此规则为目标，但**不声称 Qt 侧已如此实现**。
 
 同源纪律的树内旁证：同意对话框用 `setCancelable(false)` + 显式 `setOnKeyListener` 吃掉返回键（`Qt/android/src/rhine/music/database/ConsentActivity.java:121`、`:131`、`:132-134`），即"返回键先由当前最上层消费者处置"。
 
@@ -219,7 +223,7 @@ Qt 侧在每次元数据更新时也会再调一次 `ensureStarted`（`Qt/src/Pl
 | 常量类只声明数值，不产生行为 | `lib/platform/qt_platform_view.dart:493-507`（:495 方向 6、:498 窗口 flag、:501-502 immersive 位） |
 | 该文件 :504-506 注释仍写"固定横屏 / 宿主切片必须自己保证横屏" | `qt_platform_view.dart:504-506` —— **与 5.1 裁决冲突，标记 SUPERSEDED；本卡不改**（见 §8 待办） |
 | 生命周期已有重放入口，但端口无生产实现 | `lib/app/lifecycle.dart:394-425`（:408-409 调 `applyWindowShape()` / `showFullScreen()`）；`LifecyclePorts` 仅测试有 `_FakePorts`（`test/app/lifecycle_test.dart:6`） |
-| 旋转路径同样走重放 | `lifecycle.dart:449-450` |
+| `activityReattached()` 已有重放；旋转路径**无**重放入口 | `:449-450` 属 `activityReattached()`（Activity 重建 / 分屏返回）；`rotation()`（`:435-439`）不调用任何端口，注释 `:432` 明写 "No port is called"——旋转重放属**待新增** |
 
 ### 5.3 契约：根在 resumed 重放
 
@@ -229,7 +233,7 @@ Qt 侧在每次元数据更新时也会再调一次 `ensureStarted`（`Qt/src/Pl
 | 2 | 进入沉浸：`setEnabledSystemUIMode(SystemUiMode.immersiveSticky)`，与 Qt 的 `kImmersiveSticky` 位等价（`Qt/src/AndroidWindow.cpp:22`） | Qt 在 :25-51 一次 + :85-91 重放 |
 | 3 | 首次在前台时执行一次 | `AndroidWindow.cpp:81-82`（首帧前 apply + 全屏） |
 | 4 | **每次回到 active 重放** | `AndroidWindow.cpp:85-91`（`ApplicationActive` 分支） |
-| 5 | 旋转后重放 | `lifecycle.dart:449-450` 已有调用点 |
+| 5 | 旋转后重放（**待新增**） | 现状 `rotation()` 不调端口（`lifecycle.dart:435-439`）；`:449-450` 是 `activityReattached()`，不得当作旋转调用点 |
 
 **为什么必须重放**：Qt 注释写明进程被回收后重建的窗口是竖屏的（`Qt/src/AndroidWindow.cpp:83-84`），Flutter 侧的 Activity 重建同理（清单 `configChanges` 含 `orientation|screenSize`，`AndroidManifest.xml:26`，旋转不重建 Activity，但进程恢复会重建）。
 
@@ -319,16 +323,17 @@ Qt 侧在每次元数据更新时也会再调一次 `ensureStarted`（`Qt/src/Pl
 | findActivity 上溯 | `MediaSessionHost.kt:302-311` |
 | enqueue / drainPending | `MediaSessionHost.kt:139-142`、`:162-198` |
 | 服务 onCreate 的 startForeground 降级 | `MediaPlaybackService.kt:104-110` |
-| ACTION_* → 动作串 | `MediaPlaybackService.kt:118-125` |
+| ACTION_* → 动作串（含 `rhine.media.SEEK:<ms>`） | `MediaPlaybackService.kt:118-125`；常量 `MediaSessionHost.kt:70-74`（:74）；Qt 同前缀 `Qt/src/NativeApplication.cpp:26-27` |
+| update 的 0 值清空语义 | `MediaSessionHost.kt:222-225` |
 | startForeground 类型分支 | `MediaPlaybackService.kt:331-341` |
 | 控制通道只认两 verb | `QtPlatformViewHost.kt:855-874` |
 | Qt 通道名与平台视图名 | `lib/platform/qt_platform_view.dart:98`、`:101-102`、`:105-106` |
 | 方向/immersive 常量与"固定横屏"注释 | `lib/platform/qt_platform_view.dart:493-507` |
-| 生命周期重放入口 | `lib/app/lifecycle.dart:394-425`、`:449-450` |
+| 生命周期重放入口（resumed / Activity 重建） | `lib/app/lifecycle.dart:394-425`、`:449-450`；`rotation()` 无端口调用（`:435-439`） |
 | 同意页 PopScope（未挂载） | `lib/ui/pages/consent_page.dart:375-378` |
 | backPressed 真值表 | `lib/app/consent_gate.dart:582-587` |
 | Qt 首帧前 ensureStarted + applyWindowShape + 全屏 | `Qt/src/AndroidWindow.cpp:79`、`:81-82` |
-| Qt 回前台重放 | `Qt/src/AndroidWindow.cpp:85-91`（重建回竖屏注释 :83-84） |
+| Qt 回前台只重放窗口形态（不含 `ensureStarted`） | `Qt/src/AndroidWindow.cpp:85-91`（重建回竖屏注释 :83-84） |
 | Qt 方向旗标与 immersive 位 | `Qt/src/AndroidWindow.cpp:16`、`:18`、`:22`、`:25-51` |
 | Qt 通知请求后启动（拒绝也启动） | `Qt/src/AndroidMediaSession.cpp:32-47` |
 | Qt 元数据更新时 ensureStarted | `Qt/src/PlatformAndroid.cpp:62-72` |
