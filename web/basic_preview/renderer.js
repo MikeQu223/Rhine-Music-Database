@@ -21,8 +21,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const DEG = Math.PI / 180;
-const NEAR_PLANE = 5;                 // Qt/src/NativeScene.cpp:52
-const FAR_PLANE = 300;                // Qt/src/NativeScene.cpp:52
+const NEAR_PLANE = 5;                 // Qt/src/NativeScene.cpp:51（perspective(fov, aspect, 5, 300)）
+const FAR_PLANE = 300;                // Qt/src/NativeScene.cpp:51
 const DEFAULT_SHOT = 29.1;            // Qt/src/NativeSceneCamera.cpp:14
 const SHOT_ORBIT_START = 22.6;        // Qt/src/NativeSceneCamera.cpp:15
 const SHOT_SETTLE_START = 24.25;      // Qt/src/NativeSceneCamera.cpp:16
