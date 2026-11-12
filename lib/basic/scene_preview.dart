@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -337,11 +338,40 @@ class _BasicSceneHost extends StatefulWidget {
 }
 
 class _BasicSceneHostState extends State<_BasicSceneHost> {
+  /// 启动兜底：过旧的 WebView（不支持 import maps，web/basic_preview/index.html:37-40）
+  /// 在解析模块说明符时失败，既不触发 renderer.js:222 的 window error，也不会走
+  /// onReceivedError，Dart 侧就会永远停在 _LoadingStatus。
+  ///
+  /// 到点只升级提示文案（[_slowHint]），**不是错误终态**：低端机冷启动解压 3.3MB
+  /// GLB 完全可能超过这个阈值，若把超时当 _fail，build 会按 _error 卸载 AndroidView
+  /// （见 build 里 `_assetChecked && _error == null`），而 _error 永不清空、ready 分支
+  /// 又会被 _error 挡住——场景就被永久打死，比无声 loading 更糟。
+  static const Duration _startupTimeout = Duration(seconds: 12);
+
+  /// 第二段提示（45s）：index.html 的 importmap 需要 Chromium >= 89，老内核上模块
+  /// 解析失败**没有任何可捕获的回调**（既不触发 window error 也不走 onReceivedError），
+  /// 第一段提示会一直挂着。这里只把文案说得更明确——仍然不判错、不卸载 PlatformView，
+  /// 用户至少知道「可能不受支持」，而不是无限等待。
+  static const Duration _unsupportedHintTimeout = Duration(seconds: 45);
+
   int? _viewId;
   bool _assetChecked = false;
   bool _ready = false;
   bool _failureReported = false;
   String? _error;
+  Timer? _startupTimer;
+
+  /// 慢启动提示（不是错误）：超时只把「还在加载」说得更诚实，
+  /// 绝不置 _error、绝不回调 onReady、绝不卸载 PlatformView。
+  String? _slowHint;
+
+  /// ready 之后的运行期错误（非破坏性通道）：场景此时已经在显示，若仍走 _fail
+  /// 置 _error，build 的 `_assetChecked && _error == null` 闸门会卸载 AndroidView，
+  /// 把「可用」变成「永久错误面板」——正是本次要修的「3D 全无」的延迟版。
+  /// renderer.js:222-227 的 window error / unhandledrejection 在 ready 之后依然会 post，
+  /// 所以这里只记文案、在场景之上叠一个警示徽标：不写 _error、不 _fail、
+  /// 不卸载 PlatformView、不二次回调 onReady。
+  String? _lateError;
 
   @override
   void initState() {
@@ -361,6 +391,7 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
         return;
       }
       setState(() => _assetChecked = true);
+      _armStartupTimer();
     } catch (error) {
       if (!mounted) return;
       _fail('无法读取 Flutter 资源清单：$error');
@@ -368,22 +399,63 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   }
 
   void _fail(String message) {
+    _cancelStartupTimer();
     setState(() {
       _assetChecked = true;
+      _slowHint = null;
       _error = message;
     });
     _reportFailure();
   }
 
+  /// 资源清单确认后才开始计时：只有真正挂上 PlatformView 才可能收到 ready/error，
+  /// 所以起点放在这里而不是 initState（清单读取本身失败会直接 _fail）。
+  void _armStartupTimer() {
+    _startupTimer?.cancel();
+    _startupTimer = Timer(_startupTimeout, () {
+      if (!mounted || _ready || _error != null) return;
+      // 非破坏性：只换徽标文案，WebView 继续跑，迟到的 ready 仍能恢复场景。
+      setState(() {
+        _slowHint = '3D 场景仍在启动…（已 ${_startupTimeout.inSeconds} 秒）';
+      });
+      // 第二段：给「WebView 太旧、importmap 不被支持」的情形一个说法。仍然只换文案：
+      // 超时不得拆场景，所以这里不 _fail、不 onReady、不置 _error。
+      _startupTimer = Timer(_unsupportedHintTimeout - _startupTimeout, () {
+        if (!mounted || _ready || _error != null) return;
+        setState(() {
+          _slowHint = '3D 场景仍未就绪（已 ${_unsupportedHintTimeout.inSeconds} 秒）：'
+              '系统的 WebView 可能过旧，不支持该预览所需的模块加载';
+        });
+      });
+    });
+  }
+
+  void _cancelStartupTimer() {
+    _startupTimer?.cancel();
+    _startupTimer = null;
+  }
+
   void _reportFailure() {
     if (_failureReported) return;
     _failureReported = true;
+    // [onReady] 的契约是恰好一次（见 ScenePreview.onReady：true 或 false 只报一次）。
+    // 已经报过 true 之后再失败，只把错误面板亮出来，不再回调第二次。
+    if (_ready) return;
     widget.onReady?.call(false);
   }
 
   void _onPlatformViewCreated(int id) {
     _viewId = id;
     BasicSceneBridge.attach(id, _handleEvent);
+    // 新 PlatformView 意味着 WebView 从头起了一轮（首次挂载、换视图重建）。
+    // 上一轮的运行期错误徽标必须清掉，否则重建后的干净场景还挂着过期警告。
+    // 注意：ready 分支 `if (_ready || _error != null) break;` 不会再触发，
+    // 所以这里是“场景换了新生命周期”唯一可靠的复位点。
+    if (_lateError != null) {
+      setState(() {
+        _lateError = null;
+      });
+    }
   }
 
   void _handleEvent(BasicSceneEvent event) {
@@ -391,11 +463,25 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
     switch (event.kind) {
       case BasicSceneEventKind.ready:
         if (_ready || _error != null) break;
-        setState(() => _ready = true);
+        _cancelStartupTimer();
+        setState(() {
+          _ready = true;
+          _slowHint = null;
+        });
         widget.onReady?.call(true);
         break;
       case BasicSceneEventKind.error:
-        _fail(event.message ?? '3D 场景加载失败');
+        final String message = event.message ?? '3D 场景加载失败';
+        // 首帧之前的失败：诚实卸载场景并显示错误面板（用户需要知道 3D 起不来）。
+        if (!_ready) {
+          _fail(message);
+          break;
+        }
+        // 首帧之后：运行期异常。只更新徽标文案（同一类错误重复到达就覆盖，不叠加），
+        // 场景继续显示；_error 保持 null，挂载闸门因此仍然放行。
+        setState(() {
+          _lateError = message;
+        });
         break;
       case BasicSceneEventKind.selection:
       case BasicSceneEventKind.yaw:
@@ -405,6 +491,7 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
 
   @override
   void dispose() {
+    _cancelStartupTimer();
     final id = _viewId;
     if (id != null) BasicSceneBridge.detach(id);
     super.dispose();
@@ -435,9 +522,18 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
                     child: _StatusBadge(
                       child: _error != null
                           ? _ErrorStatus(message: _error!)
-                          : const _LoadingStatus(),
+                          : _LoadingStatus(message: _slowHint),
                     ),
                   ),
+                ),
+              ),
+            // ready 之后的运行期错误：场景不拆，只在左上叠一条警示徽标。
+            if (_ready && _error == null && _lateError != null)
+              Positioned(
+                left: 12,
+                top: 12,
+                child: IgnorePointer(
+                  child: _LateErrorBadge(message: _lateError!),
                 ),
               ),
           ],
@@ -448,22 +544,26 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
 }
 
 class _LoadingStatus extends StatelessWidget {
-  const _LoadingStatus();
+  const _LoadingStatus({this.message});
+
+  /// 慢启动提示（[_startupTimeout] 到点后才有值）。它是“还在加载”的更诚实说法，
+  /// 不是错误态：PlatformView 仍挂在树上，ready 到达即恢复。
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
-      children: const <Widget>[
-        SizedBox(
+      children: <Widget>[
+        const SizedBox(
           width: 16,
           height: 16,
           child: CircularProgressIndicator(strokeWidth: 2, color: _sceneMuted),
         ),
-        SizedBox(width: 10),
+        const SizedBox(width: 10),
         Text(
-          '正在加载 3D 场景…',
-          style: TextStyle(fontSize: 12.5, color: _sceneMuted),
+          message ?? '正在加载 3D 场景…',
+          style: const TextStyle(fontSize: 12.5, color: _sceneMuted),
         ),
       ],
     );
@@ -495,6 +595,52 @@ class _ErrorStatus extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// ready 之后的运行期异常徽标：场景仍在显示，所以不能盖住画面，也不能吃掉触摸
+/// （外层 IgnorePointer）。文案明确区分「不可用」与「运行中出现问题，仍可继续看」。
+class _LateErrorBadge extends StatelessWidget {
+  const _LateErrorBadge({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 320),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0xD911181B),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0x66D9A05B)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Icon(
+                Icons.warning_amber_rounded,
+                size: 14,
+                color: _sceneWarning,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  '3D 场景运行中出现问题：$message（场景仍在显示）',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: _sceneText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
