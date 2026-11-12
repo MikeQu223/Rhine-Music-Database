@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../hud/modals/lyrics_panel.dart' as lyrics;
+import '../hud/pages/chrome.dart' show HudTextPort;
 import '../hud/pages/song_detail.dart' as detail;
 import '../hud/player/player_bar.dart' as player;
 import '../hud/text/glyph_font.dart';
