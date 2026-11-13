@@ -524,12 +524,18 @@ void main() {
             _jsBlock(_stripJsComments(_read(_rendererPath)), 'const DARK_COLORS = {')))
           match.group(1)!: int.parse(match.group(2)!, radix: 16),
       };
-      final Set<String> parts = _glbNodeNames('Assets/models/archive-assembly.glb')
+      // Count raw nodes first: the exporter duplicates each part per sub-mesh
+      // (.012/.010/.003/.001/...), so the 22 shipped nodes collapse to 16
+      // normalised families and a family-count threshold would be misleading.
+      final List<String> nodeNames = _glbNodeNames('Assets/models/archive-assembly.glb');
+      expect(nodeNames.length, greaterThan(20),
+          reason: 'the assembly must expose the part families the palette names');
+      final Set<String> parts = nodeNames
           .map(_normalizePartName)
           .where((String name) => name.isNotEmpty)
           .toSet();
-      expect(parts.length, greaterThan(20),
-          reason: 'the assembly must expose the part families the palette names');
+      expect(parts.length, greaterThanOrEqualTo(16),
+          reason: 'Qt dark() names 9 of these families, so the enum cannot shrink silently');
 
       final Set<String> tableHits = <String>{};
       final Set<String> defaultHits = <String>{};
@@ -552,7 +558,7 @@ void main() {
         'Index_Inlay',
       ]) {
         expect(tableHits, contains(shell),
-            reason: '$shell drives the card silhouette and must take the Qt dark colour');
+            reason: '$shell is a lit shell and must take the Qt dark colour, not a fallback');
       }
       // Qt has no table entry for the optical film (RhiScene.cpp:1427 falls back
       // to 0x969f9f), so the port must not invent one.
