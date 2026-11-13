@@ -457,6 +457,7 @@ class BasicViewState {
     this.albums = const <SirenAlbum>[],
     this.album,
     this.directory,
+    this.directoryInfo = false,
     this.song,
     this.playing = false,
     this.buffering = false,
@@ -503,6 +504,12 @@ class BasicViewState {
   /// 目录打开时列表只放目录曲目（Qt MusicLibrary.cpp:212-214 的
   /// `directory ? directory->orderedSongs() : …`），[albums] 为空。
   final BasicDirectory? directory;
+
+  /// 目录资料卡是否正在显示（Qt MusicDirectory 的 `directoryInfo`，
+  /// MusicDirectory.cpp:379-397 showDirectoryInfo / :302-319 selectDirectory 清零）。
+  /// 只有 [directory] 非空时才可能为 true：卡片展示的是目录本身（标题/简介/真实曲目），
+  /// 不是当前单曲的详情，也不是播放队列。
+  final bool directoryInfo;
 
   /// 当前选中的曲目（Qt 的 MusicLibrary::current）：详情页以它为准。
   /// 播放条 / 歌词 / 3D 身份读 [playingSong]，两者在播放中重新选曲时可以不同。
@@ -581,6 +588,7 @@ class BasicViewState {
     List<SirenAlbum>? albums,
     SirenAlbum? album,
     BasicDirectory? directory,
+    bool? directoryInfo,
     SirenSong? song,
     bool? playing,
     bool? buffering,
@@ -610,6 +618,8 @@ class BasicViewState {
       albums: albums ?? this.albums,
       album: dropAlbum ? null : (album ?? this.album),
       directory: dropDirectory ? null : (directory ?? this.directory),
+      // 目录被丢弃时资料卡不可能继续成立（Qt leaveDirectory 同时清 directoryInfo）。
+      directoryInfo: dropDirectory ? false : (directoryInfo ?? this.directoryInfo),
       song: dropSong ? null : (song ?? this.song),
       playing: playing ?? this.playing,
       buffering: buffering ?? this.buffering,

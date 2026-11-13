@@ -304,6 +304,102 @@ void main() {
     });
   });
 
+
+  group('basicCollectionDetailState（Qt NativeHudDetail.cpp:340-511 目录资料卡）', () {
+    test('没开资料卡：directoryInfo=false 或没有目录都返回 null', () {
+      final SirenSong first = _song('s1', '第一首');
+      final BasicDirectory directory = _directory(songs: <SirenSong>[first]);
+
+      expect(
+        basicCollectionDetailState(BasicViewState(
+          phase: BasicPhase.library,
+          directory: directory,
+        )),
+        isNull,
+      );
+      expect(
+        basicCollectionDetailState(BasicViewState(
+          phase: BasicPhase.detail,
+          directoryInfo: true,
+        )),
+        isNull,
+      );
+      // 歌词态由歌词面板接管详情区（Qt NativeHud.cpp:272-312），资料卡不顶掉歌词。
+      expect(
+        basicCollectionDetailState(BasicViewState(
+          phase: BasicPhase.lyrics,
+          directory: directory,
+          directoryInfo: true,
+        )),
+        isNull,
+      );
+    });
+
+    test('真实目录字段原样投影：标题/简介/曲数/曲目/目录索引/播放身份', () {
+      final SirenSong first = _song('s1', '第一首');
+      final SirenSong second = _song('s2', '第二首');
+      final BasicDirectory directory = _directory(
+        songs: <SirenSong>[first, second],
+        index: 1,
+      );
+      final BasicViewState state = BasicViewState(
+        phase: BasicPhase.detail,
+        directory: directory,
+        directoryInfo: true,
+        song: second,
+        queue: <SirenSong>[first, second],
+        queueIndex: 0,
+        dark: true,
+      );
+
+      final detail = basicCollectionDetailState(state)!;
+
+      expect(detail.kind, 'playlist');
+      expect(detail.provider, sirenProvider);
+      expect(detail.providerName, '塞壬唱片');
+      expect(detail.title, '全部歌曲');
+      expect(detail.artist, '塞壬唱片');
+      expect(detail.id, 'siren-all');
+      expect(detail.coverKey, '');
+      expect(detail.virtual, isTrue);
+      expect(detail.directory, isTrue);
+      expect(detail.directoryIndex, 1);
+      expect(detail.itemTrackCount, 2);
+      expect(detail.directoryIdCount, 2);
+      expect(detail.totalCount, 2);
+      expect(detail.sortField, 'none');
+      expect(detail.description, '塞壬唱片全部歌曲');
+      expect(detail.dark, isTrue);
+      expect(detail.trackOffset, 0);
+      expect(
+        detail.songs.map((dynamic track) => track.id).toList(),
+        <String>['s1', 's2'],
+      );
+      expect(
+        detail.songs.map((dynamic track) => track.title).toList(),
+        <String>['第一首', '第二首'],
+      );
+      expect(detail.songs.first.durationMs, 180000);
+      // 当前行按播放曲身份判（Qt :476 第二阶段），不是选中项。
+      expect(detail.currentIdentity, 'siren:s1');
+    });
+
+    test('目录被丢弃时 directoryInfo 一起归零（Qt leaveDirectory）', () {
+      final SirenSong first = _song('s1', '第一首');
+      final BasicViewState state = BasicViewState(
+        phase: BasicPhase.detail,
+        directory: _directory(songs: <SirenSong>[first]),
+        directoryInfo: true,
+      );
+
+      final BasicViewState dropped = state.copyWith(dropDirectory: true);
+
+      expect(dropped.directory, isNull);
+      expect(dropped.directoryInfo, isFalse);
+      expect(basicCollectionDetailState(dropped), isNull);
+    });
+  });
+
   group('basicSceneIdentityKey（AndroidView 创建参数身份）', () {
     test('同一曲目 + 同一专辑：key 相等 → 平台视图复用', () {
       final ValueKey<String> a = basicSceneIdentityKey(songId: 's1', albumId: 'album-1');

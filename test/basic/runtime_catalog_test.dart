@@ -247,4 +247,111 @@ void main() {
       expect(controller.state.status, '找到 1 条结果');
     });
   });
+
+  group('showDirectoryInfo / returnToDirectory（Qt/src/MusicDirectory.cpp:379-414）', () {
+    test('没有目录时 showDirectoryInfo 是 no-op：页面、曲库、请求都不变', () async {
+      final List<String> requested = <String>[];
+      final BasicController controller = BasicController(
+        audio: _SilentAudio(),
+        repository: _repository(requested),
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      final String status = controller.state.status;
+
+      await controller.showDirectoryInfo();
+
+      expect(controller.state.directory, isNull);
+      expect(controller.state.directoryInfo, isFalse);
+      expect(controller.state.phase, BasicPhase.library);
+      expect(controller.state.status, status);
+      expect(controller.state.song, isNull);
+      expect(requested.length, 2, reason: 'Qt :380-381 没有任何后续请求');
+    });
+
+    test('资料卡投影真实目录并进 detail；不请求、不 prepare、不换队列、不播放', () async {
+      final List<String> requested = <String>[];
+      final BasicController controller = BasicController(
+        audio: _SilentAudio(),
+        repository: _repository(requested),
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await controller.openAllSirenSongs();
+      expect(controller.state.directoryInfo, isFalse);
+
+      await controller.showDirectoryInfo();
+
+      expect(controller.state.directoryInfo, isTrue);
+      expect(controller.state.phase, BasicPhase.detail);
+      // Qt :385-386 current = directory->item：目录索引与选中身份保持打开时那一行。
+      expect(controller.state.directory?.index, 0);
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.directory?.title, '全部歌曲');
+      expect(controller.state.directory?.description, '塞壬唱片全部歌曲');
+      expect(controller.state.directory?.trackCount, 2);
+      expect(controller.state.status, '已打开：全部歌曲', reason: 'Qt showDirectoryInfo 不改 status');
+      expect(controller.state.queue, isEmpty);
+      expect(controller.state.playing, isFalse);
+      expect(requested.length, 2, reason: '资料卡不发详情/直链请求，播放器不 prepare');
+    });
+
+    test('returnToDirectory 用 directory->index 回目录列表，前后都不碰播放', () async {
+      final List<String> requested = <String>[];
+      final BasicController controller = BasicController(
+        audio: _SilentAudio(),
+        repository: _repository(requested),
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await controller.openAllSirenSongs();
+      // 目录内先选第二行（Qt selectDirectory：index 与选中身份一起走）。
+      await controller.selectDirectoryIndex(1);
+      expect(controller.state.phase, BasicPhase.library);
+      expect(controller.state.directory?.index, 1);
+      expect(controller.state.song?.id, 's2');
+
+      await controller.showDirectoryInfo();
+      expect(controller.state.directory?.index, 1, reason: 'showDirectoryInfo 不重置索引');
+      expect(controller.state.song?.id, 's2');
+
+      await controller.returnToDirectory();
+
+      expect(controller.state.directoryInfo, isFalse);
+      expect(controller.state.phase, BasicPhase.library);
+      expect(controller.state.directory?.index, 1, reason: 'Qt :407 selectDirectory(directory->index)');
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.queue, isEmpty);
+      expect(controller.state.playing, isFalse);
+      expect(requested.length, 2);
+    });
+
+    test('selectDirectoryIndex：默认留在 archive，detail=true 打开单曲详情', () async {
+      final List<String> requested = <String>[];
+      final BasicController controller = BasicController(
+        audio: _SilentAudio(),
+        repository: _repository(requested),
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await controller.openAllSirenSongs();
+
+      await controller.selectDirectoryIndex(1);
+      expect(controller.state.phase, BasicPhase.library);
+      expect(controller.state.directory?.index, 1);
+      expect(controller.state.song?.id, 's2');
+
+      await controller.selectDirectoryIndex(0, detail: true);
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.state.directory?.index, 0);
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.queue, isEmpty);
+      expect(controller.state.playing, isFalse);
+
+      // 越界/无目录是 no-op（Qt :303-305 的守卫）。
+      await controller.selectDirectoryIndex(99, detail: true);
+      expect(controller.state.song?.id, 's1');
+      expect(requested.length, 2);
+    });
+  });
 }
