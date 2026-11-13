@@ -504,7 +504,8 @@ class BasicViewState {
   /// `directory ? directory->orderedSongs() : …`），[albums] 为空。
   final BasicDirectory? directory;
 
-  /// 当前曲目（正在播放或刚选中；歌词页与播放条都以它为准）。
+  /// 当前选中的曲目（Qt 的 MusicLibrary::current）：详情页以它为准。
+  /// 播放条 / 歌词 / 3D 身份读 [playingSong]，两者在播放中重新选曲时可以不同。
   final SirenSong? song;
 
   final bool playing;
@@ -531,7 +532,7 @@ class BasicViewState {
   /// 播放队列（与 MusicPlayer.queue 同步的只读投影）。
   final List<SirenSong> queue;
 
-  /// 队列中当前行（-1 = 空队列）。
+  /// 队列中当前行（-1 = 无当前行：空队列，或 replace/越界后的瞬态）。
   final int queueIndex;
 
   /// 歌词状态：'idle' / 'ready' / 'plain' / 'empty'（对齐 LyricsController.status 词表）。
@@ -545,6 +546,16 @@ class BasicViewState {
 
   /// 曲库是否已成功加载过（失败重试/搜索空态判断用）。
   final bool catalogLoaded;
+
+  /// 正在播放的曲目（Qt MusicPlayer::current 的投影）：[queue] 的 [queueIndex]
+  /// 行优先；尚未播放（队列为空/下标无效）时退回选中项 [song]。
+  SirenSong? get playingSong {
+    final int index = queueIndex;
+    if (index >= 0 && index < queue.length) {
+      return queue[index];
+    }
+    return song;
+  }
 
   bool get hasCatalog => catalogLoaded;
 
