@@ -14,7 +14,9 @@
 // A passing run proves the *source contract* (constants, direction, blending
 // structure, absence of the retired PointLight). It does not prove pixels.
 
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -456,4 +458,151 @@ void main() {
           reason: 'Qt/src/NativeSceneCamera.cpp:95-97 makes fog distances theme dependent');
     });
   });
+
+  // F2b — the night palette. git log -S darkHexFor shows d1c7018 already
+  // shipped it, so this atom is a parity pin rather than a rewrite: it fails if
+  // either side of the day/dark pair drifts, or if a shipped part stops
+  // resolving to the colour Qt would give it.
+  group('night palette parity with Qt dark(name)', () {
+    test('every Qt dark() entry is byte-identical in DARK_COLORS', () {
+      final String qt = _cppBlock(_read(_rhiScenePath), 'QVector3D dark(QString name) {');
+      final Map<String, int> qtColors = <String, int>{
+        for (final RegExpMatch match
+            in RegExp(r'\{"([A-Za-z_]+)",\s*0x([0-9a-f]{6})\}').allMatches(qt))
+          match.group(1)!: int.parse(match.group(2)!, radix: 16),
+      };
+      expect(qtColors.length, 9, reason: 'RhiScene.cpp:1423-1426 lists nine parts');
+
+      final String object =
+          _jsBlock(_stripJsComments(_read(_rendererPath)), 'const DARK_COLORS = {');
+      final Map<String, int> port = <String, int>{
+        for (final RegExpMatch match
+            in RegExp(r'([A-Za-z_]+):\s*0x([0-9a-f]{6})').allMatches(object))
+          match.group(1)!: int.parse(match.group(2)!, radix: 16),
+      };
+      expect(port, equals(qtColors));
+    });
+
+    test('the fallback chain mirrors colors.value(name, ... ? 0xbb8850 : 0x969f9f)', () {
+      final String qt = _cppBlock(_read(_rhiScenePath), 'QVector3D dark(QString name) {');
+      expect(qt, contains('name.contains("Orange") ? 0xbb8850 : 0x969f9f'));
+
+      final String body =
+          _jsBlock(_stripJsComments(_read(_rendererPath)), 'function darkHexFor(part) {');
+      expect(body, contains('return DARK_COLORS[part];'));
+      expect(body, contains("if (part && part.indexOf('Orange') >= 0) return DARK_ORANGE;"));
+      expect(body, contains('return DARK_DEFAULT;'));
+      // Order matters: Qt looks the table up first, so a future part called
+      // e.g. Orange_Edges must not shortcut the Orange fallback.
+      expect(body.indexOf('DARK_COLORS[part]'), lessThan(body.indexOf("indexOf('Orange')")));
+      expect(body.indexOf("indexOf('Orange')"), lessThan(body.indexOf('return DARK_DEFAULT;')));
+
+      final String js = _read(_rendererPath);
+      expect(js, contains('const DARK_DEFAULT = 0x969f9f;'));
+      expect(js, contains('const DARK_ORANGE = 0xbb8850;'));
+    });
+
+    test('every day override has a dark pair, so no shell can stay day-lit at night', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String overrides = _jsBlock(js, 'const PART_OVERRIDES = {');
+      final String table = _jsBlock(js, 'const DARK_COLORS = {');
+      final Set<String> overrideNames = RegExp(r'([A-Za-z_]+): \{ color:')
+          .allMatches(overrides)
+          .map((RegExpMatch match) => match.group(1)!)
+          .toSet();
+      expect(overrideNames.length, 3, reason: 'SceneAppearance.cpp:86-103 overrides three parts');
+      for (final String name in overrideNames) {
+        expect(table, contains('$name: 0x'),
+            reason: '$name is day-overridden but has no Qt dark colour, so it would keep '
+                'day material under the night theme');
+      }
+    });
+
+    test('every shipped assembly node resolves to a Qt dark colour', () {
+      final Map<String, int> table = <String, int>{
+        for (final RegExpMatch match in RegExp(r'([A-Za-z_]+):\s*0x([0-9a-f]{6})').allMatches(
+            _jsBlock(_stripJsComments(_read(_rendererPath)), 'const DARK_COLORS = {')))
+          match.group(1)!: int.parse(match.group(2)!, radix: 16),
+      };
+      final Set<String> parts = _glbNodeNames('Assets/models/archive-assembly.glb')
+          .map(_normalizePartName)
+          .where((String name) => name.isNotEmpty)
+          .toSet();
+      expect(parts.length, greaterThan(20),
+          reason: 'the assembly must expose the part families the palette names');
+
+      final Set<String> tableHits = <String>{};
+      final Set<String> defaultHits = <String>{};
+      for (final String part in parts) {
+        if (table.containsKey(part)) {
+          tableHits.add(part);
+        } else {
+          expect(part.contains('Orange'), isFalse,
+              reason: '$part would silently take the Orange fallback at night');
+          defaultHits.add(part);
+        }
+      }
+      for (final String shell in <String>[
+        'Frosted_Polymer',
+        'Ivory_Edges',
+        'Optical_Diffuser',
+        'Optical_Edges',
+        'Subsurface_Optics',
+        'Titanium_Fasteners',
+        'Index_Inlay',
+      ]) {
+        expect(tableHits, contains(shell),
+            reason: '$shell drives the card silhouette and must take the Qt dark colour');
+      }
+      // Qt has no table entry for the optical film (RhiScene.cpp:1427 falls back
+      // to 0x969f9f), so the port must not invent one.
+      expect(defaultHits, contains('Optical_Film'));
+      expect(table.containsKey('Optical_Film'), isFalse);
+    });
+
+    test('theme 1 lands on the Qt dark colour, never on the live colour', () {
+      final String body = _jsBlock(
+          _stripJsComments(_read(_rendererPath)), 'function prepareMaterialTheme(material, part) {');
+      expect(body,
+          contains('material.rhineDarkColor = new THREE.Color().setHex(darkHexFor(part), '
+              'THREE.SRGBColorSpace);'));
+      expect(body,
+          contains('material.color.copy(material.rhineDayColor).lerp(material.rhineDarkColor, theme);'));
+      // Deriving dark from the live colour would pin day == dark on the second
+      // prepare pass, which is exactly how a night pane silently stays day-lit.
+      expect(body.contains('rhineDarkColor = material.color'), isFalse);
+    });
+  });
+}
+
+/// Mirrors normalizePartName() in web/basic_preview/renderer.js:249-265 so the
+/// asset test resolves node names exactly the way the renderer does.
+String _normalizePartName(String raw) {
+  String name = raw.trim();
+  final int cut = name.lastIndexOf('__');
+  if (cut >= 0) name = name.substring(cut + 2);
+  final int dot = name.lastIndexOf('.');
+  if (dot > 0) {
+    final String tail = name.substring(dot + 1);
+    if (tail.isNotEmpty && int.tryParse(tail) != null) name = name.substring(0, dot);
+  }
+  return name;
+}
+
+/// glTF binary layout: 12-byte header, then chunk 0 is the JSON chunk
+/// (length at 12, type 'JSON' at 16, payload from 20).
+List<String> _glbNodeNames(String path) {
+  final Uint8List bytes = File(path).readAsBytesSync();
+  expect(bytes.length, greaterThan(20), reason: 'missing or truncated GLB: $path');
+  expect(String.fromCharCodes(bytes.sublist(0, 4)), 'glTF');
+  expect(String.fromCharCodes(bytes.sublist(16, 20)), 'JSON');
+  final ByteData view = ByteData.sublistView(bytes);
+  final int chunkLength = view.getUint32(12, Endian.little);
+  final Map<String, dynamic> root =
+      jsonDecode(utf8.decode(bytes.sublist(20, 20 + chunkLength))) as Map<String, dynamic>;
+  final List<dynamic> nodes = (root['nodes'] as List<dynamic>?) ?? <dynamic>[];
+  return nodes
+      .map((dynamic node) => ((node as Map<String, dynamic>)['name'] as String?) ?? '')
+      .where((String name) => name.isNotEmpty)
+      .toList();
 }
