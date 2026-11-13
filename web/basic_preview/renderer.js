@@ -302,6 +302,16 @@ const requestedModel = query.get('model');
 const modelKey = Object.prototype.hasOwnProperty.call(ASSET_URLS, requestedModel) ? requestedModel : DEFAULT_MODEL;
 let theme = clamp01(finiteNumber(query.get('theme'), 1));
 let yawOffset = finiteNumber(query.get('yaw'), 0);
+// Qt NativeScene::m_detail (Qt/src/NativeSceneCamera.cpp:22,58,82,96-97) is a
+// 0..1 blend between the archive page (0) and the detail page (1); it is not a
+// boolean, so both the distance and the fog keep their Qt interpolation.
+// Default 0 = archive: this pane is mounted from launch by lib/basic/basic_hud.dart:407
+// on every BasicPhase, and the first page is BasicPhase.library
+// (lib/basic/basic_models.dart:339), i.e. Qt's setMode("archive")
+// (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
+// The detail composition arrives with ?detail=1, or later through
+// window.__rhineBasicScene.setMode('detail') once the host forwards BasicPhase.
+let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
 
 const canvas = document.getElementById('scene-canvas');
 let renderer = null;
@@ -344,9 +354,21 @@ function postYaw() {
   post('yaw', { radians: round(cameraYawRadians(), 6) });
 }
 
+// Qt/src/NativeSceneCamera.cpp:100-105: the browse composition shifts the
+// projection matrix by (0.16, 0.20) and fades that shift out once the detail
+// blend passes 0.25. Qt additionally zeroes it for cinema and m_mode == 'boot'
+// (:101); this page composes neither, so only the detail blend gates it.
+function applyArchiveLensShift(target, detail) {
+  const detailProgress = smooth((detail - 0.25) / 0.55);
+  const archiveOffset = 1 - detailProgress;
+  target.projectionMatrix.elements[8] += 0.16 * archiveOffset;
+  target.projectionMatrix.elements[9] += 0.20 * archiveOffset;
+  target.projectionMatrixInverse.copy(target.projectionMatrix).invert();
+}
+
 function applyView() {
   if (!camera) return;
-  basePose = computePose(viewWidth, viewHeight, 1, ACTOR_POSITION);
+  basePose = computePose(viewWidth, viewHeight, sceneDetail, ACTOR_POSITION);
   const direction = rotateY(basePose.direction, yawOffset);
   const eye = {
     x: basePose.aim.x + direction.x * basePose.distance,
@@ -363,17 +385,21 @@ function applyView() {
   camera.near = NEAR_PLANE;
   camera.far = FAR_PLANE;
   camera.updateProjectionMatrix();
+  applyArchiveLensShift(camera, sceneDetail);
 
-  // Qt/src/NativeSceneCamera.cpp:96-97 with m_detail = 1: lerp(...) picks the
-  // second endpoint, so fogNear = distance - 1 and fogFar = distance + 12.
+  // Qt/src/NativeSceneCamera.cpp:94-97: fog is measured from the RENDERED
+  // eye/aim distance (not from the requested one) and blended by theme AND
+  // detail, so a night archive view never fogs at the detail distance:
+  //   fogNear = renderedDistance + lerp(5 - 4 * theme, -1, detail)
+  //   fogFar  = renderedDistance + lerp(25 - 9 * theme, 12, detail)
   const renderedDistance = Math.sqrt(
     (eye.x - basePose.aim.x) * (eye.x - basePose.aim.x) +
     (eye.y - basePose.aim.y) * (eye.y - basePose.aim.y) +
     (eye.z - basePose.aim.z) * (eye.z - basePose.aim.z)
   );
   if (scene && scene.fog) {
-    scene.fog.near = renderedDistance - 1;
-    scene.fog.far = renderedDistance + 12;
+    scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, sceneDetail);
+    scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, sceneDetail);
   }
   needsRender = true;
 }
@@ -669,7 +695,23 @@ window.__rhineBasicScene = {
     if (!Number.isFinite(next)) return;
     theme = clamp01(next);
     applyThemeColors();
-    needsRender = true;
+    // Fog near/far read the theme (Qt/src/NativeSceneCamera.cpp:95-97), so the
+    // view has to be re-derived, not just the colours.
+    applyView();
+  },
+  // Qt/src/NativeScene.cpp:165-197 owns the mode string (archive/detail/boot);
+  // RhiScene.cpp:3524 is only the consumer that turns it into detailMode. Only
+  // the two spellings this page can compose are accepted; an unknown string is
+  // ignored instead of guessed.
+  // Note: Qt eases m_detail through the actor lift (NativeSceneUpdate.cpp:178-186,
+  // blend 1-exp(-seconds*2.8)), so a real page switch takes ~1 s; this snaps.
+  setMode: function (mode) {
+    let next = null;
+    if (mode === 'detail') next = 1;
+    else if (mode === 'archive') next = 0;
+    if (next === null) return;
+    sceneDetail = next;
+    applyView();
   }
 };
 
