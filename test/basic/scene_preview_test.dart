@@ -199,10 +199,30 @@ void main() {
         'model',
         'initialYaw',
         'theme',
+        'mode',
       });
       expect(params.toMap()['model'], basicSceneDefaultModel);
       expect(params.toMap()['initialYaw'], 0);
       expect(params.toMap()['theme'], 1);
+      expect(params.toMap()['mode'], basicSceneArchiveMode);
+    });
+
+    test('decodes the mode and falls back to the archive framing', () {
+      final BasicSceneCreationParams detail =
+          BasicSceneCreationParams.fromMap(<Object?, Object?>{
+        'mode': basicSceneDetailMode,
+      });
+      expect(detail.mode, basicSceneDetailMode);
+
+      for (final Object? hostile in <Object?>[null, '', 'boot', 7, ' DETAIL ']) {
+        final BasicSceneCreationParams decoded =
+            BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': hostile});
+        expect(decoded.mode, basicSceneArchiveMode, reason: '$hostile');
+      }
+      expect(BasicSceneCreationParams.allowedModes, <String>[
+        basicSceneArchiveMode,
+        basicSceneDetailMode,
+      ]);
     });
   });
 
@@ -309,6 +329,7 @@ void main() {
       expect(preview.initialYaw, 0);
       expect(preview.model, basicSceneDefaultModel);
       expect(preview.theme, 1);
+      expect(preview.mode, basicSceneArchiveMode);
       expect(preview.onReady, isNull);
     });
 
@@ -317,6 +338,43 @@ void main() {
           File('lib/basic/scene_preview.dart').readAsStringSync();
       expect(source.contains('3D 场景预览仅在 Android 可用'), isTrue);
       expect(source.contains('这里不渲染模型、截图或旋转动画'), isTrue);
+    });
+  });
+
+  group('ScenePreview live transport (setScene)', () {
+    final String source =
+        File('lib/basic/scene_preview.dart').readAsStringSync();
+
+    test('pushes updates instead of recreating the platform view', () {
+      expect(
+        source.contains('void didUpdateWidget(_BasicSceneHost oldWidget)'),
+        isTrue,
+      );
+      expect(
+        source.contains("await channel.invokeMethod<void>('setScene'"),
+        isTrue,
+      );
+      expect(source.contains("'viewId': viewId"), isTrue);
+      expect(source.contains("update['theme'] = widget.params.theme;"), isTrue);
+      expect(source.contains("update['mode'] = widget.params.mode;"), isTrue);
+      // The model is the one field that cannot be pushed: a different GLB needs
+      // a new WebView, and the widget key is what makes that honest.
+      expect(source.contains('key: ValueKey<String>(widget.params.model)'), isTrue);
+      expect(source.contains("update['model']"), isFalse);
+    });
+
+    test('re-asserts the Dart state once the scene is ready', () {
+      final String ready = _blockAfter(source, 'case BasicSceneEventKind.ready:');
+      expect(ready.contains('_pushScene(<String, Object?>{'), isTrue);
+      expect(ready.contains("'theme': widget.params.theme"), isTrue);
+      expect(ready.contains("'mode': widget.params.mode"), isTrue);
+    });
+
+    test('swallows dispose races instead of throwing into the UI', () {
+      final String applyScene =
+          _blockAfter(source, 'static Future<void> applyScene(');
+      expect(applyScene.contains('on PlatformException'), isTrue);
+      expect(applyScene.contains('on MissingPluginException'), isTrue);
     });
   });
 
@@ -357,6 +415,17 @@ void main() {
       expect(view.contains('shouldOverrideUrlLoading'), isTrue);
       expect(view.contains('raw.optString("partName"'), isTrue);
       expect(view.contains('raw.optInt("meshIndex"'), isTrue);
+    });
+
+    test('start URL and setScene carry the Qt detail blend', () {
+      expect(view.contains('fun startUrl('), isTrue);
+      expect(view.contains('&detail=$detail'), isTrue);
+      expect(view.contains('if (normalizeMode(mode) == MODE_DETAIL) 1 else 0'),
+          isTrue);
+      expect(view.contains('"setScene" -> {'), isTrue);
+      expect(view.contains('if (target != null && target != viewId)'), isTrue);
+      expect(view.contains('window.__rhineBasicScene.setScene('), isTrue);
+      expect(view.contains('private var mode: String ='), isTrue);
     });
 
     test('view closes file/content access and keeps explicit MIME types', () {
@@ -402,6 +471,21 @@ void main() {
       expect(index.contains('id="scene-canvas"'), isTrue);
     });
 
+    test('bridge exposes one live setScene entry point', () {
+      final String bridge = renderer.substring(
+        renderer.indexOf('window.__rhineBasicScene = {'),
+      );
+      expect(bridge.contains('setScene: function (next)'), isTrue);
+      expect(
+        bridge.contains("next.mode === 'detail' || next.mode === 'archive'"),
+        isTrue,
+      );
+      expect(bridge.contains('applyThemeColors();'), isTrue);
+      expect(bridge.contains('applyView();'), isTrue);
+      expect(bridge.contains('if (!next || typeof next !== \'object\') return;'),
+          isTrue);
+    });
+
     test('renderer uses the real loader, real GLBs and a measured ready event', () {
       expect(renderer.contains("from 'three/addons/loaders/GLTFLoader.js'"), isTrue);
       expect(renderer.contains('Assets/models/archive-assembly.glb'), isTrue);
@@ -429,4 +513,23 @@ void main() {
       );
     });
   });
+}
+
+/// Returns the brace-balanced block that starts at the first '{' after
+/// [marker]. Used to scope source-contract assertions to one method body.
+String _blockAfter(String source, String marker) {
+  final int at = source.indexOf(marker);
+  expect(at, greaterThanOrEqualTo(0), reason: 'missing source marker: $marker');
+  final int start = source.indexOf('{', at);
+  expect(start, greaterThanOrEqualTo(0), reason: 'no block after: $marker');
+  int depth = 0;
+  for (int index = start; index < source.length; index++) {
+    final String ch = source[index];
+    if (ch == '{') depth++;
+    if (ch == '}') {
+      depth--;
+      if (depth == 0) return source.substring(start, index + 1);
+    }
+  }
+  return source.substring(start);
 }

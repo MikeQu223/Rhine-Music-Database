@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 
 /// BASIC-89 lane C — Siren 3D preview (real GLB inside an Android WebView).
 ///
-/// The public surface is frozen by the cross-lane contract v1:
+/// The public surface is frozen by the cross-lane contract v1, extended
+/// additively by v2 (mode + the setScene push):
 ///   * [basicSceneViewType] == 'rhine/basic_scene'
-///   * [ScenePreview] constructor: songId, albumId, initialYaw, onReady
+///   * [ScenePreview] constructor: songId, albumId, initialYaw, model, theme,
+///     mode, onReady
 ///
 /// The widget mounts a PlatformView only on Android. Everywhere else it renders
 /// an explicit "not available" panel; it never fakes a 3D scene with images or
@@ -30,6 +32,18 @@ const String basicSceneOrigin = 'https://basic-preview.local';
 /// Real, bundled GLB candidates (Assets/models/ is declared in pubspec.yaml).
 const String basicSceneDefaultModel = 'Assets/models/archive-assembly.glb';
 const String basicSceneCassetteModel = 'Assets/models/archive-cassette.glb';
+
+/// Camera modes the preview can compose.
+///
+/// Qt spells them 'boot' | 'detail' | 'archive' (Qt/src/NativeScene.cpp:165-197)
+/// and maps every non-detail string to m_targetDetail = 0
+/// (Qt/src/NativeScene.cpp:188), so the two values this page can compose are
+/// the archive library framing and the song-page detail framing.
+const String basicSceneArchiveMode = 'archive';
+const String basicSceneDetailMode = 'detail';
+
+bool _isSceneMode(String value) =>
+    value == basicSceneArchiveMode || value == basicSceneDetailMode;
 
 const Color _sceneBackground = Color(0xFF11181B);
 const Color _sceneText = Color(0xFFE7E0D7);
@@ -141,6 +155,7 @@ class BasicSceneCreationParams {
     this.model = basicSceneDefaultModel,
     this.initialYaw = 0,
     this.theme = 1,
+    this.mode = basicSceneArchiveMode,
   });
 
   final String songId;
@@ -151,9 +166,18 @@ class BasicSceneCreationParams {
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
 
+  /// [basicSceneArchiveMode] = library framing (Qt detail 0), or
+  /// [basicSceneDetailMode] = song-page framing (Qt detail 1).
+  final String mode;
+
   static const List<String> allowedModels = <String>[
     basicSceneDefaultModel,
     basicSceneCassetteModel,
+  ];
+
+  static const List<String> allowedModes = <String>[
+    basicSceneArchiveMode,
+    basicSceneDetailMode,
   ];
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -162,6 +186,7 @@ class BasicSceneCreationParams {
         'model': model,
         'initialYaw': initialYaw,
         'theme': theme,
+        'mode': mode,
       };
 
   /// Tolerant decoder for the platform-channel map (tests cover hostile input).
@@ -172,12 +197,17 @@ class BasicSceneCreationParams {
         : basicSceneDefaultModel;
     final yaw = _asFiniteDouble(map['initialYaw']) ?? 0;
     final theme = (_asFiniteDouble(map['theme']) ?? 1).clamp(0.0, 1.0);
+    final requestedMode = _asString(map['mode']);
+    final mode = requestedMode != null && _isSceneMode(requestedMode)
+        ? requestedMode
+        : basicSceneArchiveMode;
     return BasicSceneCreationParams(
       songId: _asString(map['songId']) ?? '',
       albumId: _asString(map['albumId']) ?? '',
       model: model,
       initialYaw: _wrapRadians(yaw),
       theme: theme.toDouble(),
+      mode: mode,
     );
   }
 }
@@ -284,6 +314,7 @@ class ScenePreview extends StatelessWidget {
     this.initialYaw = 0,
     this.model = basicSceneDefaultModel,
     this.theme = 1,
+    this.mode = basicSceneArchiveMode,
     this.onReady,
   });
 
@@ -297,6 +328,11 @@ class ScenePreview extends StatelessWidget {
 
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
+
+  /// [basicSceneArchiveMode] (library framing) or [basicSceneDetailMode]
+  /// (song-page framing). Changing either this or [theme] after mount pushes a
+  /// live update instead of recreating the view.
+  final String mode;
 
   /// Called once with true after the first rendered frame, or once with false
   /// when the asset/bridge/scene fails. Never called for the placeholder path.
@@ -313,6 +349,7 @@ class ScenePreview extends StatelessWidget {
             : basicSceneDefaultModel;
     final effectiveTheme =
         theme.isFinite ? theme.clamp(0.0, 1.0).toDouble() : 1.0;
+    final effectiveMode = _isSceneMode(mode) ? mode : basicSceneArchiveMode;
     return _BasicSceneHost(
       params: BasicSceneCreationParams(
         songId: songId,
@@ -320,6 +357,7 @@ class ScenePreview extends StatelessWidget {
         model: effectiveModel,
         initialYaw: initialYaw,
         theme: effectiveTheme,
+        mode: effectiveMode,
       ),
       onReady: onReady,
     );
@@ -383,7 +421,38 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
 
   void _onPlatformViewCreated(int id) {
     _viewId = id;
+    // A recreated view (new GLB key) starts its lifecycle over, so the next
+    // ready event is the one that may push state and report success again. No
+    // setState here: this callback can fire while the platform view is still
+    // being created, and the previous frame simply stays until the new one
+    // arrives.
+    _ready = false;
     BasicSceneBridge.attach(id, _handleEvent);
+  }
+
+  /// creationParams are handed to the platform view exactly once
+  /// (platform_view.dart reads them when the view is created), so anything that
+  /// changes after mount has to be pushed over the channel. Keeping the push in
+  /// one place means the URL query, the initial push and later updates can never
+  /// disagree about which fields travel.
+  void _pushScene(Map<String, Object?> update) {
+    final id = _viewId;
+    if (id == null || update.isEmpty) return;
+    BasicSceneBridge.applyScene(id, update);
+  }
+
+  @override
+  void didUpdateWidget(_BasicSceneHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_ready) return;
+    final update = <String, Object?>{};
+    if ((oldWidget.params.theme - widget.params.theme).abs() > 1e-9) {
+      update['theme'] = widget.params.theme;
+    }
+    if (oldWidget.params.mode != widget.params.mode) {
+      update['mode'] = widget.params.mode;
+    }
+    _pushScene(update);
   }
 
   void _handleEvent(BasicSceneEvent event) {
@@ -392,6 +461,13 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
       case BasicSceneEventKind.ready:
         if (_ready || _error != null) break;
         setState(() => _ready = true);
+        // Re-assert the Dart-side state once the scene can accept it: the URL
+        // only carries the creation values, and ?detail= is a default the page
+        // must not be trusted to keep.
+        _pushScene(<String, Object?>{
+          'theme': widget.params.theme,
+          'mode': widget.params.mode,
+        });
         widget.onReady?.call(true);
         break;
       case BasicSceneEventKind.error:
@@ -422,6 +498,9 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
             const ColoredBox(color: _sceneBackground),
             if (_assetChecked && _error == null)
               AndroidView(
+                // A different GLB cannot be swapped inside one WebView, so the
+                // key recreates the platform view instead of lying about it.
+                key: ValueKey<String>(widget.params.model),
                 viewType: basicSceneViewType,
                 creationParams: widget.params.toMap(),
                 creationParamsCodec: const StandardMessageCodec(),
@@ -588,6 +667,28 @@ class BasicSceneBridge {
 
   static void detach(int viewId) {
     _listeners.remove(viewId);
+  }
+
+  /// Pushes a live scene update to one mounted preview.
+  ///
+  /// The payload always carries the target viewId because every
+  /// BasicSceneView registers its handler on the same channel
+  /// (BasicSceneView.kt:100-107). Failures are swallowed: an update can race a
+  /// dispose, and a stale preview must not surface as a UI error.
+  static Future<void> applyScene(
+    int viewId,
+    Map<String, Object?> update,
+  ) async {
+    try {
+      await channel.invokeMethod<void>('setScene', <String, Object?>{
+        'viewId': viewId,
+        ...update,
+      });
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
   }
 
   static void _installHandler() {
