@@ -9,6 +9,7 @@
 /// 本文件只编写、不执行：禁令下禁 dart test / flutter test / analyze / format / pub get。
 library;
 
+import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/basic_hud.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
@@ -296,6 +297,39 @@ void main() {
       ];
 
       expect(basicSelectedItemIndex(state, items), 0);
+    });
+  });
+
+  group('basicSceneIdentityKey（AndroidView 创建参数身份）', () {
+    test('同一曲目 + 同一专辑：key 相等 → 平台视图复用', () {
+      final ValueKey<String> a = basicSceneIdentityKey(songId: 's1', albumId: 'album-1');
+      final ValueKey<String> b = basicSceneIdentityKey(songId: 's1', albumId: 'album-1');
+
+      expect(a, b);
+      expect(a.value, 'basic-scene:s1|album-1');
+    });
+
+    test('换曲目：key 不同 → 新 AndroidView 拿到新的 creationParams', () {
+      final ValueKey<String> first = basicSceneIdentityKey(songId: 's1', albumId: 'album-1');
+      final ValueKey<String> second = basicSceneIdentityKey(songId: 's2', albumId: 'album-1');
+
+      expect(first == second, isFalse);
+    });
+
+    test('同曲目不同专辑：key 不同（封面/专辑身份也进入场景）', () {
+      expect(
+        basicSceneIdentityKey(songId: 's1', albumId: 'album-1') ==
+            basicSceneIdentityKey(songId: 's1', albumId: 'album-2'),
+        isFalse,
+      );
+    });
+
+    test('空身份：稳定且可区分于任何真实曲目', () {
+      final ValueKey<String> empty = basicSceneIdentityKey(songId: '', albumId: '');
+
+      expect(empty, basicSceneIdentityKey(songId: '', albumId: ''));
+      expect(empty == basicSceneIdentityKey(songId: 's1', albumId: ''), isFalse);
+      expect(empty.value, 'basic-scene:|');
     });
   });
 

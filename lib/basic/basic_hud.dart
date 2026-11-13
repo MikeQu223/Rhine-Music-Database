@@ -397,6 +397,16 @@ class BasicHudFrame {
   }
 }
 
+/// 3D 场景身份（当前曲目 + 专辑）：ScenePreview 的平台视图 key。
+///
+/// 身份相等 => 同一个 key => 平台视图继续复用；身份变化 => 新 key => AndroidView
+/// 以新的 creationParams 重建一次。空身份也保持稳定（不因空串抖动重建）。
+ValueKey<String> basicSceneIdentityKey({
+  required String songId,
+  required String albumId,
+}) =>
+    ValueKey<String>('basic-scene:$songId|$albumId');
+
 /// 3D 场景在 stage 坐标里的占位矩形（绘制与命中共用同一套 stage 约定）：
 ///  - 横屏：左侧 0..navigationLeft(width)、高 984（Qt 舞台里 3D 容器占满播放条以上）；
 ///  - 竖屏：顶部 1080 设计高度（曲目列从 [basicPortraitListOffset] 开始，
@@ -517,6 +527,17 @@ class BasicHudSurface extends StatelessWidget {
     return Positioned.fromRect(
       rect: rect,
       child: ScenePreview(
+        // Qt 场景属于「当前曲目」：换曲后必须让平台视图重新拿到创建参数。
+        // Flutter 的 AndroidView creationParams 只在 _createNewAndroidView 时下发
+        // （flutter/packages/flutter/lib/src/widgets/platform_view.dart:759-776、:791+），
+        // 元素类型不变就永远复用旧参数；而 BasicSceneView 只在字段初始化时读 model/yaw/theme
+        // （BasicSceneView.kt:61-67）。所以这里给 ScenePreview 绑定当前身份 key：
+        // 同一身份稳定复用，换曲目/换专辑时重建。97 的 setScene 通道负责不重建的增量传输，
+        // 与本 key 互补，二者都不改 ScenePreview 的内部实现。
+        key: basicSceneIdentityKey(
+          songId: state.song?.id ?? '',
+          albumId: state.album?.id ?? state.song?.albumId ?? '',
+        ),
         songId: state.song?.id ?? '',
         albumId: state.album?.id ?? state.song?.albumId ?? '',
         model: basicSceneDefaultModel,
