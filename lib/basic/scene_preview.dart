@@ -59,6 +59,35 @@ bool get basicScenePlatformSupported =>
 String basicScenePlatformLabel() =>
     kIsWeb ? 'Web' : defaultTargetPlatform.name;
 
+/// Hard ceiling for [basicSceneReadyMetricsLine].
+///
+/// One log line, never a dump: logcat drops long lines, and a model string that
+/// arrives from the page must not be able to grow the record.
+const int basicSceneReadyMetricsMaxLength = 240;
+
+/// The single diagnostic line the port emits when the scene reports ready.
+///
+/// The ready payload is the only place Flutter can see whether three.js got the
+/// whole GLB (node count, triangles, WebGL2, the composed fov and how many parts
+/// survived the Qt cull). It carries counts and never the part names or the
+/// bounds, and it is clipped to [maxLength] so the record stays bounded no
+/// matter what the page sends.
+String basicSceneReadyMetricsLine(
+  BasicSceneEvent event, {
+  int maxLength = basicSceneReadyMetricsMaxLength,
+}) {
+  final String model = event.model ?? '';
+  final int slash = model.lastIndexOf('/');
+  final String shortModel =
+      slash >= 0 && slash + 1 < model.length ? model.substring(slash + 1) : model;
+  final String line = 'basic scene ready view=${event.viewId ?? -1} '
+      'model=$shortModel meshes=${event.meshCount ?? 0} '
+      'triangles=${event.triangleCount ?? 0} '
+      'fov=${(event.fovDeg ?? 0).toStringAsFixed(3)} '
+      'parts=${event.partCount ?? 0} webgl2=${event.webgl2 ?? false}';
+  return line.length <= maxLength ? line : line.substring(0, maxLength);
+}
+
 /// Event names emitted by BasicSceneView.kt over [basicSceneChannel].
 enum BasicSceneEventKind { ready, selection, yaw, error }
 
@@ -79,6 +108,8 @@ class BasicSceneEvent {
     this.meshCount,
     this.triangleCount,
     this.webgl2,
+    this.fovDeg,
+    this.partCount,
   });
 
   final BasicSceneEventKind kind;
@@ -90,6 +121,13 @@ class BasicSceneEvent {
   final int? meshCount;
   final int? triangleCount;
   final bool? webgl2;
+
+  /// Vertical field of view the page composed, in degrees (ready payload).
+  final double? fovDeg;
+
+  /// How many distinct parts the page kept; the names themselves stay in the
+  /// WebView, because a log must stay bounded.
+  final int? partCount;
 
   /// Parses the MethodChannel call emitted by BasicSceneView.kt.
   static BasicSceneEvent? fromMethodCall(MethodCall call) =>
@@ -112,6 +150,10 @@ class BasicSceneEvent {
           yawRadians: _asFiniteDouble(arguments['yaw']),
           webgl2: arguments['webgl2'] is bool
               ? arguments['webgl2'] as bool
+              : null,
+          fovDeg: _asFiniteDouble(arguments['fovDeg']),
+          partCount: arguments['parts'] is List
+              ? (arguments['parts'] as List).length
               : null,
         );
       case 'selection':
@@ -378,6 +420,10 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   int? _viewId;
   bool _assetChecked = false;
   bool _ready = false;
+
+  /// Guards the single ready-metrics log line per view (see
+  /// [basicSceneReadyMetricsLine]); a rebuilt WebView logs again from scratch.
+  bool _readyLogged = false;
   bool _failureReported = false;
   String? _error;
 
@@ -427,6 +473,7 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
     // being created, and the previous frame simply stays until the new one
     // arrives.
     _ready = false;
+    _readyLogged = false;
     BasicSceneBridge.attach(id, _handleEvent);
   }
 
@@ -461,9 +508,17 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
       case BasicSceneEventKind.ready:
         if (_ready || _error != null) break;
         setState(() => _ready = true);
+        // F7: exactly one bounded line per view. The ready payload is the only
+        // evidence of what three.js actually loaded, and the device session that
+        // motivated this atom had no way to tell a partial GLB from a lighting
+        // bug; the names and bounds stay in the WebView.
+        if (!_readyLogged) {
+          _readyLogged = true;
+          debugPrint(basicSceneReadyMetricsLine(event));
+        }
         // Re-assert the Dart-side state once the scene can accept it: the URL
-        // only carries the creation values, and ?detail= is a default the page
-        // must not be trusted to keep.
+        // only carries the creation values, so ?detail= stays a creation
+        // default and every later mode change has to arrive through setScene.
         _pushScene(<String, Object?>{
           'theme': widget.params.theme,
           'mode': widget.params.mode,
