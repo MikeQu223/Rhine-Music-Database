@@ -604,12 +604,18 @@ void main() {
       expect(handler, contains('debugPrint(basicSceneReadyMetricsLine(event));'));
       final int logAt = handler.indexOf('debugPrint(');
       expect(logAt, greaterThan(handler.indexOf('setState(() => _ready = true);')));
-      expect(logAt, lessThan(handler.indexOf('widget.onReady?.call(true);')));
+      expect(logAt, greaterThan(handler.indexOf('_pushScene(<String, Object?>{')));
+      expect(logAt, greaterThan(handler.indexOf('widget.onReady?.call(true);')));
+      expect(logAt, lessThan(handler.indexOf('case BasicSceneEventKind.error:')));
       final String created = _blockAfter(source, 'void _onPlatformViewCreated(int id) {');
       expect(created, contains('_readyLogged = false;'));
     });
   });
 }
+
+/// Reads a repository-relative file as text (same idiom as the surrounding
+/// source-contract tests; dart:io is imported above).
+String _read(String path) => File(path).readAsStringSync();
 
 /// Returns the brace-balanced block that starts at the first '{' after
 /// [marker]. Used to scope source-contract assertions to one method body.
