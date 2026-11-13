@@ -764,6 +764,26 @@ window.__rhineBasicScene = {
     if (next === null) return;
     sceneDetail = next;
     applyView();
+  },
+  // One entry point for the live push from Dart: the platform view sends the
+  // fields that changed together, and this applies them in a single view
+  // rebuild so theme and detail can never be observed half-applied.
+  setScene: function (next) {
+    if (!next || typeof next !== 'object') return;
+    let changed = false;
+    if (next.theme !== undefined) {
+      const value = Number(next.theme);
+      if (Number.isFinite(value)) {
+        theme = clamp01(value);
+        applyThemeColors();
+        changed = true;
+      }
+    }
+    if (next.mode === 'detail' || next.mode === 'archive') {
+      sceneDetail = next.mode === 'detail' ? 1 : 0;
+      changed = true;
+    }
+    if (changed) applyView();
   }
 };
 

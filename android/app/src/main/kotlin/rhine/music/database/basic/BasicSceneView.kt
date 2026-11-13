@@ -44,6 +44,8 @@ import java.util.Locale
  *   viewType        "rhine/basic_scene"        (BasicSceneViewFactory.VIEW_TYPE)
  *   MethodChannel   "rhine.music.database/basic_scene"
  *   Dart->native    setYaw {radians}, resetView, setTheme {theme}
+ *   Dart->native v2 setScene {viewId, theme?, mode?}  (additive; mode is
+ *                   "archive" | "detail" and drives the Qt detail blend)
  *   native->Dart    ready, selection, yaw, error  (each payload carries viewId)
  *   JS bridge       window.RhineSceneBridge.postMessage(json)
  */
@@ -63,8 +65,9 @@ class BasicSceneView(
     private val modelAsset: String = BasicSceneAssets.normalizeModel(argsMap["model"])
     private val initialYaw: Double =
         normalizeYaw((argsMap["initialYaw"] as? Number)?.toDouble() ?: 0.0)
-    private val theme: Double =
+    private var theme: Double =
         ((argsMap["theme"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.0, 1.0)
+    private var mode: String = BasicSceneAssets.normalizeMode(argsMap["mode"])
 
     private var channel: MethodChannel? = null
     private var disposed = false
@@ -106,7 +109,7 @@ class BasicSceneView(
             "no BinaryMessenger; BasicSceneViewFactory.install(engine) must run in configureFlutterEngine",
         )
 
-        webView.loadUrl(BasicSceneAssets.startUrl(modelAsset, initialYaw, theme))
+        webView.loadUrl(BasicSceneAssets.startUrl(modelAsset, initialYaw, theme, mode))
     }
 
     override fun getView(): View = container
@@ -147,7 +150,30 @@ class BasicSceneView(
             }
             "setTheme" -> {
                 val value = call.doubleArg("theme").coerceIn(0.0, 1.0)
+                theme = value
                 evaluate("window.__rhineBasicScene && window.__rhineBasicScene.setTheme(${formatNumber(value)})")
+                result.success(null)
+            }
+            "setScene" -> {
+                val next = call.arguments as? Map<*, *> ?: emptyMap<Any?, Any?>()
+                // Several views share this channel name, so an addressed update
+                // must only move the view it names.
+                val target = (next["viewId"] as? Number)?.toInt()
+                if (target != null && target != viewId) {
+                    result.success(null)
+                    return
+                }
+                val requestedTheme = (next["theme"] as? Number)?.toDouble()
+                if (requestedTheme != null && requestedTheme.isFinite()) {
+                    theme = requestedTheme.coerceIn(0.0, 1.0)
+                }
+                if (next.containsKey("mode")) {
+                    mode = BasicSceneAssets.normalizeMode(next["mode"])
+                }
+                evaluate(
+                    "window.__rhineBasicScene && window.__rhineBasicScene.setScene({" +
+                        "\"theme\":${formatNumber(theme)},\"mode\":\"$mode\"})",
+                )
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -390,6 +416,8 @@ internal object BasicSceneAssets {
     const val ASSET_ROOT = "web/basic_preview"
     const val FLUTTER_ASSET_PREFIX = "flutter_assets/"
     const val DEFAULT_MODEL = "Assets/models/archive-assembly.glb"
+    const val MODE_ARCHIVE = "archive"
+    const val MODE_DETAIL = "detail"
     private const val MODEL_DIR = "Assets/models/"
 
     val allowedModels: List<String> = listOf("archive-assembly.glb", "archive-cassette.glb")
@@ -407,10 +435,19 @@ internal object BasicSceneAssets {
         return if (candidate in allowedModelAssets) candidate else DEFAULT_MODEL
     }
 
-    fun startUrl(modelAsset: String, yaw: Double, theme: Double): String {
+    fun normalizeMode(value: Any?): String =
+        if ((value as? String)?.trim() == MODE_DETAIL) MODE_DETAIL else MODE_ARCHIVE
+
+    fun startUrl(
+        modelAsset: String,
+        yaw: Double,
+        theme: Double,
+        mode: String = MODE_ARCHIVE,
+    ): String {
         val model = Uri.encode(modelAsset, "/")
+        val detail = if (normalizeMode(mode) == MODE_DETAIL) 1 else 0
         return "$ORIGIN/index.html?model=$model&yaw=${formatNumber(yaw)}" +
-            "&theme=${formatNumber(theme.coerceIn(0.0, 1.0))}"
+            "&theme=${formatNumber(theme.coerceIn(0.0, 1.0))}&detail=$detail"
     }
 
     fun isAllowed(uri: Uri): Boolean {
