@@ -412,6 +412,38 @@ ValueKey<String> basicSceneIdentityKey({
 }) =>
     ValueKey<String>('basic-scene:$songId|$albumId');
 
+/// HUD 手势门的局部触摸矩形（每个命中一条，保持 wire 顺序）。
+///
+/// 只覆盖 frame.hits 的 effectiveRect（HitLayer：Android 外扩 16 舞台单位），
+/// 不覆盖整面：3D 区里没有 HUD 命中的位置必须原样落到下层平台视图，
+/// 否则 arena 里有成员时平台视图会主动 reject（rendering/platform_view.dart:646
+/// rejectGesture；widgets/platform_view.dart:119-129 的文档描述同一机制）。
+/// 横屏 Stack 是逻辑像素，舞台矩形经 geometry.rectToLogical 换算一次；
+/// 竖屏 Stack 已在 PortraitStage 的 Transform.scale 内（stage 单位），不再二次缩放。
+///
+/// 注意两处与 HitLayer 判定的已知差异（都可保留）：
+///  - RenderBox 命中是半开区间，HitLayer 是闭区间（hit_layer.dart:190-194），
+///    右/下边缘 1 个逻辑像素会穿透到平台视图；
+///  - 非 Android（pad=0）时零宽/高命中没有可点面积，这里直接跳过，不生成空 gate。
+List<Rect> basicHudGestureRects({
+  required List<HudHit> hits,
+  required StageGeometry geometry,
+  required bool portrait,
+  required bool android,
+}) {
+  final HitLayer layer = HitLayer(geometry: geometry, android: android);
+  final List<Rect> rects = <Rect>[];
+  for (final HudHit hit in hits) {
+    final Rect stage = layer.effectiveRect(hit);
+    final Rect rect = portrait ? stage : geometry.rectToLogical(stage);
+    if (rect.isEmpty) {
+      continue;
+    }
+    rects.add(rect);
+  }
+  return rects;
+}
+
 /// 3D 场景在 stage 坐标里的占位矩形（绘制与命中共用同一套 stage 约定）：
 ///  - 横屏：左侧 0..navigationLeft(width)、高 984（Qt 舞台里 3D 容器占满播放条以上）；
 ///  - 竖屏：顶部 1080 设计高度（曲目列从 [basicPortraitListOffset] 开始，
@@ -485,34 +517,47 @@ class BasicHudSurface extends StatelessWidget {
       children: <Widget>[
         if (scene != null) scene,
         Positioned.fill(
-          child: CustomPaint(
-            painter: HudStagePainter(
-              envelope: envelope,
-              ports: HudPainterPorts(
-                text: ports.draw,
-                path: ports.pathFor,
-                image: ports.imageFor,
+          // 绘制层绝不参与命中：HudStagePainter 没有 override hitTest，RenderCustomPaint
+          // 默认 hitTestSelf=true，会让 Stack 在这里停下、下层平台视图连 down 都收不到
+          // （rendering/custom_paint.dart:568-570；scene_preview.dart:433 同款
+          // IgnorePointer 写法）。命中只由下面的 frame.hits 手势门认领。
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: HudStagePainter(
+                envelope: envelope,
+                ports: HudPainterPorts(
+                  text: ports.draw,
+                  path: ports.pathFor,
+                  image: ports.imageFor,
+                ),
+                stage: stage,
               ),
-              stage: stage,
             ),
           ),
         ),
-        Positioned.fill(
-          child: GestureDetector(
-            // translucent：空白处返回 false，命中链继续下探到原生 3D（WebView），
-            // 但本层仍收到 tap 供 HUD 命中解析——两者不互相吞掉。
-            behavior: HitTestBehavior.translucent,
-            // 竖屏手势层在 PortraitStage 的 Transform.scale 里，localPosition 已经是
-            // 舞台坐标；而 HitLayer/StageGeometry 的入口约定是窗口逻辑坐标（唯一换算
-            // 收在 geometry.toStage 里）。这里先 toLogical 再交给 _dispatch，横屏的
-            // Stack 本来就是逻辑坐标，原样传入。92 少这一步，竖屏命中被除了两次 scale。
-            onTapUp: (TapUpDetails details) => _dispatch(
-              geometry,
-              frame,
-              this.geometry == null ? geometry.toLogical(details.localPosition) : details.localPosition,
+        // 手势门只铺在 HUD 命中矩形上，不再整面覆盖平台视图。
+        // 顺序 = wire 顺序：Stack 后声明的在上层，命中测试反向遍历，
+        // 于是「最后一条命中胜出」与 HitLayer.hitAt 的 sweep 语义保持一致。
+        for (final Rect gate in basicHudGestureRects(
+          hits: frame.hits,
+          geometry: geometry,
+          portrait: portrait,
+          android: defaultTargetPlatform == TargetPlatform.android,
+        ))
+          Positioned.fromRect(
+            rect: gate,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              // localPosition 相对**本手势门**（RenderBox 原点 = gate 左上角），不是 Stack
+              // 坐标；先加回 gate 原点。横屏 Stack 是逻辑像素原样传入；竖屏 Stack 是 stage
+              // 单位、而 HitLayer 的入口约定是窗口逻辑坐标（唯一换算收在 geometry.toStage
+              // 里），所以竖屏先 toLogical。
+              onTapUp: (TapUpDetails details) {
+                final Offset local = Offset(gate.left, gate.top) + details.localPosition;
+                _dispatch(geometry, frame, portrait ? geometry.toLogical(local) : local);
+              },
             ),
           ),
-        ),
       ],
     );
   }

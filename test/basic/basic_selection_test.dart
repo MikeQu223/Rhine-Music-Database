@@ -9,10 +9,14 @@
 /// 本文件只编写、不执行：禁令下禁 dart test / flutter test / analyze / format / pub get。
 library;
 
+import 'dart:ui' show Offset, Rect;
+
 import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/basic_hud.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
+import 'package:rhine_music_database/hud/input/hit_layer.dart';
+import 'package:rhine_music_database/hud/protocol/hud_hit.dart';
 
 SirenSong _song(String id, String title, {String albumId = 'album-1'}) {
   return SirenSong(
@@ -372,6 +376,143 @@ void main() {
           BasicViewState(phase: BasicPhase.library, songs: songs, directory: empty),
         ),
         basicLibraryName,
+      );
+    });
+  });
+
+  // F4 修的是「整面 GestureDetector 抢走 3D 区手势」：原来的 Positioned.fill 在
+  // 整个 pane 上挂 TapGestureRecognizer，竞技场有成员时平台视图会主动 reject
+  // （flutter platform_view.dart:121-129），WebView 里的 pick/拖拽永远收不到。
+  // 现在只在这些矩形上挂手势门，其余位置没有任何 Flutter 手势成员。
+  group('basicHudGestureRects（HUD 手势门局部矩形）', () {
+    const HudHit hit = HudHit(
+      x: 100,
+      y: 200,
+      width: 50,
+      height: 20,
+      action: 'music:open-all-siren',
+      label: '打开全部歌曲',
+    );
+
+    test('横屏：舞台矩形按唯一 scale 换算到逻辑坐标，Android 外扩 16', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 1920, logicalHeight: 1080);
+      final List<Rect> rects = basicHudGestureRects(
+        hits: const <HudHit>[hit],
+        geometry: geometry,
+        portrait: false,
+        android: true,
+      );
+
+      expect(rects, hasLength(1));
+      expect(rects.single, const Rect.fromLTWH(84, 184, 82, 52));
+    });
+
+    test('横屏 1.5x：只换算一次（不叠加 originY）', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 2880, logicalHeight: 1620);
+      expect(geometry.stageScale, 1.5);
+      final List<Rect> rects = basicHudGestureRects(
+        hits: const <HudHit>[hit],
+        geometry: geometry,
+        portrait: false,
+        android: true,
+      );
+
+      expect(rects.single, const Rect.fromLTWH(126, 276, 123, 78));
+    });
+
+    test('横屏非 Android：不外扩，局部矩形就是源矩形', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 1920, logicalHeight: 1080);
+      final List<Rect> rects = basicHudGestureRects(
+        hits: const <HudHit>[hit],
+        geometry: geometry,
+        portrait: false,
+        android: false,
+      );
+
+      expect(rects.single, const Rect.fromLTWH(100, 200, 50, 20));
+    });
+
+    test('竖屏：Stack 已在 Transform.scale 内（stage 单位），不得二次缩放或再加 originY', () {
+      final StageGeometry geometry = StageGeometry.withScale(
+        stageScale: 2,
+        logicalWidth: 1080,
+        logicalHeight: 1920,
+        originY: 10,
+      );
+      final List<Rect> rects = basicHudGestureRects(
+        hits: const <HudHit>[hit],
+        geometry: geometry,
+        portrait: true,
+        android: false,
+      );
+
+      // 若误用 rectToLogical，这里会变成 (200, 420, 100, 40)：
+      // originY 已经由 PortraitStage 的 Padding 下移过，再加一次会整体错位。
+      expect(rects.single, const Rect.fromLTWH(100, 200, 50, 20));
+      expect(geometry.toLogical(const Offset(0, 0)).dy, 20);
+    });
+
+    test('空命中：没有手势门，整面点击直落平台视图', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 1920, logicalHeight: 1080);
+
+      expect(
+        basicHudGestureRects(
+          hits: const <HudHit>[],
+          geometry: geometry,
+          portrait: false,
+          android: true,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('顺序与 wire 一致（非重叠用例）：门的声明次序保持 wire 次序', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 1920, logicalHeight: 1080);
+      const HudHit first = HudHit(
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        action: 'music:first',
+        label: 'first',
+      );
+      const HudHit second = HudHit(
+        x: 300,
+        y: 0,
+        width: 100,
+        height: 100,
+        action: 'music:second',
+        label: 'second',
+      );
+      final List<Rect> rects = basicHudGestureRects(
+        hits: const <HudHit>[first, second],
+        geometry: geometry,
+        portrait: false,
+        android: false,
+      );
+
+      expect(rects.map((Rect r) => r.left).toList(), <double>[0, 300]);
+    });
+
+    test('零宽/零高命中（非 Android 不外扩）：不生成不可点的空 gate', () {
+      const StageGeometry geometry = StageGeometry(logicalWidth: 1920, logicalHeight: 1080);
+      const HudHit zero = HudHit(
+        x: 10,
+        y: 10,
+        width: 0,
+        height: 0,
+        action: 'music:zero',
+        label: 'zero',
+      );
+
+      expect(
+        basicHudGestureRects(
+          hits: const <HudHit>[zero],
+          geometry: geometry,
+          portrait: false,
+          android: false,
+        ),
+        isEmpty,
       );
     });
   });
