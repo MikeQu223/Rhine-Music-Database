@@ -365,12 +365,14 @@ let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
 
 // Qt never snaps m_detail: every frame it moves a fixed fraction of the
 // remaining distance, blend = 1 - exp(-seconds * 2.8) with seconds clamped to
-// 0.05 (Qt/src/NativeSceneUpdate.cpp:62 and :44-45), so a mode switch settles
-// over roughly a second. sceneDetail is the target, sceneDetailEased is what
-// the pose and the fog actually read, and the loop renders only while the two
-// disagree: it keeps its frame callback armed so a later setMode or setScene
-// still moves, where Qt stops its render loop entirely once the scene is stable
-// (Qt/src/Engine.cpp:1188-1225). Neither is an invented idle spin.
+// 0.05 (Qt/src/NativeSceneUpdate.cpp:62 and the clamp at :48), so a mode switch
+// settles over roughly a second. sceneDetail is the target, sceneDetailEased is
+// what the pose and the fog actually read. The loop draws only when the blend is
+// still travelling or the view was invalidated - a resize, a theme change or a
+// drag all set needsRender - while the frame callback stays armed so a later
+// setMode or setScene still moves; Qt instead stops its render loop entirely
+// once the scene is stable (Qt/src/Engine.cpp:1188-1225). Neither is an invented
+// idle spin.
 const DETAIL_BLEND_RATE = 2.8;
 const MAX_FRAME_SECONDS = 0.05;
 let sceneDetailEased = sceneDetail;
