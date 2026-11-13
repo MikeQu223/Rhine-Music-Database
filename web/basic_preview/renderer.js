@@ -48,10 +48,12 @@ const ACTOR_POSITION = { x: 0, y: -4.6, z: -2.17 };  // Qt/src/NativeScene.cpp:7
 const SELECTION_COLOR = 0xe3b15c;
 // SceneAppearance::hidden (Qt/src/SceneAppearance.cpp:8-11) is the card cull, and
 // in this port it is also the cull for the hero assembly: the desktop export
-// prunes exactly these families plus Carbon_Ink out of the source model
-// (scripts/export-assets.py:84-95), so Qt never draws them. The shipped GLB
-// still carries them, which is why applying the card set here lands on Qt's ten
-// visible assembly draws (22 nodes - 12 culled = 10, RhiScene.cpp:1472).
+// prunes five of these families plus Carbon_Ink out of the source model
+// (scripts/export-assets.py:84-95), so Qt never draws them; Champagne_Index and
+// Printed_Label survive the export and are dropped by the draw list (:58-61).
+// The shipped GLB still carries all seven, which is why applying the card set
+// here lands on Qt's ten visible assembly draws (22 nodes - 12 culled = 10,
+// RhiScene.cpp:1472).
 const HIDDEN_PARTS = ['Internal_Ceramic', 'Optical_Edges', 'Subsurface_Optics', 'Optical_Film_Edge', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];  // Qt/src/SceneAppearance.cpp:10-11
 const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 
