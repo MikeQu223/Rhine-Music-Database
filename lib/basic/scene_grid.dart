@@ -13,10 +13,10 @@
 /// - `Qt/src/NativeScene.h:109-110` — `std::array<QVector<int>, 5> m_columns` and
 ///   `std::array<int, 5> m_memories{}`.
 /// - `Qt/src/NativeScene.h:151,159` — `m_looping = false`, `m_selected = 0`.
-/// - `Qt/src/NativeSceneInput.cpp:99-134` — plane walk, drag track, archive drag.
-/// - `Qt/src/NativeSceneInput.cpp:172,183-196` — the 7 px tap slop and the
-///   tap-versus-drag branch of `pointerup`.
-/// - `Qt/src/NativeSceneInput.cpp:201-210` — `rebase()`'s shift.
+/// - `Qt/src/NativeSceneInput.cpp` — implemented here: the plane walk / drag
+///   track and archive drag (`:99-134`), `scenePointerMoved` (`:172`, the 7 px
+///   slop), `sceneTapSelects` (`:183-185` and `:191`, the tap-versus-drag
+///   predicate) and `rebase()`'s shift (`:201-210`).
 /// - `Qt/src/SceneDrag.h:8-15` — `DragPosition` / `DragProjection`.
 /// - `Resources/slots.json` — the `columns` / `records` payload Qt loads at
 ///   `NativeScene.cpp:32-33` (sha256 `e373f54b42579c5015cef8ad98d019c9290b35af8f8d9e133ff32669d3b9a331`).
@@ -25,8 +25,9 @@
 /// porting it twice would be a second, divergent source of truth:
 /// - the ray/BVH pick itself (`NativeSceneInput.cpp:36-97`, ported in
 ///   `lib/scene/picking.dart`); this file only consumes a picked `SceneCell`;
-/// - the pointer state machine, momentum and cursor (`NativeSceneInput.cpp:9-23`,
-///   `:135-200`);
+/// - Qt's pointer reset (`NativeSceneInput.cpp:9-23`), the momentum seeded at
+///   `:186-190` and the cursor assigned at `:22`, together with the `pointer()`
+///   state machine that drives them (`:135-200`);
 /// - the pixel-to-delta inversion inside `SceneDrag` (`Qt/src/SceneDrag.cpp`, outside
 ///   the fixed source set); this file consumes the already normalised delta that
 ///   `NativeSceneInput.cpp:129` reads;
@@ -136,7 +137,7 @@ int sceneNearest(int value, int center, int period) {
 }
 
 // ---------------------------------------------------------------------------
-// NativeSceneInput.cpp:172,183-196 — tap versus drag.
+// NativeSceneInput.cpp:172,183-185,191 — tap versus drag.
 // ---------------------------------------------------------------------------
 
 /// NativeSceneInput.cpp:172 — `std::hypot(x - m_down.x, y - m_down.y) > 7`.
@@ -154,7 +155,7 @@ bool scenePointerMoved({
   return math.sqrt(dx * dx + dy * dy) > kSceneTapSlop;
 }
 
-/// NativeSceneInput.cpp:183-196 — the `pointerup` branch that selects a card
+/// NativeSceneInput.cpp:183-185 and :191 — the `pointerup` branch that selects a card
 /// under the pointer runs only when the pointer was captured (:183), the
 /// gesture was browsing while browsing is still allowed (:184), the drag never
 /// became active and the pointer never moved past [kSceneTapSlop] (:191).
@@ -660,8 +661,13 @@ class SceneSelection {
   ///
   /// The three `navigation` keys map to [cell] (`"cell"`, present only
   /// for a tap or plane step), [axis] (`"axis"`) and [direction]
-  /// (`"direction"`). [looping] is Qt's `m_looping`
-  /// (NativeScene.cpp:180, `mode != "boot"`).
+  /// (`"direction"`). [looping] is Qt's `m_looping` (NativeScene.h:151,
+  /// `mode != "boot"` at NativeScene.cpp:180), and it is required: in Qt the
+  /// flag is member state set by the caller's mode, so a default here would
+  /// silently give every caller one of the two branches — boot-time selection
+  /// keeps the canonical cell (NativeScene.cpp:53 and :272-273 simply select,
+  /// leaving the `NativeScene.h:151` initializer's false in place) while a live
+  /// selection resolves the neighbour (every other caller passes true).
   ///
   /// Out-of-range indices are ignored (:89) and return this instance unchanged.
   /// A canonical lane with no records, reached without an explicit cell, is
@@ -679,7 +685,7 @@ class SceneSelection {
     SceneCell? cell,
     String? axis,
     int direction = 0,
-    bool looping = true,
+    required bool looping,
   }) {
     if (index < 0 || index >= kSceneRecordLimit) {
       return this;
@@ -715,6 +721,17 @@ class SceneSelection {
   /// *canonical* lane; any other axis falls into the row branch, which walks
   /// the canonical lane's records with [sceneWrap].
   ///
+  /// Both branches delegate with `looping: true`. Qt's `navigate` reads the
+  /// member flag, and its only caller is the library/HUD navigation request
+  /// (`NativeApplication.cpp:38-39`), emitted from `MusicDirectory.cpp:78,201`
+  /// and `MusicSiren.cpp:238` — each right after `modeRequested("archive")` —
+  /// and from `MusicLibrary.cpp:665`; those are archive-mode requests, so the
+  /// flag is true when `navigate` runs. Future UI wiring must put the scene in
+  /// archive/detail mode before calling this. The pointer path never calls
+  /// `navigate`: it selects directly (`NativeSceneInput.cpp:111`, `:194`), and
+  /// `canBrowse()` (`:6-8`) gates only the pointer handlers (`:148`, `:156`,
+  /// `:174`, `:184`).
+  ///
   /// Returns null where Qt is undefined — `QVector::at` on a lane with no
   /// records (:162).
   SceneSelection? navigate(
@@ -726,7 +743,7 @@ class SceneSelection {
     if (axis == kSceneAxisLane) {
       final int index =
           laneMemory[sceneWrap(location.lane + direction, kSceneLaneCount)];
-      return select(grid, index, axis: kSceneAxisLane, direction: direction);
+      return select(grid, index, looping: true, axis: kSceneAxisLane, direction: direction);
     }
     final List<int> files = grid.lanes[location.lane];
     if (files.isEmpty) {
@@ -734,7 +751,7 @@ class SceneSelection {
     }
     final int position = files.indexOf(selected);
     final int index = sceneWrap(position + direction, files.length);
-    return select(grid, files[index], axis: kSceneAxisRow, direction: direction);
+    return select(grid, files[index], looping: true, axis: kSceneAxisRow, direction: direction);
   }
 
   @override
