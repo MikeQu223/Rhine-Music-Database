@@ -321,19 +321,28 @@ class BasicHudFrame {
 
   static detail.SongDetailState _detailState(BasicViewState state) {
     final SirenSong? song = state.song;
+    final SirenSong? playing = state.playingSong;
+    // 歌词态跟随播放曲（Qt NativeHudController.cpp:310-319 进歌词前先
+    // music.followPlayback(player.current)）：song_detail.dart:687 只有在
+    // item.identity == player.currentIdentity 时才委托歌词面板，而 currentIdentity
+    // 已按播放曲判；因此这里必须让歌词态的 item 也取播放曲，否则选中≠播放时
+    // 点“词”会静默退回详情卡。非歌词态的详情页 item 仍是选中项。
+    final SirenSong? detailSong = state.phase == BasicPhase.lyrics ? (playing ?? song) : song;
     return detail.SongDetailState(
       provider: sirenProvider,
       officialPlayback: false,
-      item: song == null
+      item: detailSong == null
           ? null
           : detail.SongDetailItem(
-              id: song.id,
+              id: detailSong.id,
               kind: 'song',
-              title: song.title.isEmpty ? sirenUnknownTitle : song.title,
-              artist: song.artist,
-              artists: song.artist.isEmpty ? const <String>[] : <String>[song.artist],
-              album: song.album,
-              durationMs: song.durationMs,
+              title: detailSong.title.isEmpty ? sirenUnknownTitle : detailSong.title,
+              artist: detailSong.artist,
+              artists: detailSong.artist.isEmpty
+                  ? const <String>[]
+                  : <String>[detailSong.artist],
+              album: detailSong.album,
+              durationMs: detailSong.durationMs,
               provider: sirenProvider,
             ),
       dark: state.dark,
@@ -343,7 +352,8 @@ class BasicHudFrame {
       uid: '',
       detailLoading: state.loading,
       player: detail.SongDetailPlayerState(
-        currentIdentity: song == null ? null : 'siren:${song.id}',
+        // 详情展示选中项，但“是否正在播放这一首”必须按真正的播放曲目判。
+        currentIdentity: playing == null ? null : 'siren:${playing.id}',
         loading: state.buffering || state.loading,
         failed: state.playbackError.isNotEmpty,
       ),
@@ -360,7 +370,8 @@ class BasicHudFrame {
   }
 
   static lyrics.LyricsPanelModel _lyricsModel(BasicViewState state, double x, double usable) {
-    final SirenSong? song = state.song;
+    // 歌词跟随播放，不跟随选中（Qt LyricsController 绑定 MusicPlayer::current）。
+    final SirenSong? song = state.playingSong;
     final BasicLyricsDocument document = BasicLyricsDocument(
       lines: state.lyrics,
       offsetMs: 0,
@@ -384,7 +395,8 @@ class BasicHudFrame {
   }
 
   static player.PlayerBarState _playerState(BasicViewState state) {
-    final SirenSong? song = state.song;
+    // 播放条展示正在播放的曲目；选中项只在尚未播放时作为回退。
+    final SirenSong? song = state.playingSong;
     return player.PlayerBarState(
       title: song?.title ?? '',
       artist: song?.artist ?? '',
@@ -574,6 +586,12 @@ class BasicHudSurface extends StatelessWidget {
     // 竖屏的 Stack 已在 stage 单位内（PortraitStage 的 Transform.scale）；
     // 横屏的 Stack 是逻辑像素：同一条 stage 矩形只换算一次，绝不双 scale。
     final Rect rect = portrait ? stageRect : geometry.rectToLogical(stageRect);
+    // 3D 场景跟随正在播放的曲目（Qt 场景绑定 MusicPlayer::current），不是选中项：
+    // 播放中重新选歌会改变详情页，但模型必须还是正在响的那一首。
+    final SirenSong? sceneSong = state.playingSong;
+    final String sceneAlbumId = sceneSong != null && sceneSong.albumId.isNotEmpty
+        ? sceneSong.albumId
+        : (state.album?.id ?? '');
     return Positioned.fromRect(
       rect: rect,
       child: ScenePreview(
@@ -585,11 +603,11 @@ class BasicHudSurface extends StatelessWidget {
         // 同一身份稳定复用，换曲目/换专辑时重建。97 的 setScene 通道负责不重建的增量传输，
         // 与本 key 互补，二者都不改 ScenePreview 的内部实现。
         key: basicSceneIdentityKey(
-          songId: state.song?.id ?? '',
-          albumId: state.album?.id ?? state.song?.albumId ?? '',
+          songId: sceneSong?.id ?? '',
+          albumId: sceneAlbumId,
         ),
-        songId: state.song?.id ?? '',
-        albumId: state.album?.id ?? state.song?.albumId ?? '',
+        songId: sceneSong?.id ?? '',
+        albumId: sceneAlbumId,
         model: basicSceneDefaultModel,
       ),
     );

@@ -516,4 +516,47 @@ void main() {
       );
     });
   });
+
+  group('BasicViewState.playingSong（播放曲投影：Qt MusicPlayer::current）', () {
+    final SirenSong s1 = _song('s1', 'One');
+    final SirenSong s2 = _song('s2', 'Two');
+
+    test('队列行优先：选中 s2 而播放队列第 0 行是 s1 时，播放曲取 s1', () {
+      final BasicViewState state = BasicViewState(
+        phase: BasicPhase.detail,
+        song: s2,
+        queue: <SirenSong>[s1, s2],
+        queueIndex: 0,
+      );
+
+      expect(state.song?.id, 's2', reason: '选中身份不被播放覆盖');
+      expect(state.playingSong?.id, 's1', reason: '播放条/歌词/3D 读的是 playingSong');
+    });
+
+    test('尚未播放（队列空、index=-1）：退回选中项', () {
+      final BasicViewState state = BasicViewState(song: s2);
+
+      expect(state.playingSong?.id, 's2');
+    });
+
+    test('队列非空但 index 越界：保守退回选中项，不越界读队列', () {
+      final BasicViewState state = BasicViewState(
+        song: s2,
+        queue: <SirenSong>[s1],
+        queueIndex: 3,
+      );
+
+      expect(state.playingSong?.id, 's2');
+    });
+
+    test('队列第 1 行有效：playingSong 跟随 queueIndex 而不是选中项', () {
+      final BasicViewState state = BasicViewState(
+        song: s1,
+        queue: <SirenSong>[s1, s2],
+        queueIndex: 1,
+      );
+
+      expect(state.playingSong?.id, 's2');
+    });
+  });
 }
