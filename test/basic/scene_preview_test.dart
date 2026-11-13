@@ -513,6 +513,102 @@ void main() {
       );
     });
   });
+
+  // F7 — exactly one bounded ready-metrics line, and no other new logging.
+  group('ready metrics log', () {
+    test('the ready payload carries counts, not the part names', () {
+      final BasicSceneEvent? event =
+          BasicSceneEvent.fromPlatformMessage('ready', <String, Object?>{
+        'viewId': 7,
+        'model': 'Assets/models/archive-assembly.glb',
+        'meshes': 10,
+        'triangles': 123456,
+        'webgl2': true,
+        'fovDeg': 6.125,
+        'parts': <String>['Frosted_Polymer', 'Ivory_Edges', 'Optical_Film'],
+        'bounds': <String, Object?>{'min': 0},
+      });
+      expect(event, isNotNull);
+      expect(event!.partCount, 3);
+      expect(event.fovDeg, closeTo(6.125, 1e-9));
+      expect(event.meshCount, 10);
+    });
+
+    test('a malformed payload degrades to nulls instead of throwing', () {
+      final BasicSceneEvent? event =
+          BasicSceneEvent.fromPlatformMessage('ready', <String, Object?>{
+        'viewId': 3,
+        'parts': 'Frosted_Polymer',
+        'fovDeg': 'wide',
+      });
+      expect(event, isNotNull);
+      expect(event!.partCount, isNull);
+      expect(event.fovDeg, isNull);
+    });
+
+    test('the line names counts, one basename and nothing else', () {
+      const BasicSceneEvent event = BasicSceneEvent(
+        kind: BasicSceneEventKind.ready,
+        viewId: 7,
+        model: 'Assets/models/archive-assembly.glb',
+        meshCount: 10,
+        triangleCount: 123456,
+        webgl2: true,
+        fovDeg: 6.125,
+        partCount: 3,
+      );
+      final String line = basicSceneReadyMetricsLine(event);
+      expect(line, contains('view=7'));
+      expect(line, contains('model=archive-assembly.glb'));
+      expect(line, contains('meshes=10'));
+      expect(line, contains('triangles=123456'));
+      expect(line, contains('fov=6.125'));
+      expect(line, contains('parts=3'));
+      expect(line, contains('webgl2=true'));
+      expect(line.contains('Assets/models/'), isFalse);
+      // Nothing that grows with the asset: no part names, no bounds, no newline.
+      expect(line.contains('Frosted_Polymer'), isFalse);
+      expect(line.contains('\n'), isFalse);
+      expect(line.length, lessThanOrEqualTo(basicSceneReadyMetricsMaxLength));
+    });
+
+    test('the line is clipped to the ceiling for a hostile model string', () {
+      const BasicSceneEvent event = BasicSceneEvent(
+        kind: BasicSceneEventKind.ready,
+        viewId: 1,
+        model: 'A' * 5000,
+      );
+      final String line = basicSceneReadyMetricsLine(event);
+      expect(line.length, basicSceneReadyMetricsMaxLength);
+      expect(basicSceneReadyMetricsLine(event, maxLength: 32).length, 32);
+    });
+
+    test('missing fields fall back to zeroes instead of null text', () {
+      const BasicSceneEvent event = BasicSceneEvent(
+        kind: BasicSceneEventKind.ready,
+        viewId: 2,
+      );
+      final String line = basicSceneReadyMetricsLine(event);
+      expect(line, contains('meshes=0'));
+      expect(line, contains('fov=0.000'));
+      expect(line, contains('parts=0'));
+      expect(line, contains('webgl2=false'));
+      expect(line.contains('null'), isFalse);
+    });
+
+    test('the host logs once per view, inside the ready branch only', () {
+      final String source = _read('lib/basic/scene_preview.dart');
+      expect(RegExp(r'debugPrint\(').allMatches(source).length, 1);
+      final String handler = _blockAfter(source, 'void _handleEvent(BasicSceneEvent event) {');
+      expect(handler, contains('if (!_readyLogged) {'));
+      expect(handler, contains('debugPrint(basicSceneReadyMetricsLine(event));'));
+      final int logAt = handler.indexOf('debugPrint(');
+      expect(logAt, greaterThan(handler.indexOf('setState(() => _ready = true);')));
+      expect(logAt, lessThan(handler.indexOf('widget.onReady?.call(true);')));
+      final String created = _blockAfter(source, 'void _onPlatformViewCreated(int id) {');
+      expect(created, contains('_readyLogged = false;'));
+    });
+  });
 }
 
 /// Returns the brace-balanced block that starts at the first '{' after
