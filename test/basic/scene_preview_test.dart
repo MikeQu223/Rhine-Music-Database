@@ -528,8 +528,8 @@ String _blockAfter(String source, String marker) {
     if (ch == '{') depth++;
     if (ch == '}') {
       depth--;
-      if (depth == 0) return source.substring(start, index + 1);
+      if (depth == 0) return source.substring(at, index + 1);
     }
   }
-  return source.substring(start);
+  return source.substring(at);
 }
