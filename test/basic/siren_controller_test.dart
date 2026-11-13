@@ -445,6 +445,135 @@ void main() {
     });
   });
 
+  group('selectSong / playSong（choose≠play：Qt MusicLibrary.cpp:282-394 / :943-957）', () {
+    test('selectSong：只选中（详情+目录高亮），不取直链、不 prepare、不换队列、不改文案', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.openAllSirenSongs();
+      await _settle();
+
+      final String statusBefore = controller.state.status;
+      final int serverCallsBefore = server.calls.length;
+      audio.clearCalls();
+
+      final SirenSong song = controller.state.songs[1];
+      await controller.selectSong(song);
+      await _settle();
+
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.state.song?.id, song.id);
+      expect(controller.state.directory?.index, 1, reason: '目录内选择同步位置（Qt MusicDirectory.cpp:302-319）');
+      expect(controller.state.status, statusBefore, reason: 'choose 不改写状态栏文案');
+      expect(audio.calls, isEmpty, reason: '不 prepare / 不 play');
+      expect(controller.state.queue, isEmpty, reason: '不替换播放队列');
+      expect(controller.state.playing, isFalse);
+      expect(
+        server.calls.skip(serverCallsBefore).where((Uri uri) => uri.path.startsWith('/api/song/')),
+        isEmpty,
+        reason: '选中不读取播放直链（Qt choose 只读详情/封面）',
+      );
+    });
+
+    test('播放中选中另一首：选择保留，播放器不被中断/不重新 prepare', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.queue.map((SirenSong item) => item.id).toList(), <String>['s1', 's2', 's3']);
+      audio.clearCalls();
+      final int serverCallsBefore = server.calls.length;
+
+      await controller.selectSong(controller.state.songs[1]);
+      await _settle();
+
+      expect(controller.state.song?.id, 's2', reason: '选择身份归选择独占');
+      expect(controller.state.queueIndex, 0, reason: '播放队列与播放位置原样保留');
+      expect(audio.calls, isEmpty, reason: '选中不碰音频端口');
+      expect(
+        server.calls.skip(serverCallsBefore).where((Uri uri) => uri.path.startsWith('/api/song/')),
+        isEmpty,
+      );
+
+      // tick / 暂停 / seek 之类的播放器状态刷新不得把选择抢回正在播放的 s1：
+      // audio 状态变化 → controller.pumpForTest → MusicPlayer.tick 会 _emit（mediaState
+      // 变了）→ _onPlayerChanged → _syncSongFromPlayer；旧实现这里会把 _song 改回 s1。
+      await controller.selectSong(controller.state.songs[2]);
+      expect(controller.state.song?.id, 's3');
+      audio.emit(const BasicAudioState(
+        playing: true,
+        positionMs: 0,
+        durationMs: 10000,
+        generation: 1,
+      ));
+      controller.pumpForTest(0.2);
+      expect(controller.state.song?.id, 's3', reason: '播放器没换曲，状态刷新不得覆盖选择');
+      expect(controller.state.playing, isTrue);
+      expect(controller.state.queueIndex, 0, reason: '播放位置仍是 s1');
+    });
+
+    test('播放器真的换曲时选择跟随（_playingSongId 只在曲目 id 变化时生效）', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      await controller.next();
+      await _settle();
+      expect(controller.state.song?.id, 's2', reason: 'next 换曲后选择跟随播放器');
+
+      await controller.selectSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.song?.id, 's1');
+
+      await controller.next();
+      await _settle();
+      expect(controller.state.song?.id, 's3', reason: '队列推进到 s3；旧选择 s1 不阻止跟随');
+    });
+
+    test('playSong 每次播放都 fresh 读 /api/song；openSong 是它的历史别名', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.openSong(controller.state.songs[0]);
+      await _settle();
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+
+      expect(
+        server.calls.where((Uri uri) => uri.path == '/api/song/s1').length,
+        2,
+        reason: '直链带时效签名，每次播放都要 fresh 读（siren.mjs:293-296）',
+      );
+      final List<String> prepares = audio.calls
+          .where((String call) => call.startsWith('prepare:https://file.test/s1.flac:'))
+          .toList();
+      expect(prepares.length, 2, reason: 'openSong 别名与 playSong 各 prepare 一次');
+      expect(
+        prepares.map((String call) => call.split(':').last).toSet().length,
+        2,
+        reason: '两次播放的代数不同，证明播放器确实重新走了 prepare（不是复用同一 URL/同一代）',
+      );
+    });
+  });
+
   group('歌词（lyrics_controller.dart:197-268；Qt LyricsController.cpp:281）', () {
     test('歌词就绪后 index 随 native position 变化', () async {
       final _Server server = _Server();

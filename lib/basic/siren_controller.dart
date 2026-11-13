@@ -150,6 +150,11 @@ class BasicController extends ChangeNotifier {
   int _songGeneration = 0;
   int _activeGeneration = 0;
 
+  /// 播放器当前曲目 id 的上次观测值。选曲与播放是两条状态（Qt 的
+  /// MusicLibrary::current vs MusicPlayer::current）：只有播放器真的换了曲目
+  /// 才把选择跟随过去，普通 tick/暂停/seek 不会覆盖用户刚选中的歌。
+  String _playingSongId = '';
+
   /// native 的 completed 上升沿计数（Qt AudioPlayer 的 ended 序号语义）。
   int _endedSerial = 0;
   bool _completedSeen = false;
@@ -266,11 +271,35 @@ class BasicController extends ChangeNotifier {
     _publish();
   }
 
-  /// 选中并播放一首歌：队列由这里产生，播放前 fresh 读详情由 [_startPlayback] 统一做。
+  /// 选中一首歌（Qt/src/MusicLibrary.cpp:282-394 `choose()`）：只登记身份、
+  /// 进入详情并同步目录高亮，**不播放**。
+  ///
+  /// 与 Qt 一致：choose 不碰播放器——不取直链、不 prepare、不替换队列、
+  /// 不调用 play。Qt 的 choose 只在详情读取成功且原 status 为“正在读取链接…”时
+  /// 改写为“已读取：标题”，详情失败时改写为“读取失败：错误”
+  /// （Qt/src/MusicLibrary.cpp:339 / :373-374）；基础版 selectSong 不发起详情读取，
+  /// 因此这两种文案都不会出现，状态栏保持原样。
+  /// 正在播放的歌继续播放；选择身份由 [_song] 独占，播放器换曲才跟随
+  /// （[_syncSongFromPlayer] 只在曲目 id 真的变化时生效）。
+  Future<void> selectSong(SirenSong song) async {
+    if (_disposed) {
+      return;
+    }
+    ++_songGeneration;
+    _song = song;
+    _syncDirectoryIndex(song);
+    _phase = BasicPhase.detail;
+    _loading = false;
+    _error = '';
+    _publish();
+  }
+
+  /// 显式播放一首歌（Qt/src/MusicLibrary.cpp:943-957 `play(byUser=true)`）：
+  /// 用当前上下文队列替换播放队列，再由 [_startPlayback] fresh 读详情后 prepare/play。
   ///
   /// 不在这里缓存 sourceUrl（带时效签名，siren.mjs:293-296）：每次播放都走一次
   /// /api/song/<id>，与 Qt MusicPlayer::prepare 的行为一致。
-  Future<void> openSong(SirenSong song) async {
+  Future<void> playSong(SirenSong song) async {
     if (_disposed) {
       return;
     }
@@ -290,6 +319,10 @@ class BasicController extends ChangeNotifier {
       queueIndex: index < 0 ? null : index,
     );
   }
+
+  /// 历史入口：等同于 [playSong]（选择 + 播放）。列表点选请改用 [selectSong]，
+  /// 只有真实的播放动作（播放键/双击/显式播放命令）才走这里。
+  Future<void> openSong(SirenSong song) => playSong(song);
 
   /// 返回：歌词页回上一页；详情页回曲库；目录内回上一级
   /// （Qt/src/MusicDirectory.cpp:417-452 leaveDirectory(true)）；正在播放的歌不中断。
@@ -351,7 +384,7 @@ class BasicController extends ChangeNotifier {
   /// 与 Qt 一致的三点：
   ///  - 只**选中**第一首（Qt :244-245 `next->index = 0; choose(next->songs.first())`），
   ///    不替换播放队列、不开始播放：真正播放要用户再点 '播放全部 →'
-  ///    （basic_app 的 'music:play-loaded' → 首行 openSong），Qt 的 play() 也只在
+  ///    （basic_app 的 'music:play-loaded' → 首行 playSong），Qt 的 play() 也只在
   ///    用户按下播放时才 replaceQueue（Qt/src/MusicLibrary.cpp:943-957）。
   ///  - 目录 item 逐字照抄 Qt :205-218：provider / kind 'playlist' / virtual /
   ///    id 'siren-all' / key 'siren:playlist:all' / title '全部歌曲' /
@@ -812,7 +845,13 @@ class BasicController extends ChangeNotifier {
   void _syncSongFromPlayer() {
     final Map<String, Object?> current = _player.current;
     final String id = _text(current['id']);
-    if (id.isEmpty || id == _song?.id) {
+    if (id.isEmpty || id == _playingSongId) {
+      // 曲目没变：tick/暂停/seek 的状态刷新不得覆盖用户刚选中的歌
+      // （Qt 的 library.current 与 MusicPlayer::current 本来就是两条状态）。
+      return;
+    }
+    _playingSongId = id;
+    if (id == _song?.id) {
       return;
     }
     _song = _songById[id] ?? _songFromTrack(current);
