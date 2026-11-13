@@ -357,6 +357,32 @@ let yawOffset = finiteNumber(query.get('yaw'), 0);
 // window.__rhineBasicScene.setMode('detail') once the host forwards BasicPhase.
 let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
 
+// Qt never snaps m_detail: every frame it moves a fixed fraction of the
+// remaining distance, blend = 1 - exp(-seconds * 2.8) with seconds clamped to
+// 0.05 (Qt/src/NativeSceneUpdate.cpp:62 and :44-45), so a mode switch settles
+// over roughly a second. sceneDetail is the target, sceneDetailEased is what
+// the pose and the fog actually read, and the loop keeps asking for frames only
+// while the two disagree — the same shape as Qt's scene sleeping check
+// (Qt/src/Engine.cpp:1188-1225) and the opposite of an invented idle spin.
+const DETAIL_BLEND_RATE = 2.8;
+const MAX_FRAME_SECONDS = 0.05;
+let sceneDetailEased = sceneDetail;
+let lastFrameTime = 0;
+
+/// Advances the eased detail by exactly one Qt frame and reports whether the
+/// blend is still moving (and therefore whether another frame is needed).
+function stepDetailBlend(now) {
+  const previous = lastFrameTime > 0 ? lastFrameTime : now;
+  lastFrameTime = now;
+  const seconds = Math.min(Math.max((now - previous) / 1000, 0), MAX_FRAME_SECONDS);
+  if (seconds <= 0) return sceneDetailEased !== sceneDetail;
+  if (sceneDetailEased === sceneDetail) return false;
+  const blend = 1 - Math.exp(-seconds * DETAIL_BLEND_RATE);
+  sceneDetailEased += (sceneDetail - sceneDetailEased) * blend;
+  if (Math.abs(sceneDetail - sceneDetailEased) < 1e-3) sceneDetailEased = sceneDetail;
+  return sceneDetailEased !== sceneDetail;
+}
+
 const canvas = document.getElementById('scene-canvas');
 let renderer = null;
 let scene = null;
@@ -412,7 +438,10 @@ function applyArchiveLensShift(target, detail) {
 
 function applyView() {
   if (!camera) return;
-  basePose = computePose(viewWidth, viewHeight, sceneDetail, ACTOR_POSITION);
+  // Qt reads the EASED m_detail here (NativeSceneCamera.cpp:22,58,82,96-97),
+  // never the target, which is why a mode switch travels instead of jumping.
+  const posedDetail = sceneDetailEased;
+  basePose = computePose(viewWidth, viewHeight, posedDetail, ACTOR_POSITION);
   const direction = rotateY(basePose.direction, yawOffset);
   const eye = {
     x: basePose.aim.x + direction.x * basePose.distance,
@@ -429,7 +458,7 @@ function applyView() {
   camera.near = NEAR_PLANE;
   camera.far = FAR_PLANE;
   camera.updateProjectionMatrix();
-  applyArchiveLensShift(camera, sceneDetail);
+  applyArchiveLensShift(camera, posedDetail);
 
   // Qt/src/NativeSceneCamera.cpp:94-97: fog is measured from the RENDERED
   // eye/aim distance (not from the requested one) and blended by theme AND
@@ -442,8 +471,8 @@ function applyView() {
     (eye.z - basePose.aim.z) * (eye.z - basePose.aim.z)
   );
   if (scene && scene.fog) {
-    scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, sceneDetail);
-    scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, sceneDetail);
+    scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, posedDetail);
+    scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, posedDetail);
   }
   needsRender = true;
 }
@@ -787,9 +816,12 @@ window.__rhineBasicScene = {
   }
 };
 
-function loop() {
+function loop(now) {
   window.requestAnimationFrame(loop);
-  if (!needsRender || !renderer || !scene || !camera) return;
+  const settling = stepDetailBlend(typeof now === 'number' ? now : performance.now());
+  if (!renderer || !scene || !camera) return;
+  if (!settling && !needsRender) return;
+  if (settling) applyView();
   needsRender = false;
   renderer.render(scene, camera);
 }

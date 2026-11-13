@@ -363,9 +363,10 @@ void main() {
   // F2 — the pane's flat field was the floor eaten by detail-endpoint fog,
   // because applyView hard-coded detail = 1 inside an archive-page pane.
   group('detail blend and Qt fog are derived, not hard-coded', () {
-    test('applyView derives the pose from sceneDetail instead of a literal 1', () {
+    test('applyView derives the pose from the detail blend instead of a literal 1', () {
       final String applyView = _jsBlock(_stripJsComments(_read(_rendererPath)), 'function applyView() {');
-      expect(applyView, contains('computePose(viewWidth, viewHeight, sceneDetail, ACTOR_POSITION);'));
+      expect(applyView, contains('computePose(viewWidth, viewHeight, posedDetail, ACTOR_POSITION);'));
+      expect(applyView, contains('const posedDetail = sceneDetailEased;'));
       expect(applyView.contains('computePose(viewWidth, viewHeight, 1,'), isFalse,
           reason: 'the hard-coded detail = 1 was the F2 defect');
     });
@@ -377,9 +378,9 @@ void main() {
 
       final String applyView = _jsBlock(_stripJsComments(_read(_rendererPath)), 'function applyView() {');
       expect(applyView,
-          contains('scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, sceneDetail);'));
+          contains('scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, posedDetail);'));
       expect(applyView,
-          contains('scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, sceneDetail);'));
+          contains('scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, posedDetail);'));
       // The literal endpoints were the bug: they fog the archive composition at
       // the detail distance, so the floor plane reads as a solid box.
       expect(applyView.contains('renderedDistance - 1;'), isFalse,
@@ -692,6 +693,73 @@ void main() {
       expect(rulesAt, greaterThanOrEqualTo(0));
       expect(snapshotAt, greaterThan(rulesAt),
           reason: 'the fastener day colour must be snapshotted after Qt replaces it');
+    });
+  });
+
+  // F5 — the pane must move only when Qt would move it: no invented spin, and
+  // the detail blend travels at Qt's own rate instead of snapping.
+  group('Qt detail easing and the frame clock', () {
+    final String js = _stripJsComments(_read(_rendererPath));
+    final String update = _read('Qt/src/NativeSceneUpdate.cpp');
+
+    test('the blend rate and the frame clamp are the Qt constants', () {
+      expect(update, contains('const auto seconds = std::min(elapsed, 0.05);'));
+      expect(update, contains('const auto blend = 1 - std::exp(-seconds * (m_reduced ? 35 : 2.8));'));
+
+      final String clock = _jsBlock(js, 'function stepDetailBlend(now) {');
+      expect(clock,
+          contains('const seconds = Math.min(Math.max((now - previous) / 1000, 0), MAX_FRAME_SECONDS);'));
+      expect(clock, contains('const blend = 1 - Math.exp(-seconds * DETAIL_BLEND_RATE);'));
+      expect(js, contains('const DETAIL_BLEND_RATE = 2.8;'));
+      expect(js, contains('const MAX_FRAME_SECONDS = 0.05;'));
+      expect(clock, contains('sceneDetailEased = sceneDetail;'));
+    });
+
+    test('the eased value is what the pose and the fog read', () {
+      final String applyView = _jsBlock(js, 'function applyView() {');
+      expect(applyView, contains('const posedDetail = sceneDetailEased;'));
+      expect(applyView, contains('computePose(viewWidth, viewHeight, posedDetail, ACTOR_POSITION);'));
+      expect(applyView, contains('applyArchiveLensShift(camera, posedDetail);'));
+      expect(applyView, contains('lerp(5 - 4 * theme, -1, posedDetail)'));
+      expect(applyView, contains('lerp(25 - 9 * theme, 12, posedDetail)'));
+      // Reading the target here is exactly what made a mode switch snap.
+      expect(applyView.contains(', sceneDetail,'), isFalse);
+      expect(applyView.contains('theme, 12, sceneDetail)'), isFalse);
+    });
+
+    test('frames are requested only while the blend is still moving', () {
+      final String loop = _jsBlock(js, 'function loop(now) {');
+      expect(loop, contains('const settling = stepDetailBlend('));
+      expect(loop, contains('if (!settling && !needsRender) return;'));
+      expect(loop, contains('if (settling) applyView();'));
+      expect(loop, contains('renderer.render(scene, camera);'));
+      // Qt sleeps the same way: four stable frames and nothing pending stop the
+      // render loop entirely (Qt/src/Engine.cpp:1222-1225).
+      final String engine = _read('Qt/src/Engine.cpp');
+      expect(engine, contains('m_stableFrames >= 4 && !scene.changed()'));
+      expect(engine, contains('m_sceneSleeping = true;'));
+    });
+
+    test('nothing invented rotates the scene on a timer', () {
+      expect(js.contains('setInterval'), isFalse);
+      // The Qt disc clock (Engine.cpp:1231-1248) belongs to the CD label, which
+      // this port has no geometry for; a rotation here would be invention.
+      expect(js.contains('discAngle'), isFalse);
+      expect(js.contains('rotation.y +='), isFalse);
+      expect(js.contains('rotation.y -='), isFalse);
+      expect(js.contains('modelRoot.rotation.z +='), isFalse);
+      // Exactly two rAF references: the self-schedule inside loop() and the
+      // single boot() kick that starts it.
+      expect(RegExp(r'requestAnimationFrame').allMatches(js).length, 2);
+    });
+
+    test('a mode switch moves the target and lets the clock catch up', () {
+      final String setMode = _jsBlock(js, 'setMode: function (mode) {');
+      expect(setMode, contains('sceneDetail = next;'));
+      expect(setMode, contains('applyView();'));
+      expect(setMode.contains('sceneDetailEased ='), isFalse);
+      final String setScene = _jsBlock(js, 'setScene: function (next) {');
+      expect(setScene.contains('sceneDetailEased ='), isFalse);
     });
   });
 }
