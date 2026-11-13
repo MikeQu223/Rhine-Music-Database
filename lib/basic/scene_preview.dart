@@ -508,14 +508,6 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
       case BasicSceneEventKind.ready:
         if (_ready || _error != null) break;
         setState(() => _ready = true);
-        // F7: exactly one bounded line per view. The ready payload is the only
-        // evidence of what three.js actually loaded, and the device session that
-        // motivated this atom had no way to tell a partial GLB from a lighting
-        // bug; the names and bounds stay in the WebView.
-        if (!_readyLogged) {
-          _readyLogged = true;
-          debugPrint(basicSceneReadyMetricsLine(event));
-        }
         // Re-assert the Dart-side state once the scene can accept it: the URL
         // only carries the creation values, so ?detail= stays a creation
         // default and every later mode change has to arrive through setScene.
@@ -524,6 +516,15 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
           'mode': widget.params.mode,
         });
         widget.onReady?.call(true);
+        // F7: exactly one bounded line per view. The ready payload is the only
+        // evidence of what three.js actually loaded, and the device session that
+        // motivated this atom had no way to tell a partial GLB from a lighting
+        // bug; the names and bounds stay in the WebView. Logged last so the
+        // state re-assert above stays the first thing the ready case does.
+        if (!_readyLogged) {
+          _readyLogged = true;
+          debugPrint(basicSceneReadyMetricsLine(event));
+        }
         break;
       case BasicSceneEventKind.error:
         _fail(event.message ?? '3D 场景加载失败');
