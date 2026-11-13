@@ -60,16 +60,31 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # Real bundled assets ported from the Qt application. Flutter does not list a
-  # directory recursively, so every shipped asset directory is declared here.
+  # Qt 资产 → Flutter 资产声明（QT-ASSETS-104）。允许范围来自 Qt 原文：
+  #   * Qt/Android.cmake:13-15 RHINE_ANDROID_RESOURCES 默认
+  #     ${CMAKE_SOURCE_DIR}/output/android-resources；:126-131 缺 slots.json 直接
+  #     FATAL_ERROR；:132-136 用 GLOB_RECURSE 收整个目录，:141-149 再
+  #     qt_add_resources 编进 .so（PREFIX /rhine-assets），没有逐文件白名单；
+  #   * Qt/src/RhiScene.cpp:701-711 按 archive-cassette.bin / -indices.bin /
+  #     archive-cassette.json 的部件表绘制，Qt/src/Engine.cpp:52 读 slots.json；
+  #   * docs/ANDROID.md:272-277：Assets/android-3d/ 只是 Qt Android 导出与烘焙的
+  #     源副本，baked *.bin 与 archive-*.json 都是 Qt 侧预处理产物。
+  # Flutter 直接解析 GLB，因此逐文件声明真实模型，不声明 Assets/android-3d/
+  # 整目录：那会把 6.9 MB 模型第二次打进包，并给 Qt 预处理产物留一条静默入包的通路。
+  # 守卫测试：test/basic/qt_asset_manifest_test.dart。
   assets:
-    - Assets/android-3d/
+    # licenses/source-manifest.json 登记的 public/assets 原件；与 Assets/android-3d/
+    # 下的 Qt 副本逐字节相同（由测试断言）。
+    - Assets/models/archive-cassette.glb
+    - Assets/models/archive-assembly.glb
+    # 以下六个目录沿用基线声明的 Flutter 资产，本次未增删内容。
     - Assets/animation/
     - Assets/fonts/
     - Assets/icons/
-    - Assets/models/
     - Assets/previews/
     - Assets/quality/
+    # 场景与槽位配置由 Resources/ 提供：export-assets.py:142-145 的默认配置源，
+    # 与 Assets/android-3d/ 里的同名文件逐字节相同。
     - Resources/
 
   # To add assets to your application, add an assets section, like this:
