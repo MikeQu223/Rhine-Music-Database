@@ -620,8 +620,12 @@ void main() {
         recordCount: 1,
         lanes: <List<int>>[<int>[0], <int>[], <int>[], <int>[], <int>[]],
       );
-      final SceneSelection selection =
-          SceneSelection.initial(sparse).select(sparse, 39, cell: const SceneCell(3, 12));
+      final SceneSelection selection = SceneSelection.initial(sparse).select(
+        sparse,
+        39,
+        cell: const SceneCell(3, 12),
+        looping: true,
+      );
       expect(selection.selected, 39);
       // Record 39 lives in lane 2, which has no records in this synthetic wall.
       expect(selection.navigate(sparse, axis: kSceneAxisRow, direction: 1), isNull);
@@ -633,14 +637,18 @@ void main() {
 
     test('ignores indices outside [0, 40) and returns the same instance', () {
       final SceneSelection selection = SceneSelection.initial(grid);
-      expect(identical(selection.select(grid, 40), selection), isTrue);
-      expect(identical(selection.select(grid, -1), selection), isTrue);
-      expect(selection.select(grid, 40).selected, 0);
+      expect(identical(selection.select(grid, 40, looping: true), selection), isTrue);
+      expect(identical(selection.select(grid, -1, looping: true), selection), isTrue);
+      expect(selection.select(grid, 40, looping: true).selected, 0);
     });
 
     test('an explicit cell is kept literally while memory follows the canonical lane', () {
-      final SceneSelection selection =
-          SceneSelection.initial(grid).select(grid, 13, cell: const SceneCell(7, 15));
+      final SceneSelection selection = SceneSelection.initial(grid).select(
+        grid,
+        13,
+        cell: const SceneCell(7, 15),
+        looping: true,
+      );
       expect(selection.selected, 13);
       expectCell(selection.cell, 7, 15);
       // Record 13's canonical cell is (2, 15): the memory slot is lane 2, not lane 7.
@@ -661,12 +669,16 @@ void main() {
     });
 
     test('without an explicit cell both axes snap to the copies nearest the actor', () {
-      final SceneSelection far =
-          SceneSelection.initial(grid).select(grid, 0, cell: const SceneCell(2, 20));
+      final SceneSelection far = SceneSelection.initial(grid).select(
+        grid,
+        0,
+        cell: const SceneCell(2, 20),
+        looping: true,
+      );
       expectCell(far.cell, 2, 20);
 
       // Record 4's canonical cell is (1, 13): nearest(13, 20, 8) is 21, nearest(1, 2, 5) is 1.
-      final SceneSelection snapped = far.select(grid, 4);
+      final SceneSelection snapped = far.select(grid, 4, looping: true);
       expect(snapped.selected, 4);
       expectCell(snapped.cell, 1, 21);
       expect(grid.fileAt(snapped.cell), 4);
@@ -678,7 +690,10 @@ void main() {
         recordCount: 1,
         lanes: <List<int>>[<int>[0], <int>[], <int>[], <int>[], <int>[]],
       );
-      expect(() => SceneSelection.initial(sparse).select(sparse, 39), throwsArgumentError);
+      expect(
+        () => SceneSelection.initial(sparse).select(sparse, 39, looping: true),
+        throwsArgumentError,
+      );
     });
 
     test('laneMemory must be five wide', () {
@@ -694,10 +709,10 @@ void main() {
 
     test('two selections with the same state are equal', () {
       final SceneSelection first = SceneSelection.initial(grid);
-      final SceneSelection second = first.select(grid, 0);
+      final SceneSelection second = first.select(grid, 0, looping: true);
       expect(second, first);
       expect(second.hashCode, first.hashCode);
-      expect(second.select(grid, 5), isNot(first));
+      expect(second.select(grid, 5, looping: true), isNot(first));
     });
   });
 
