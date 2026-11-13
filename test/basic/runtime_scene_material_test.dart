@@ -573,6 +573,121 @@ void main() {
       expect(body.contains('rhineDarkColor = material.color'), isFalse);
     });
   });
+
+  // F6 — the assembly frame is a Qt RhiScene::musicDraws() frame, not an
+  // instanced card. Applying the card cull to it removed the outer optical wrap
+  // (Optical_Edges / Subsurface_Optics / Optical_Film_Edge) and kept the
+  // 0.9-transmission shell, so the pane read as a grey glass box at night.
+  group('musicDraws cull and shell rules for the assembly', () {
+    test('the assembly uses the four-part musicDraws cull, not the card list', () {
+      final String qt = _read(_rhiScenePath);
+      final String removed = _cppBlock(qt, 'static const QStringList removed = {');
+      final Set<String> qtRemoved = RegExp(r'"([A-Za-z_]+)"')
+          .allMatches(removed)
+          .map((RegExpMatch match) => match.group(1)!)
+          .toSet();
+      expect(qtRemoved,
+          <String>{'Internal_Ceramic', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'});
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      expect(_jsStringList(js, 'const ASSEMBLY_CULL_PARTS = ['), qtRemoved);
+
+      final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
+      expect(loader,
+          contains('const cullParts = modelKey === ASSEMBLY_MODEL ? ASSEMBLY_CULL_PARTS : HIDDEN_PARTS;'));
+      expect(loader, contains('cullParts.indexOf(part) >= 0'),
+          reason: 'the per-model list must be the one the traverse consults');
+      expect(loader.contains('HIDDEN_PARTS.indexOf(part)'), isFalse,
+          reason: 'the card cull must not be hard-wired into the mesh filter any more');
+    });
+
+    test('the outer optical wrap survives on the assembly', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String assembly = _jsStringList(js, 'const ASSEMBLY_CULL_PARTS = [').toString();
+      for (final String wrap in <String>[
+        'Optical_Edges',
+        'Subsurface_Optics',
+        'Optical_Film_Edge',
+        'Optical_Film',
+      ]) {
+        expect(assembly.contains(wrap), isFalse,
+            reason: '$wrap is the outermost optical layer; Qt keeps it (RhiScene.cpp:1473-1476)');
+      }
+
+      // The instanced card list still has to match SceneAppearance::hidden.
+      final String appearance = _read('Qt/src/SceneAppearance.cpp');
+      final RegExpMatch? hiddenBlock =
+          RegExp(r'const QSet<QString> hidden\{([^}]*)\}').firstMatch(appearance);
+      expect(hiddenBlock, isNotNull, reason: 'SceneAppearance.cpp:10-11 hidden set not found');
+      final Set<String> qtHidden = RegExp(r'"([A-Za-z_]+)"')
+          .allMatches(hiddenBlock!.group(1)!)
+          .map((RegExpMatch match) => match.group(1)!)
+          .toSet();
+      expect(qtHidden.length, 7);
+      expect(_jsStringList(js, 'const HIDDEN_PARTS = ['), qtHidden);
+    });
+
+    test('shells turn transmission off and stay opaque, as Qt bakes the frost', () {
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('const bool shell ='));
+      expect(qt, contains('d["transmission"] = 0;'));
+      expect(qt, contains('d["side"] = d["instanced"].toBool() ? 0 : 2;'));
+
+      final String rules = _jsBlock(
+          _stripJsComments(_read(_rendererPath)), 'function applyMusicDrawRules(material, part) {');
+      expect(rules, contains('ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0'));
+      expect(rules, contains('material.transmission = 0;'));
+      expect(rules, contains('material.side = THREE.DoubleSide;'));
+      expect(rules, contains('material.transparent = false;'));
+      expect(rules, contains('material.depthWrite = true;'));
+      expect(rules, contains('material.opacity = 1;'));
+      // Without needsUpdate three keeps the previous transmission pipeline state.
+      expect(rules, contains('material.needsUpdate = true;'));
+    });
+
+    test('fasteners take the baked near-black day colour', () {
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('d["color"] = QJsonArray{0.065, 0.075, 0.08};'));
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String constant = _jsBlock(js, 'const FASTENER_DAY_COLOR = {');
+      expect(constant, contains('r: 0.065'));
+      expect(constant, contains('g: 0.075'));
+      expect(constant, contains('b: 0.08'));
+      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part) {');
+      expect(rules, contains("part === 'Titanium_Fasteners'"));
+      expect(rules, contains('THREE.LinearSRGBColorSpace'),
+          reason: 'Qt writes linear floats, so the port must not re-encode them as sRGB');
+    });
+
+    test('the optical film stays a transparent, depth-write-off layer at 0.35', () {
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('d["transparent"] = true;'));
+      expect(qt, contains('d["depthWrite"] = false;'));
+      expect(qt, contains('d["opacity"] = 0.35;'));
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      final RegExpMatch? opacity = RegExp(r'const OPTICAL_FILM_OPACITY = ([\d.]+);').firstMatch(js);
+      expect(opacity, isNotNull);
+      expect(_d(opacity!.group(1)!), 0.35);
+
+      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part) {');
+      expect(rules, contains("part.indexOf('Optical_Film') === 0"));
+      expect(rules, contains("part.indexOf('Optical_Glass') === 0"));
+      expect(rules, contains("part === 'Optical_Bridge_Glass'"));
+      expect(rules, contains('material.opacity = OPTICAL_FILM_OPACITY;'));
+    });
+
+    test('the rules run before the day/dark snapshot', () {
+      final String loader = _jsBlock(
+          _stripJsComments(_read(_rendererPath)), 'function onModelLoaded(gltf) {');
+      final int rulesAt = loader.indexOf('applyMusicDrawRules(materials[i], part);');
+      final int snapshotAt = loader.indexOf('prepareMaterialTheme(materials[i], part);');
+      expect(rulesAt, greaterThanOrEqualTo(0));
+      expect(snapshotAt, greaterThan(rulesAt),
+          reason: 'the fastener day colour must be snapshotted after Qt replaces it');
+    });
+  });
 }
 
 /// Mirrors normalizePartName() in web/basic_preview/renderer.js:249-265 so the
@@ -605,4 +720,19 @@ List<String> _glbNodeNames(String path) {
       .map((dynamic node) => ((node as Map<String, dynamic>)['name'] as String?) ?? '')
       .where((String name) => name.isNotEmpty)
       .toList();
+}
+
+/// Extracts a JavaScript array of bare string literals, e.g.
+/// const HIDDEN_PARTS = ['A', 'B']; — the balanced span is taken from '[' to
+/// the first ']' because these lists never nest.
+Set<String> _jsStringList(String source, String marker) {
+  final int at = source.indexOf(marker);
+  expect(at, greaterThanOrEqualTo(0), reason: 'missing renderer list: $marker');
+  final int open = source.indexOf('[', at);
+  final int close = source.indexOf(']', open);
+  expect(close, greaterThan(open), reason: 'unterminated renderer list: $marker');
+  return RegExp(r"'([A-Za-z_]+)'")
+      .allMatches(source.substring(open, close + 1))
+      .map((RegExpMatch match) => match.group(1)!)
+      .toSet();
 }

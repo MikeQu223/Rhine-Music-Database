@@ -46,8 +46,22 @@ const FLOOR_ROUGHNESS = 0.95;         // Qt/src/SceneAppearance.cpp:225-258
 const FLOOR_Y = -4.63;                // Qt/src/NativeSceneFrame.cpp:62
 const ACTOR_POSITION = { x: 0, y: -4.6, z: -2.17 };  // Qt/src/NativeScene.cpp:76-78 + NativeScene.h:83-96
 const SELECTION_COLOR = 0xe3b15c;
+// SceneAppearance::hidden (Qt/src/SceneAppearance.cpp:8-11) is the instanced
+// cassette-card cull; the hero assembly uses ASSEMBLY_CULL_PARTS below instead.
 const HIDDEN_PARTS = ['Internal_Ceramic', 'Optical_Edges', 'Subsurface_Optics', 'Optical_Film_Edge', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];  // Qt/src/SceneAppearance.cpp:10-11
 const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
+
+// Qt RhiScene::musicDraws() (RhiScene.cpp:1472-1571) is the draw list the RHI
+// scene submits for the hero assembly frame, and it does NOT use the instanced
+// card cull above: Optical_Edges / Subsurface_Optics / Optical_Film_Edge are the
+// outermost optical wrap and must stay or the shell loses a layer, while the
+// film over the disc must stay for the glass reflection. Only four parts break
+// the picture (RhiScene.cpp:1477-1478).
+const ASSEMBLY_CULL_PARTS = ['Internal_Ceramic', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];
+const ASSEMBLY_SHELL_PARTS = ['Frosted_Polymer', 'Ivory_Edges', 'Optical_Diffuser'];  // RhiScene.cpp:1486-1487
+const ASSEMBLY_MODEL = 'Assets/models/archive-assembly.glb';
+const FASTENER_DAY_COLOR = { r: 0.065, g: 0.075, b: 0.08 };      // RhiScene.cpp:1488-1491
+const OPTICAL_FILM_OPACITY = 0.35;                               // RhiScene.cpp:1492-1499
 
 const PART_OVERRIDES = {  // Qt/src/SceneAppearance.cpp:86-103
   Frosted_Polymer: { color: 0xfffdfa, transmission: 0.9, thickness: 0.12, roughness: 0.21, ior: 1.46, attenuation: 0xeee6df, attenuationDistance: 2 },
@@ -138,6 +152,36 @@ function darkHexFor(part) {
   }
   if (part && part.indexOf('Orange') >= 0) return DARK_ORANGE;
   return DARK_DEFAULT;
+}
+
+// Qt keeps the shell opaque and lets the baked light atlas carry the frosted
+// look: transmission is switched off, the outer wrap goes double sided, and the
+// fasteners get a baked near-black base so they cannot read as white dots once
+// the realtime environment light is gone. Reproducing that here is what makes
+// the night pane dark instead of a grey glass box.
+function applyMusicDrawRules(material, part) {
+  if (!material || !part) return;
+  if (part === 'Titanium_Fasteners') {
+    material.color.setRGB(
+        FASTENER_DAY_COLOR.r, FASTENER_DAY_COLOR.g, FASTENER_DAY_COLOR.b, THREE.LinearSRGBColorSpace);
+  }
+  if (part.indexOf('Optical_Film') === 0 || part.indexOf('Optical_Glass') === 0 ||
+      part === 'Optical_Bridge_Glass') {
+    material.transparent = true;
+    material.depthWrite = false;
+    material.side = THREE.DoubleSide;
+    material.opacity = OPTICAL_FILM_OPACITY;
+    material.needsUpdate = true;
+    return;
+  }
+  if (ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0) {
+    material.transmission = 0;
+    material.side = THREE.DoubleSide;
+    material.transparent = false;
+    material.depthWrite = true;
+    material.opacity = 1;
+    material.needsUpdate = true;
+  }
 }
 
 // Snapshot the GLB/override day colour once, then remember the Qt dark colour
@@ -546,11 +590,16 @@ function onModelLoaded(gltf) {
   modelRoot = gltf.scene;
   modelRoot.position.set(ACTOR_POSITION.x, ACTOR_POSITION.y, ACTOR_POSITION.z);
   meshes = [];
+  // The assembly is a musicDraws() frame (Qt/src/RhiScene.cpp:1472-1571), whose
+  // removal list is deliberately shorter than the instanced card cull: the outer
+  // optical wrap has to survive. The cassette model keeps the SceneAppearance
+  // set, so pick the list per model rather than applying one to both.
+  const cullParts = modelKey === ASSEMBLY_MODEL ? ASSEMBLY_CULL_PARTS : HIDDEN_PARTS;
   modelRoot.traverse(function (child) {
     if (!child.isMesh) return;
     const part = normalizePartName(child.name);
     child.userData.rhinePart = part;
-    if (part && (HIDDEN_PARTS.indexOf(part) >= 0 || ALWAYS_SKIP_PARTS.indexOf(part) >= 0)) {
+    if (part && (cullParts.indexOf(part) >= 0 || ALWAYS_SKIP_PARTS.indexOf(part) >= 0)) {
       child.visible = false;
       return;
     }
@@ -568,6 +617,9 @@ function onModelLoaded(gltf) {
     for (let i = 0; i < materials.length; i++) {
       if (materials[i]) {
         materials[i].name = 'basic:' + (part || 'part');
+        // Rules run before the theme snapshot: Qt replaces the fastener base
+        // colour first, and the day/dark pair must snapshot that new day value.
+        if (modelKey === ASSEMBLY_MODEL) applyMusicDrawRules(materials[i], part);
         prepareMaterialTheme(materials[i], part);
       }
     }
