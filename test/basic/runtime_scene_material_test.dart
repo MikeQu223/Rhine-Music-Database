@@ -714,6 +714,9 @@ void main() {
       expect(js, contains('const DETAIL_BLEND_RATE = 2.8;'));
       expect(js, contains('const MAX_FRAME_SECONDS = 0.05;'));
       expect(clock, contains('const before = sceneDetailEased;'));
+      // Without the snap the new return stays true forever, so the snap is what
+      // makes the termination proof hold and it must stay asserted.
+      expect(clock, contains('sceneDetailEased = sceneDetail;'));
       expect(clock,
           contains('return sceneDetailEased !== sceneDetail || sceneDetailEased !== before;'));
     });
@@ -741,8 +744,9 @@ void main() {
       expect(loop, contains('if (!settling && !needsRender) return;'));
       expect(loop, contains('if (settling) applyView();'));
       expect(loop, contains('renderer.render(scene, camera);'));
-      // Qt sleeps the same way: four stable frames and nothing pending stop the
-      // render loop entirely (Qt/src/Engine.cpp:1222-1225).
+      // Qt goes further and stops its render loop entirely after four stable
+      // frames with nothing pending (Qt/src/Engine.cpp:1222-1225); this port only
+      // stops drawing, which the title above already says.
       final String engine = _read('Qt/src/Engine.cpp');
       expect(engine, contains('m_stableFrames >= 4 && !scene.changed()'));
       expect(engine, contains('m_sceneSleeping = true;'));

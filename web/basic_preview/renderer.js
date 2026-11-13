@@ -50,7 +50,7 @@ const SELECTION_COLOR = 0xe3b15c;
 // in this port it is also the cull for the hero assembly: the desktop export
 // prunes five of these families plus Carbon_Ink out of the source model
 // (scripts/export-assets.py:84-95), so Qt never draws them; Champagne_Index and
-// Printed_Label survive the export and are dropped by the draw list (:58-61).
+// Printed_Label survive the export and are dropped by the draw list (:60-66).
 // The shipped GLB still carries all seven, which is why applying the card set
 // here lands on Qt's ten visible assembly draws (22 nodes - 12 culled = 10,
 // RhiScene.cpp:1472).
@@ -367,9 +367,10 @@ let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
 // remaining distance, blend = 1 - exp(-seconds * 2.8) with seconds clamped to
 // 0.05 (Qt/src/NativeSceneUpdate.cpp:62 and :44-45), so a mode switch settles
 // over roughly a second. sceneDetail is the target, sceneDetailEased is what
-// the pose and the fog actually read, and the loop keeps asking for frames only
-// while the two disagree — the same shape as Qt's scene sleeping check
-// (Qt/src/Engine.cpp:1188-1225) and the opposite of an invented idle spin.
+// the pose and the fog actually read, and the loop renders only while the two
+// disagree: it keeps its frame callback armed so a later setMode or setScene
+// still moves, where Qt stops its render loop entirely once the scene is stable
+// (Qt/src/Engine.cpp:1188-1225). Neither is an invented idle spin.
 const DETAIL_BLEND_RATE = 2.8;
 const MAX_FRAME_SECONDS = 0.05;
 let sceneDetailEased = sceneDetail;
