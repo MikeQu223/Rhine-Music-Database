@@ -5,6 +5,7 @@ import '../hud/input/hit_layer.dart';
 import '../hud/modals/lyrics_panel.dart' as lyrics;
 import '../hud/pages/archive_page.dart';
 import '../hud/pages/chrome.dart';
+import '../hud/pages/collection_detail.dart' as collection;
 import '../hud/pages/song_detail.dart' as detail;
 import '../hud/player/player_bar.dart' as player;
 import '../hud/protocol/hud_frame.dart';
@@ -128,6 +129,80 @@ String basicLibraryTitle(BasicViewState state) {
   return title.isEmpty ? basicLibraryName : title;
 }
 
+/// 目录资料卡的 HUD 视图（Qt NativeHudDetail.cpp:340-511 `container()` 的收窄投影）。
+///
+/// 返回 null = 当前不是目录资料卡（没开目录，或已回到目录列表）；绘制与测试共用
+/// 这一份映射，禁止各自推导。Qt 读取的字段全部来自真实的 [BasicViewState.directory]：
+/// title/description/trackCount/ids/songs/index 原样搬运，不补造账号/订阅/日期。
+collection.CollectionDetailState? basicCollectionDetailState(BasicViewState state) {
+  final BasicDirectory? directory = state.directory;
+  if (!state.directoryInfo || directory == null) {
+    return null;
+  }
+  if (state.phase == BasicPhase.lyrics) {
+    // Qt NativeHud.cpp:272-312：歌词态由歌词面板接管详情区；
+    // 关闭歌词后回详情（这里回资料卡），不能反过来把歌词页顶掉。
+    return null;
+  }
+  final SirenSong? playing = state.playingSong;
+  return collection.CollectionDetailState(
+    kind: directory.kind.isEmpty ? 'playlist' : directory.kind,
+    provider: sirenProvider,
+    providerName: basicLibraryName,
+    title: directory.title.isEmpty ? sirenUnknownTitle : directory.title,
+    artist: directory.artist,
+    id: directory.id,
+    // Qt :390-392 清空 coverKey 后 loadCover(directory->item)：本版没有图片管线，
+    // 只带真实封面身份（URL），由页面缺图分支显示，不拿静态图冒充。
+    coverKey: directory.cover,
+    virtual: directory.virtual,
+    special: false,
+    local: false,
+    localCollection: false,
+    itemTrackCount: directory.trackCount,
+    directoryIdCount: directory.ids.length,
+    songs: <collection.CollectionDetailTrack>[
+      for (final SirenSong song in directory.songs)
+        collection.CollectionDetailTrack(
+          id: song.id,
+          provider: sirenProvider,
+          title: song.title.isEmpty ? sirenUnknownTitle : song.title,
+          artist: song.artist,
+          durationMs: song.durationMs,
+        ),
+    ],
+    // Qt :362-363：directory 的 sortField 就是 directory.sortField（默认 'none'），
+    // order 恒等序；页面按 trackOrder==null 处理。
+    sortField: 'none',
+    directory: true,
+    directoryIndex: directory.index,
+    currentIdentity: playing == null ? null : '$sirenProvider:${playing.id}',
+    date: '',
+    description: directory.description,
+    dark: state.dark,
+    trackOffset: 0,
+    directoryLoading: state.loading,
+    detailLoading: state.loading,
+  );
+}
+
+/// collection_detail 只需要 Glyphs 的 width/wrap 两个入口；BasicGlyphPorts 已实现
+/// 同形状的方法（basic_hud_resources.dart:281/:298），但它没有声明该接口
+/// （那个文件不在本 lane 的写域），所以这里做一层零逻辑适配。
+class _CollectionGlyphs implements collection.CollectionDetailGlyphsPort {
+  const _CollectionGlyphs(this._ports);
+
+  final BasicGlyphPorts _ports;
+
+  @override
+  double width(String value, double size, String weight, [double tracking = 0]) =>
+      _ports.width(value, size, weight, tracking);
+
+  @override
+  List<String> wrap(String value, double limit, double size, String weight) =>
+      _ports.wrap(value, limit, size, weight);
+}
+
 /// 一帧的扁平命令流 + 命中集合。绘制（HudStagePainter）与命中（HitLayer）
 /// 消费同一份，禁止各自再推导坐标。
 class BasicHudFrame {
@@ -166,9 +241,21 @@ class BasicHudFrame {
       updaterAvailable: false,
     );
 
+    final collection.CollectionDetailState? directoryDetail =
+        basicCollectionDetailState(state);
     final bool songPage = state.song != null &&
         (state.phase == BasicPhase.detail || state.phase == BasicPhase.lyrics);
-    if (songPage) {
+    if (directoryDetail != null) {
+      // Qt NativeHudDetail.cpp:45-55：detail 模式的 item.kind != 'song' 时走 container()
+      // （集合资料卡），不是单曲详情。目录资料卡就是这条分支的真实来源。
+      final collection.CollectionDetailDrawing drawing =
+          collection.renderCollectionDetail(
+        width: width,
+        state: directoryDetail,
+        glyphs: _CollectionGlyphs(ports),
+      );
+      sink.addDrawing(_commandRows(drawing.commands), drawing.hits);
+    } else if (songPage) {
       final detail.SongDetailDrawing drawing = detail.renderSongDetail(
         _detailState(state),
         width,

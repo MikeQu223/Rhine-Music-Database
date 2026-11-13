@@ -137,6 +137,9 @@ class BasicController extends ChangeNotifier {
 
   /// 已打开的虚拟目录（null = 资料库根；Qt MusicLibrary::directory 的收窄投影）。
   BasicDirectory? _directory;
+
+  /// 目录资料卡是否在显示（Qt MusicDirectory 的 directoryInfo）。
+  bool _directoryInfo = false;
   SirenSong? _song;
   BasicPhase? _phaseBeforeLyrics;
   bool _catalogLoaded = false;
@@ -288,6 +291,9 @@ class BasicController extends ChangeNotifier {
     ++_songGeneration;
     _song = song;
     _syncDirectoryIndex(song);
+    // 任何显式选择都离开目录资料卡（Qt 只有 selectDirectory 会显式清 directoryInfo；
+    // 基础版把卡片当一层临时详情页，选择/播放必须回到自己的目标页）。
+    _directoryInfo = false;
     _phase = BasicPhase.detail;
     _loading = false;
     _error = '';
@@ -306,6 +312,7 @@ class BasicController extends ChangeNotifier {
     ++_songGeneration;
     _song = song;
     _syncDirectoryIndex(song);
+    _directoryInfo = false;
     _phase = BasicPhase.detail;
     _loading = false;
     _error = '';
@@ -332,6 +339,12 @@ class BasicController extends ChangeNotifier {
     }
     if (_phase == BasicPhase.lyrics) {
       await closeLyrics();
+      return;
+    }
+    if (_directoryInfo) {
+      // 资料卡不是单曲详情：返回 = 回目录列表并用 directory->index 重新选中
+      // （Qt MusicDirectory.cpp:400-414 returnToDirectory）。
+      await returnToDirectory();
       return;
     }
     if (_phase == BasicPhase.detail) {
@@ -370,6 +383,7 @@ class BasicController extends ChangeNotifier {
     ++_songGeneration;
     _album = null;
     _directory = null;
+    _directoryInfo = false;
     _query = '';
     _phase = BasicPhase.library;
     _loading = false;
@@ -400,6 +414,106 @@ class BasicController extends ChangeNotifier {
       return;
     }
     _openAllSirenDirectory();
+    _publish();
+  }
+
+  /// 显示目录资料卡（Qt/src/MusicDirectory.cpp:379-397 `showDirectoryInfo`）。
+  ///
+  /// Qt 原文：没有目录就直接 return；有目录时 ++selectionGeneration（在途的旧选择/详情
+  /// 回调必须作废）、directoryInfo=true、current 换成目录 item、清空封面键、
+  /// 请求 identity/封面、modeRequested("detail")。这里只做同一件事的收窄投影：
+  ///  - 不伪造账号/订阅状态（Qt 的 !isLocal() loadSubscriptionStatus 属在线域，暂停）；
+  ///  - 目录 item 的元数据（title/description/trackCount/songs/ids）已经是真实值，
+  ///    直接给 HUD 的 collection-detail 端口，不重新发请求、不碰播放；
+  ///  - 不播放：不取直链、不 prepare、不替换队列、不调用 play。
+  Future<void> showDirectoryInfo() async {
+    if (_disposed) {
+      return;
+    }
+    final BasicDirectory? directory = _directory;
+    if (directory == null) {
+      // Qt :380-381：没有目录时什么都不做（详情页不受影响）。
+      return;
+    }
+    ++_detailGeneration;
+    ++_songGeneration;
+    _directoryInfo = true;
+    // Qt :385-386 current = directory->item：资料卡不是单曲详情，清掉滞留的专辑详情。
+    _album = null;
+    if (directory.songs.isNotEmpty) {
+      final int index =
+          directory.index < 0 || directory.index >= directory.songs.length
+              ? 0
+              : directory.index;
+      _song = directory.songs[index];
+    } else {
+      // 目录为空时 Qt 的 current 是目录 item 本身，不是某一首歌：不冒用旧选中曲的身份。
+      _song = null;
+    }
+    _phase = BasicPhase.detail;
+    _loading = false;
+    _error = '';
+    _publish();
+  }
+
+  /// 从目录资料卡回到目录列表（Qt/src/MusicDirectory.cpp:400-414 `returnToDirectory`）。
+  ///
+  /// Qt：目录为空就 leaveDirectory() 回资料库；否则 directoryInfo 时用
+  /// selectDirectory(directory->index) 重新选中原来那一行（高亮/物理选择恢复），
+  /// 非 directoryInfo 时只把模式切回 archive。
+  Future<void> returnToDirectory() async {
+    if (_disposed) {
+      return;
+    }
+    final BasicDirectory? directory = _directory;
+    if (directory == null) {
+      return;
+    }
+    if (directory.songs.isEmpty) {
+      _leaveDirectory(restore: false);
+      _phase = BasicPhase.library;
+      _loading = false;
+      _error = '';
+      _status = '$sirenReturnedPrefix$sirenProviderLabel';
+      _publish();
+      return;
+    }
+    if (!_directoryInfo) {
+      // 已经是目录列表：只保证模式回到 archive，不重新 choose。
+      if (_phase != BasicPhase.library) {
+        _phase = BasicPhase.library;
+        _publish();
+      }
+      return;
+    }
+    // Qt :407-411：directoryInfo 分支 = selectDirectory(directory->index)（archive 模式）。
+    await selectDirectoryIndex(directory.index);
+  }
+
+  /// 选中目录里的第 [index] 行（Qt/src/MusicDirectory.cpp:302-319 `selectDirectory`）。
+  ///
+  /// 先写 directory->index 再 choose(orderedSongs.at(index), mode == "detail")：
+  /// 只改选中身份与高亮位置，**不播放**。目录内列表行用 [detail] = false
+  /// 留在 archive 模式（Qt 'index' 分支默认 selectDirectory(last)）；资料卡的曲目行
+  /// 用 [detail] = true 打开该曲的单曲详情（Qt 'track' 分支 selectDirectory(last, "detail")）。
+  Future<void> selectDirectoryIndex(int index, {bool detail = false}) async {
+    if (_disposed) {
+      return;
+    }
+    final BasicDirectory? directory = _directory;
+    if (directory == null || index < 0 || index >= directory.songs.length) {
+      return;
+    }
+    ++_songGeneration;
+    _directoryInfo = false;
+    if (directory.index != index) {
+      _directory = directory.copyWith(index: index);
+    }
+    final SirenSong song = directory.songs[index];
+    _song = song;
+    _phase = detail ? BasicPhase.detail : BasicPhase.library;
+    _loading = false;
+    _error = '';
     _publish();
   }
 
@@ -584,6 +698,7 @@ class BasicController extends ChangeNotifier {
       parent: _directory,
     );
     _album = null;
+    _directoryInfo = false;
     _phase = BasicPhase.library;
     _loading = false;
     _error = '';
@@ -599,6 +714,8 @@ class BasicController extends ChangeNotifier {
     final BasicDirectory? leaving = _directory;
     ++_detailGeneration;
     ++_songGeneration;
+    // Qt MusicDirectory.cpp:417-452：离开目录同时清 directoryInfo。
+    _directoryInfo = false;
     if (!restore) {
       _directory = null;
       return null;
@@ -873,6 +990,7 @@ class BasicController extends ChangeNotifier {
       albums: _visibleAlbums(),
       album: _album,
       directory: _directory,
+      directoryInfo: _directoryInfo,
       song: _song,
       playing: playerState['playing'] == true,
       buffering: _audio.state.buffering,
