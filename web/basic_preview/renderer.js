@@ -373,18 +373,21 @@ const MAX_FRAME_SECONDS = 0.05;
 let sceneDetailEased = sceneDetail;
 let lastFrameTime = 0;
 
-/// Advances the eased detail by exactly one Qt frame and reports whether the
-/// blend is still moving (and therefore whether another frame is needed).
+/// Advances the eased detail by exactly one Qt frame and reports whether this
+/// frame moved the view (the blend is still travelling, or it just snapped).
 function stepDetailBlend(now) {
   const previous = lastFrameTime > 0 ? lastFrameTime : now;
   lastFrameTime = now;
   const seconds = Math.min(Math.max((now - previous) / 1000, 0), MAX_FRAME_SECONDS);
   if (seconds <= 0) return sceneDetailEased !== sceneDetail;
   if (sceneDetailEased === sceneDetail) return false;
+  const before = sceneDetailEased;
   const blend = 1 - Math.exp(-seconds * DETAIL_BLEND_RATE);
   sceneDetailEased += (sceneDetail - sceneDetailEased) * blend;
   if (Math.abs(sceneDetail - sceneDetailEased) < 1e-3) sceneDetailEased = sceneDetail;
-  return sceneDetailEased !== sceneDetail;
+  // The snapping frame still moved the camera, so it has to be drawn: reporting
+  // only "still settling" left the last 1e-3 of the travel unrendered forever.
+  return sceneDetailEased !== sceneDetail || sceneDetailEased !== before;
 }
 
 const canvas = document.getElementById('scene-canvas');
@@ -788,7 +791,8 @@ window.__rhineBasicScene = {
   // the two spellings this page can compose are accepted; an unknown string is
   // ignored instead of guessed.
   // Note: Qt eases m_detail through the actor lift (NativeSceneUpdate.cpp:178-186,
-  // blend 1-exp(-seconds*2.8)), so a real page switch takes ~1 s; this snaps.
+  // blend 1-exp(-seconds*2.8)), so a real page switch takes ~1 s. This only moves
+  // the target; stepDetailBlend() walks there at the same rate.
   setMode: function (mode) {
     let next = null;
     if (mode === 'detail') next = 1;

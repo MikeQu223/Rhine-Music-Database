@@ -423,7 +423,7 @@ void main() {
       // The offset must be applied after the rebuild, or it is discarded.
       final String applyView = _jsBlock(js, 'function applyView() {');
       final int rebuildAt = applyView.indexOf('camera.updateProjectionMatrix();');
-      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, sceneDetail);');
+      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, posedDetail);');
       expect(rebuildAt, greaterThanOrEqualTo(0));
       expect(shiftAt, greaterThan(rebuildAt),
           reason: 'applyArchiveLensShift must run after updateProjectionMatrix');
@@ -713,7 +713,9 @@ void main() {
       expect(clock, contains('const blend = 1 - Math.exp(-seconds * DETAIL_BLEND_RATE);'));
       expect(js, contains('const DETAIL_BLEND_RATE = 2.8;'));
       expect(js, contains('const MAX_FRAME_SECONDS = 0.05;'));
-      expect(clock, contains('sceneDetailEased = sceneDetail;'));
+      expect(clock, contains('const before = sceneDetailEased;'));
+      expect(clock,
+          contains('return sceneDetailEased !== sceneDetail || sceneDetailEased !== before;'));
     });
 
     test('the eased value is what the pose and the fog read', () {
@@ -728,8 +730,13 @@ void main() {
       expect(applyView.contains('theme, 12, sceneDetail)'), isFalse);
     });
 
-    test('frames are requested only while the blend is still moving', () {
+    test('only the render is gated on the blend, the loop itself stays armed', () {
       final String loop = _jsBlock(js, 'function loop(now) {');
+      // The rAF self-schedule is unconditional (it must survive an idle pane);
+      // the GL work is what the settling flag gates.
+      expect(loop, contains('window.requestAnimationFrame(loop);'));
+      expect(loop.indexOf('window.requestAnimationFrame(loop);'),
+          lessThan(loop.indexOf('if (!settling && !needsRender) return;')));
       expect(loop, contains('const settling = stepDetailBlend('));
       expect(loop, contains('if (!settling && !needsRender) return;'));
       expect(loop, contains('if (settling) applyView();'));
