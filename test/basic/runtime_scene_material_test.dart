@@ -597,7 +597,7 @@ void main() {
       expect(loader, contains('const cullParts = HIDDEN_PARTS;'));
       expect(loader, contains('cullParts.indexOf(part) >= 0'));
       expect(loader.contains('ASSEMBLY_CULL_PARTS'), isFalse,
-          reason: 'a four-name list keeps twelve parts that Qt pruned at export');
+          reason: 'a four-name list keeps six parts that Qt pruned at export (Optical_Edges x3, Subsurface_Optics, Optical_Film_Edge x2)');
       expect(loader.contains('HIDDEN_PARTS.indexOf(part)'), isFalse,
           reason: 'the traverse must read the binding declared right above it');
 
