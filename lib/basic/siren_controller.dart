@@ -246,6 +246,8 @@ class BasicController extends ChangeNotifier {
     }
     final int generation = ++_detailGeneration;
     _album = album;
+    // 打开专辑即离开目录资料卡：否则 back() 会先按 directoryInfo 回目录，而不是回资料库。
+    _directoryInfo = false;
     _phase = BasicPhase.detail;
     _loading = true;
     _error = '';
@@ -445,6 +447,11 @@ class BasicController extends ChangeNotifier {
           directory.index < 0 || directory.index >= directory.songs.length
               ? 0
               : directory.index;
+      if (index != directory.index) {
+        // 越界 index 只可能来自防御路径；归一化后 returnToDirectory 的
+        // selectDirectory(directory->index) 才不会命中 selectDirectoryIndex 的 range guard。
+        _directory = directory.copyWith(index: index);
+      }
       _song = directory.songs[index];
     } else {
       // 目录为空时 Qt 的 current 是目录 item 本身，不是某一首歌：不冒用旧选中曲的身份。
@@ -470,11 +477,13 @@ class BasicController extends ChangeNotifier {
       return;
     }
     if (directory.songs.isEmpty) {
-      _leaveDirectory(restore: false);
+      // Qt :403 是 leaveDirectory()（默认 restore=true）：有父目录就回父目录，
+      // status 报返回后的目录标题；没有父目录时回资料库根，报根页标题。
+      _leaveDirectory(restore: true);
       _phase = BasicPhase.library;
       _loading = false;
       _error = '';
-      _status = '$sirenReturnedPrefix$sirenProviderLabel';
+      _status = '$sirenReturnedPrefix${_directory?.title ?? sirenProviderLabel}';
       _publish();
       return;
     }

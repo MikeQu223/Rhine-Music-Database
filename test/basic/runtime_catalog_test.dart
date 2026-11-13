@@ -353,5 +353,25 @@ void main() {
       expect(controller.state.song?.id, 's1');
       expect(requested.length, 2);
     });
+
+    test('打开专辑立刻离开目录资料卡（directoryInfo 清位，back 不再回目录）', () async {
+      final List<String> requested = <String>[];
+      final BasicController controller = BasicController(
+        audio: _SilentAudio(),
+        repository: _repository(requested),
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      final SirenAlbum album = controller.state.albums.single;
+      await controller.openAllSirenSongs();
+      await controller.showDirectoryInfo();
+      expect(controller.state.directoryInfo, isTrue);
+
+      // openAlbum 在首个 await 前同步 publish：此刻就能观察标志位。
+      final Future<void> opening = controller.openAlbum(album);
+      expect(controller.state.directoryInfo, isFalse);
+      expect(controller.state.phase, BasicPhase.detail);
+      await opening;
+    });
   });
 }
