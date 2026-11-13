@@ -581,47 +581,26 @@ void main() {
     });
   });
 
-  // F6 — the assembly frame is a Qt RhiScene::musicDraws() frame, not an
-  // instanced card. Applying the card cull to it removed the outer optical wrap
-  // (Optical_Edges / Subsurface_Optics / Optical_Film_Edge) and kept the
-  // 0.9-transmission shell, so the pane read as a grey glass box at night.
-  group('musicDraws cull and shell rules for the assembly', () {
-    test('the assembly uses the four-part musicDraws cull, not the card list', () {
-      final String qt = _read(_rhiScenePath);
-      final String removed = _cppBlock(qt, 'static const QStringList removed = {');
-      final Set<String> qtRemoved = RegExp(r'"([A-Za-z_]+)"')
-          .allMatches(removed)
-          .map((RegExpMatch match) => match.group(1)!)
-          .toSet();
-      expect(qtRemoved,
-          <String>{'Internal_Ceramic', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'});
-
+  // F6 — the pane read as a grey glass box because the shell kept Qt's day
+  // transmission values. RhiScene::musicDraws() (RhiScene.cpp:1472-1578) zeroes
+  // transmission for Frosted_Polymer / Ivory_Edges / Optical_Diffuser, paints
+  // Titanium_Fasteners near-black and thins the optical film; the cull itself
+  // stays the SceneAppearance card set because the export pruned the rest.
+  group('assembly cull and musicDraws shell rules', () {
+    test('the assembly is culled by the SceneAppearance card set', () {
+      // The export prunes Internal_Ceramic / Optical_Edges / Subsurface_Optics /
+      // Optical_Film_Edge / Amber_Optical_Inlay before Qt loads the mesh
+      // (scripts/export-assets.py:84-95); the shipped GLB still carries them, so
+      // the card set — not musicDraws' shorter list — reproduces Qt's draws.
       final String js = _stripJsComments(_read(_rendererPath));
-      expect(_jsStringList(js, 'const ASSEMBLY_CULL_PARTS = ['), qtRemoved);
-
       final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
-      expect(loader,
-          contains('const cullParts = modelKey === ASSEMBLY_MODEL ? ASSEMBLY_CULL_PARTS : HIDDEN_PARTS;'));
-      expect(loader, contains('cullParts.indexOf(part) >= 0'),
-          reason: 'the per-model list must be the one the traverse consults');
+      expect(loader, contains('const cullParts = HIDDEN_PARTS;'));
+      expect(loader, contains('cullParts.indexOf(part) >= 0'));
+      expect(loader.contains('ASSEMBLY_CULL_PARTS'), isFalse,
+          reason: 'a four-name list keeps twelve parts that Qt pruned at export');
       expect(loader.contains('HIDDEN_PARTS.indexOf(part)'), isFalse,
-          reason: 'the card cull must not be hard-wired into the mesh filter any more');
-    });
+          reason: 'the traverse must read the binding declared right above it');
 
-    test('the outer optical wrap survives on the assembly', () {
-      final String js = _stripJsComments(_read(_rendererPath));
-      final String assembly = _jsStringList(js, 'const ASSEMBLY_CULL_PARTS = [').toString();
-      for (final String wrap in <String>[
-        'Optical_Edges',
-        'Subsurface_Optics',
-        'Optical_Film_Edge',
-        'Optical_Film',
-      ]) {
-        expect(assembly.contains(wrap), isFalse,
-            reason: '$wrap is the outermost optical layer; Qt keeps it (RhiScene.cpp:1473-1476)');
-      }
-
-      // The instanced card list still has to match SceneAppearance::hidden.
       final String appearance = _read('Qt/src/SceneAppearance.cpp');
       final RegExpMatch? hiddenBlock =
           RegExp(r'const QSet<QString> hidden\{([^}]*)\}').firstMatch(appearance);
@@ -632,6 +611,28 @@ void main() {
           .toSet();
       expect(qtHidden.length, 7);
       expect(_jsStringList(js, 'const HIDDEN_PARTS = ['), qtHidden);
+    });
+
+    test('the export pruning is why the card set fits the assembly', () {
+      final String exporter = _read('scripts/export-assets.py');
+      for (final String pruned in <String>[
+        'Carbon_Ink',
+        'Optical_Film_Edge',
+        'Internal_Ceramic',
+        'Subsurface_Optics',
+        'Optical_Edges',
+        'Amber_Optical_Inlay',
+      ]) {
+        expect(exporter, contains('"$pruned"'),
+            reason: '$pruned is dropped by the exporter, so Qt never draws it');
+      }
+      // Optical_Film is the one film family that survives both the export and
+      // the draw list (SceneAppearance.cpp:8-9); culling it would flatten the
+      // shell exactly the way the stale RhiScene comment warned about.
+      expect(exporter.contains('"Optical_Film"'), isFalse);
+      final String js = _stripJsComments(_read(_rendererPath));
+      expect(_jsStringList(js, 'const HIDDEN_PARTS = [').contains('Optical_Film'), isFalse);
+      expect(_jsStringList(js, 'const ALWAYS_SKIP_PARTS = ['), <String>{'Carbon_Ink'});
     });
 
     test('shells turn transmission off and stay opaque, as Qt bakes the frost', () {

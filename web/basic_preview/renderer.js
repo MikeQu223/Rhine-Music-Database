@@ -46,18 +46,22 @@ const FLOOR_ROUGHNESS = 0.95;         // Qt/src/SceneAppearance.cpp:225-258
 const FLOOR_Y = -4.63;                // Qt/src/NativeSceneFrame.cpp:62
 const ACTOR_POSITION = { x: 0, y: -4.6, z: -2.17 };  // Qt/src/NativeScene.cpp:76-78 + NativeScene.h:83-96
 const SELECTION_COLOR = 0xe3b15c;
-// SceneAppearance::hidden (Qt/src/SceneAppearance.cpp:8-11) is the instanced
-// cassette-card cull; the hero assembly uses ASSEMBLY_CULL_PARTS below instead.
+// SceneAppearance::hidden (Qt/src/SceneAppearance.cpp:8-11) is the card cull, and
+// in this port it is also the cull for the hero assembly: the desktop export
+// prunes exactly these families plus Carbon_Ink out of the source model
+// (scripts/export-assets.py:84-95), so Qt never draws them. The shipped GLB
+// still carries them, which is why applying the card set here lands on Qt's ten
+// visible assembly draws (22 nodes - 12 culled = 10, RhiScene.cpp:1472).
 const HIDDEN_PARTS = ['Internal_Ceramic', 'Optical_Edges', 'Subsurface_Optics', 'Optical_Film_Edge', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];  // Qt/src/SceneAppearance.cpp:10-11
 const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 
-// Qt RhiScene::musicDraws() (RhiScene.cpp:1472-1571) is the draw list the RHI
-// scene submits for the hero assembly frame, and it does NOT use the instanced
-// card cull above: Optical_Edges / Subsurface_Optics / Optical_Film_Edge are the
-// outermost optical wrap and must stay or the shell loses a layer, while the
-// film over the disc must stay for the glass reflection. Only four parts break
-// the picture (RhiScene.cpp:1477-1478).
-const ASSEMBLY_CULL_PARTS = ['Internal_Ceramic', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];
+// RhiScene::musicDraws() (RhiScene.cpp:1472-1578) subtracts only four names
+// because its input is already the pruned export: Champagne_Index and
+// Printed_Label are the two families the export keeps but the draw list drops,
+// while Optical_Edges / Subsurface_Optics / Optical_Film_Edge are gone before
+// Qt sees the mesh. The "must keep the optical wrap" comment at
+// RhiScene.cpp:1475-1476 predates that pruning. Optical_Film is kept on both
+// sides and is the one film family that must survive the cull.
 const ASSEMBLY_SHELL_PARTS = ['Frosted_Polymer', 'Ivory_Edges', 'Optical_Diffuser'];  // RhiScene.cpp:1486-1487
 const ASSEMBLY_MODEL = 'Assets/models/archive-assembly.glb';
 const FASTENER_DAY_COLOR = { r: 0.065, g: 0.075, b: 0.08 };      // RhiScene.cpp:1488-1491
@@ -619,11 +623,10 @@ function onModelLoaded(gltf) {
   modelRoot = gltf.scene;
   modelRoot.position.set(ACTOR_POSITION.x, ACTOR_POSITION.y, ACTOR_POSITION.z);
   meshes = [];
-  // The assembly is a musicDraws() frame (Qt/src/RhiScene.cpp:1472-1571), whose
-  // removal list is deliberately shorter than the instanced card cull: the outer
-  // optical wrap has to survive. The cassette model keeps the SceneAppearance
-  // set, so pick the list per model rather than applying one to both.
-  const cullParts = modelKey === ASSEMBLY_MODEL ? ASSEMBLY_CULL_PARTS : HIDDEN_PARTS;
+  // Both models are culled by SceneAppearance::hidden. The assembly's extra
+  // optical families only exist in the unpruned GLB; Qt removes them at export
+  // (scripts/export-assets.py:84-95), so the same set reproduces its ten draws.
+  const cullParts = HIDDEN_PARTS;
   modelRoot.traverse(function (child) {
     if (!child.isMesh) return;
     const part = normalizePartName(child.name);
