@@ -151,7 +151,12 @@ class BasicHudFrame {
     HudChrome(sink, ports, dark: dark).chromeView(
       width: width,
       archiveMode: state.phase == BasicPhase.library && !portrait,
-      suppressMask: true,
+      // Qt 只在「歌词态且当前播放项非空」时抑制 archive 掩膜
+      // （Qt/src/NativeHud.cpp:272-274：mode == archive && !(lyricsMode && !player.current.isEmpty())；
+      // chrome.dart:230 的 guard 就是这条否定）。资料库/目录页从来不是歌词态，
+      // 所以这里必须放行掩膜：Qt 用 300 舞台单位的渐变把 3D 区收到右缘
+      // （NativeHud.cpp:313-327，色 [0.055,0.075,0.08]），原先传 true 直接删掉了这条渐变。
+      suppressMask: false,
       libraryName: basicLibraryTitle(state),
       isLocal: false,
       isSiren: true,
