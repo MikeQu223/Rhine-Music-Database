@@ -357,4 +357,103 @@ void main() {
       );
     });
   });
+
+  // F2 — the pane's flat field was the floor eaten by detail-endpoint fog,
+  // because applyView hard-coded detail = 1 inside an archive-page pane.
+  group('detail blend and Qt fog are derived, not hard-coded', () {
+    test('applyView derives the pose from sceneDetail instead of a literal 1', () {
+      final String applyView = _jsBlock(_stripJsComments(_read(_rendererPath)), 'function applyView() {');
+      expect(applyView, contains('computePose(viewWidth, viewHeight, sceneDetail, ACTOR_POSITION);'));
+      expect(applyView.contains('computePose(viewWidth, viewHeight, 1,'), isFalse,
+          reason: 'the hard-coded detail = 1 was the F2 defect');
+    });
+
+    test('fog near/far use the Qt theme+detail interpolation on the rendered distance', () {
+      final String camera = _read(_cameraPath);
+      expect(camera, contains('m_fogNear = renderedDistance + lerp(5 - 4 * theme, -1, m_detail);'));
+      expect(camera, contains('m_fogFar = renderedDistance + lerp(25 - 9 * theme, 12, m_detail);'));
+
+      final String applyView = _jsBlock(_stripJsComments(_read(_rendererPath)), 'function applyView() {');
+      expect(applyView,
+          contains('scene.fog.near = renderedDistance + lerp(5 - 4 * theme, -1, sceneDetail);'));
+      expect(applyView,
+          contains('scene.fog.far = renderedDistance + lerp(25 - 9 * theme, 12, sceneDetail);'));
+      // The literal endpoints were the bug: they fog the archive composition at
+      // the detail distance, so the floor plane reads as a solid box.
+      expect(applyView.contains('renderedDistance - 1;'), isFalse,
+          reason: 'fogNear must keep the Qt interpolation, not a detail-only endpoint');
+      expect(applyView.contains('renderedDistance + 12;'), isFalse,
+          reason: 'fogFar must keep the Qt interpolation, not a detail-only endpoint');
+      // Qt measures from the rendered eye/aim pair (:94), never from the
+      // requested distance.
+      expect(applyView, contains('const renderedDistance = Math.sqrt('));
+    });
+
+    test('distance and span keep the Qt detail endpoints', () {
+      final String pose = _jsBlock(
+          _stripJsComments(_read(_rendererPath)),
+          'function computePose(width, height, detail, actorPosition) {');
+      expect(pose, contains('const distance = lerp(lerp(28 + 7 * orbit, 140, settle), 72, detail);'));
+      expect(pose, contains('const baseSpan = lerp(span, 5.9, detail);'));
+
+      final String camera = _read(_cameraPath);
+      expect(camera, contains('const auto distance = lerp(lerp(28 + 7 * orbit, 140, settle), 72, m_detail);'));
+      expect(camera, contains('const auto baseSpan = lerp(span, 5.9, m_detail);'));
+    });
+
+    test('the archive lens shift is the Qt projection offset and re-syncs the inverse', () {
+      final String camera = _read(_cameraPath);
+      expect(camera, contains('const auto detailProgress = SceneMotion::smooth((m_detail - 0.25) / 0.55);'));
+      expect(camera, contains('m_projection.values[8] += 0.16 * archiveOffset;'));
+      expect(camera, contains('m_projection.values[9] += 0.20 * archiveOffset;'));
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String shift = _jsBlock(js, 'function applyArchiveLensShift(target, detail) {');
+      expect(shift, contains('const detailProgress = smooth((detail - 0.25) / 0.55);'));
+      expect(shift, contains('const archiveOffset = 1 - detailProgress;'));
+      expect(shift, contains('target.projectionMatrix.elements[8] += 0.16 * archiveOffset;'));
+      expect(shift, contains('target.projectionMatrix.elements[9] += 0.20 * archiveOffset;'));
+      // Pick() raycasts through the projection matrix; a stale inverse would
+      // offset every hit test by exactly the lens shift.
+      expect(shift, contains('target.projectionMatrixInverse.copy(target.projectionMatrix).invert();'));
+
+      // The offset must be applied after the rebuild, or it is discarded.
+      final String applyView = _jsBlock(js, 'function applyView() {');
+      final int rebuildAt = applyView.indexOf('camera.updateProjectionMatrix();');
+      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, sceneDetail);');
+      expect(rebuildAt, greaterThanOrEqualTo(0));
+      expect(shiftAt, greaterThan(rebuildAt),
+          reason: 'applyArchiveLensShift must run after updateProjectionMatrix');
+    });
+
+    test('setMode accepts only the Qt mode strings and re-derives the view', () {
+      final String bridge =
+          _jsBlock(_stripJsComments(_read(_rendererPath)), 'window.__rhineBasicScene = {');
+      expect(bridge, contains("if (mode === 'detail') next = 1;"));
+      expect(bridge, contains("else if (mode === 'archive') next = 0;"));
+      expect(bridge, contains('if (next === null) return;'));
+      expect(bridge, contains('sceneDetail = next;'));
+      expect(bridge, contains('applyView();'));
+      // Absent ?detail= must boot on the archive composition: lib/basic/basic_hud.dart:407
+      // mounts this pane for every BasicPhase and the first page is
+      // BasicPhase.library (lib/basic/basic_models.dart:339) = Qt setMode("archive")
+      // (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
+      expect(_read(_rendererPath),
+          contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));"));
+      expect(_read(_rendererPath),
+          isNot(contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 1));")),
+          reason: 'a detail default is unreachable from the host and renders the pane on the wrong page');
+    });
+
+    test('setTheme re-derives the view because fog reads the theme', () {
+      final String bridge =
+          _jsBlock(_stripJsComments(_read(_rendererPath)), 'window.__rhineBasicScene = {');
+      final String setTheme = _jsBlock(bridge, 'setTheme: function (value) {');
+      expect(setTheme, contains('applyThemeColors();'));
+      // Scoped to setTheme: setMode also calls applyView(), so an unscoped
+      // indexOf would stay green even if setTheme stopped re-deriving the view.
+      expect(setTheme, contains('applyView();'),
+          reason: 'Qt/src/NativeSceneCamera.cpp:95-97 makes fog distances theme dependent');
+    });
+  });
 }
