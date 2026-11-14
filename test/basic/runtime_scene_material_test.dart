@@ -24,6 +24,8 @@ const String _rendererPath = 'web/basic_preview/renderer.js';
 const String _rhiScenePath = 'Qt/src/RhiScene.cpp';
 const String _fragPath = 'Qt/shaders/enhancement/opticalSurface.frag';
 const String _cameraPath = 'Qt/src/NativeSceneCamera.cpp';
+const String _modelsPath = 'lib/basic/basic_models.dart';
+const String _controllerPath = 'lib/basic/siren_controller.dart';
 
 String _read(String path) {
   final File file = File(path);
@@ -407,45 +409,109 @@ void main() {
     test('the archive lens shift is the Qt projection offset and re-syncs the inverse', () {
       final String camera = _read(_cameraPath);
       expect(camera, contains('const auto detailProgress = SceneMotion::smooth((m_detail - 0.25) / 0.55);'));
+      // Qt gates the shift on the camera mode itself (:101): boot and cinema
+      // hold the offset at zero, so their first frame is unshifted.
+      expect(
+          camera,
+          contains(
+              'const auto archiveOffset = cinema || m_mode == "boot" ? 0.0 : 1 - detailProgress;'));
       expect(camera, contains('m_projection.values[8] += 0.16 * archiveOffset;'));
       expect(camera, contains('m_projection.values[9] += 0.20 * archiveOffset;'));
 
       final String js = _stripJsComments(_read(_rendererPath));
-      final String shift = _jsBlock(js, 'function applyArchiveLensShift(target, detail) {');
+      final String shift =
+          _jsBlock(js, 'function applyArchiveLensShift(target, mode, detail) {');
       expect(shift, contains('const detailProgress = smooth((detail - 0.25) / 0.55);'));
-      expect(shift, contains('const archiveOffset = 1 - detailProgress;'));
+      // The port gates on the mode it was actually sent, not on a comment
+      // about a mode it cannot be sent: that was F2-M1.
+      expect(shift, contains("const archiveOffset = mode === 'boot' ? 0 : 1 - detailProgress;"));
       expect(shift, contains('target.projectionMatrix.elements[8] += 0.16 * archiveOffset;'));
       expect(shift, contains('target.projectionMatrix.elements[9] += 0.20 * archiveOffset;'));
+      // A boot frame therefore adds exactly zero to both entries; the matrix
+      // multiplication still runs, so nothing silently skips the block.
+      final String applyView = _jsBlock(js, 'function applyView() {');
+      expect(applyView, contains('applyArchiveLensShift(camera, sceneMode, posedDetail);'));
+
       // Pick() raycasts through the projection matrix; a stale inverse would
       // offset every hit test by exactly the lens shift.
       expect(shift, contains('target.projectionMatrixInverse.copy(target.projectionMatrix).invert();'));
 
       // The offset must be applied after the rebuild, or it is discarded.
-      final String applyView = _jsBlock(js, 'function applyView() {');
       final int rebuildAt = applyView.indexOf('camera.updateProjectionMatrix();');
-      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, posedDetail);');
+      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, sceneMode, posedDetail);');
       expect(rebuildAt, greaterThanOrEqualTo(0));
       expect(shiftAt, greaterThan(rebuildAt),
           reason: 'applyArchiveLensShift must run after updateProjectionMatrix');
     });
 
-    test('setMode accepts only the Qt mode strings and re-derives the view', () {
-      final String bridge =
-          _jsBlock(_stripJsComments(_read(_rendererPath)), 'window.__rhineBasicScene = {');
-      expect(bridge, contains("if (mode === 'detail') next = 1;"));
-      expect(bridge, contains("else if (mode === 'archive') next = 0;"));
-      expect(bridge, contains('if (next === null) return;'));
-      expect(bridge, contains('sceneDetail = next;'));
-      expect(bridge, contains('applyView();'));
-      // Absent ?detail= must boot on the archive composition: lib/basic/basic_hud.dart:407
-      // mounts this pane for every BasicPhase and the first page is
-      // BasicPhase.library (lib/basic/basic_models.dart:339) = Qt setMode("archive")
-      // (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
+    test('setMode accepts exactly the three Qt mode strings and re-derives the view', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String bridge = _jsBlock(js, 'window.__rhineBasicScene = {');
+      final String setMode = _jsBlock(bridge, 'setMode: function (mode) {');
+      expect(setMode, contains('const known = resolveSceneMode(mode);'));
+      expect(setMode, contains('if (known === null) return;'));
+      expect(setMode, contains('sceneMode = known;'));
+      expect(setMode, contains("sceneDetail = known === 'detail' ? 1 : 0;"));
+      expect(setMode, contains('applyView();'));
+      // An unknown spelling is ignored, and it is never coerced into a phase.
+      expect(setMode.contains("sceneMode = 'archive';"), isFalse,
+          reason: 'an unknown mode must not silently re-frame the camera');
+      expect(setMode.contains("sceneMode = 'boot';"), isFalse);
+    });
+
+    test('the launch phase is boot, and only an explicit mode may say so', () {
+      // lib/basic/basic_models.dart:339 is the enum declaration
+      // 'enum BasicPhase { boot, library, detail, lyrics }'; the launch value is
+      // :348 'this.phase = BasicPhase.boot,' seeded from
+      // lib/basic/siren_controller.dart:114 'BasicPhase _phase = BasicPhase.boot;'.
+      // lib/basic/basic_hud.dart:407 therefore mounts this pane at boot, not at a
+      // first-page library, and the old comment claiming otherwise was wrong.
+      expect(_read(_modelsPath), contains('this.phase = BasicPhase.boot,'));
+      expect(_read(_controllerPath), contains('BasicPhase _phase = BasicPhase.boot;'));
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      // Boot never rides on an absent query value: the resolver falls back to
+      // archive, and boot needs the literal spelling.
+      expect(js,
+          contains("let sceneMode = resolveSceneMode(query.get('mode')) || 'archive';"));
+      expect(js, contains('const nextMode = resolveSceneMode(next.mode);'));
+      expect(js.contains("let sceneMode = resolveSceneMode(query.get('mode')) || 'boot';"),
+          isFalse,
+          reason: 'a boot default would compose an unshifted frame for every host');
       expect(_read(_rendererPath),
           contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));"));
       expect(_read(_rendererPath),
           isNot(contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 1));")),
-          reason: 'a detail default is unreachable from the host and renders the pane on the wrong page');
+          reason: 'a detail default renders the pane on the wrong page');
+    });
+
+    test('boot -> archive -> detail keeps the adopted mode and the blend in step', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String bridge = _jsBlock(js, 'window.__rhineBasicScene = {');
+      final String setMode = _jsBlock(bridge, 'setMode: function (mode) {');
+      final int resolveAt = setMode.indexOf('resolveSceneMode(mode)');
+      final int rejectAt = setMode.indexOf('if (known === null) return;');
+      final int adoptAt = setMode.indexOf('sceneMode = known;');
+      final int blendAt = setMode.indexOf("sceneDetail = known === 'detail' ? 1 : 0;");
+      final int drawAt = setMode.indexOf('applyView();');
+      for (final int at in <int>[resolveAt, rejectAt, adoptAt, blendAt, drawAt]) {
+        expect(at, greaterThanOrEqualTo(0));
+      }
+      expect(rejectAt, greaterThan(resolveAt));
+      expect(adoptAt, greaterThan(rejectAt));
+      expect(blendAt, greaterThan(adoptAt));
+      expect(drawAt, greaterThan(blendAt),
+          reason: 'the redraw must see the adopted mode, or the shift uses the old one');
+
+      final String setScene = _jsBlock(bridge, 'setScene: function (next) {');
+      final int adoptPushAt = setScene.indexOf('sceneMode = nextMode;');
+      final int pushDrawAt = setScene.indexOf('if (changed) applyView();');
+      expect(adoptPushAt, greaterThanOrEqualTo(0));
+      expect(pushDrawAt, greaterThan(adoptPushAt),
+          reason: 'a pushed mode must be adopted before the redraw');
+      // A message that omits mode (theme-only update) must not reset the
+      // phase: the adoption stays inside the non-null branch.
+      expect(setScene, contains('if (nextMode !== null) {'));
     });
 
     test('setTheme re-derives the view because fog reads the theme', () {
@@ -582,11 +648,13 @@ void main() {
   });
 
   // F6 — the pane read as a grey glass box because the shell kept Qt's day
-  // transmission values. RhiScene::musicDraws() (RhiScene.cpp:1472-1578) zeroes
+  // transmission values. RhiScene::musicDraws() (RhiScene.cpp:1472-1571) zeroes
   // transmission for Frosted_Polymer / Ivory_Edges / Optical_Diffuser, paints
-  // Titanium_Fasteners near-black and thins the optical film; the cull itself
-  // stays the SceneAppearance card set because the export pruned the rest.
-  group('assembly cull and musicDraws shell rules', () {
+  // Titanium_Fasteners near-black and thins the optical film, and it runs on
+  // every frame of whichever template is loaded (RhiScene.cpp:3525). The cull
+  // stays the SceneAppearance card set because the export pruned the rest; the
+  // cassette additionally drops its own Carbon_Ink through ALWAYS_SKIP_PARTS.
+  group('both templates: draw-list cull and musicDraws rules', () {
     test('the assembly is culled by the SceneAppearance card set', () {
       // The export prunes Internal_Ceramic / Optical_Edges / Subsurface_Optics /
       // Optical_Film_Edge / Amber_Optical_Inlay before Qt loads the mesh
@@ -596,6 +664,17 @@ void main() {
       final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
       expect(loader, contains('const cullParts = HIDDEN_PARTS;'));
       expect(loader, contains('cullParts.indexOf(part) >= 0'));
+      // The predicate has two arms: the card set and the Carbon_Ink skip. Pinning
+      // only the first would let the ink layer render on the cassette while the
+      // family-set test below stayed green, because that test reads the
+      // constants rather than this condition (R3-M1).
+      expect(loader, contains('|| ALWAYS_SKIP_PARTS.indexOf(part) >= 0'),
+          reason: 'Carbon_Ink is culled by ALWAYS_SKIP_PARTS, not by HIDDEN_PARTS');
+      expect(
+          loader.contains('if (part && (cullParts.indexOf(part) >= 0 || '
+              'ALWAYS_SKIP_PARTS.indexOf(part) >= 0))'),
+          isTrue,
+          reason: 'the traverse must keep both arms in one condition');
       expect(loader.contains('ASSEMBLY_CULL_PARTS'), isFalse,
           reason: 'a four-name list keeps six parts that Qt pruned at export (Optical_Edges x3, Subsurface_Optics, Optical_Film_Edge x2)');
       expect(loader.contains('HIDDEN_PARTS.indexOf(part)'), isFalse,
@@ -686,6 +765,141 @@ void main() {
       expect(rules, contains('material.opacity = OPTICAL_FILM_OPACITY;'));
     });
 
+    test('both admitted models take the same draw rules', () {
+      // RhiScene::update() computes musicDraws(frame) for every frame of
+      // whichever template is loaded (RhiScene.cpp:3525); it never asks which
+      // GLB is mounted. Gating the port on the assembly left the cassette with
+      // its GLB transmission (0.9 / 0.65) and an opaque Optical_Film, which is
+      // the grey-glass-box defect this group exists for.
+      final String raw = _read(_rendererPath);
+      final String js = _stripJsComments(raw);
+      expect(js.contains('ASSEMBLY_MODEL'), isFalse,
+          reason: 'a template-named constant is how the gate came back last time');
+      expect(js.contains('modelKey ==='), isFalse);
+
+      final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
+      final int callAt = loader.indexOf('applyMusicDrawRules(materials[i], part);');
+      expect(callAt, greaterThanOrEqualTo(0));
+      final int lineStart = loader.lastIndexOf('\n', callAt) + 1;
+      final String callLine = loader.substring(lineStart, callAt).trim();
+      expect(callLine, isEmpty,
+          reason: 'the call must not be wrapped in a model condition: $callLine');
+      expect(loader.contains('if (modelKey'), isFalse);
+
+      // Both templates really are admitted, so the rule above is not vacuous.
+      expect(js.contains("'Assets/models/archive-assembly.glb'"), isTrue);
+      expect(js.contains("'Assets/models/archive-cassette.glb'"), isTrue);
+
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('auto draws = musicDraws(frame);'));
+      expect(qt.contains('musicDraws(frame) &&'), isFalse);
+    });
+
+    test('the shell branch reproduces only the unselected Qt arm', () {
+      // Qt's shell branch forks on selectedShell = Frosted_Polymer &&
+      // musicSelected (RhiScene.cpp:1500-1516). This preview has no selection
+      // channel, so it may only implement the unselected arm; writing the
+      // 0.20 / 0.62 / 0.14 opacities without a selection would misreport the
+      // pane. The selected arm stays with the OptionB consumer work.
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('const bool selectedShell = name == "Frosted_Polymer" && '
+          'd["musicSelected"].toBool();'));
+      expect(qt, contains('d["transparent"] = selectedShell;'));
+      expect(qt, contains('d["depthWrite"] = !selectedShell;'));
+      expect(qt, contains('opacity = detailMode ? 0.20 : 0.62;'));
+      expect(qt, contains('opacity = 0.14;'));
+
+      final String raw = _read(_rendererPath);
+      final String rules = _jsBlock(
+          _stripJsComments(raw), 'function applyMusicDrawRules(material, part) {');
+      expect(rules, contains('material.transparent = false;'));
+      expect(rules, contains('material.depthWrite = true;'));
+      expect(rules, contains('material.opacity = 1;'));
+      for (final String selectedValue in <String>['0.20', '0.62', '0.14']) {
+        expect(rules.contains(selectedValue), isFalse,
+            reason: 'selected-shell opacity $selectedValue must not appear '
+                'without a musicSelected input');
+      }
+      // The absence is documented where a reader will look for it.
+      expect(raw, contains('musicSelected'));
+      expect(raw, contains('RhiScene.cpp:1501-1516'));
+    });
+
+    test('both models cull to the same visible family set', () {
+      // The cull is the SceneAppearance card set for every template
+      // (renderer.js:669-680), so the cassette drops its own Carbon_Ink and the
+      // seven pruned families while keeping Optical_Film, exactly like the
+      // assembly. This mirror reads the shipped GLB node names and applies the
+      // renderer's own predicate; it does not execute three.js's traverse, and
+      // per-node multiplicity (Optical_Edges x3, Case_Engraving_Highlight x2) is
+      // therefore deliberately not asserted.
+      const Set<String> familyVocabulary = <String>{
+        'Frosted_Polymer',
+        'Ivory_Edges',
+        'Optical_Diffuser',
+        'Optical_Film',
+        'Index_Inlay',
+        'Case_Engraving',
+        'Case_Engraving_Highlight',
+        'Titanium_Fasteners',
+        'Moulded_Lettering',
+        'Internal_Ceramic',
+        'Optical_Edges',
+        'Subsurface_Optics',
+        'Optical_Film_Edge',
+        'Amber_Optical_Inlay',
+        'Champagne_Index',
+        'Printed_Label',
+        'Carbon_Ink',
+      };
+      const Set<String> visibleFamilies = <String>{
+        'Frosted_Polymer',
+        'Ivory_Edges',
+        'Optical_Diffuser',
+        'Optical_Film',
+        'Index_Inlay',
+        'Case_Engraving',
+        'Case_Engraving_Highlight',
+        'Titanium_Fasteners',
+        'Moulded_Lettering',
+      };
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      final Set<String> hidden = _jsStringList(js, 'const HIDDEN_PARTS = [');
+      final Set<String> alwaysSkip = _jsStringList(js, 'const ALWAYS_SKIP_PARTS = [');
+
+      // Every shipped node is 'carrier__Name.012' style, so normalising gives
+      // the family directly. Nothing is filtered by the vocabulary here: a
+      // family that a future GLB adds must fail this test instead of being
+      // silently dropped by the mirror (R3-S4).
+      Set<String> familiesIn(String model) => _glbNodeNames(model)
+          .map(_normalizePartName)
+          .where((String name) => name.isNotEmpty)
+          .toSet();
+
+      final Set<String> assembly = familiesIn('Assets/models/archive-assembly.glb');
+      final Set<String> cassette = familiesIn('Assets/models/archive-cassette.glb');
+
+      expect(assembly.difference(familyVocabulary), isEmpty,
+          reason: 'classify every family the assembly ships');
+      expect(cassette.difference(familyVocabulary), isEmpty,
+          reason: 'classify every family the cassette ships');
+
+      // Raw families: the cassette carries Carbon_Ink, the assembly does not.
+      expect(assembly, familyVocabulary.difference(<String>{'Carbon_Ink'}));
+      expect(cassette, familyVocabulary);
+
+      Set<String> visible(Set<String> families) =>
+          families.difference(hidden).difference(alwaysSkip);
+      expect(visible(assembly), visibleFamilies);
+      expect(visible(cassette), visibleFamilies,
+          reason: 'the cassette keeps Optical_Film and loses Carbon_Ink');
+      // The difference between the two models is real, not an artefact of the
+      // mirror: exactly one extra family is culled for the cassette.
+      expect(cassette.difference(assembly), <String>{'Carbon_Ink'});
+      expect(hidden.intersection(visibleFamilies), isEmpty);
+    });
+
     test('the rules run before the day/dark snapshot', () {
       final String loader = _jsBlock(
           _stripJsComments(_read(_rendererPath)), 'function onModelLoaded(gltf) {');
@@ -725,7 +939,9 @@ void main() {
       final String applyView = _jsBlock(js, 'function applyView() {');
       expect(applyView, contains('const posedDetail = sceneDetailEased;'));
       expect(applyView, contains('computePose(viewWidth, viewHeight, posedDetail, ACTOR_POSITION);'));
-      expect(applyView, contains('applyArchiveLensShift(camera, posedDetail);'));
+      // Eased detail still drives the offset, while the mode is the discrete
+      // gate Qt holds at zero for boot (Qt/src/NativeSceneCamera.cpp:100-101).
+      expect(applyView, contains('applyArchiveLensShift(camera, sceneMode, posedDetail);'));
       expect(applyView, contains('lerp(5 - 4 * theme, -1, posedDetail)'));
       expect(applyView, contains('lerp(25 - 9 * theme, 12, posedDetail)'));
       // Reading the target here is exactly what made a mode switch snap.
@@ -767,8 +983,10 @@ void main() {
 
     test('a mode switch moves the target and lets the clock catch up', () {
       final String setMode = _jsBlock(js, 'setMode: function (mode) {');
-      expect(setMode, contains('sceneDetail = next;'));
+      expect(setMode, contains('sceneMode = known;'));
+      expect(setMode, contains("sceneDetail = known === 'detail' ? 1 : 0;"));
       expect(setMode, contains('applyView();'));
+      // Still a target move, never a snap of the eased blend.
       expect(setMode.contains('sceneDetailEased ='), isFalse);
       final String setScene = _jsBlock(js, 'setScene: function (next) {');
       expect(setScene.contains('sceneDetailEased ='), isFalse);
@@ -776,7 +994,7 @@ void main() {
   });
 }
 
-/// Mirrors normalizePartName() in web/basic_preview/renderer.js:249-265 so the
+/// Mirrors normalizePartName() in web/basic_preview/renderer.js:316-332 so the
 /// asset test resolves node names exactly the way the renderer does.
 String _normalizePartName(String raw) {
   String name = raw.trim();

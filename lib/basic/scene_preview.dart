@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -23,8 +24,24 @@ import 'package:flutter/services.dart';
 /// read packaged assets). No network, no file scheme, no CDN.
 const String basicSceneViewType = 'rhine/basic_scene';
 
-/// MethodChannel shared with BasicSceneView.kt (contract v1).
+/// Base MethodChannel name shared with BasicSceneView.kt (contract v1).
+///
+/// Every mounted platform view uses its own suffix derived from its view id —
+/// see [basicSceneChannelFor] — because the engine messenger keeps exactly one
+/// handler per channel name.
 const String basicSceneChannel = 'rhine.music.database/basic_scene';
+
+/// The channel one platform view is addressed on: `<base>/<viewId>`.
+///
+/// A single shared channel cannot route between live previews: each
+/// BasicSceneView would register its handler on the same name, the newest view
+/// would replace every older one at the messenger, and an update addressed to a
+/// still-live view could only be dropped by the receiver — reported to the
+/// caller as success (reports/RUNTIME-MATERIAL-97-F1-IMMUTABLE-bed982f-review.json
+/// F1-I2). The native side builds the same name from the id it was created with
+/// (BasicSceneAssets.channelName), so a view id now selects the handler instead
+/// of being filtered after the fact.
+String basicSceneChannelFor(int viewId) => '$basicSceneChannel/$viewId';
 
 /// The single virtual origin the preview WebView is allowed to load.
 const String basicSceneOrigin = 'https://basic-preview.local';
@@ -35,15 +52,21 @@ const String basicSceneCassetteModel = 'Assets/models/archive-cassette.glb';
 
 /// Camera modes the preview can compose.
 ///
-/// Qt spells them 'boot' | 'detail' | 'archive' (Qt/src/NativeScene.cpp:165-197)
+/// Qt spells them 'boot' | 'detail' | 'archive' (Qt/src/NativeScene.cpp:165-198)
 /// and maps every non-detail string to m_targetDetail = 0
-/// (Qt/src/NativeScene.cpp:188), so the two values this page can compose are
-/// the archive library framing and the song-page detail framing.
+/// (Qt/src/NativeScene.cpp:188), so all three ride at detail 0 except 'detail'.
+/// Boot is the fresh-launch phase (lib/basic/basic_models.dart:348), and Qt
+/// zeroes the archive lens offset for it alone
+/// (Qt/src/NativeSceneCamera.cpp:101), so a boot host must forward
+/// [basicSceneBootMode] explicitly instead of relying on a default.
 const String basicSceneArchiveMode = 'archive';
 const String basicSceneDetailMode = 'detail';
+const String basicSceneBootMode = 'boot';
 
 bool _isSceneMode(String value) =>
-    value == basicSceneArchiveMode || value == basicSceneDetailMode;
+    value == basicSceneArchiveMode ||
+    value == basicSceneDetailMode ||
+    value == basicSceneBootMode;
 
 const Color _sceneBackground = Color(0xFF11181B);
 const Color _sceneText = Color(0xFFE7E0D7);
@@ -64,6 +87,30 @@ String basicScenePlatformLabel() =>
 /// One log line, never a dump: logcat drops long lines, and a model string that
 /// arrives from the page must not be able to grow the record.
 const int basicSceneReadyMetricsMaxLength = 240;
+
+/// Hard ceiling for the one-line update-failure log.
+///
+/// An update failure carries an exception string from the engine; it is bounded
+/// the same way the ready metrics line is, and deduplicated, so a view that
+/// fails every frame cannot flood logcat.
+const int basicSceneUpdateFailureMaxLength = 240;
+
+/// Injectable asset-manifest probe used by the host before it mounts a view.
+///
+/// Defaults to the real bundle ([defaultBasicSceneAvailableAssets]). The seam
+/// exists because flutter_test ships no `AssetManifest.bin`: without it a widget
+/// test could never get past the asset gate to the transport it needs to
+/// exercise.
+@visibleForTesting
+Future<Set<String>> Function() basicSceneAvailableAssets =
+    defaultBasicSceneAvailableAssets;
+
+/// Lists every asset key packaged in the running Flutter bundle.
+Future<Set<String>> defaultBasicSceneAvailableAssets() async {
+  final AssetManifest manifest =
+      await AssetManifest.loadFromAssetBundle(rootBundle);
+  return manifest.listAssets().toSet();
+}
 
 /// The single diagnostic line the port emits when the scene reports ready.
 ///
@@ -208,8 +255,11 @@ class BasicSceneCreationParams {
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
 
-  /// [basicSceneArchiveMode] = library framing (Qt detail 0), or
-  /// [basicSceneDetailMode] = song-page framing (Qt detail 1).
+  /// [basicSceneArchiveMode] = library framing (Qt detail 0),
+  /// [basicSceneBootMode] = fresh-launch framing (Qt detail 0 with the archive
+  /// lens offset held at zero), or [basicSceneDetailMode] = song-page framing
+  /// (Qt detail 1). An unknown or malformed value decodes to
+  /// [basicSceneArchiveMode]; it is never guessed to be boot.
   final String mode;
 
   static const List<String> allowedModels = <String>[
@@ -220,6 +270,7 @@ class BasicSceneCreationParams {
   static const List<String> allowedModes = <String>[
     basicSceneArchiveMode,
     basicSceneDetailMode,
+    basicSceneBootMode,
   ];
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -371,9 +422,14 @@ class ScenePreview extends StatelessWidget {
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
 
-  /// [basicSceneArchiveMode] (library framing) or [basicSceneDetailMode]
-  /// (song-page framing). Changing either this or [theme] after mount pushes a
-  /// live update instead of recreating the view.
+  /// [basicSceneArchiveMode] (library framing), [basicSceneBootMode]
+  /// (fresh-launch framing, which a boot host opts into because the HUD mounts
+  /// at `BasicPhase.boot`), or [basicSceneDetailMode] (song-page framing).
+  ///
+  /// The default stays [basicSceneArchiveMode] so every existing caller keeps
+  /// its framing; a boot host opts in by passing [basicSceneBootMode]. Changing
+  /// either this or [theme] after mount pushes a live update instead of
+  /// recreating the view.
   final String mode;
 
   /// Called once with true after the first rendered frame, or once with false
@@ -425,7 +481,22 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   /// [basicSceneReadyMetricsLine]); a rebuilt WebView logs again from scratch.
   bool _readyLogged = false;
   bool _failureReported = false;
+
+  /// True when the asset gate itself failed, so the WebView must not mount.
+  ///
+  /// Kept apart from [_error]: a runtime error from a created view is only a
+  /// banner, and gating the AndroidView on [_error] made one error permanent —
+  /// the view was unmounted and could never report ready again
+  /// (reports/RUNTIME-MATERIAL-97-F1-IMMUTABLE-bed982f-review.json F1-I4).
+  bool _assetMissing = false;
   String? _error;
+
+  /// Incremented for every push and every new platform view, so an answer that
+  /// arrives after the fact can tell it is stale.
+  int _pushGeneration = 0;
+
+  /// Last failure line already logged, for de-duplication.
+  String? _lastPushFailure;
 
   @override
   void initState() {
@@ -437,26 +508,43 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   /// GLB, never mount the WebView (the interceptor would 404 it anyway).
   Future<void> _verifyBundledModel() async {
     try {
-      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-      final present = manifest.listAssets().contains(widget.params.model);
+      final Set<String> present = await basicSceneAvailableAssets();
       if (!mounted) return;
-      if (!present) {
-        _fail('资源清单中缺少 ${widget.params.model}');
+      if (!present.contains(widget.params.model)) {
+        _fail('资源清单中缺少 ${widget.params.model}', blocked: true);
         return;
       }
       setState(() => _assetChecked = true);
     } catch (error) {
       if (!mounted) return;
-      _fail('无法读取 Flutter 资源清单：$error');
+      _fail('无法读取 Flutter 资源清单：$error', blocked: true);
     }
   }
 
-  void _fail(String message) {
+  /// Shows [message]; [blocked] additionally keeps the platform view unmounted.
+  ///
+  /// Only the asset gate passes [blocked]. A view error is recoverable: the
+  /// WebView stays alive, so a later ready from the same view clears the banner.
+  void _fail(String message, {bool blocked = false}) {
     setState(() {
       _assetChecked = true;
+      if (blocked) _assetMissing = true;
       _error = message;
     });
     _reportFailure();
+  }
+
+  /// Forgets everything that belongs to one platform view lifecycle.
+  ///
+  /// A recreated view (new GLB key) is a fresh page: readiness, the error
+  /// banner and the failure report all describe the view that is being torn
+  /// down, and carrying them over made a replacement look dead on arrival.
+  void _resetViewLifecycle() {
+    _ready = false;
+    _readyLogged = false;
+    _failureReported = false;
+    _error = null;
+    _pushGeneration++;
   }
 
   void _reportFailure() {
@@ -466,14 +554,24 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   }
 
   void _onPlatformViewCreated(int id) {
+    final int? previous = _viewId;
+    if (previous != null && previous != id) {
+      // The old view is gone (its key changed): detaching before attaching is
+      // what keeps two live views from owning one handler slot, and it also
+      // stops this widget from ever hearing the torn-down view again
+      // (reports/RUNTIME-MATERIAL-97-F1-IMMUTABLE-bed982f-review.json F1-I3).
+      BasicSceneBridge.detach(previous);
+    }
     _viewId = id;
-    // A recreated view (new GLB key) starts its lifecycle over, so the next
-    // ready event is the one that may push state and report success again. No
-    // setState here: this callback can fire while the platform view is still
+    // No setState here: this callback can fire while the platform view is still
     // being created, and the previous frame simply stays until the new one
-    // arrives.
-    _ready = false;
-    _readyLogged = false;
+    // arrives. The reset itself must happen for every view, not only for the
+    // keyed model swap, so a same-model engine recreation cannot inherit the
+    // previous banner or a spent failure report (R2-S2). A banner cannot
+    // outlive it either: creation is always preceded by a rebuild (the keyed
+    // model swap resets in didUpdateWidget), and a rebuild applies this reset,
+    // so clearing state here never has to schedule a repaint of its own (R2-S6).
+    _resetViewLifecycle();
     BasicSceneBridge.attach(id, _handleEvent);
   }
 
@@ -483,14 +581,62 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
   /// one place means the URL query, the initial push and later updates can never
   /// disagree about which fields travel.
   void _pushScene(Map<String, Object?> update) {
-    final id = _viewId;
+    final int? id = _viewId;
     if (id == null || update.isEmpty) return;
-    BasicSceneBridge.applyScene(id, update);
+    final int generation = ++_pushGeneration;
+    unawaited(_applyScene(id, generation, update));
+  }
+
+  /// Applies one update and attributes its failure to the view it was for.
+  ///
+  /// The answer is asynchronous, so by the time it lands the preview may have
+  /// moved to another platform view. Only a failure of the *current* view and
+  /// the *current* generation is reported, exactly once per distinct line; a
+  /// stale one is dropped silently, because the view it describes no longer
+  /// exists to be fixed
+  /// (reports/RUNTIME-MATERIAL-97-F1-IMMUTABLE-bed982f-review.json F1-I5).
+  Future<void> _applyScene(
+    int viewId,
+    int generation,
+    Map<String, Object?> update,
+  ) async {
+    try {
+      await BasicSceneBridge.applyScene(viewId, update);
+    } catch (error) {
+      if (!mounted) return;
+      if (_viewId != viewId || _pushGeneration != generation) return;
+      // Dedupe on the failure itself, not on the line: the line carries the
+      // generation, which changes on every push, so a generation-keyed guard
+      // could never suppress a repeat (R2-S3).
+      final String signature = 'view=$viewId $error';
+      if (signature == _lastPushFailure) return;
+      _lastPushFailure = signature;
+      final String line = 'basic scene update failed view=$viewId '
+          'generation=$generation $error';
+      final String bounded = line.length <= basicSceneUpdateFailureMaxLength
+          ? line
+          : line.substring(0, basicSceneUpdateFailureMaxLength);
+      debugPrint(bounded);
+    }
   }
 
   @override
   void didUpdateWidget(_BasicSceneHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.params.model != widget.params.model) {
+      // A different GLB means a different platform view (the AndroidView key is
+      // the model), so the old lifecycle is over. Nothing is pushed here: the
+      // replacement cannot accept an update before it reports ready.
+      _resetViewLifecycle();
+      // The asset gate answers for one model. Re-run it, or a host that failed
+      // closed for the old GLB would keep the replacement unmounted forever,
+      // while a newly absent model would mount and 404 instead of failing
+      // closed (R2-S1).
+      _assetChecked = false;
+      _assetMissing = false;
+      unawaited(_verifyBundledModel());
+      return;
+    }
     if (!_ready) return;
     final update = <String, Object?>{};
     if ((oldWidget.params.theme - widget.params.theme).abs() > 1e-9) {
@@ -504,10 +650,24 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
 
   void _handleEvent(BasicSceneEvent event) {
     if (!mounted) return;
+    final int? current = _viewId;
+    if (current == null || event.viewId != current) {
+      // Per-view channels already address one view, but a message can outlive
+      // the handler that was attached when it was queued. Anything not from the
+      // current view is stale by definition: a torn-down view's ready must not
+      // mark the replacement ready, and its error must not poison it.
+      return;
+    }
     switch (event.kind) {
       case BasicSceneEventKind.ready:
-        if (_ready || _error != null) break;
-        setState(() => _ready = true);
+        if (_ready) break;
+        setState(() {
+          _ready = true;
+          // A view that reports ready has recovered; an earlier error banner
+          // described a page this one replaced. The asset gate is untouched: it
+          // is structural, and a blocked host has no view to report ready.
+          _error = null;
+        });
         // Re-assert the Dart-side state once the scene can accept it: the URL
         // only carries the creation values, so ?detail= stays a creation
         // default and every later mode change has to arrive through setScene.
@@ -537,7 +697,12 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
 
   @override
   void dispose() {
-    final id = _viewId;
+    final int? id = _viewId;
+    // Bumping the generation and clearing the id marks every in-flight push as
+    // stale, so a failure that lands after dispose is not reported for a view
+    // this widget no longer owns.
+    _pushGeneration++;
+    _viewId = null;
     if (id != null) BasicSceneBridge.detach(id);
     super.dispose();
   }
@@ -552,7 +717,9 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
           fit: StackFit.expand,
           children: <Widget>[
             const ColoredBox(color: _sceneBackground),
-            if (_assetChecked && _error == null)
+            // Only the asset gate may keep the view unmounted: a runtime error
+            // is a banner over a live view, never a tombstone.
+            if (_assetChecked && !_assetMissing)
               AndroidView(
                 // A different GLB cannot be swapped inside one WebView, so the
                 // key recreates the platform view instead of lying about it.
@@ -704,58 +871,70 @@ class _UnsupportedScenePreview extends StatelessWidget {
   }
 }
 
-/// Per-viewId dispatcher for the single engine MethodChannel.
+/// Per-view dispatcher for the per-view engine channels.
 ///
-/// Native payloads always carry a viewId; listeners are keyed by it so several
-/// previews can coexist without a global "current view".
+/// One platform view owns one channel ([basicSceneChannelFor]), so a view id
+/// selects the handler instead of being filtered after delivery: two live
+/// previews cannot replace each other's handler, and a disposed view cannot
+/// take the newest one down with it
+/// (reports/RUNTIME-MATERIAL-97-F1-IMMUTABLE-bed982f-review.json F1-I2).
 class BasicSceneBridge {
   BasicSceneBridge._();
 
-  static const MethodChannel channel = MethodChannel(basicSceneChannel);
+  static final Map<int, MethodChannel> _channels = <int, MethodChannel>{};
   static final Map<int, void Function(BasicSceneEvent)> _listeners =
       <int, void Function(BasicSceneEvent)>{};
-  static bool _handlerInstalled = false;
+
+  /// The channel one view id is addressed on.
+  @visibleForTesting
+  static MethodChannel channelFor(int viewId) => _channels.putIfAbsent(
+        viewId,
+        () => MethodChannel(basicSceneChannelFor(viewId)),
+      );
 
   static void attach(int viewId, void Function(BasicSceneEvent) listener) {
-    _installHandler();
     _listeners[viewId] = listener;
+    channelFor(viewId).setMethodCallHandler((MethodCall call) async {
+      final BasicSceneEvent? event = BasicSceneEvent.fromMethodCall(call);
+      // A handler outlives the listener it was installed for, so the id and the
+      // listener are both re-checked at delivery time.
+      if (event == null || event.viewId != viewId) return null;
+      _listeners[viewId]?.call(event);
+      return null;
+    });
   }
 
+  /// Releases one view: its listener first, then the channel handler, so an
+  /// event already in flight finds no listener instead of the next view's.
   static void detach(int viewId) {
     _listeners.remove(viewId);
+    _channels.remove(viewId)?.setMethodCallHandler(null);
+  }
+
+  /// Releases every view. Only tests need this; production detaches the view it
+  /// owns.
+  @visibleForTesting
+  static void detachAll() {
+    for (final int viewId in _channels.keys.toList(growable: false)) {
+      detach(viewId);
+    }
+    _listeners.clear();
   }
 
   /// Pushes a live scene update to one mounted preview.
   ///
-  /// The payload always carries the target viewId because every
-  /// BasicSceneView registers its handler on the same channel
-  /// (BasicSceneView.kt:100-107). Failures are swallowed: an update can race a
-  /// dispose, and a stale preview must not surface as a UI error.
+  /// The payload still carries the target viewId (BasicSceneView.onMethodCall
+  /// rejects a foreign one with `wrong_view`), and the channel is already the
+  /// addressed view's. Failures are not swallowed here: the caller owns the
+  /// generation that started the push, so it is the only place that can tell a
+  /// current failure from a stale one.
   static Future<void> applyScene(
     int viewId,
     Map<String, Object?> update,
-  ) async {
-    try {
-      await channel.invokeMethod<void>('setScene', <String, Object?>{
-        'viewId': viewId,
-        ...update,
-      });
-    } on PlatformException {
-      return;
-    } on MissingPluginException {
-      return;
-    }
-  }
-
-  static void _installHandler() {
-    if (_handlerInstalled) return;
-    _handlerInstalled = true;
-    channel.setMethodCallHandler((MethodCall call) async {
-      final event = BasicSceneEvent.fromMethodCall(call);
-      final viewId = event?.viewId;
-      if (event == null || viewId == null) return null;
-      _listeners[viewId]?.call(event);
-      return null;
+  ) {
+    return channelFor(viewId).invokeMethod<void>('setScene', <String, Object?>{
+      'viewId': viewId,
+      ...update,
     });
   }
 }
