@@ -361,6 +361,47 @@ Rect? basicSceneStageRect({
   return rect;
 }
 
+/// Qt 的场景模式（MusicSession.cpp:262 → NativeScene::setMode，NativeScene.cpp:165-197）：
+/// 只有「详情页 + 确实有当前曲目」才进 detail，其余一律 archive；
+/// archive 只是把场景切回陈列状态，不销毁已挂载的视图。
+///
+/// 歌词页：基础版把歌词做成独立 phase，但绘制上仍是详情页加歌词覆盖层
+/// （见 [BasicHudFrame.build] 的 songPage）。Qt 打开歌词只改 hud.lyricsMode，
+/// 不会重新 setMode，因此「覆盖层不改模式」在 Qt 里意味着歌词期间模式仍是 detail；
+/// 而冻结的 producerContract 明确规定只有 phase == detail 才是 detail。
+/// 本实现按契约执行（lyrics → archive），把这条源级分歧原样上报给 Lead
+/// （.agents/parity-20261109/reports/SCENE-PRODUCER-114.json 的 contractIssue）。
+/// 若确认覆盖层语义，
+/// 只需把条件扩成 song != null && (phase == detail || phase == lyrics)，不动其它文件。
+String basicSceneMode(BasicViewState state) {
+  return state.phase == BasicPhase.detail && state.song != null
+      ? basicSceneDetailMode
+      : basicSceneArchiveMode;
+}
+
+/// Qt 的昼夜主题（NativeScene::theme(bool dark)，NativeScene.cpp:199-202）：
+/// HUD 的 dark 直接映射到渲染器的 0=day / 1=night（scene_preview.dart:208-213）。
+/// 保持布尔语义，不按播放进度或时间造中间值。
+double basicSceneTheme(BasicViewState state) => state.dark ? 1.0 : 0.0;
+
+/// 3D 场景的唯一构造入口：参数全部从状态派生，不挂任何 key。
+///
+/// 冻结的传输契约（scene_preview.dart）：AndroidView 的 key 只跟 model 走，
+/// songId/albumId 只是 creationParams 的初值；ready 之后 theme/mode 由
+/// _BasicSceneHost.didUpdateWidget 经 setScene 增量下发（scene_preview.dart:492-503），
+/// ready 时再兜底重发一次。因此同一 model 下切歌/换专辑不需要重建视图：
+/// 这里若挂 songId/albumId 的身份键，每次选中变化都会销毁 WebView 并重新加载 GLB
+/// （RUNTIME-98 的回归）。test/basic/scene_state_producer_test.dart 的寿命用例对此判负。
+ScenePreview basicScenePreview(BasicViewState state) {
+  return ScenePreview(
+    songId: state.song?.id ?? '',
+    albumId: state.album?.id ?? state.song?.albumId ?? '',
+    model: basicSceneDefaultModel,
+    theme: basicSceneTheme(state),
+    mode: basicSceneMode(state),
+  );
+}
+
 /// 命中/绘制共用外壳：CustomPaint 只重放本帧命令，手势层只解析命中。
 class BasicHudSurface extends StatelessWidget {
   const BasicHudSurface({
@@ -444,6 +485,10 @@ class BasicHudSurface extends StatelessWidget {
   /// Qt 左侧是 3D 容器区；这里如实挂载真实的 ScenePreview（本地 GLB），
   /// 非 Android 平台由它自己给出可见说明。挂载不以网络、选中 id 或歌词页为前提：
   /// 92 在这里用 songId/albumId 空值 return null，首页（刚启动的空曲库）永远没有 3D。
+  ///
+  /// theme/mode 由 [basicScenePreview] 从同一份状态派生，widget 上**没有身份 key**：
+  /// 同一个 model 的视图在切歌、换专辑、切昼夜、进出详情时都是同一个 Element，
+  /// 增量参数走 setScene，而不是销毁重载 GLB。
   Widget _scene(
     BasicViewState state,
     StageGeometry geometry,
@@ -455,11 +500,7 @@ class BasicHudSurface extends StatelessWidget {
     final Rect rect = portrait ? stageRect : geometry.rectToLogical(stageRect);
     return Positioned.fromRect(
       rect: rect,
-      child: ScenePreview(
-        songId: state.song?.id ?? '',
-        albumId: state.album?.id ?? state.song?.albumId ?? '',
-        model: basicSceneDefaultModel,
-      ),
+      child: basicScenePreview(state),
     );
   }
 
