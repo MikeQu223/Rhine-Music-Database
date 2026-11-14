@@ -57,7 +57,7 @@ const SELECTION_COLOR = 0xe3b15c;
 const HIDDEN_PARTS = ['Internal_Ceramic', 'Optical_Edges', 'Subsurface_Optics', 'Optical_Film_Edge', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];  // Qt/src/SceneAppearance.cpp:10-11
 const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 
-// RhiScene::musicDraws() (RhiScene.cpp:1472-1578) subtracts only four names
+// RhiScene::musicDraws() (RhiScene.cpp:1472-1571) subtracts only four names
 // because its input is already the pruned export: Champagne_Index and
 // Printed_Label are the two families the export keeps but the draw list drops,
 // while Optical_Edges / Subsurface_Optics / Optical_Film_Edge are gone before
@@ -65,7 +65,6 @@ const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 // RhiScene.cpp:1475-1476 predates that pruning. Optical_Film is kept on both
 // sides and is the one film family that must survive the cull.
 const ASSEMBLY_SHELL_PARTS = ['Frosted_Polymer', 'Ivory_Edges', 'Optical_Diffuser'];  // RhiScene.cpp:1486-1487
-const ASSEMBLY_MODEL = 'Assets/models/archive-assembly.glb';
 const FASTENER_DAY_COLOR = { r: 0.065, g: 0.075, b: 0.08 };      // RhiScene.cpp:1488-1491
 const OPTICAL_FILM_OPACITY = 0.35;                               // RhiScene.cpp:1492-1499
 
@@ -165,6 +164,18 @@ function darkHexFor(part) {
 // fasteners get a baked near-black base so they cannot read as white dots once
 // the realtime environment light is gone. Reproducing that here is what makes
 // the night pane dark instead of a grey glass box.
+//
+// These rules belong to the draw list, not to one template: RhiScene::update()
+// runs musicDraws(frame) on every frame for whichever template is loaded
+// (RhiScene.cpp:3525), so both admitted models — the assembly and the cassette —
+// take them. Gating them on the assembly left the cassette with its GLB
+// transmission (0.9 / 0.65) and an opaque Optical_Film.
+//
+// musicSelected: this preview has no selection channel, so the shell branch can
+// only reproduce Qt's unselected arm. Qt's selected arm (opacity 0.20 in detail
+// mode, 0.62 in archive, 0.14 in viewer, depthWrite off, Frosted_Polymer only)
+// depends on musicSelected (RhiScene.cpp:1501-1516) and stays with the OptionB
+// consumer work; fabricating a selection here would misreport the pane.
 function applyMusicDrawRules(material, part) {
   if (!material || !part) return;
   if (part === 'Titanium_Fasteners') {
@@ -182,7 +193,14 @@ function applyMusicDrawRules(material, part) {
   }
   if (ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0) {
     material.transmission = 0;
+    // Qt: side = instanced ? 0 : 2 (RhiScene.cpp:1506). Both templates here are
+    // hero draws, never instanced, so the hero value is the only one reachable.
     material.side = THREE.DoubleSide;
+    // Unselected arm of RhiScene.cpp:1503/1507-1509: transmission 0,
+    // transparent=false, depthWrite stays on, opacity 1. The selected fork
+    // (:1510-1515: 0.20 in detail mode, 0.62 in archive, 0.14 in viewer) needs
+    // Frosted_Polymer plus musicSelected; neither is available in this preview,
+    // so nothing may write those values here.
     material.transparent = false;
     material.depthWrite = true;
     material.opacity = 1;
@@ -355,13 +373,28 @@ let yawOffset = finiteNumber(query.get('yaw'), 0);
 // Qt NativeScene::m_detail (Qt/src/NativeSceneCamera.cpp:22,58,82,96-97) is a
 // 0..1 blend between the archive page (0) and the detail page (1); it is not a
 // boolean, so both the distance and the fog keep their Qt interpolation.
-// Default 0 = archive: this pane is mounted from launch by lib/basic/basic_hud.dart:407
-// on every BasicPhase, and the first page is BasicPhase.library
-// (lib/basic/basic_models.dart:339), i.e. Qt's setMode("archive")
-// (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
-// The detail composition arrives with ?detail=1, or later through
-// window.__rhineBasicScene.setMode('detail') once the host forwards BasicPhase.
+// The launch phase is NOT library: this pane is mounted from launch by
+// lib/basic/basic_hud.dart:407 on every BasicPhase, and that phase starts at
+// BasicPhase.boot (lib/basic/basic_models.dart:348 `this.phase = BasicPhase.boot,`,
+// lib/basic/siren_controller.dart:114 `BasicPhase _phase = BasicPhase.boot;`).
+// Qt composes boot through the same setMode entry point as the other pages
+// (Qt/src/NativeScene.cpp:165-198): :188 gives every non-detail string detail 0,
+// and Qt/src/NativeSceneCamera.cpp:101 holds the archive lens offset at zero for
+// m_mode == "boot" while the archive page keeps it.
+//
+// Boot therefore travels as an explicit third mode, never as an absent or
+// malformed detail value. An absent ?mode= keeps the archive framing this page
+// has always composed, and an unknown string is ignored rather than guessed.
+function resolveSceneMode(value) {
+  if (value === 'boot' || value === 'archive' || value === 'detail') return value;
+  return null;
+}
+let sceneMode = resolveSceneMode(query.get('mode')) || 'archive';
+// Qt derives the detail blend from the mode alone (NativeScene.cpp:188), so boot
+// and archive both ride at 0 and detail at 1; ?detail= stays the legacy creation
+// hint it always was, clamped and finite-guarded.
 let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
+if (sceneMode === 'boot') sceneDetail = 0;
 
 // Qt never snaps m_detail: every frame it moves a fixed fraction of the
 // remaining distance, blend = 1 - exp(-seconds * 2.8) with seconds clamped to
@@ -438,11 +471,14 @@ function postYaw() {
 
 // Qt/src/NativeSceneCamera.cpp:100-105: the browse composition shifts the
 // projection matrix by (0.16, 0.20) and fades that shift out once the detail
-// blend passes 0.25. Qt additionally zeroes it for cinema and m_mode == 'boot'
-// (:101); this page composes neither, so only the detail blend gates it.
-function applyArchiveLensShift(target, detail) {
+// blend passes 0.25. Qt zeroes the shift outright for cinema and for
+// m_mode == "boot" (:101); boot reaches this page as an explicit mode, so the
+// gate below is the actual camera mode rather than a comment about one. The
+// offset still travels only with the EASED detail, because m_mode is discrete
+// while m_detail moves (NativeSceneCamera.cpp:100).
+function applyArchiveLensShift(target, mode, detail) {
   const detailProgress = smooth((detail - 0.25) / 0.55);
-  const archiveOffset = 1 - detailProgress;
+  const archiveOffset = mode === 'boot' ? 0 : 1 - detailProgress;
   target.projectionMatrix.elements[8] += 0.16 * archiveOffset;
   target.projectionMatrix.elements[9] += 0.20 * archiveOffset;
   target.projectionMatrixInverse.copy(target.projectionMatrix).invert();
@@ -470,7 +506,7 @@ function applyView() {
   camera.near = NEAR_PLANE;
   camera.far = FAR_PLANE;
   camera.updateProjectionMatrix();
-  applyArchiveLensShift(camera, posedDetail);
+  applyArchiveLensShift(camera, sceneMode, posedDetail);
 
   // Qt/src/NativeSceneCamera.cpp:94-97: fog is measured from the RENDERED
   // eye/aim distance (not from the requested one) and blended by theme AND
@@ -659,7 +695,10 @@ function onModelLoaded(gltf) {
         materials[i].name = 'basic:' + (part || 'part');
         // Rules run before the theme snapshot: Qt replaces the fastener base
         // colour first, and the day/dark pair must snapshot that new day value.
-        if (modelKey === ASSEMBLY_MODEL) applyMusicDrawRules(materials[i], part);
+        // No model gate: musicDraws is applied to the loaded template every
+        // frame (RhiScene.cpp:3525), and both admitted templates use the same
+        // shell, film and fastener families.
+        applyMusicDrawRules(materials[i], part);
         prepareMaterialTheme(materials[i], part);
       }
     }
@@ -792,18 +831,18 @@ window.__rhineBasicScene = {
     applyView();
   },
   // Qt/src/NativeScene.cpp:165-197 owns the mode string (archive/detail/boot);
-  // RhiScene.cpp:3524 is only the consumer that turns it into detailMode. Only
-  // the two spellings this page can compose are accepted; an unknown string is
-  // ignored instead of guessed.
+  // RhiScene.cpp:3524 is only the consumer that turns it into detailMode. All
+  // three spellings are accepted so a boot host can forward BasicPhase.boot
+  // (lib/basic/basic_models.dart:348); nothing here selects boot on its own,
+  // and an unknown string is still ignored instead of guessed.
   // Note: Qt eases m_detail through the actor lift (NativeSceneUpdate.cpp:178-186,
   // blend 1-exp(-seconds*2.8)), so a real page switch takes ~1 s. This only moves
   // the target; stepDetailBlend() walks there at the same rate.
   setMode: function (mode) {
-    let next = null;
-    if (mode === 'detail') next = 1;
-    else if (mode === 'archive') next = 0;
-    if (next === null) return;
-    sceneDetail = next;
+    const known = resolveSceneMode(mode);
+    if (known === null) return;
+    sceneMode = known;
+    sceneDetail = known === 'detail' ? 1 : 0;
     applyView();
   },
   // One entry point for the live push from Dart: the platform view sends the
@@ -820,8 +859,10 @@ window.__rhineBasicScene = {
         changed = true;
       }
     }
-    if (next.mode === 'detail' || next.mode === 'archive') {
-      sceneDetail = next.mode === 'detail' ? 1 : 0;
+    const nextMode = resolveSceneMode(next.mode);
+    if (nextMode !== null) {
+      sceneMode = nextMode;
+      sceneDetail = nextMode === 'detail' ? 1 : 0;
       changed = true;
     }
     if (changed) applyView();
