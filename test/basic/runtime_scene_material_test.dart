@@ -648,11 +648,13 @@ void main() {
   });
 
   // F6 — the pane read as a grey glass box because the shell kept Qt's day
-  // transmission values. RhiScene::musicDraws() (RhiScene.cpp:1472-1578) zeroes
+  // transmission values. RhiScene::musicDraws() (RhiScene.cpp:1472-1571) zeroes
   // transmission for Frosted_Polymer / Ivory_Edges / Optical_Diffuser, paints
-  // Titanium_Fasteners near-black and thins the optical film; the cull itself
-  // stays the SceneAppearance card set because the export pruned the rest.
-  group('assembly cull and musicDraws shell rules', () {
+  // Titanium_Fasteners near-black and thins the optical film, and it runs on
+  // every frame of whichever template is loaded (RhiScene.cpp:3525). The cull
+  // stays the SceneAppearance card set because the export pruned the rest; the
+  // cassette additionally drops its own Carbon_Ink through ALWAYS_SKIP_PARTS.
+  group('both templates: draw-list cull and musicDraws rules', () {
     test('the assembly is culled by the SceneAppearance card set', () {
       // The export prunes Internal_Ceramic / Optical_Edges / Subsurface_Optics /
       // Optical_Film_Edge / Amber_Optical_Inlay before Qt loads the mesh
@@ -662,6 +664,17 @@ void main() {
       final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
       expect(loader, contains('const cullParts = HIDDEN_PARTS;'));
       expect(loader, contains('cullParts.indexOf(part) >= 0'));
+      // The predicate has two arms: the card set and the Carbon_Ink skip. Pinning
+      // only the first would let the ink layer render on the cassette while the
+      // family-set test below stayed green, because that test reads the
+      // constants rather than this condition (R3-M1).
+      expect(loader, contains('|| ALWAYS_SKIP_PARTS.indexOf(part) >= 0'),
+          reason: 'Carbon_Ink is culled by ALWAYS_SKIP_PARTS, not by HIDDEN_PARTS');
+      expect(
+          loader.contains('if (part && (cullParts.indexOf(part) >= 0 || '
+              'ALWAYS_SKIP_PARTS.indexOf(part) >= 0))'),
+          isTrue,
+          reason: 'the traverse must keep both arms in one condition');
       expect(loader.contains('ASSEMBLY_CULL_PARTS'), isFalse,
           reason: 'a four-name list keeps six parts that Qt pruned at export (Optical_Edges x3, Subsurface_Optics, Optical_Film_Edge x2)');
       expect(loader.contains('HIDDEN_PARTS.indexOf(part)'), isFalse,
@@ -750,6 +763,141 @@ void main() {
       expect(rules, contains("part.indexOf('Optical_Glass') === 0"));
       expect(rules, contains("part === 'Optical_Bridge_Glass'"));
       expect(rules, contains('material.opacity = OPTICAL_FILM_OPACITY;'));
+    });
+
+    test('both admitted models take the same draw rules', () {
+      // RhiScene::update() computes musicDraws(frame) for every frame of
+      // whichever template is loaded (RhiScene.cpp:3525); it never asks which
+      // GLB is mounted. Gating the port on the assembly left the cassette with
+      // its GLB transmission (0.9 / 0.65) and an opaque Optical_Film, which is
+      // the grey-glass-box defect this group exists for.
+      final String raw = _read(_rendererPath);
+      final String js = _stripJsComments(raw);
+      expect(js.contains('ASSEMBLY_MODEL'), isFalse,
+          reason: 'a template-named constant is how the gate came back last time');
+      expect(js.contains('modelKey ==='), isFalse);
+
+      final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
+      final int callAt = loader.indexOf('applyMusicDrawRules(materials[i], part);');
+      expect(callAt, greaterThanOrEqualTo(0));
+      final int lineStart = loader.lastIndexOf('\n', callAt) + 1;
+      final String callLine = loader.substring(lineStart, callAt).trim();
+      expect(callLine, isEmpty,
+          reason: 'the call must not be wrapped in a model condition: $callLine');
+      expect(loader.contains('if (modelKey'), isFalse);
+
+      // Both templates really are admitted, so the rule above is not vacuous.
+      expect(js.contains("'Assets/models/archive-assembly.glb'"), isTrue);
+      expect(js.contains("'Assets/models/archive-cassette.glb'"), isTrue);
+
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('auto draws = musicDraws(frame);'));
+      expect(qt.contains('musicDraws(frame) &&'), isFalse);
+    });
+
+    test('the shell branch reproduces only the unselected Qt arm', () {
+      // Qt's shell branch forks on selectedShell = Frosted_Polymer &&
+      // musicSelected (RhiScene.cpp:1500-1516). This preview has no selection
+      // channel, so it may only implement the unselected arm; writing the
+      // 0.20 / 0.62 / 0.14 opacities without a selection would misreport the
+      // pane. The selected arm stays with the OptionB consumer work.
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('const bool selectedShell = name == "Frosted_Polymer" && '
+          'd["musicSelected"].toBool();'));
+      expect(qt, contains('d["transparent"] = selectedShell;'));
+      expect(qt, contains('d["depthWrite"] = !selectedShell;'));
+      expect(qt, contains('opacity = detailMode ? 0.20 : 0.62;'));
+      expect(qt, contains('opacity = 0.14;'));
+
+      final String raw = _read(_rendererPath);
+      final String rules = _jsBlock(
+          _stripJsComments(raw), 'function applyMusicDrawRules(material, part) {');
+      expect(rules, contains('material.transparent = false;'));
+      expect(rules, contains('material.depthWrite = true;'));
+      expect(rules, contains('material.opacity = 1;'));
+      for (final String selectedValue in <String>['0.20', '0.62', '0.14']) {
+        expect(rules.contains(selectedValue), isFalse,
+            reason: 'selected-shell opacity $selectedValue must not appear '
+                'without a musicSelected input');
+      }
+      // The absence is documented where a reader will look for it.
+      expect(raw, contains('musicSelected'));
+      expect(raw, contains('RhiScene.cpp:1501-1516'));
+    });
+
+    test('both models cull to the same visible family set', () {
+      // The cull is the SceneAppearance card set for every template
+      // (renderer.js:669-680), so the cassette drops its own Carbon_Ink and the
+      // seven pruned families while keeping Optical_Film, exactly like the
+      // assembly. This mirror reads the shipped GLB node names and applies the
+      // renderer's own predicate; it does not execute three.js's traverse, and
+      // per-node multiplicity (Optical_Edges x3, Case_Engraving_Highlight x2) is
+      // therefore deliberately not asserted.
+      const Set<String> familyVocabulary = <String>{
+        'Frosted_Polymer',
+        'Ivory_Edges',
+        'Optical_Diffuser',
+        'Optical_Film',
+        'Index_Inlay',
+        'Case_Engraving',
+        'Case_Engraving_Highlight',
+        'Titanium_Fasteners',
+        'Moulded_Lettering',
+        'Internal_Ceramic',
+        'Optical_Edges',
+        'Subsurface_Optics',
+        'Optical_Film_Edge',
+        'Amber_Optical_Inlay',
+        'Champagne_Index',
+        'Printed_Label',
+        'Carbon_Ink',
+      };
+      const Set<String> visibleFamilies = <String>{
+        'Frosted_Polymer',
+        'Ivory_Edges',
+        'Optical_Diffuser',
+        'Optical_Film',
+        'Index_Inlay',
+        'Case_Engraving',
+        'Case_Engraving_Highlight',
+        'Titanium_Fasteners',
+        'Moulded_Lettering',
+      };
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      final Set<String> hidden = _jsStringList(js, 'const HIDDEN_PARTS = [');
+      final Set<String> alwaysSkip = _jsStringList(js, 'const ALWAYS_SKIP_PARTS = [');
+
+      // Every shipped node is 'carrier__Name.012' style, so normalising gives
+      // the family directly. Nothing is filtered by the vocabulary here: a
+      // family that a future GLB adds must fail this test instead of being
+      // silently dropped by the mirror (R3-S4).
+      Set<String> familiesIn(String model) => _glbNodeNames(model)
+          .map(_normalizePartName)
+          .where((String name) => name.isNotEmpty)
+          .toSet();
+
+      final Set<String> assembly = familiesIn('Assets/models/archive-assembly.glb');
+      final Set<String> cassette = familiesIn('Assets/models/archive-cassette.glb');
+
+      expect(assembly.difference(familyVocabulary), isEmpty,
+          reason: 'classify every family the assembly ships');
+      expect(cassette.difference(familyVocabulary), isEmpty,
+          reason: 'classify every family the cassette ships');
+
+      // Raw families: the cassette carries Carbon_Ink, the assembly does not.
+      expect(assembly, familyVocabulary.difference(<String>{'Carbon_Ink'}));
+      expect(cassette, familyVocabulary);
+
+      Set<String> visible(Set<String> families) =>
+          families.difference(hidden).difference(alwaysSkip);
+      expect(visible(assembly), visibleFamilies);
+      expect(visible(cassette), visibleFamilies,
+          reason: 'the cassette keeps Optical_Film and loses Carbon_Ink');
+      // The difference between the two models is real, not an artefact of the
+      // mirror: exactly one extra family is culled for the cassette.
+      expect(cassette.difference(assembly), <String>{'Carbon_Ink'});
+      expect(hidden.intersection(visibleFamilies), isEmpty);
     });
 
     test('the rules run before the day/dark snapshot', () {
@@ -846,7 +994,7 @@ void main() {
   });
 }
 
-/// Mirrors normalizePartName() in web/basic_preview/renderer.js:249-265 so the
+/// Mirrors normalizePartName() in web/basic_preview/renderer.js:316-332 so the
 /// asset test resolves node names exactly the way the renderer does.
 String _normalizePartName(String raw) {
   String name = raw.trim();

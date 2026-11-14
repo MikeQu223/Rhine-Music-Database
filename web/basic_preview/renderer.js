@@ -57,7 +57,7 @@ const SELECTION_COLOR = 0xe3b15c;
 const HIDDEN_PARTS = ['Internal_Ceramic', 'Optical_Edges', 'Subsurface_Optics', 'Optical_Film_Edge', 'Amber_Optical_Inlay', 'Champagne_Index', 'Printed_Label'];  // Qt/src/SceneAppearance.cpp:10-11
 const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 
-// RhiScene::musicDraws() (RhiScene.cpp:1472-1578) subtracts only four names
+// RhiScene::musicDraws() (RhiScene.cpp:1472-1571) subtracts only four names
 // because its input is already the pruned export: Champagne_Index and
 // Printed_Label are the two families the export keeps but the draw list drops,
 // while Optical_Edges / Subsurface_Optics / Optical_Film_Edge are gone before
@@ -65,7 +65,6 @@ const ALWAYS_SKIP_PARTS = ['Carbon_Ink'];  // Qt/src/SceneAppearance.cpp:66-68
 // RhiScene.cpp:1475-1476 predates that pruning. Optical_Film is kept on both
 // sides and is the one film family that must survive the cull.
 const ASSEMBLY_SHELL_PARTS = ['Frosted_Polymer', 'Ivory_Edges', 'Optical_Diffuser'];  // RhiScene.cpp:1486-1487
-const ASSEMBLY_MODEL = 'Assets/models/archive-assembly.glb';
 const FASTENER_DAY_COLOR = { r: 0.065, g: 0.075, b: 0.08 };      // RhiScene.cpp:1488-1491
 const OPTICAL_FILM_OPACITY = 0.35;                               // RhiScene.cpp:1492-1499
 
@@ -165,6 +164,18 @@ function darkHexFor(part) {
 // fasteners get a baked near-black base so they cannot read as white dots once
 // the realtime environment light is gone. Reproducing that here is what makes
 // the night pane dark instead of a grey glass box.
+//
+// These rules belong to the draw list, not to one template: RhiScene::update()
+// runs musicDraws(frame) on every frame for whichever template is loaded
+// (RhiScene.cpp:3525), so both admitted models — the assembly and the cassette —
+// take them. Gating them on the assembly left the cassette with its GLB
+// transmission (0.9 / 0.65) and an opaque Optical_Film.
+//
+// musicSelected: this preview has no selection channel, so the shell branch can
+// only reproduce Qt's unselected arm. Qt's selected arm (opacity 0.20 in detail
+// mode, 0.62 in archive, 0.14 in viewer, depthWrite off, Frosted_Polymer only)
+// depends on musicSelected (RhiScene.cpp:1501-1516) and stays with the OptionB
+// consumer work; fabricating a selection here would misreport the pane.
 function applyMusicDrawRules(material, part) {
   if (!material || !part) return;
   if (part === 'Titanium_Fasteners') {
@@ -182,7 +193,14 @@ function applyMusicDrawRules(material, part) {
   }
   if (ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0) {
     material.transmission = 0;
+    // Qt: side = instanced ? 0 : 2 (RhiScene.cpp:1506). Both templates here are
+    // hero draws, never instanced, so the hero value is the only one reachable.
     material.side = THREE.DoubleSide;
+    // Unselected arm of RhiScene.cpp:1503/1507-1509: transmission 0,
+    // transparent=false, depthWrite stays on, opacity 1. The selected fork
+    // (:1510-1515: 0.20 in detail mode, 0.62 in archive, 0.14 in viewer) needs
+    // Frosted_Polymer plus musicSelected; neither is available in this preview,
+    // so nothing may write those values here.
     material.transparent = false;
     material.depthWrite = true;
     material.opacity = 1;
@@ -677,7 +695,10 @@ function onModelLoaded(gltf) {
         materials[i].name = 'basic:' + (part || 'part');
         // Rules run before the theme snapshot: Qt replaces the fastener base
         // colour first, and the day/dark pair must snapshot that new day value.
-        if (modelKey === ASSEMBLY_MODEL) applyMusicDrawRules(materials[i], part);
+        // No model gate: musicDraws is applied to the loaded template every
+        // frame (RhiScene.cpp:3525), and both admitted templates use the same
+        // shell, film and fastener families.
+        applyMusicDrawRules(materials[i], part);
         prepareMaterialTheme(materials[i], part);
       }
     }
