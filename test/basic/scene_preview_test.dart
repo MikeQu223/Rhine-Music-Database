@@ -7,10 +7,14 @@
 // gradle, so RED and GREEN are both unexecuted here. Planned entry point:
 //   flutter test test/basic/scene_preview_test.dart
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/scene_preview.dart';
 
@@ -358,10 +362,12 @@ void main() {
         source.contains('void didUpdateWidget(_BasicSceneHost oldWidget)'),
         isTrue,
       );
+      // One channel per view id, so a push can only reach the view it names.
       expect(
-        source.contains("await channel.invokeMethod<void>('setScene'"),
+        source.contains("channelFor(viewId).invokeMethod<void>('setScene'"),
         isTrue,
       );
+      expect(source.contains('basicSceneChannelFor(viewId)'), isTrue);
       expect(source.contains("'viewId': viewId"), isTrue);
       expect(source.contains("update['theme'] = widget.params.theme;"), isTrue);
       expect(source.contains("update['mode'] = widget.params.mode;"), isTrue);
@@ -372,10 +378,61 @@ void main() {
     });
 
     test('re-asserts the Dart state once the scene is ready', () {
-      final String ready = _blockAfter(source, 'case BasicSceneEventKind.ready:');
+      // _blockAfter stops at the first brace-balanced close, which is the end of
+      // the inner setState call, so the push that follows it would fall outside
+      // the slice. The ready case ends at the last break that precedes the next
+      // case label; the first break inside it is the 'if (_ready) break;'
+      // early exit, which would cut the slice down to two lines (R2-M3).
+      final int at = source.indexOf('case BasicSceneEventKind.ready:');
+      expect(at, isNonNegative);
+      final int nextCase = source.indexOf('case BasicSceneEventKind.error:', at);
+      expect(nextCase, greaterThan(at));
+      final int terminator = source.lastIndexOf('break;', nextCase);
+      expect(terminator, greaterThan(at));
+      final String ready = source.substring(at, terminator);
+      expect(ready, contains("case BasicSceneEventKind.ready:"));
       expect(ready.contains('_pushScene(<String, Object?>{'), isTrue);
       expect(ready.contains("'theme': widget.params.theme"), isTrue);
       expect(ready.contains("'mode': widget.params.mode"), isTrue);
+      // The re-assertion happens after readiness flips, not before it.
+      expect(ready.indexOf('_pushScene('), greaterThan(ready.indexOf('setState(')));
+    });
+
+    test('a replaced view cannot inherit the old banner or failure report', () {
+      // Every creation path is preceded by a rebuild that already applied the
+      // reset, so clearing the banner needs no repaint of its own (R2-S6 — the
+      // earlier deferred repaint was unreachable and was removed).
+      final String created =
+          _blockAfter(source, 'void _onPlatformViewCreated(int id) {');
+      expect(created.contains('_resetViewLifecycle();'), isTrue);
+      expect(
+        created.indexOf('_resetViewLifecycle();'),
+        lessThan(created.indexOf('BasicSceneBridge.attach(id, _handleEvent);')),
+      );
+      expect(created.contains('addPostFrameCallback'), isFalse,
+          reason: 'the tree is being built here; a repaint must come from '
+              'state that the rebuild already applies');
+
+      final String reset = _blockAfter(source, 'void _resetViewLifecycle() {');
+      for (final String cleared in <String>[
+        '_ready = false;',
+        '_readyLogged = false;',
+        '_failureReported = false;',
+        '_error = null;',
+      ]) {
+        expect(reset, contains(cleared));
+      }
+      expect(reset.contains('_assetChecked'), isFalse,
+          reason: 'the asset gate is structural and survives a view lifecycle');
+      expect(reset.contains('_assetMissing'), isFalse);
+
+      // The keyed model swap is the path that carries a live banner into a
+      // replacement, and it resets before re-running the gate.
+      final String update = _blockAfter(source, 'void didUpdateWidget(');
+      final int resetAt = update.indexOf('_resetViewLifecycle();');
+      final int gateAt = update.indexOf('unawaited(_verifyBundledModel());');
+      expect(resetAt, greaterThanOrEqualTo(0));
+      expect(gateAt, greaterThan(resetAt));
     });
 
     test('boot is opt-in per mount and still pushes without remounting', () {
@@ -396,11 +453,32 @@ void main() {
       expect(source.contains("update['mode'] = widget.params.mode;"), isTrue);
     });
 
-    test('swallows dispose races instead of throwing into the UI', () {
+    test('a failed push is attributed to the generation that sent it', () {
+      // The bridge stopped swallowing: a silent catch is what made a torn-down
+      // view look like an applied update (F1-I5). The host catches instead,
+      // and only reports the failure if its view/generation is still current.
       final String applyScene =
           _blockAfter(source, 'static Future<void> applyScene(');
-      expect(applyScene.contains('on PlatformException'), isTrue);
-      expect(applyScene.contains('on MissingPluginException'), isTrue);
+      expect(applyScene.contains('on PlatformException'), isFalse);
+      expect(applyScene.contains('on MissingPluginException'), isFalse);
+
+      final String push = _blockAfter(source, 'Future<void> _applyScene(');
+      expect(push.contains('} catch (error) {'), isTrue);
+      expect(
+        push.contains(
+          'if (_viewId != viewId || _pushGeneration != generation) return;',
+        ),
+        isTrue,
+      );
+      expect(push.contains('basic scene update failed view='), isTrue);
+      // Repeated identical failures must not spam the log, and the key may not
+      // embed the generation: that changes on every push, so it could never
+      // match a previous line (R2-S3).
+      expect(push.contains(r"final String signature = 'view=$viewId $error';"), isTrue);
+      expect(push.contains('if (signature == _lastPushFailure) return;'), isTrue);
+      expect(push.contains('if (bounded == _lastPushFailure) return;'), isFalse);
+      expect(push.contains('debugPrint(bounded)'), isTrue);
+      expect(source.contains('_pushGeneration++;'), isTrue);
     });
   });
 
@@ -627,17 +705,495 @@ void main() {
 
     test('the host logs once per view, inside the ready branch only', () {
       final String source = _read('lib/basic/scene_preview.dart');
-      expect(RegExp(r'debugPrint\(').allMatches(source).length, 1);
+      // Exactly two sites by design: the once-per-view ready metrics line, and
+      // the bounded, de-duplicated update-failure line added for F1-I5.
+      expect(RegExp(r'debugPrint\(').allMatches(source).length, 2);
       final String handler = _blockAfter(source, 'void _handleEvent(BasicSceneEvent event) {');
       expect(handler, contains('if (!_readyLogged) {'));
       expect(handler, contains('debugPrint(basicSceneReadyMetricsLine(event));'));
       final int logAt = handler.indexOf('debugPrint(');
-      expect(logAt, greaterThan(handler.indexOf('setState(() => _ready = true);')));
+      expect(logAt, greaterThan(handler.indexOf('setState(() {')));
       expect(logAt, greaterThan(handler.indexOf('_pushScene(<String, Object?>{')));
       expect(logAt, greaterThan(handler.indexOf('widget.onReady?.call(true);')));
       expect(logAt, lessThan(handler.indexOf('case BasicSceneEventKind.error:')));
       final String created = _blockAfter(source, 'void _onPlatformViewCreated(int id) {');
-      expect(created, contains('_readyLogged = false;'));
+      // Every created view routes through the same reset, so a same-model
+      // recreation cannot inherit a stale banner or a spent failure report.
+      expect(created, contains('_resetViewLifecycle();'));
+      final String reset = _blockAfter(source, 'void _resetViewLifecycle() {');
+      expect(reset, contains('_readyLogged = false;'));
+      expect(reset, contains('_error = null;'));
+      expect(reset, contains('_failureReported = false;'));
+      // The failure line is neither per frame nor unbounded.
+      final String push = _blockAfter(source, 'Future<void> _applyScene(');
+      expect(push, contains('if (signature == _lastPushFailure) return;'));
+      expect(
+        source,
+        contains('const int basicSceneUpdateFailureMaxLength = 240;'),
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // ATOM2: the widget seam, not a source grep.
+  //
+  // The groups above read the implementation as text. The failures this atom
+  // fixes (two live views, a torn-down view's late events, a stale async
+  // failure) only exist once a real AndroidView is created and real channel
+  // messages travel, so this group mounts the production widget over the
+  // engine's own platform-view protocol and the per-view method channels.
+  // ---------------------------------------------------------------------
+  group('ScenePreview over the real platform-view seam', () {
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<int> created;
+    late Map<int, List<MethodCall>> pushes;
+    late Map<int, Future<Object?> Function(MethodCall call)> answers;
+    late List<String> logs;
+    late List<bool> readiness;
+    late DebugPrintCallback originalDebugPrint;
+
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      created = <int>[];
+      pushes = <int, List<MethodCall>>{};
+      answers = <int, Future<Object?> Function(MethodCall call)>{};
+      logs = <String>[];
+      readiness = <bool>[];
+      // flutter_test ships no AssetManifest.bin, so the host's asset gate reads
+      // through this seam (see basicSceneAvailableAssets in scene_preview.dart).
+      basicSceneAvailableAssets = () async => <String>{
+            basicSceneDefaultModel,
+            basicSceneCassetteModel,
+          };
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (MethodCall call) async {
+          switch (call.method) {
+            case 'create':
+              final Map<Object?, Object?> args =
+                  call.arguments as Map<Object?, Object?>;
+              final int id = args['id']! as int;
+              created.add(id);
+              // Seed the list: a view that has not reported ready yet receives
+              // no push, and asserting on a missing key would compare null
+              // against isEmpty rather than an empty list (R2-M2).
+              pushes[id] = <MethodCall>[];
+              expect(args['viewType'], basicSceneViewType);
+              // A real BasicSceneView would register its channel in init{}; the
+              // mock native side registers the same per-view name here so the
+              // Dart bridge really has a peer to talk to.
+              messenger.setMockMethodCallHandler(
+                MethodChannel(basicSceneChannelFor(id)),
+                (MethodCall push) async {
+                  pushes[id]!.add(push);
+                  final Future<Object?> Function(MethodCall call)? answer =
+                      answers[id];
+                  return answer == null ? null : answer(push);
+                },
+              );
+              return id;
+            case 'resize':
+              return 0;
+            default:
+              return null;
+          }
+        },
+      );
+    });
+
+    tearDown(() {
+      debugPrint = originalDebugPrint;
+      debugDefaultTargetPlatformOverride = null;
+      basicSceneAvailableAssets = defaultBasicSceneAvailableAssets;
+      BasicSceneBridge.detachAll();
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final int id in created) {
+        messenger.setMockMethodCallHandler(
+          MethodChannel(basicSceneChannelFor(id)),
+          null,
+        );
+      }
+    });
+
+    Widget volume(List<Widget> previews) {
+      return MediaQuery(
+        data: const MediaQueryData(size: Size(320, 240)),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(mainAxisSize: MainAxisSize.min, children: previews),
+        ),
+      );
+    }
+
+    Widget preview({
+      required Key key,
+      required String songId,
+      double theme = 0.25,
+      String model = basicSceneDefaultModel,
+      String mode = basicSceneArchiveMode,
+    }) {
+      return SizedBox(
+        width: 120,
+        height: 90,
+        child: ScenePreview(
+          key: key,
+          songId: songId,
+          albumId: 'album-$songId',
+          model: model,
+          theme: theme,
+          mode: mode,
+          onReady: readiness.add,
+        ),
+      );
+    }
+
+    /// Delivers one native event on the view's own channel and lets the widget
+    /// rebuild. Written this way because the test binding's fake async only
+    /// advances microtasks when it is pumped.
+    Future<void> emit(
+      WidgetTester tester,
+      int viewId,
+      String method, [
+      Map<String, Object?> payload = const <String, Object?>{},
+    ]) async {
+      final Future<ByteData?> answer = messenger.handlePlatformMessage(
+        basicSceneChannelFor(viewId),
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall(method, <String, Object?>{'viewId': viewId, ...payload}),
+        ),
+        (ByteData? data) {},
+      );
+      await tester.pump();
+      await answer;
+      await tester.pump();
+    }
+
+    testWidgets('two live views are two platform views on two channels',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(volume(<Widget>[
+        preview(key: const ValueKey<String>('a'), songId: 'a'),
+      ]));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 1);
+      final int a = created.single;
+      expect(pushes[a], isEmpty,
+          reason: 'a view that never reported ready cannot be pushed to');
+
+      await tester.pumpWidget(volume(<Widget>[
+        preview(key: const ValueKey<String>('a'), songId: 'a'),
+        preview(key: const ValueKey<String>('b'), songId: 'b', theme: 0.75),
+      ]));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 2);
+      final int b = created[1];
+      expect(b, isNot(a));
+
+      await emit(tester, a, 'ready', <String, Object?>{'meshes': 10});
+      expect(pushes[a]!.single.arguments, <String, Object?>{
+        'viewId': a,
+        'theme': 0.25,
+        'mode': basicSceneArchiveMode,
+      });
+      // The other live view is untouched: with one shared channel the newest
+      // view would have stolen this push (F1-I2).
+      expect(pushes[b], isEmpty);
+
+      await emit(tester, b, 'ready');
+      expect(pushes[b]!.single.arguments['theme'], 0.75);
+      expect(pushes[a]!.length, 1);
+    });
+
+    testWidgets('a change before ready is replayed once with the latest values',
+        (WidgetTester tester) async {
+      Widget tree(double theme, String mode) => volume(<Widget>[
+            preview(
+              key: const ValueKey<String>('a'),
+              songId: 'a',
+              theme: theme,
+              mode: mode,
+            ),
+          ]);
+
+      await tester.pumpWidget(tree(0.2, basicSceneBootMode));
+      await tester.pump();
+      await tester.pump();
+      final int a = created.single;
+
+      // Still loading: the page cannot accept the mode yet, and the update must
+      // not turn into a reload.
+      await tester.pumpWidget(tree(0.9, basicSceneDetailMode));
+      await tester.pump();
+      expect(created.length, 1, reason: 'a mode change is a push, not a remount');
+      expect(pushes[a], isEmpty);
+
+      await emit(tester, a, 'ready');
+      expect(pushes[a]!.length, 1);
+      expect(pushes[a]!.single.arguments, <String, Object?>{
+        'viewId': a,
+        'theme': 0.9,
+        'mode': basicSceneDetailMode,
+      });
+
+      // Once ready, only changed fields travel: theme and mode both move here so
+      // the push really carries a mode (a same-mode push carries none, R2-M1).
+      await tester.pumpWidget(tree(0.1, basicSceneArchiveMode));
+      await tester.pump();
+      expect(pushes[a]!.length, 2);
+      expect(pushes[a]!.last.arguments['theme'], 0.1);
+      expect(pushes[a]!.last.arguments['mode'], basicSceneArchiveMode);
+    });
+
+    testWidgets("a recreated view ignores the torn-down view's late events",
+        (WidgetTester tester) async {
+      Widget tree(String model) => volume(<Widget>[
+            preview(
+              key: const ValueKey<String>('a'),
+              songId: 'a',
+              model: model,
+            ),
+          ]);
+
+      await tester.pumpWidget(tree(basicSceneDefaultModel));
+      await tester.pump();
+      await tester.pump();
+      final int old = created.single;
+      await emit(tester, old, 'ready');
+      expect(readiness, <bool>[true]);
+
+      // A different GLB means a different platform view (the AndroidView key),
+      // and the old handler must not stay attached to the new view's slot.
+      await tester.pumpWidget(tree(basicSceneCassetteModel));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 2);
+      final int fresh = created[1];
+      expect(pushes[fresh], isEmpty);
+
+      await emit(tester, old, 'error', <String, Object?>{'message': 'torn down'});
+      await emit(tester, old, 'ready');
+      expect(readiness, <bool>[true], reason: 'the dead view cannot report again');
+      expect(find.textContaining('3D 场景不可用'), findsNothing);
+      expect(pushes[fresh], isEmpty);
+
+      // A stale event can also arrive on the live channel while naming the dead
+      // view; the bridge drops it on viewId before the host sees it.
+      await emit(tester, fresh, 'ready', <String, Object?>{'viewId': old});
+      expect(readiness, <bool>[true]);
+      expect(pushes[fresh], isEmpty);
+
+      await emit(tester, fresh, 'ready');
+      expect(pushes[fresh]!.single.arguments['viewId'], fresh);
+    });
+
+    testWidgets('a failed push is logged once and does not kill the view',
+        (WidgetTester tester) async {
+      final Completer<Object?> gate = Completer<Object?>();
+      Widget tree(double theme) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', theme: theme),
+          ]);
+
+      await tester.pumpWidget(tree(0.4));
+      await tester.pump();
+      await tester.pump();
+      final int a = created.single;
+      await emit(tester, a, 'ready');
+
+      answers[a] = (MethodCall call) => gate.future;
+      await tester.pumpWidget(tree(0.6));
+      await tester.pump();
+      expect(pushes[a]!.length, 2);
+
+      gate.completeError(PlatformException(code: 'renderer_gone', message: 'gone'));
+      await tester.pump();
+
+      final Iterable<String> failures = logs.where(
+        (String line) => line.contains('basic scene update failed'),
+      );
+      expect(failures.length, 1);
+      expect(failures.single, contains('view=$a'));
+      expect(failures.single, contains('generation='));
+      // Fail closed only on the asset gate: a runtime failure is a banner, and
+      // the view keeps working (F1-I4).
+      expect(find.textContaining('3D 场景不可用'), findsNothing);
+      expect(find.byType(AndroidView), findsOneWidget);
+
+      // The same failure on a later generation is still one line: the dedupe
+      // key is the failure itself, not the generation-stamped line (R2-S3).
+      answers[a] = (MethodCall call) async => throw PlatformException(
+            code: 'renderer_gone',
+            message: 'gone',
+          );
+      await tester.pumpWidget(tree(0.2));
+      await tester.pump();
+      expect(pushes[a]!.length, 3);
+      expect(failures.length, 1,
+          reason: 'a repeated failure is de-duplicated, not re-logged');
+
+      answers.remove(a);
+      await tester.pumpWidget(tree(0.1));
+      await tester.pump();
+      expect(pushes[a]!.length, 4);
+      expect(find.byType(AndroidView), findsOneWidget);
+    });
+
+    testWidgets('a failure that lands after the view is gone is not reported',
+        (WidgetTester tester) async {
+      final Completer<Object?> gate = Completer<Object?>();
+      Widget tree(double theme) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', theme: theme),
+          ]);
+
+      await tester.pumpWidget(tree(0.4));
+      await tester.pump();
+      await tester.pump();
+      final int a = created.single;
+      await emit(tester, a, 'ready');
+
+      answers[a] = (MethodCall call) => gate.future;
+      await tester.pumpWidget(tree(0.6));
+      await tester.pump();
+
+      await tester.pumpWidget(volume(const <Widget>[]));
+      await tester.pump();
+      gate.completeError(PlatformException(code: 'renderer_gone'));
+      await tester.pump();
+
+      expect(
+        logs.where((String line) => line.contains('basic scene update failed')),
+        isEmpty,
+      );
+    });
+
+    testWidgets('a scene error is a banner and a later ready clears it',
+        (WidgetTester tester) async {
+      Widget tree(double theme) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', theme: theme),
+          ]);
+
+      await tester.pumpWidget(tree(0.4));
+      await tester.pump();
+      await tester.pump();
+      final int a = created.single;
+      await emit(tester, a, 'error', <String, Object?>{'message': 'webgl lost'});
+      expect(find.textContaining('3D 场景不可用'), findsOneWidget);
+      // The view is not unmounted, so recovery is actually reachable.
+      expect(find.byType(AndroidView), findsOneWidget);
+
+      await emit(tester, a, 'ready');
+      expect(find.textContaining('3D 场景不可用'), findsNothing);
+      expect(readiness, <bool>[false, true]);
+    });
+
+    testWidgets('a model change re-runs the asset gate',
+        (WidgetTester tester) async {
+      // Only the assembly is bundled. Swapping to the cassette must fail closed
+      // instead of mounting a view that would 404, and the previous model's
+      // "present" answer may not be carried over (R2-S1).
+      basicSceneAvailableAssets = () async => <String>{basicSceneDefaultModel};
+      Widget tree(String model) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', model: model),
+          ]);
+
+      await tester.pumpWidget(tree(basicSceneDefaultModel));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 1);
+      expect(find.byType(AndroidView), findsOneWidget);
+
+      await tester.pumpWidget(tree(basicSceneCassetteModel));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 1, reason: 'the absent model never mounts');
+      expect(find.byType(AndroidView), findsNothing);
+      expect(find.textContaining('资源清单中缺少'), findsOneWidget);
+      expect(readiness, <bool>[false]);
+    });
+
+    testWidgets('a blocked asset gate recovers on a model that is bundled',
+        (WidgetTester tester) async {
+      // The gate must not be a tombstone: a mount that failed closed has to be
+      // able to come back once a bundled model is requested (R2-S5).
+      basicSceneAvailableAssets = () async => <String>{};
+      Widget tree(String model) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', model: model),
+          ]);
+
+      await tester.pumpWidget(tree(basicSceneDefaultModel));
+      await tester.pump();
+      await tester.pump();
+      expect(created, isEmpty);
+      expect(find.byType(AndroidView), findsNothing);
+      expect(find.textContaining('资源清单中缺少'), findsOneWidget);
+      // A blocked gate reports the failure once, like any other mount failure.
+      expect(readiness, <bool>[false]);
+
+      basicSceneAvailableAssets = () async => <String>{basicSceneCassetteModel};
+      await tester.pumpWidget(tree(basicSceneCassetteModel));
+      await tester.pump();
+      await tester.pump();
+      expect(created.length, 1, reason: 'the bundled model mounts');
+      expect(find.byType(AndroidView), findsOneWidget);
+      expect(find.textContaining('资源清单中缺少'), findsNothing);
+      expect(readiness, <bool>[false], reason: 'the mount is not ready yet');
+
+      await emit(tester, created.single, 'ready');
+      expect(readiness, <bool>[false, true]);
+      expect(pushes[created.single]!.last.arguments, <String, Object?>{
+        'viewId': created.single,
+        'theme': 0.25,
+        'mode': basicSceneArchiveMode,
+      });
+    });
+
+    testWidgets('a recreated view starts without the old banner',
+        (WidgetTester tester) async {
+      // An error belongs to the view that raised it. The keyed model swap resets
+      // the lifecycle before the replacement is created, so the stale banner is
+      // gone even though the new view never reports anything (R2-S6).
+      Widget tree(String model) => volume(<Widget>[
+            preview(key: const ValueKey<String>('a'), songId: 'a', model: model),
+          ]);
+
+      await tester.pumpWidget(tree(basicSceneDefaultModel));
+      await tester.pump();
+      await tester.pump();
+      final int first = created.single;
+      await emit(tester, first, 'error', <String, Object?>{
+        'message': 'render process gone',
+      });
+      expect(find.textContaining('3D 场景不可用'), findsOneWidget);
+
+      await tester.pumpWidget(tree(basicSceneCassetteModel));
+      await tester.pump();
+      await tester.pump();
+      // One more pump so the re-run asset gate can mount the replacement.
+      await tester.pump();
+      expect(created.length, 2);
+      expect(find.textContaining('3D 场景不可用'), findsNothing);
+      expect(find.byType(AndroidView), findsOneWidget);
+      expect(readiness, <bool>[false], reason: 'the new view is not ready yet');
+      expect(pushes[created.last], isEmpty, reason: 'no push before ready');
+    });
+
+    testWidgets('a missing asset keeps the platform view unmounted',
+        (WidgetTester tester) async {
+      basicSceneAvailableAssets = () async => <String>{};
+      await tester.pumpWidget(volume(<Widget>[
+        preview(key: const ValueKey<String>('a'), songId: 'a'),
+      ]));
+      await tester.pump();
+      await tester.pump();
+      expect(created, isEmpty);
+      expect(find.byType(AndroidView), findsNothing);
+      expect(find.textContaining('资源清单中缺少'), findsOneWidget);
+      expect(readiness, <bool>[false]);
     });
   });
 }

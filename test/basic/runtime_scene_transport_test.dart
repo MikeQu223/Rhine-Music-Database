@@ -5,8 +5,11 @@
 // exists to catch. Written only: this worktree forbids dart/flutter/gradle and
 // no device is attached, so RED/GREEN are both unexecuted here.
 
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/scene_preview.dart';
 
@@ -45,6 +48,10 @@ String _jsBlock(String source, String marker) {
 }
 
 void main() {
+  // The bridge group below drives the real binary messenger, which needs the
+  // test binding (and the platform channels) installed before any test runs.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   final String dart = _read(_dartPath);
   final String kotlin = _stripKotlinComments(_read(_kotlinPath));
   final String js = _stripJsComments(_read(_rendererPath));
@@ -61,8 +68,36 @@ void main() {
       expect(basicSceneViewType, 'rhine/basic_scene');
     });
 
+    test('the per-view channel name is derived the same way on both sides', () {
+      // One channel per platform view: the native suffix must be the same id
+      // Dart appends, otherwise a mounted view would never hear its own pushes.
+      expect(basicSceneChannelFor(7), 'rhine.music.database/basic_scene/7');
+      // Raw strings: the literals themselves contain Dart interpolation syntax.
+      expect(
+        dart.contains(
+          r"String basicSceneChannelFor(int viewId) => '$basicSceneChannel/$viewId';",
+        ),
+        isTrue,
+      );
+      expect(
+        kotlin.contains(
+          r'fun channelName(viewId: Int): String = "${BasicSceneView.CHANNEL}/$viewId"',
+        ),
+        isTrue,
+      );
+      expect(
+        kotlin.contains(
+          'MethodChannel(messenger, BasicSceneAssets.channelName(viewId))',
+        ),
+        isTrue,
+      );
+      // The shared literal stays the base of both sides.
+      expect(basicSceneChannel, 'rhine.music.database/basic_scene');
+    });
+
     test('Dart sends setScene and Kotlin answers it', () {
-      expect(dart.contains("invokeMethod<void>('setScene'"), isTrue);
+      expect(dart.contains("channelFor(viewId).invokeMethod<void>('setScene'"),
+          isTrue);
       expect(kotlin.contains('"setScene" -> {'), isTrue);
       // An unhandled method would fall through Kotlin's else branch and come
       // back as a MissingPluginException instead of a silent success.
@@ -182,6 +217,178 @@ void main() {
       final String setScene = _jsBlock(js, 'setScene: function (next) {');
       expect(setScene.contains('clamp01(value)'), isTrue);
       expect(setScene.contains('Number.isFinite(value)'), isTrue);
+    });
+  });
+
+// ---------------------------------------------------------------------
+  // ATOM2: the native host's half of the readiness contract.
+  //
+  // The widget group proves the Dart side; the Kotlin side cannot run here, so
+  // its shape is pinned: hold the newest theme/mode until the page is ready,
+  // then replay once on the UI thread instead of reloading the WebView.
+  // ---------------------------------------------------------------------
+  group('the native host replays instead of reloading', () {
+    test('readiness is remembered, and pushes wait for it', () {
+      expect(kotlin.contains('private var sceneReady = false'), isTrue);
+      expect(kotlin.contains('private var pendingSceneReplay = false'), isTrue);
+      expect(kotlin.contains('if (sceneReady) {'), isTrue);
+      expect(kotlin.contains('pendingSceneReplay = true'), isTrue);
+      expect(kotlin.contains('private fun pushScene()'), isTrue);
+      expect(kotlin.contains('private fun replayPendingScene()'), isTrue);
+      expect(kotlin.contains('if (!pendingSceneReplay) return'), isTrue);
+    });
+
+    test('the replay runs on the UI thread before ready reaches Dart', () {
+      final String dispatch =
+          _blockOf(kotlin, 'private fun dispatch(type: String, payload: Map<String, Any?>)');
+      final int post = dispatch.indexOf('mainHandler.post {');
+      final int replay = dispatch.indexOf('replayPendingScene()');
+      final int invoke = dispatch.indexOf('channel?.invokeMethod(type, outgoing)');
+      expect(post, greaterThanOrEqualTo(0));
+      // evaluateJavascript is illegal on the JS bridge thread that reports
+      // ready, so the replay may only happen inside the posted block.
+      expect(replay, greaterThan(post));
+      expect(invoke, greaterThan(replay));
+    });
+
+    test('setScene never reloads or remounts the page', () {
+      final String setScene = _blockOf(kotlin, '"setScene" -> {');
+      expect(setScene.contains('loadUrl'), isFalse);
+      expect(setScene.contains('reload()'), isFalse);
+      expect(setScene.contains('pushScene()'), isTrue);
+      // A wrong target is a caller bug, not a silent no-op.
+      expect(setScene.contains('wrong_view'), isTrue);
+      expect(setScene.contains('result.success(null)'), isTrue,
+          reason: 'the addressed view still reports success');
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // ATOM2: the real binary messenger, not a source grep.
+  //
+  // Everything above reads the three files as text. That cannot tell whether
+  // two mounted views actually end up on two channel names, so this group
+  // drives the same messenger production uses and captures real payloads.
+  // ---------------------------------------------------------------------
+  group('the bridge routes each view over its own channel', () {
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final Map<int, List<MethodCall>> outgoing = <int, List<MethodCall>>{};
+    final Map<int, List<BasicSceneEvent>> received =
+        <int, List<BasicSceneEvent>>{};
+
+    void mockChannel(int viewId) {
+      outgoing.putIfAbsent(viewId, () => <MethodCall>[]);
+      messenger.setMockMethodCallHandler(
+        MethodChannel(basicSceneChannelFor(viewId)),
+        (MethodCall call) async {
+          outgoing[viewId]!.add(call);
+          return null;
+        },
+      );
+    }
+
+    Future<void> deliver(
+      int viewId,
+      String method, [
+      Map<String, Object?> payload = const <String, Object?>{},
+    ]) async {
+      await messenger.handlePlatformMessage(
+        basicSceneChannelFor(viewId),
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall(method, <String, Object?>{'viewId': viewId, ...payload}),
+        ),
+        (ByteData? data) {},
+      );
+    }
+
+    setUp(() {
+      outgoing.clear();
+      received.clear();
+      BasicSceneBridge.detachAll();
+      mockChannel(101);
+      mockChannel(202);
+    });
+
+    tearDown(() {
+      BasicSceneBridge.detachAll();
+      for (final int viewId in <int>[101, 202, 303]) {
+        messenger.setMockMethodCallHandler(
+          MethodChannel(basicSceneChannelFor(viewId)),
+          null,
+        );
+      }
+    });
+
+    test('setScene reaches only the view it names', () async {
+      await BasicSceneBridge.applyScene(101, <String, Object?>{'theme': 0.5});
+      expect(outgoing[101]!.length, 1);
+      expect(outgoing[101]!.single.method, 'setScene');
+      expect(outgoing[101]!.single.arguments, <String, Object?>{
+        'viewId': 101,
+        'theme': 0.5,
+      });
+      // The second view is mounted the whole time and must stay untouched.
+      expect(outgoing[202], isEmpty);
+
+      await BasicSceneBridge.applyScene(202, <String, Object?>{'mode': 'boot'});
+      expect(outgoing[101]!.length, 1);
+      expect(outgoing[202]!.single.arguments, <String, Object?>{
+        'viewId': 202,
+        'mode': 'boot',
+      });
+    });
+
+    test('an event on one view channel never reaches another listener',
+        () async {
+      BasicSceneBridge.attach(101, (BasicSceneEvent event) {
+        received.putIfAbsent(101, () => <BasicSceneEvent>[]).add(event);
+      });
+      BasicSceneBridge.attach(202, (BasicSceneEvent event) {
+        received.putIfAbsent(202, () => <BasicSceneEvent>[]).add(event);
+      });
+
+      await deliver(101, 'ready', <String, Object?>{'meshes': 10});
+      expect(received[101]!.single.meshCount, 10);
+      expect(received.containsKey(202), isFalse);
+
+      await deliver(202, 'yaw', <String, Object?>{'radians': 1.5});
+      expect(received[202]!.single.yawRadians, closeTo(1.5, 1e-9));
+      expect(received[101]!.length, 1);
+    });
+
+    test('detach stops delivery for that view and only that view', () async {
+      final List<BasicSceneEvent> a = <BasicSceneEvent>[];
+      final List<BasicSceneEvent> b = <BasicSceneEvent>[];
+      BasicSceneBridge.attach(101, a.add);
+      BasicSceneBridge.attach(202, b.add);
+
+      // The old view is torn down while the new one keeps its handler.
+      BasicSceneBridge.detach(101);
+      await deliver(101, 'ready');
+      await deliver(202, 'ready');
+      expect(a, isEmpty);
+      expect(b.length, 1);
+    });
+
+    test('an undeliverable update fails loudly instead of reporting success',
+        () async {
+      messenger.setMockMethodCallHandler(
+        MethodChannel(basicSceneChannelFor(101)),
+        (MethodCall call) async {
+          throw PlatformException(code: 'renderer_gone', message: 'gone');
+        },
+      );
+      await expectLater(
+        BasicSceneBridge.applyScene(101, <String, Object?>{'theme': 0.1}),
+        throwsA(isA<PlatformException>()),
+      );
+
+      // No handler at all (the view never registered, or was already gone).
+      await expectLater(
+        BasicSceneBridge.applyScene(303, <String, Object?>{'theme': 0.1}),
+        throwsA(isA<MissingPluginException>()),
+      );
     });
   });
 }
