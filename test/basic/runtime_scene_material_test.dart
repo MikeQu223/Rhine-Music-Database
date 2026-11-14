@@ -24,6 +24,8 @@ const String _rendererPath = 'web/basic_preview/renderer.js';
 const String _rhiScenePath = 'Qt/src/RhiScene.cpp';
 const String _fragPath = 'Qt/shaders/enhancement/opticalSurface.frag';
 const String _cameraPath = 'Qt/src/NativeSceneCamera.cpp';
+const String _modelsPath = 'lib/basic/basic_models.dart';
+const String _controllerPath = 'lib/basic/siren_controller.dart';
 
 String _read(String path) {
   final File file = File(path);
@@ -407,45 +409,109 @@ void main() {
     test('the archive lens shift is the Qt projection offset and re-syncs the inverse', () {
       final String camera = _read(_cameraPath);
       expect(camera, contains('const auto detailProgress = SceneMotion::smooth((m_detail - 0.25) / 0.55);'));
+      // Qt gates the shift on the camera mode itself (:101): boot and cinema
+      // hold the offset at zero, so their first frame is unshifted.
+      expect(
+          camera,
+          contains(
+              'const auto archiveOffset = cinema || m_mode == "boot" ? 0.0 : 1 - detailProgress;'));
       expect(camera, contains('m_projection.values[8] += 0.16 * archiveOffset;'));
       expect(camera, contains('m_projection.values[9] += 0.20 * archiveOffset;'));
 
       final String js = _stripJsComments(_read(_rendererPath));
-      final String shift = _jsBlock(js, 'function applyArchiveLensShift(target, detail) {');
+      final String shift =
+          _jsBlock(js, 'function applyArchiveLensShift(target, mode, detail) {');
       expect(shift, contains('const detailProgress = smooth((detail - 0.25) / 0.55);'));
-      expect(shift, contains('const archiveOffset = 1 - detailProgress;'));
+      // The port gates on the mode it was actually sent, not on a comment
+      // about a mode it cannot be sent: that was F2-M1.
+      expect(shift, contains("const archiveOffset = mode === 'boot' ? 0 : 1 - detailProgress;"));
       expect(shift, contains('target.projectionMatrix.elements[8] += 0.16 * archiveOffset;'));
       expect(shift, contains('target.projectionMatrix.elements[9] += 0.20 * archiveOffset;'));
+      // A boot frame therefore adds exactly zero to both entries; the matrix
+      // multiplication still runs, so nothing silently skips the block.
+      final String applyView = _jsBlock(js, 'function applyView() {');
+      expect(applyView, contains('applyArchiveLensShift(camera, sceneMode, posedDetail);'));
+
       // Pick() raycasts through the projection matrix; a stale inverse would
       // offset every hit test by exactly the lens shift.
       expect(shift, contains('target.projectionMatrixInverse.copy(target.projectionMatrix).invert();'));
 
       // The offset must be applied after the rebuild, or it is discarded.
-      final String applyView = _jsBlock(js, 'function applyView() {');
       final int rebuildAt = applyView.indexOf('camera.updateProjectionMatrix();');
-      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, posedDetail);');
+      final int shiftAt = applyView.indexOf('applyArchiveLensShift(camera, sceneMode, posedDetail);');
       expect(rebuildAt, greaterThanOrEqualTo(0));
       expect(shiftAt, greaterThan(rebuildAt),
           reason: 'applyArchiveLensShift must run after updateProjectionMatrix');
     });
 
-    test('setMode accepts only the Qt mode strings and re-derives the view', () {
-      final String bridge =
-          _jsBlock(_stripJsComments(_read(_rendererPath)), 'window.__rhineBasicScene = {');
-      expect(bridge, contains("if (mode === 'detail') next = 1;"));
-      expect(bridge, contains("else if (mode === 'archive') next = 0;"));
-      expect(bridge, contains('if (next === null) return;'));
-      expect(bridge, contains('sceneDetail = next;'));
-      expect(bridge, contains('applyView();'));
-      // Absent ?detail= must boot on the archive composition: lib/basic/basic_hud.dart:407
-      // mounts this pane for every BasicPhase and the first page is
-      // BasicPhase.library (lib/basic/basic_models.dart:339) = Qt setMode("archive")
-      // (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
+    test('setMode accepts exactly the three Qt mode strings and re-derives the view', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String bridge = _jsBlock(js, 'window.__rhineBasicScene = {');
+      final String setMode = _jsBlock(bridge, 'setMode: function (mode) {');
+      expect(setMode, contains('const known = resolveSceneMode(mode);'));
+      expect(setMode, contains('if (known === null) return;'));
+      expect(setMode, contains('sceneMode = known;'));
+      expect(setMode, contains("sceneDetail = known === 'detail' ? 1 : 0;"));
+      expect(setMode, contains('applyView();'));
+      // An unknown spelling is ignored, and it is never coerced into a phase.
+      expect(setMode.contains("sceneMode = 'archive';"), isFalse,
+          reason: 'an unknown mode must not silently re-frame the camera');
+      expect(setMode.contains("sceneMode = 'boot';"), isFalse);
+    });
+
+    test('the launch phase is boot, and only an explicit mode may say so', () {
+      // lib/basic/basic_models.dart:339 is the enum declaration
+      // 'enum BasicPhase { boot, library, detail, lyrics }'; the launch value is
+      // :348 'this.phase = BasicPhase.boot,' seeded from
+      // lib/basic/siren_controller.dart:114 'BasicPhase _phase = BasicPhase.boot;'.
+      // lib/basic/basic_hud.dart:407 therefore mounts this pane at boot, not at a
+      // first-page library, and the old comment claiming otherwise was wrong.
+      expect(_read(_modelsPath), contains('this.phase = BasicPhase.boot,'));
+      expect(_read(_controllerPath), contains('BasicPhase _phase = BasicPhase.boot;'));
+
+      final String js = _stripJsComments(_read(_rendererPath));
+      // Boot never rides on an absent query value: the resolver falls back to
+      // archive, and boot needs the literal spelling.
+      expect(js,
+          contains("let sceneMode = resolveSceneMode(query.get('mode')) || 'archive';"));
+      expect(js, contains('const nextMode = resolveSceneMode(next.mode);'));
+      expect(js.contains("let sceneMode = resolveSceneMode(query.get('mode')) || 'boot';"),
+          isFalse,
+          reason: 'a boot default would compose an unshifted frame for every host');
       expect(_read(_rendererPath),
           contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));"));
       expect(_read(_rendererPath),
           isNot(contains("let sceneDetail = clamp01(finiteNumber(query.get('detail'), 1));")),
-          reason: 'a detail default is unreachable from the host and renders the pane on the wrong page');
+          reason: 'a detail default renders the pane on the wrong page');
+    });
+
+    test('boot -> archive -> detail keeps the adopted mode and the blend in step', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String bridge = _jsBlock(js, 'window.__rhineBasicScene = {');
+      final String setMode = _jsBlock(bridge, 'setMode: function (mode) {');
+      final int resolveAt = setMode.indexOf('resolveSceneMode(mode)');
+      final int rejectAt = setMode.indexOf('if (known === null) return;');
+      final int adoptAt = setMode.indexOf('sceneMode = known;');
+      final int blendAt = setMode.indexOf("sceneDetail = known === 'detail' ? 1 : 0;");
+      final int drawAt = setMode.indexOf('applyView();');
+      for (final int at in <int>[resolveAt, rejectAt, adoptAt, blendAt, drawAt]) {
+        expect(at, greaterThanOrEqualTo(0));
+      }
+      expect(rejectAt, greaterThan(resolveAt));
+      expect(adoptAt, greaterThan(rejectAt));
+      expect(blendAt, greaterThan(adoptAt));
+      expect(drawAt, greaterThan(blendAt),
+          reason: 'the redraw must see the adopted mode, or the shift uses the old one');
+
+      final String setScene = _jsBlock(bridge, 'setScene: function (next) {');
+      final int adoptPushAt = setScene.indexOf('sceneMode = nextMode;');
+      final int pushDrawAt = setScene.indexOf('if (changed) applyView();');
+      expect(adoptPushAt, greaterThanOrEqualTo(0));
+      expect(pushDrawAt, greaterThan(adoptPushAt),
+          reason: 'a pushed mode must be adopted before the redraw');
+      // A message that omits mode (theme-only update) must not reset the
+      // phase: the adoption stays inside the non-null branch.
+      expect(setScene, contains('if (nextMode !== null) {'));
     });
 
     test('setTheme re-derives the view because fog reads the theme', () {
@@ -725,7 +791,9 @@ void main() {
       final String applyView = _jsBlock(js, 'function applyView() {');
       expect(applyView, contains('const posedDetail = sceneDetailEased;'));
       expect(applyView, contains('computePose(viewWidth, viewHeight, posedDetail, ACTOR_POSITION);'));
-      expect(applyView, contains('applyArchiveLensShift(camera, posedDetail);'));
+      // Eased detail still drives the offset, while the mode is the discrete
+      // gate Qt holds at zero for boot (Qt/src/NativeSceneCamera.cpp:100-101).
+      expect(applyView, contains('applyArchiveLensShift(camera, sceneMode, posedDetail);'));
       expect(applyView, contains('lerp(5 - 4 * theme, -1, posedDetail)'));
       expect(applyView, contains('lerp(25 - 9 * theme, 12, posedDetail)'));
       // Reading the target here is exactly what made a mode switch snap.
@@ -767,8 +835,10 @@ void main() {
 
     test('a mode switch moves the target and lets the clock catch up', () {
       final String setMode = _jsBlock(js, 'setMode: function (mode) {');
-      expect(setMode, contains('sceneDetail = next;'));
+      expect(setMode, contains('sceneMode = known;'));
+      expect(setMode, contains("sceneDetail = known === 'detail' ? 1 : 0;"));
       expect(setMode, contains('applyView();'));
+      // Still a target move, never a snap of the eased blend.
       expect(setMode.contains('sceneDetailEased ='), isFalse);
       final String setScene = _jsBlock(js, 'setScene: function (next) {');
       expect(setScene.contains('sceneDetailEased ='), isFalse);

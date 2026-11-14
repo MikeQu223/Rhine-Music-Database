@@ -207,14 +207,20 @@ void main() {
       expect(params.toMap()['mode'], basicSceneArchiveMode);
     });
 
-    test('decodes the mode and falls back to the archive framing', () {
-      final BasicSceneCreationParams detail =
-          BasicSceneCreationParams.fromMap(<Object?, Object?>{
-        'mode': basicSceneDetailMode,
-      });
-      expect(detail.mode, basicSceneDetailMode);
-
-      for (final Object? hostile in <Object?>[null, '', 'boot', 7, ' DETAIL ']) {
+    test('decodes every Qt mode and falls back to the archive framing', () {
+      for (final String spelling in BasicSceneCreationParams.allowedModes) {
+        final BasicSceneCreationParams decoded =
+            BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': spelling});
+        expect(decoded.mode, spelling, reason: spelling);
+      }
+      expect(
+        BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': 'boot'}).mode,
+        basicSceneBootMode,
+      );
+      // Boot is opt-in. A malformed or absent value must never enable it, or
+      // the unshifted boot framing would leak onto the archive page
+      // (Qt/src/NativeSceneCamera.cpp:101 gates that shift on the mode).
+      for (final Object? hostile in <Object?>[null, '', 'BOOT', 'boot ', 7, ' DETAIL ']) {
         final BasicSceneCreationParams decoded =
             BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': hostile});
         expect(decoded.mode, basicSceneArchiveMode, reason: '$hostile');
@@ -222,7 +228,9 @@ void main() {
       expect(BasicSceneCreationParams.allowedModes, <String>[
         basicSceneArchiveMode,
         basicSceneDetailMode,
+        basicSceneBootMode,
       ]);
+      expect(basicSceneBootMode, 'boot');
     });
   });
 
@@ -370,6 +378,24 @@ void main() {
       expect(ready.contains("'mode': widget.params.mode"), isTrue);
     });
 
+    test('boot is opt-in per mount and still pushes without remounting', () {
+      const ScenePreview boot = ScenePreview(
+        songId: 's',
+        albumId: 'a',
+        mode: basicSceneBootMode,
+      );
+      expect(boot.mode, basicSceneBootMode);
+      // The default stays the archive framing so every existing caller keeps
+      // the composition it already had.
+      const ScenePreview legacy = ScenePreview(songId: 's', albumId: 'a');
+      expect(legacy.mode, basicSceneArchiveMode);
+      // A later phase change is a message, not a new platform view: the host
+      // skips the push until the page reports ready, then the ready handler
+      // re-asserts the current theme/mode exactly once (the latest values).
+      expect(source.contains('if (!_ready) return;'), isTrue);
+      expect(source.contains("update['mode'] = widget.params.mode;"), isTrue);
+    });
+
     test('swallows dispose races instead of throwing into the UI', () {
       final String applyScene =
           _blockAfter(source, 'static Future<void> applyScene(');
@@ -417,11 +443,13 @@ void main() {
       expect(view.contains('raw.optInt("meshIndex"'), isTrue);
     });
 
-    test('start URL and setScene carry the Qt detail blend', () {
+    test('start URL and setScene carry the Qt mode and detail blend', () {
       expect(view.contains('fun startUrl('), isTrue);
-      expect(view.contains('&detail=$detail'), isTrue);
-      expect(view.contains('if (normalizeMode(mode) == MODE_DETAIL) 1 else 0'),
-          isTrue);
+      expect(view.contains(r'&detail=$detail'), isTrue);
+      expect(view.contains('if (resolved == MODE_DETAIL) 1 else 0'), isTrue);
+      // Boot and archive both ride at detail 0 (Qt/src/NativeSceneCamera.cpp:101
+      // separates them by mode), so the initial URL has to carry the mode too.
+      expect(view.contains(r'&mode=$resolved'), isTrue);
       expect(view.contains('"setScene" -> {'), isTrue);
       expect(view.contains('if (target != null && target != viewId)'), isTrue);
       expect(view.contains('window.__rhineBasicScene.setScene('), isTrue);
@@ -476,10 +504,11 @@ void main() {
         renderer.indexOf('window.__rhineBasicScene = {'),
       );
       expect(bridge.contains('setScene: function (next)'), isTrue);
-      expect(
-        bridge.contains("next.mode === 'detail' || next.mode === 'archive'"),
-        isTrue,
-      );
+      // One resolver owns the three Qt spellings; the bridge itself only
+      // adopts what the resolver accepted.
+      expect(bridge.contains('resolveSceneMode(next.mode)'), isTrue);
+      expect(bridge.contains("next.mode === 'boot'"), isFalse,
+          reason: 'the bridge must not grow a second mode vocabulary');
       expect(bridge.contains('applyThemeColors();'), isTrue);
       expect(bridge.contains('applyView();'), isTrue);
       expect(bridge.contains('if (!next || typeof next !== \'object\') return;'),
