@@ -120,10 +120,17 @@ class _Server {
   /// 覆盖整条路径（迟到响应/世代测试用）。
   Future<SirenHttpResult> Function(Uri uri)? override;
 
+  /// 每请求前置闸门（迟到响应测试用）：handle 先 await 它，再走原逻辑回包。
+  Future<void> Function(Uri uri)? hold;
+
   final List<Uri> calls = <Uri>[];
 
   Future<SirenHttpResult> handle(Uri uri) async {
     calls.add(uri);
+    final Future<void> Function(Uri uri)? gate = hold;
+    if (gate != null) {
+      await gate(uri);
+    }
     final Future<SirenHttpResult> Function(Uri uri)? custom = override;
     if (custom != null) {
       return custom(uri);
@@ -671,6 +678,148 @@ void main() {
       expect(controller.state.lyricStatus, 'plain');
       expect(controller.state.lyrics, isEmpty);
       expect(controller.state.lyricIndex, -1);
+    });
+
+    test('换曲窗口：播放器已换 current、新歌词还没到，不得再发布上一首的歌词', () async {
+      // Qt 在 MusicPlayer::play 内同步 current = track; lyrics.clear(); 之后才 emit
+      // （Qt/src/MusicPlayer.cpp:282-290），所以 Qt 侧不存在"新标题 + 旧歌词"的窗口；
+      // 本移植的歌词文档在控制器侧、取词异步，窗口在 play 与 _startPlayback 之间。
+      final _Server server = _Server();
+      final Completer<void> gate = Completer<void>();
+      server.hold = (Uri uri) {
+        if (uri.path.endsWith('s2.lrc')) {
+          return gate.future;
+        }
+        return Future<void>.value();
+      };
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s1', reason: '文档身份 = provider:id');
+      expect(controller.state.lyrics.length, 3);
+
+      // 采样 play() 自己的同步发布窗口。真实次序是：play 先改队列
+      // （queue.replace/selectTrack/select，lib/domain/player/music_player.dart:363-367），
+      // 队列每次变更经 queue.addListener(_emit)（同文件 :210）同步发布——此刻
+      // _player.current 还是 s1，而 playSong 已把 _song 写成 s2、queue.replace 又把
+      // index 置 -1，所以 playingSong 退到 _song，投影标题已经是 s2；
+      // 之后 :376/:381 才换 current 并再发布一次。被采样到的「s2 标题 + s1 三行」
+      // 就出现在前一种发布里，门控必须同时比较投影身份（_publish 的 lyricsCurrent）。
+      final List<BasicViewState> seen = <BasicViewState>[];
+      void observe() => seen.add(controller.state);
+      controller.addListener(observe);
+      await controller.playSong(controller.state.songs[1]);
+      controller.removeListener(observe);
+      final List<BasicViewState> s2 = seen
+          .where((BasicViewState state) => state.playingSong?.id == 's2')
+          .toList();
+      expect(s2, isNotEmpty, reason: 'play 换 current 时必须同步发布一次 s2 状态');
+      expect(
+        s2.where((BasicViewState state) => state.lyrics.isNotEmpty),
+        isEmpty,
+        reason: 's2 的标题下不得出现 s1 的三行（_lyricsModel 用 playingSong 取标题、state.lyrics 取行）',
+      );
+      expect(s2.first.lyricTrackKey, '');
+      expect(s2.first.lyricStatus, 'idle');
+      await _settle();
+
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.queueIndex, 1);
+      expect(
+        controller.state.lyrics,
+        isEmpty,
+        reason: 's1 的三行不得挂到 s2 的标题下（_lyricsModel 用 playingSong 取标题、state.lyrics 取行）',
+      );
+      expect(controller.state.lyricIndex, -1);
+      expect(controller.state.lyricStatus, 'idle');
+      expect(controller.state.lyricTrackKey, '');
+
+      gate.complete();
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s2');
+      expect(controller.state.lyricStatus, 'ready');
+      expect(controller.state.lyrics.length, 3);
+    });
+
+    test('选中不是播放：播放 s1 时选中 s2 不改歌词身份/面板（选择不碰播放器）', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s1');
+
+      await controller.selectSong(controller.state.songs[1]);
+      await _settle();
+
+      expect(controller.state.song?.id, 's2', reason: '选择推进到 s2');
+      expect(controller.state.playingSong?.id, 's1', reason: '播放条仍读播放器当前行');
+      expect(controller.state.lyricTrackKey, 'siren:s1', reason: '歌词仍属于正在播放的 s1');
+      expect(controller.state.lyrics.length, 3);
+      expect(controller.state.lyricStatus, 'ready');
+    });
+
+    test('next 的队列相位：新标题已上屏、current 还是上一首时不得发布旧歌词', () async {
+      // 与上一条同源：play 先改队列再换 current
+      // （lib/domain/player/music_player.dart:363-367，队列变更经 queue.addListener(_emit)
+      // 同步发布，同文件 :210），而 next 走的是 queue.navigate → play 同一条路。
+      // 只比较 _player.current 的门控在队列相位上会放过「s2 标题 + s1 三行」。
+      final _Server server = _Server();
+      final Completer<void> gate = Completer<void>();
+      server.hold = (Uri uri) {
+        if (uri.path.endsWith('s2.lrc')) {
+          return gate.future;
+        }
+        return Future<void>.value();
+      };
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s1');
+      expect(controller.state.lyrics.length, 3);
+
+      final List<BasicViewState> seen = <BasicViewState>[];
+      void observe() => seen.add(controller.state);
+      controller.addListener(observe);
+      await controller.next();
+      controller.removeListener(observe);
+
+      final List<BasicViewState> s2 = seen
+          .where((BasicViewState state) => state.playingSong?.id == 's2')
+          .toList();
+      expect(s2, isNotEmpty, reason: '队列前进时 playingSong 必须已经指向 s2');
+      expect(
+        s2.where((BasicViewState state) => state.lyrics.isNotEmpty),
+        isEmpty,
+        reason: 's2 的标题下不得出现 s1 的三行（_lyricsModel 用 playingSong 取标题、state.lyrics 取行）',
+      );
+      expect(s2.first.lyricTrackKey, '');
+      expect(s2.first.lyricStatus, 'idle');
+
+      await _settle();
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.queueIndex, 1);
+      expect(controller.state.lyrics, isEmpty);
+      expect(controller.state.lyricTrackKey, '');
+
+      gate.complete();
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s2');
+      expect(controller.state.lyricStatus, 'ready');
+      expect(controller.state.lyrics.length, 3);
     });
   });
 
