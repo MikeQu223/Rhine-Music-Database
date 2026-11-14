@@ -35,15 +35,21 @@ const String basicSceneCassetteModel = 'Assets/models/archive-cassette.glb';
 
 /// Camera modes the preview can compose.
 ///
-/// Qt spells them 'boot' | 'detail' | 'archive' (Qt/src/NativeScene.cpp:165-197)
+/// Qt spells them 'boot' | 'detail' | 'archive' (Qt/src/NativeScene.cpp:165-198)
 /// and maps every non-detail string to m_targetDetail = 0
-/// (Qt/src/NativeScene.cpp:188), so the two values this page can compose are
-/// the archive library framing and the song-page detail framing.
+/// (Qt/src/NativeScene.cpp:188), so all three ride at detail 0 except 'detail'.
+/// Boot is the fresh-launch phase (lib/basic/basic_models.dart:348), and Qt
+/// zeroes the archive lens offset for it alone
+/// (Qt/src/NativeSceneCamera.cpp:101), so a boot host must forward
+/// [basicSceneBootMode] explicitly instead of relying on a default.
 const String basicSceneArchiveMode = 'archive';
 const String basicSceneDetailMode = 'detail';
+const String basicSceneBootMode = 'boot';
 
 bool _isSceneMode(String value) =>
-    value == basicSceneArchiveMode || value == basicSceneDetailMode;
+    value == basicSceneArchiveMode ||
+    value == basicSceneDetailMode ||
+    value == basicSceneBootMode;
 
 const Color _sceneBackground = Color(0xFF11181B);
 const Color _sceneText = Color(0xFFE7E0D7);
@@ -208,8 +214,11 @@ class BasicSceneCreationParams {
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
 
-  /// [basicSceneArchiveMode] = library framing (Qt detail 0), or
-  /// [basicSceneDetailMode] = song-page framing (Qt detail 1).
+  /// [basicSceneArchiveMode] = library framing (Qt detail 0),
+  /// [basicSceneBootMode] = fresh-launch framing (Qt detail 0 with the archive
+  /// lens offset held at zero), or [basicSceneDetailMode] = song-page framing
+  /// (Qt detail 1). An unknown or malformed value decodes to
+  /// [basicSceneArchiveMode]; it is never guessed to be boot.
   final String mode;
 
   static const List<String> allowedModels = <String>[
@@ -220,6 +229,7 @@ class BasicSceneCreationParams {
   static const List<String> allowedModes = <String>[
     basicSceneArchiveMode,
     basicSceneDetailMode,
+    basicSceneBootMode,
   ];
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -371,9 +381,14 @@ class ScenePreview extends StatelessWidget {
   /// 0 = day palette, 1 = night palette (Qt theme blend).
   final double theme;
 
-  /// [basicSceneArchiveMode] (library framing) or [basicSceneDetailMode]
-  /// (song-page framing). Changing either this or [theme] after mount pushes a
-  /// live update instead of recreating the view.
+  /// [basicSceneArchiveMode] (library framing), [basicSceneBootMode]
+  /// (fresh-launch framing, which a boot host opts into because the HUD mounts
+  /// at `BasicPhase.boot`), or [basicSceneDetailMode] (song-page framing).
+  ///
+  /// The default stays [basicSceneArchiveMode] so every existing caller keeps
+  /// its framing; a boot host opts in by passing [basicSceneBootMode]. Changing
+  /// either this or [theme] after mount pushes a live update instead of
+  /// recreating the view.
   final String mode;
 
   /// Called once with true after the first rendered frame, or once with false

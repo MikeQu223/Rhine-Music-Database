@@ -83,40 +83,65 @@ void main() {
   });
 
   group('mode vocabulary is identical everywhere', () {
-    test('both spellings exist in Dart, Kotlin and the renderer', () {
+    test('all three spellings exist in Dart, Kotlin and the renderer', () {
       expect(basicSceneArchiveMode, 'archive');
       expect(basicSceneDetailMode, 'detail');
+      // Boot is a real Qt mode (Qt/src/NativeScene.cpp:165-198) and the phase
+      // the HUD actually mounts at (lib/basic/basic_models.dart:348), so it
+      // has to be spellable on all three sides of the bridge.
+      expect(basicSceneBootMode, 'boot');
       expect(kotlin.contains('const val MODE_ARCHIVE = "archive"'), isTrue);
       expect(kotlin.contains('const val MODE_DETAIL = "detail"'), isTrue);
+      expect(kotlin.contains('const val MODE_BOOT = "boot"'), isTrue);
       final String setMode = _jsBlock(js, 'setMode: function (mode) {');
-      expect(setMode.contains("mode === 'detail'"), isTrue);
-      expect(setMode.contains("mode === 'archive'"), isTrue);
+      expect(setMode.contains('resolveSceneMode(mode)'), isTrue);
       final String setScene = _jsBlock(js, 'setScene: function (next) {');
-      expect(setScene.contains("next.mode === 'detail'"), isTrue);
-      expect(setScene.contains("next.mode === 'archive'"), isTrue);
+      expect(setScene.contains('resolveSceneMode(next.mode)'), isTrue);
+      // One resolver owns the page-side vocabulary, so a fourth spelling
+      // cannot enter through a single entry point and be ignored elsewhere.
+      final String resolver = _jsBlock(js, 'function resolveSceneMode(value) {');
+      expect(resolver.contains("value === 'boot'"), isTrue);
+      expect(resolver.contains("value === 'archive'"), isTrue);
+      expect(resolver.contains("value === 'detail'"), isTrue);
+      expect(resolver.contains('return null;'), isTrue);
     });
 
-    test('an unknown mode degrades to the archive framing, never to detail', () {
+    test('an unknown mode degrades to the archive framing, never to boot', () {
       final String normalize =
           _blockOf(kotlin, 'fun normalizeMode(value: Any?): String =');
-      expect(normalize.contains('MODE_DETAIL'), isTrue);
-      expect(normalize.contains('else MODE_ARCHIVE'), isTrue);
+      expect(normalize.contains('MODE_BOOT -> MODE_BOOT'), isTrue);
+      expect(normalize.contains('MODE_DETAIL -> MODE_DETAIL'), isTrue);
+      expect(normalize.contains('else -> MODE_ARCHIVE'), isTrue);
+      // The fallback is the archive page (Qt/src/NativeApplication.cpp:56 ->
+      // NativeScene.cpp:188), never the boot framing: a malformed string must
+      // not silently enable boot, which is what this atom exists to fix.
+      expect(normalize.contains('else -> MODE_BOOT'), isFalse);
+      expect(
+        BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': 'loading'}).mode,
+        basicSceneArchiveMode,
+      );
       expect(
         BasicSceneCreationParams.fromMap(<Object?, Object?>{'mode': 'boot'}).mode,
-        basicSceneArchiveMode,
+        basicSceneBootMode,
       );
     });
   });
 
   group('the initial URL carries what creationParams carry', () {
-    test('startUrl emits model, yaw, theme and the detail flag', () {
+    test('startUrl emits model, yaw, theme, the detail flag and the mode', () {
       final String startUrl = _blockOf(kotlin, 'fun startUrl(');
-      expect(startUrl.contains('?model=$model&yaw='), isTrue);
+      expect(startUrl.contains(r'?model=$model&yaw='), isTrue);
       expect(startUrl.contains('&theme='), isTrue);
-      expect(startUrl.contains('&detail=$detail'), isTrue);
-      expect(startUrl.contains('if (normalizeMode(mode) == MODE_DETAIL) 1 else 0'),
-          isTrue);
-      // Same four fields must be the ones the Dart side hands over once.
+      expect(startUrl.contains(r'&detail=$detail'), isTrue);
+      expect(startUrl.contains('if (resolved == MODE_DETAIL) 1 else 0'), isTrue);
+      // boot and archive both ride at detail 0 (Qt/src/NativeSceneCamera.cpp:101
+      // separates them by mode, not by the blend), so the URL has to carry the
+      // resolved mode as well or the page cannot tell the two apart.
+      expect(startUrl.contains('val resolved = normalizeMode(mode)'), isTrue);
+      expect(startUrl.contains(r'&mode=$resolved'), isTrue);
+      expect(startUrl.contains('&mode=boot'), isFalse,
+          reason: 'the URL must not hard-code the boot framing');
+      // The same fields must be the ones the Dart side hands over once.
       final Map<String, Object?> created = const BasicSceneCreationParams(
         songId: 's',
         albumId: 'a',
@@ -127,9 +152,23 @@ void main() {
       expect(created['mode'], basicSceneDetailMode);
     });
 
-    test('the page reads detail from the query with an archive default', () {
+    test('the page reads detail and mode from the query with archive defaults', () {
       expect(js.contains("query.get('detail')"), isTrue);
       expect(js.contains("finiteNumber(query.get('detail'), 0)"), isTrue);
+      expect(js.contains("query.get('mode')"), isTrue);
+      expect(js.contains("resolveSceneMode(query.get('mode')) || 'archive'"), isTrue);
+      // An absent mode keeps the archive framing; boot is opt-in only.
+      expect(js.contains("resolveSceneMode(query.get('mode')) || 'boot'"), isFalse);
+    });
+
+    test('the mode is decoded from the creation args before the first load', () {
+      final int decodeAt = kotlin.indexOf('private var mode: String =');
+      final int loadAt = kotlin.indexOf('webView.loadUrl(BasicSceneAssets.startUrl(');
+      expect(decodeAt, greaterThanOrEqualTo(0));
+      expect(loadAt, greaterThanOrEqualTo(0));
+      expect(loadAt, greaterThan(decodeAt),
+          reason: 'the view must know its mode before it builds the initial URL');
+      expect(kotlin.contains('BasicSceneAssets.normalizeMode(argsMap["mode"])'), isTrue);
     });
   });
 

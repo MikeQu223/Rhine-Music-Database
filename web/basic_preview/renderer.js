@@ -355,13 +355,28 @@ let yawOffset = finiteNumber(query.get('yaw'), 0);
 // Qt NativeScene::m_detail (Qt/src/NativeSceneCamera.cpp:22,58,82,96-97) is a
 // 0..1 blend between the archive page (0) and the detail page (1); it is not a
 // boolean, so both the distance and the fog keep their Qt interpolation.
-// Default 0 = archive: this pane is mounted from launch by lib/basic/basic_hud.dart:407
-// on every BasicPhase, and the first page is BasicPhase.library
-// (lib/basic/basic_models.dart:339), i.e. Qt's setMode("archive")
-// (Qt/src/NativeApplication.cpp:56 -> NativeScene.cpp:188 -> m_targetDetail = 0).
-// The detail composition arrives with ?detail=1, or later through
-// window.__rhineBasicScene.setMode('detail') once the host forwards BasicPhase.
+// The launch phase is NOT library: this pane is mounted from launch by
+// lib/basic/basic_hud.dart:407 on every BasicPhase, and that phase starts at
+// BasicPhase.boot (lib/basic/basic_models.dart:348 `this.phase = BasicPhase.boot,`,
+// lib/basic/siren_controller.dart:114 `BasicPhase _phase = BasicPhase.boot;`).
+// Qt composes boot through the same setMode entry point as the other pages
+// (Qt/src/NativeScene.cpp:165-198): :188 gives every non-detail string detail 0,
+// and Qt/src/NativeSceneCamera.cpp:101 holds the archive lens offset at zero for
+// m_mode == "boot" while the archive page keeps it.
+//
+// Boot therefore travels as an explicit third mode, never as an absent or
+// malformed detail value. An absent ?mode= keeps the archive framing this page
+// has always composed, and an unknown string is ignored rather than guessed.
+function resolveSceneMode(value) {
+  if (value === 'boot' || value === 'archive' || value === 'detail') return value;
+  return null;
+}
+let sceneMode = resolveSceneMode(query.get('mode')) || 'archive';
+// Qt derives the detail blend from the mode alone (NativeScene.cpp:188), so boot
+// and archive both ride at 0 and detail at 1; ?detail= stays the legacy creation
+// hint it always was, clamped and finite-guarded.
 let sceneDetail = clamp01(finiteNumber(query.get('detail'), 0));
+if (sceneMode === 'boot') sceneDetail = 0;
 
 // Qt never snaps m_detail: every frame it moves a fixed fraction of the
 // remaining distance, blend = 1 - exp(-seconds * 2.8) with seconds clamped to
@@ -438,11 +453,14 @@ function postYaw() {
 
 // Qt/src/NativeSceneCamera.cpp:100-105: the browse composition shifts the
 // projection matrix by (0.16, 0.20) and fades that shift out once the detail
-// blend passes 0.25. Qt additionally zeroes it for cinema and m_mode == 'boot'
-// (:101); this page composes neither, so only the detail blend gates it.
-function applyArchiveLensShift(target, detail) {
+// blend passes 0.25. Qt zeroes the shift outright for cinema and for
+// m_mode == "boot" (:101); boot reaches this page as an explicit mode, so the
+// gate below is the actual camera mode rather than a comment about one. The
+// offset still travels only with the EASED detail, because m_mode is discrete
+// while m_detail moves (NativeSceneCamera.cpp:100).
+function applyArchiveLensShift(target, mode, detail) {
   const detailProgress = smooth((detail - 0.25) / 0.55);
-  const archiveOffset = 1 - detailProgress;
+  const archiveOffset = mode === 'boot' ? 0 : 1 - detailProgress;
   target.projectionMatrix.elements[8] += 0.16 * archiveOffset;
   target.projectionMatrix.elements[9] += 0.20 * archiveOffset;
   target.projectionMatrixInverse.copy(target.projectionMatrix).invert();
@@ -470,7 +488,7 @@ function applyView() {
   camera.near = NEAR_PLANE;
   camera.far = FAR_PLANE;
   camera.updateProjectionMatrix();
-  applyArchiveLensShift(camera, posedDetail);
+  applyArchiveLensShift(camera, sceneMode, posedDetail);
 
   // Qt/src/NativeSceneCamera.cpp:94-97: fog is measured from the RENDERED
   // eye/aim distance (not from the requested one) and blended by theme AND
@@ -792,18 +810,18 @@ window.__rhineBasicScene = {
     applyView();
   },
   // Qt/src/NativeScene.cpp:165-197 owns the mode string (archive/detail/boot);
-  // RhiScene.cpp:3524 is only the consumer that turns it into detailMode. Only
-  // the two spellings this page can compose are accepted; an unknown string is
-  // ignored instead of guessed.
+  // RhiScene.cpp:3524 is only the consumer that turns it into detailMode. All
+  // three spellings are accepted so a boot host can forward BasicPhase.boot
+  // (lib/basic/basic_models.dart:348); nothing here selects boot on its own,
+  // and an unknown string is still ignored instead of guessed.
   // Note: Qt eases m_detail through the actor lift (NativeSceneUpdate.cpp:178-186,
   // blend 1-exp(-seconds*2.8)), so a real page switch takes ~1 s. This only moves
   // the target; stepDetailBlend() walks there at the same rate.
   setMode: function (mode) {
-    let next = null;
-    if (mode === 'detail') next = 1;
-    else if (mode === 'archive') next = 0;
-    if (next === null) return;
-    sceneDetail = next;
+    const known = resolveSceneMode(mode);
+    if (known === null) return;
+    sceneMode = known;
+    sceneDetail = known === 'detail' ? 1 : 0;
     applyView();
   },
   // One entry point for the live push from Dart: the platform view sends the
@@ -820,8 +838,10 @@ window.__rhineBasicScene = {
         changed = true;
       }
     }
-    if (next.mode === 'detail' || next.mode === 'archive') {
-      sceneDetail = next.mode === 'detail' ? 1 : 0;
+    const nextMode = resolveSceneMode(next.mode);
+    if (nextMode !== null) {
+      sceneMode = nextMode;
+      sceneDetail = nextMode === 'detail' ? 1 : 0;
       changed = true;
     }
     if (changed) applyView();

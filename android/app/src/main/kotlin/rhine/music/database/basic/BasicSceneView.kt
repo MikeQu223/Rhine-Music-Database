@@ -45,7 +45,9 @@ import java.util.Locale
  *   MethodChannel   "rhine.music.database/basic_scene"
  *   Dart->native    setYaw {radians}, resetView, setTheme {theme}
  *   Dart->native v2 setScene {viewId, theme?, mode?}  (additive; mode is
- *                   "archive" | "detail" and drives the Qt detail blend)
+ *                   "archive" | "detail" | "boot" and drives both the Qt
+ *                   detail blend and the archive lens gate; an unknown value
+ *                   normalises to "archive" and never to "boot")
  *   native->Dart    ready, selection, yaw, error  (each payload carries viewId)
  *   JS bridge       window.RhineSceneBridge.postMessage(json)
  */
@@ -418,6 +420,7 @@ internal object BasicSceneAssets {
     const val DEFAULT_MODEL = "Assets/models/archive-assembly.glb"
     const val MODE_ARCHIVE = "archive"
     const val MODE_DETAIL = "detail"
+    const val MODE_BOOT = "boot"
     private const val MODEL_DIR = "Assets/models/"
 
     val allowedModels: List<String> = listOf("archive-assembly.glb", "archive-cassette.glb")
@@ -435,8 +438,19 @@ internal object BasicSceneAssets {
         return if (candidate in allowedModelAssets) candidate else DEFAULT_MODEL
     }
 
-    fun normalizeMode(value: Any?): String =
-        if ((value as? String)?.trim() == MODE_DETAIL) MODE_DETAIL else MODE_ARCHIVE
+    /**
+     * Exactly the three strings Qt compares against (NativeSceneCamera.cpp:101
+     * `m_mode == "boot"`, NativeScene.cpp:188), with no trimming: " boot " is
+     * not boot here either, and every other spelling — including an absent
+     * mode — falls back to archive. Trimming would let a malformed value reach
+     * the renderer as an explicit boot while Dart already decoded it as
+     * archive, so the two layers would disagree about the same mount.
+     */
+    fun normalizeMode(value: Any?): String = when (value) {
+        MODE_BOOT -> MODE_BOOT
+        MODE_DETAIL -> MODE_DETAIL
+        else -> MODE_ARCHIVE
+    }
 
     fun startUrl(
         modelAsset: String,
@@ -445,9 +459,14 @@ internal object BasicSceneAssets {
         mode: String = MODE_ARCHIVE,
     ): String {
         val model = Uri.encode(modelAsset, "/")
-        val detail = if (normalizeMode(mode) == MODE_DETAIL) 1 else 0
+        val resolved = normalizeMode(mode)
+        val detail = if (resolved == MODE_DETAIL) 1 else 0
+        // The detail flag stays the legacy creation hint; the mode itself has
+        // to travel too, because only an explicit mode can separate boot from
+        // archive (Qt/src/NativeSceneCamera.cpp:101). An unknown mode was
+        // already normalised to archive above, so the URL cannot smuggle boot.
         return "$ORIGIN/index.html?model=$model&yaw=${formatNumber(yaw)}" +
-            "&theme=${formatNumber(theme.coerceIn(0.0, 1.0))}&detail=$detail"
+            "&theme=${formatNumber(theme.coerceIn(0.0, 1.0))}&detail=$detail&mode=$resolved"
     }
 
     fun isAllowed(uri: Uri): Boolean {
