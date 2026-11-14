@@ -361,26 +361,39 @@ Rect? basicSceneStageRect({
   return rect;
 }
 
-/// Qt 的场景模式（MusicSession.cpp:262 → NativeScene::setMode，NativeScene.cpp:165-197）：
-/// 只有「详情页 + 确实有当前曲目」才进 detail，其余一律 archive；
-/// archive 只是把场景切回陈列状态，不销毁已挂载的视图。
+/// Qt 的三个场景模式（MusicSession.cpp:262 → NativeScene::setMode，
+/// NativeScene.cpp:165-197）。HUD 只负责把状态翻译成模式名，不自己造模式：
+///  - boot：启动阶段一律下发 [basicSceneBootMode]，即使 HUD 里还留着上一轮的曲目。
+///    Qt 的 boot 不是 archive 的默认值：setMode("boot") 会 select() 解密层、把
+///    m_bootStart 锁到 1.76 秒前、让 actor 停止循环、把 m_targetReveal 压到 0
+///    （NativeScene.cpp:176-187）；相机也按 m_mode == "boot" 把归档偏移清零
+///    （NativeSceneCamera.cpp:100-105）。漏发 boot 只能落回 archive 的陈列构图，
+///    开机镜头就与 Qt 不一致。
+///  - detail：确实有当前曲目且处于详情页或歌词页。Qt 打开歌词是显式设模式，不是
+///    覆盖层继承：NativeHudController.cpp:310-318 在 playerAction("lyrics") 里
+///    调用 m_scene.mode("detail") 并写 frame["mode"] = "detail"；关闭歌词
+///    （NativeHudController.cpp:320-321）只清 lyricsMode，模式仍是 detail。
+///    历史版 114 把歌词映射成 archive，与 Qt 相反，本原子按 Qt 纠正。
+///  - archive：其余情况（曲库、详情页但没有当前曲目、无曲目）。archive 只把场景
+///    切回陈列，不销毁已挂载的视图；这与 Qt 恢复路径 MusicSession.cpp:262 的
+///    view["mode"] == "detail" && !music.current.isEmpty() 守卫同义。
 ///
-/// 歌词页：基础版把歌词做成独立 phase，但绘制上仍是详情页加歌词覆盖层
-/// （见 [BasicHudFrame.build] 的 songPage）。Qt 打开歌词只改 hud.lyricsMode，
-/// 不会重新 setMode，因此「覆盖层不改模式」在 Qt 里意味着歌词期间模式仍是 detail；
-/// 而冻结的 producerContract 明确规定只有 phase == detail 才是 detail。
-/// 本实现按契约执行（lyrics → archive），把这条源级分歧原样上报给 Lead
-/// （.agents/parity-20261109/reports/SCENE-PRODUCER-114.json 的 contractIssue）。
-/// 若确认覆盖层语义，
-/// 只需把条件扩成 song != null && (phase == detail || phase == lyrics)，不动其它文件。
+/// 「有当前曲目」沿用既有守卫 state.song != null，不新增 id 非空之类的判据：
+/// 曲目身份/选择语义归 116 的模型与控制层，本文件只消费 BasicViewState。
 String basicSceneMode(BasicViewState state) {
-  return state.phase == BasicPhase.detail && state.song != null
+  if (state.phase == BasicPhase.boot) {
+    return basicSceneBootMode;
+  }
+  final bool detailPage =
+      state.phase == BasicPhase.detail || state.phase == BasicPhase.lyrics;
+  return state.song != null && detailPage
       ? basicSceneDetailMode
       : basicSceneArchiveMode;
 }
 
 /// Qt 的昼夜主题（NativeScene::theme(bool dark)，NativeScene.cpp:199-202）：
-/// HUD 的 dark 直接映射到渲染器的 0=day / 1=night（scene_preview.dart:208-213）。
+/// HUD 的 dark 直接映射到渲染器的 0=day / 1=night（见 scene_preview.dart 的
+/// ScenePreview.theme 与 BasicSceneCreationParams.theme 的取值说明）。
 /// 保持布尔语义，不按播放进度或时间造中间值。
 double basicSceneTheme(BasicViewState state) => state.dark ? 1.0 : 0.0;
 
@@ -388,8 +401,9 @@ double basicSceneTheme(BasicViewState state) => state.dark ? 1.0 : 0.0;
 ///
 /// 冻结的传输契约（scene_preview.dart）：AndroidView 的 key 只跟 model 走，
 /// songId/albumId 只是 creationParams 的初值；ready 之后 theme/mode 由
-/// _BasicSceneHost.didUpdateWidget 经 setScene 增量下发（scene_preview.dart:492-503），
-/// ready 时再兜底重发一次。因此同一 model 下切歌/换专辑不需要重建视图：
+/// _BasicSceneHost.didUpdateWidget → _pushScene → BasicSceneBridge.applyScene
+/// 经 setScene 增量下发，ready 时再兜底重发一次。因此同一 model 下切歌/换专辑
+/// 不需要重建视图：
 /// 这里若挂 songId/albumId 的身份键，每次选中变化都会销毁 WebView 并重新加载 GLB
 /// （RUNTIME-98 的回归）。test/basic/scene_state_producer_test.dart 的寿命用例对此判负。
 ScenePreview basicScenePreview(BasicViewState state) {
