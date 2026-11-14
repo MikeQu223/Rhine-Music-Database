@@ -121,6 +121,20 @@ class BasicController extends ChangeNotifier {
   LyricsController? _lyrics;
   BasicLyricsDocument _lyricDoc = BasicLyricsDocument.empty;
 
+  /// [_lyricDoc] 所属曲目的键（LyricsController.trackKey 原文；空串 = 当前没有
+  /// 可以当作「正在播放曲目的歌词」发布的文档）。
+  String _lyricTrackKey = '';
+
+  /// 上一次 [_alignLyricsToPlayer] 观察到的 MusicPlayer::current 键（唯一写者
+  /// _alignLyricsToPlayer，唯一读者也在那里）：播放器换曲的同步回调里用它判定
+  /// 上一首的歌词文档必须立刻失效（Qt MusicPlayer::play 在 emit 之前同步
+  /// lyrics.clear()，Qt/src/MusicPlayer.cpp:282-290）。
+  ///
+  /// 它只跟随 MusicPlayer::current 的跳变；play 先改队列（队列变更经
+  /// queue.addListener(_emit) 同步发布）再换 current，所以那几次「current 还没变、
+  /// 投影标题已经变」的发布它看不见——那种窗口由 _publish 的投影身份条件兜住。
+  String _playerTrackKey = '';
+
   Timer? _ticker;
   final Stopwatch _clock = Stopwatch();
 
@@ -806,8 +820,15 @@ class BasicController extends ChangeNotifier {
       // 等 LyricsController.create 期间已被新的 play 取代：旧的一份不许再写歌词状态。
       return;
     }
+    // load() 会同步 _emit（lib/domain/lyrics/lyrics_controller.dart:206）→
+    // _onLyricsChanged → _publish，此刻旧文档还在 _lyricDoc 里；这次发布之所以安全，
+    // 是因为 _lyricTrackKey 已与投影身份不符（play() 已把队列与 _player.current
+    // 换成新曲，见 lib/domain/player/music_player.dart:363-367、:376/:381）。
+    // 更早的那几次队列驱动的发布发生在 current 还是上一首的时候，由 _publish 的
+    // 投影身份条件挡掉。清空两行必须留在下面这次 _publish 之前，不能下移。
     lyrics.load(track);
     _lyricDoc = BasicLyricsDocument.empty;
+    _lyricTrackKey = '';
     _publish();
     final String id = _text(track['id']);
     if (id.isEmpty) {
@@ -871,7 +892,7 @@ class BasicController extends ChangeNotifier {
       return;
     }
     if (lyricUrl.isEmpty) {
-      _applyEmptyLyrics(lyrics);
+      _applyEmptyLyrics(lyrics, trackKey);
       return;
     }
     try {
@@ -880,12 +901,12 @@ class BasicController extends ChangeNotifier {
         return;
       }
       if (text.trim().isEmpty || text.length > sirenMaxLyricLength) {
-        _applyEmptyLyrics(lyrics);
+        _applyEmptyLyrics(lyrics, trackKey);
         return;
       }
       BasicLyricsDocument document = parseBasicLyrics(text);
       if (document.isEmpty) {
-        _applyEmptyLyrics(lyrics);
+        _applyEmptyLyrics(lyrics, trackKey);
         return;
       }
       if (document.lines.length > sirenMaxLyricLines) {
@@ -898,6 +919,7 @@ class BasicController extends ChangeNotifier {
         );
       }
       _lyricDoc = document;
+      _lyricTrackKey = trackKey;
       lyrics.accept(document.toLyricsDocument(), track);
       lyrics.sync(_number(_player.state['position']));
       _publish();
@@ -907,14 +929,17 @@ class BasicController extends ChangeNotifier {
       }
       // 真实错误上屏（例如 '塞壬唱片资源请求失败（HTTP 500）'），不吞成"无歌词"。
       _lyricDoc = BasicLyricsDocument.empty;
+      // 文档身份仍是这首：失败态（含真实错误文案）属于当前曲目，照常上屏。
+      _lyricTrackKey = trackKey;
       lyrics.status = 'empty';
       lyrics.message = error.message;
       _publish();
     }
   }
 
-  void _applyEmptyLyrics(LyricsController lyrics) {
+  void _applyEmptyLyrics(LyricsController lyrics, String trackKey) {
     _lyricDoc = BasicLyricsDocument.empty;
+    _lyricTrackKey = trackKey;
     lyrics.status = 'empty';
     lyrics.message = sirenEmptyLyricsMessage;
     _publish();
@@ -961,12 +986,47 @@ class BasicController extends ChangeNotifier {
 
   void _onPlayerChanged() {
     _syncSongFromPlayer();
+    _alignLyricsToPlayer();
     _publish();
   }
 
   void _onLyricsChanged() => _publish();
 
   void _onAudioStateChanged(BasicAudioState state) => _publish();
+
+  /// 播放器换曲时同步失效歌词文档（Qt MusicPlayer::play 在 emit changed() 之前
+  /// 同步执行 lyrics.clear()，Qt/src/MusicPlayer.cpp:282-290）。
+  ///
+  /// 本移植的歌词文档在控制器侧、取词是异步的：MusicPlayer::play 先
+  /// _current = copy(track) 再 _emit()（lib/domain/player/music_player.dart:376、
+  /// :381），而 _startPlayback 要等 await _ensureLyrics() 之后才清文档
+  /// （本文件 _startPlayback 的 lyrics.load/_lyricDoc 两行）。没有这一步，
+  /// 换曲那一刻发布出去的「playingSong = 新曲 + lyrics = 旧曲」就是投影层
+  /// （basic_hud.dart 的 _lyricsModel 用 state.playingSong 取标题、用 state.lyrics
+  /// 取行）可观察的错误状态：新标题配旧歌词。
+  ///
+  /// 时效边界：这里只在 current 跳变时清理。play 的前半程（queue.replace/
+  /// selectTrack 经 queue.addListener(_emit)，lib/domain/player/music_player.dart:210、
+  /// :363-367）发生时 current 还是上一首，本函数会提前返回，那一段由 _publish 的
+  /// 投影身份条件负责，不能删除。
+  void _alignLyricsToPlayer() {
+    final String key = LyricsController.trackKey(_player.current);
+    if (key == _playerTrackKey) {
+      return;
+    }
+    _playerTrackKey = key;
+    if (_lyricTrackKey == key) {
+      // 文档本来就属于这首（例如 next 回到同一曲目）：保留已解析的歌词。
+      return;
+    }
+    if (_lyricTrackKey.isEmpty && _lyricDoc.isEmpty) {
+      return;
+    }
+    _lyricTrackKey = '';
+    _lyricDoc = BasicLyricsDocument.empty;
+    _lyrics?.status = 'idle';
+    _lyrics?.message = '';
+  }
 
   void _syncSongFromPlayer() {
     final Map<String, Object?> current = _player.current;
@@ -989,6 +1049,29 @@ class BasicController extends ChangeNotifier {
     }
     final Map<String, Object?> playerState = _player.state;
     final LyricsController? lyrics = _lyrics;
+    final List<SirenSong> queue = <SirenSong>[
+      for (final Map<String, Object?> track in _player.queue.items) _songFromTrack(track),
+    ];
+    final int queueIndex = _player.queue.index;
+    // 投影身份：取法与 BasicViewState.playingSong 完全一致（队列行有效时取该行，
+    // 否则退回选中项 _song）。投影层用 playingSong 取标题、用 state.lyrics 取行，
+    // 所以歌词只允许在与该标题同一身份时发布。
+    final SirenSong? projected =
+        queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : _song;
+    // 歌词投影按身份门控：文档身份必须同时等于 MusicPlayer::current 的键与投影标题
+    // 的键，才发布行/下标/状态/文案。Qt 侧歌词文档跟着 player 同步
+    // （Qt/src/MusicPlayer.cpp:282-290 先 clear 再 emit），不存在身份不符的窗口。
+    //
+    // 这里必须两个条件都查，因为 MusicPlayer.play 先改队列再换 current
+    // （lib/domain/player/music_player.dart:363-367 的 queue.replace/selectTrack/select，
+    // 队列的每次变更经 queue.addListener(_emit)（同文件 :210）同步回到
+    // _onPlayerChanged）：那几次发布里 _player.current 还是上一首，
+    // 而投影已经变成新曲（playSong 先写 _song，queue.replace 又把 index 置 -1，
+    // 于是 playingSong 退到 _song）。只比较 current 会放过「新标题 + 旧歌词」。
+    final bool lyricsCurrent = _lyricTrackKey.isNotEmpty &&
+        _lyricTrackKey == LyricsController.trackKey(_player.current) &&
+        _lyricTrackKey ==
+            (projected == null ? '' : LyricsController.trackKey(projected.toTrack()));
     _state = BasicViewState(
       phase: _phase,
       loading: _loading,
@@ -1006,15 +1089,14 @@ class BasicController extends ChangeNotifier {
       positionMs: _number(playerState['position']),
       durationMs: _number(playerState['duration']),
       playbackError: _player.failed ? _player.status : '',
-      lyrics: _lyricDoc.lines,
-      lyricIndex: lyrics?.index ?? -1,
+      lyrics: lyricsCurrent ? _lyricDoc.lines : const <BasicLyricLine>[],
+      lyricIndex: lyricsCurrent ? (lyrics?.index ?? -1) : -1,
       dark: _dark,
-      queue: <SirenSong>[
-        for (final Map<String, Object?> track in _player.queue.items) _songFromTrack(track),
-      ],
-      queueIndex: _player.queue.index,
-      lyricStatus: lyrics?.status ?? 'idle',
-      lyricMessage: lyrics?.message ?? '',
+      queue: queue,
+      queueIndex: queueIndex,
+      lyricStatus: lyricsCurrent ? (lyrics?.status ?? 'idle') : 'idle',
+      lyricMessage: lyricsCurrent ? (lyrics?.message ?? '') : '',
+      lyricTrackKey: lyricsCurrent ? _lyricTrackKey : '',
       playerStatus: _player.status,
       catalogLoaded: _catalogLoaded,
     );

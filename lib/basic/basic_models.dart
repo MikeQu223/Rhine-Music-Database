@@ -471,6 +471,7 @@ class BasicViewState {
     this.queueIndex = -1,
     this.lyricStatus = 'idle',
     this.lyricMessage = '',
+    this.lyricTrackKey = '',
     this.playerStatus = '',
     this.catalogLoaded = false,
   });
@@ -548,6 +549,21 @@ class BasicViewState {
   /// 歌词空态/加载态文案（LyricsController.message）。
   final String lyricMessage;
 
+  /// 当前歌词文档所属曲目的键（LyricsController.trackKey 的原文；塞壬曲目形如
+  /// 'siren:<id>'，与 PlaybackQueue.identity 的 provider:id 同串，**不是**
+  /// SirenSong.key 的 'siren:song:<id>'）；空串 = 没有任何歌词文档属于正在播放的曲目。
+  ///
+  /// 唯一写者是 BasicController：它只在文档身份与 MusicPlayer::current 的键一致时
+  /// 发布 [lyrics] / [lyricIndex] / [lyricStatus] / [lyricMessage]，所以投影层不会
+  /// 出现「新曲目标题 + 上一首歌词」。Qt 在 MusicPlayer::play 内同步执行
+  /// current = track; lyrics.clear();（Qt/src/MusicPlayer.cpp:282-290）之后才
+  /// emit changed()（同文件 :290）；本移植的歌词文档在控制器侧、且取词是异步的，
+  /// 同一失效点因此前移到 _onPlayerChanged 里的 _alignLyricsToPlayer。
+  ///
+  /// 目前它是可观察量/测试锚点：产品投影层的门控在 BasicController._publish 里，
+  /// basic_hud.dart 不读这个字段；它对 124 的路由绑定与 121 的 HUD 复查是稳定契约。
+  final String lyricTrackKey;
+
   /// 播放器状态文案（MusicPlayer.status 原文，如 '正在准备：…' / '正在播放：…'）。
   final String playerStatus;
 
@@ -602,6 +618,7 @@ class BasicViewState {
     int? queueIndex,
     String? lyricStatus,
     String? lyricMessage,
+    String? lyricTrackKey,
     String? playerStatus,
     bool? catalogLoaded,
     bool dropAlbum = false,
@@ -633,6 +650,7 @@ class BasicViewState {
       queueIndex: queueIndex ?? this.queueIndex,
       lyricStatus: lyricStatus ?? this.lyricStatus,
       lyricMessage: lyricMessage ?? this.lyricMessage,
+      lyricTrackKey: lyricTrackKey ?? this.lyricTrackKey,
       playerStatus: playerStatus ?? this.playerStatus,
       catalogLoaded: catalogLoaded ?? this.catalogLoaded,
     );
