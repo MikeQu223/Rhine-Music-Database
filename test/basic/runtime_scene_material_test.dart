@@ -714,21 +714,26 @@ void main() {
       expect(_jsStringList(js, 'const ALWAYS_SKIP_PARTS = ['), <String>{'Carbon_Ink'});
     });
 
-    test('shells turn transmission off and stay opaque, as Qt bakes the frost', () {
+    test('shells turn transmission off and stay opaque unless Qt selects them', () {
       final String qt = _read(_rhiScenePath);
       expect(qt, contains('const bool shell ='));
       expect(qt, contains('d["transmission"] = 0;'));
       expect(qt, contains('d["side"] = d["instanced"].toBool() ? 0 : 2;'));
 
       final String rules = _jsBlock(
-          _stripJsComments(_read(_rendererPath)), 'function applyMusicDrawRules(material, part) {');
+          _stripJsComments(_read(_rendererPath)), 'function applyMusicDrawRules(material, part, view) {');
       expect(rules, contains('ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0'));
       expect(rules, contains('material.transmission = 0;'));
       expect(rules, contains('material.side = THREE.DoubleSide;'));
-      expect(rules, contains('material.transparent = false;'));
-      expect(rules, contains('material.depthWrite = true;'));
-      expect(rules, contains('material.opacity = 1;'));
-      // Without needsUpdate three keeps the previous transmission pipeline state.
+      // The opaque values are the unselected arm (the selected one is tested
+      // below); Qt bakes the frost instead of transmitting through the shell.
+      expect(rules, contains('const transparent = selectedShell;'));
+      expect(rules, contains('const depthWrite = !selectedShell;'));
+      expect(rules, contains(': 1;'));
+      // Transmission is switched off for every shell, and the guard only raises
+      // needsUpdate when a compiled flag really changes: without it three keeps
+      // the previous transmission pipeline state.
+      expect(rules, contains('material.transmission = 0;'));
       expect(rules, contains('material.needsUpdate = true;'));
     });
 
@@ -741,7 +746,7 @@ void main() {
       expect(constant, contains('r: 0.065'));
       expect(constant, contains('g: 0.075'));
       expect(constant, contains('b: 0.08'));
-      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part) {');
+      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part, view) {');
       expect(rules, contains("part === 'Titanium_Fasteners'"));
       expect(rules, contains('THREE.LinearSRGBColorSpace'),
           reason: 'Qt writes linear floats, so the port must not re-encode them as sRGB');
@@ -758,7 +763,7 @@ void main() {
       expect(opacity, isNotNull);
       expect(_d(opacity!.group(1)!), 0.35);
 
-      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part) {');
+      final String rules = _jsBlock(js, 'function applyMusicDrawRules(material, part, view) {');
       expect(rules, contains("part.indexOf('Optical_Film') === 0"));
       expect(rules, contains("part.indexOf('Optical_Glass') === 0"));
       expect(rules, contains("part === 'Optical_Bridge_Glass'"));
@@ -778,7 +783,7 @@ void main() {
       expect(js.contains('modelKey ==='), isFalse);
 
       final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
-      final int callAt = loader.indexOf('applyMusicDrawRules(materials[i], part);');
+      final int callAt = loader.indexOf('applyMusicDrawRules(materials[i], part, drawView);');
       expect(callAt, greaterThanOrEqualTo(0));
       final int lineStart = loader.lastIndexOf('\n', callAt) + 1;
       final String callLine = loader.substring(lineStart, callAt).trim();
@@ -795,12 +800,12 @@ void main() {
       expect(qt.contains('musicDraws(frame) &&'), isFalse);
     });
 
-    test('the shell branch reproduces only the unselected Qt arm', () {
+    test('the shell branch forks on the Qt musicSelected conjunction', () {
       // Qt's shell branch forks on selectedShell = Frosted_Polymer &&
-      // musicSelected (RhiScene.cpp:1500-1516). This preview has no selection
-      // channel, so it may only implement the unselected arm; writing the
-      // 0.20 / 0.62 / 0.14 opacities without a selection would misreport the
-      // pane. The selected arm stays with the OptionB consumer work.
+      // musicSelected (RhiScene.cpp:1500-1517) and nothing looser. The real
+      // input now exists (BasicSceneMusicState -> setScene.music), so both arms
+      // must be present: the selected one at Qt's 0.20 / 0.62 / 0.14 opacities,
+      // and the unselected one opaque with depth writes on.
       final String qt = _read(_rhiScenePath);
       expect(qt, contains('const bool selectedShell = name == "Frosted_Polymer" && '
           'd["musicSelected"].toBool();'));
@@ -809,20 +814,41 @@ void main() {
       expect(qt, contains('opacity = detailMode ? 0.20 : 0.62;'));
       expect(qt, contains('opacity = 0.14;'));
 
-      final String raw = _read(_rendererPath);
+      final String js = _stripJsComments(_read(_rendererPath));
       final String rules = _jsBlock(
-          _stripJsComments(raw), 'function applyMusicDrawRules(material, part) {');
-      expect(rules, contains('material.transparent = false;'));
-      expect(rules, contains('material.depthWrite = true;'));
-      expect(rules, contains('material.opacity = 1;'));
-      for (final String selectedValue in <String>['0.20', '0.62', '0.14']) {
-        expect(rules.contains(selectedValue), isFalse,
-            reason: 'selected-shell opacity $selectedValue must not appear '
-                'without a musicSelected input');
-      }
-      // The absence is documented where a reader will look for it.
-      expect(raw, contains('musicSelected'));
-      expect(raw, contains('RhiScene.cpp:1501-1516'));
+          js, 'function applyMusicDrawRules(material, part, view) {');
+      // The conjunction is computed from the payload; a literal true would make
+      // every shell transparent regardless of what the HUD selected.
+      expect(rules, contains(
+          "const selectedShell = !!(view && view.selectedShell && part === 'Frosted_Polymer');"));
+      expect(rules.contains('selectedShell = true'), isFalse);
+      // Both arms are expressed as the exact Qt predicates and then written
+      // through one guarded assignment block, so a shell can never end up with
+      // transparent=false while depthWrite is still off (or the reverse).
+      expect(rules, contains('const transparent = selectedShell;'));
+      expect(rules, contains('const depthWrite = !selectedShell;'));
+      expect(rules, contains('const opacity = selectedShell'));
+      expect(rules, contains('? (view.viewer ? 0.14 : '
+          '(view.detailMode ? 0.20 : 0.62))'));
+      expect(rules, contains(': 1;'));
+      expect(rules, contains('if (material.transmission !== 0 || '
+          'material.transparent !== transparent ||'));
+      expect(rules, contains('material.depthWrite !== depthWrite || '
+          'material.opacity !== opacity) {'));
+      expect(rules, contains('material.transparent = transparent;'));
+      expect(rules, contains('material.depthWrite = depthWrite;'));
+      expect(rules, contains('material.opacity = opacity;'));
+
+      // musicDrawView is the only place the flag is read, and detailMode is the
+      // Qt predicate (detail || boot || viewer), never a per-model guess.
+      final String view = _jsBlock(js, 'function musicDrawView() {');
+      expect(view, contains('selectedShell: !!(sceneMusic && sceneMusic.selected),'));
+      expect(view, contains('detailMode: musicDetailMode(),'));
+      final String detail = _jsBlock(js, 'function musicDetailMode() {');
+      expect(detail, contains("sceneMode === 'detail' || sceneMode === 'boot'"));
+      // Selection is a conjunction on the payload too: no key, no selection.
+      final String normalize = _jsBlock(js, 'function normalizeMusic(raw) {');
+      expect(normalize, contains("selected: raw.selected === true && key !== '',"));
     });
 
     test('both models cull to the same visible family set', () {
@@ -903,7 +929,7 @@ void main() {
     test('the rules run before the day/dark snapshot', () {
       final String loader = _jsBlock(
           _stripJsComments(_read(_rendererPath)), 'function onModelLoaded(gltf) {');
-      final int rulesAt = loader.indexOf('applyMusicDrawRules(materials[i], part);');
+      final int rulesAt = loader.indexOf('applyMusicDrawRules(materials[i], part, drawView);');
       final int snapshotAt = loader.indexOf('prepareMaterialTheme(materials[i], part);');
       expect(rulesAt, greaterThanOrEqualTo(0));
       expect(snapshotAt, greaterThan(rulesAt),
@@ -968,17 +994,212 @@ void main() {
       expect(engine, contains('m_sceneSleeping = true;'));
     });
 
-    test('nothing invented rotates the scene on a timer', () {
+    test('the disc is Qt procedural geometry, never a spinning mesh', () {
       expect(js.contains('setInterval'), isFalse);
-      // The Qt disc clock (Engine.cpp:1231-1248) belongs to the CD label, which
-      // this port has no geometry for; a rotation here would be invention.
-      expect(js.contains('discAngle'), isFalse);
+      // DiscGeometry.h constants, not eyeballed proportions.
+      expect(js, contains('const DISC_CENTER_X = 0;'));
+      expect(js, contains('const DISC_CENTER_Y = 1.85;'));
+      expect(js, contains('const DISC_RADIUS = 1.57;'));
+      expect(js, contains('const DISC_PRINT_RADIUS = 1.51;'));
+      expect(js, contains('const DISC_HUB_RADIUS = 0.23;'));
+      expect(js, contains('const DISC_HOLE_RADIUS = 0.085;'));
+      expect(js, contains('const DISC_SEGMENTS = 192;'));
+
+      final String annulus =
+          _jsBlock(js, 'function buildDiscAnnulus(inner, outer, frontZ, backZ, solid) {');
+      // Qt's square-crop UV over PrintRadius, written on every vertex.
+      expect(annulus, contains(
+          '0.5 + (x - DISC_CENTER_X) / (2 * DISC_PRINT_RADIUS),'));
+      expect(annulus, contains(
+          '0.5 + (y - DISC_CENTER_Y) / (2 * DISC_PRINT_RADIUS));'));
+      // The hole is geometry: both rims are emitted for a solid annulus.
+      expect(annulus, contains('if (!solid) continue;'));
+      expect(annulus, contains('const nr = (a + b) / 2;'));
+
+      // Triangle ORDER, structurally: Qt emits front p,q,r / p,r,s, then the
+      // back quad wound the other way (pb,rb,qb / pb,sb,rb), then the outer rim
+      // q,qb,rb / q,rb,r with a radial normal, then the inner rim
+      // p,sb,pb / p,s,sb with the negated radial normal
+      // (DiscGeometry.cpp:14-56). The vertex tuples below are compared as a
+      // sequence, so a reordered or rewound triangle fails even though every
+      // coordinate string still appears somewhere in the block.
+      String tuple(String line) =>
+          line.trim().replaceAll('push(', '').replaceAll(');', '').replaceAll(' ', '');
+      final List<String> emits = annulus
+          .split('\n')
+          .map((line) => line.trim())
+          .where((line) => line.startsWith('push('))
+          .map(tuple)
+          .toList();
+      expect(emits, <String>[
+        // Front: (inner,a) (outer,a) (outer,b) + (inner,a) (outer,b) (inner,b).
+        'ix,iy,frontZ,0,0,1',
+        'ox,oy,frontZ,0,0,1',
+        'jx,jy,frontZ,0,0,1',
+        'ix,iy,frontZ,0,0,1',
+        'jx,jy,frontZ,0,0,1',
+        'kx,ky,frontZ,0,0,1',
+        // Back: Qt's reversed winding keeps the normal at (0,0,-1).
+        'ix,iy,backZ,0,0,-1',
+        'jx,jy,backZ,0,0,-1',
+        'ox,oy,backZ,0,0,-1',
+        'ix,iy,backZ,0,0,-1',
+        'kx,ky,backZ,0,0,-1',
+        'jx,jy,backZ,0,0,-1',
+        // Outer rim: (q, qb, rb) then (q, rb, r), normal radial(cos,sin).
+        'ox,oy,frontZ,nx,ny,0',
+        'ox,oy,backZ,nx,ny,0',
+        'jx,jy,backZ,nx,ny,0',
+        'ox,oy,frontZ,nx,ny,0',
+        'jx,jy,backZ,nx,ny,0',
+        'jx,jy,frontZ,nx,ny,0',
+        // Inner rim: (p, sb, pb) then (p, s, sb), normal -radial.
+        'ix,iy,frontZ,-nx,-ny,0',
+        'kx,ky,backZ,-nx,-ny,0',
+        'ix,iy,backZ,-nx,-ny,0',
+        'ix,iy,frontZ,-nx,-ny,0',
+        'kx,ky,frontZ,-nx,-ny,0',
+        'kx,ky,backZ,-nx,-ny,0',
+      ], reason: '24 vertices per segment in Qt DiscGeometry order');
+      // Rims exist only for a solid annulus, and the print annulus is front-only.
+      expect(annulus.indexOf('if (!solid) continue;'),
+          lessThan(annulus.indexOf('push(ix, iy, backZ, 0, 0, -1);')));
+      expect(annulus.indexOf('nx, ny, 0'),
+          lessThan(annulus.indexOf('-nx, -ny, 0')));
+      // Qt builds these three, in this order, in the shell's own frame.
+      expect(js, contains(
+          'buildDiscAnnulus(DISC_HUB_RADIUS, DISC_PRINT_RADIUS, 0.105, 0.105, false),'));
+      expect(js, contains(
+          'buildDiscAnnulus(DISC_HOLE_RADIUS, DISC_RADIUS, 0.10, 0.055, true),'));
+      expect(js, contains(
+          'buildDiscAnnulus(DISC_HOLE_RADIUS, DISC_HUB_RADIUS, 0.112, 0.055, true)'));
+
+      // Attached to the non-instanced Frosted_Polymer draw so it inherits that
+      // part's transform (Qt copies the draw's matrix, RhiScene.cpp:1528).
+      final String loader = _jsBlock(js, 'function onModelLoaded(gltf) {');
+      expect(loader, contains("if (part === 'Frosted_Polymer') shellMesh = child;"));
+      expect(loader, contains('attachDisc(shellMesh);'));
+      final String attach = _jsBlock(js, 'function attachDisc(shellMesh) {');
+      expect(attach, contains('shellMesh.add(discRoot);'));
+      expect(attach.contains('rotation'), isFalse,
+          reason: 'the annulus mesh is never rotated; Qt spins the cover UV');
+
+      // Nothing invents a timer or a mesh spin: exactly two rAF references, the
+      // self-schedule inside loop() and the single boot() kick.
       expect(js.contains('rotation.y +='), isFalse);
       expect(js.contains('rotation.y -='), isFalse);
       expect(js.contains('modelRoot.rotation.z +='), isFalse);
-      // Exactly two rAF references: the self-schedule inside loop() and the
-      // single boot() kick that starts it.
       expect(RegExp(r'requestAnimationFrame').allMatches(js).length, 2);
+    });
+
+    test('the cover is sampled through Qt type 6, not a flat tint', () {
+      final String raw = _read(_rendererPath);
+      final String js = _stripJsComments(raw);
+      // opticalSurface.frag type 6 multiplies the decoded cover by 0.8 in
+      // linear space; the draw colour stays white (RhiScene.cpp:1530).
+      expect(js, contains('const DISC_PRINT_TINT = 0.8;'));
+      final String print = _jsBlock(js, 'function makeDiscPrintMaterial() {');
+      expect(print, contains('roughness: 0.36,'));
+      expect(print, contains('metalness: 0,'));
+      expect(print, contains('clearcoat: 0.12,'));
+      expect(print, contains('clearcoatRoughness: 0.25,'));
+      expect(print, contains('thickness: 0,'));
+      expect(print, contains('material.color.setRGB(DISC_PRINT_TINT, DISC_PRINT_TINT, '
+          'DISC_PRINT_TINT, THREE.LinearSRGBColorSpace);'));
+      // Types 6/8 never mix the dark table, so the theme pass must skip them.
+      expect(print, contains('material.rhineDisc = true;'));
+      expect(_jsBlock(js, 'function applyMaterialTheme(themeValue) {'),
+          contains('if (material.rhineDisc) continue;'));
+      // Body and hub follow the same Qt surface types (8). Qt copies the draw
+      // once and then mutates that object (RhiScene.cpp:1528-1560), so both keep
+      // the print's side 2, transparent=false and clearcoat, and the silver arm
+      // keeps depthWrite on while the hub turns it off.
+      final String silver = _jsBlock(js, 'function makeDiscSilverMaterial() {');
+      expect(silver, contains('new THREE.MeshPhysicalMaterial({'));
+      expect(silver, contains('metalness: 0.82,'));
+      expect(silver, contains('roughness: 0.22,'));
+      expect(silver, contains('clearcoat: 0.12,'));
+      expect(silver, contains('clearcoatRoughness: 0.25,'));
+      expect(silver, contains('transparent: false,'));
+      expect(silver, contains('depthWrite: true,'));
+      expect(silver, contains('side: THREE.DoubleSide'));
+      final String hub = _jsBlock(js, 'function makeDiscHubMaterial() {');
+      expect(hub, contains('transmission: 0.65,'));
+      expect(hub, contains('clearcoat: 0.12,'));
+      expect(hub, contains('transparent: false,'));
+      expect(hub, contains('depthWrite: false,'));
+      expect(hub, contains('side: THREE.DoubleSide'));
+      // The spin is a texture rotation about the disc centre; the default flipY
+      // already supplies the shader's 1.0 - v_uv.y.
+      expect(_jsBlock(js, 'function makeCoverTexture(source) {'),
+          contains('texture.center.set(0.5, 0.5);'));
+    });
+
+    test('a missing cover falls back to the Qt placeholder recipe', () {
+      final String raw = _read(_rendererPath);
+      final String js = _stripJsComments(raw);
+      final String qt = _read(_rhiScenePath);
+      expect(qt, contains('QColor(94, 115, 112)'));
+      expect(qt, contains('QColor(185, 196, 178)'));
+      expect(qt, contains('"RHINE LAB"'));
+      final String canvas = _jsBlock(js, 'function placeholderCoverCanvas() {');
+      expect(canvas, contains("context.fillStyle = '#5e7370';"));
+      expect(canvas, contains("context.strokeStyle = '#b9c4b2';"));
+      expect(canvas, contains('context.ellipse(256, 256, 204, 204, 0, 0, Math.PI * 2);'));
+      expect(canvas, contains("context.fillStyle = '#d7dccc';"));
+      expect(canvas, contains("context.fillText('RHINE LAB', 130, 340 + 34 * 1.044);"));
+      // No remote image is ever fetched: only a bounded data: raster becomes a
+      // cover, which is what the page CSP allows
+      // (web/basic_preview/index.html img-src 'self' data: blob:).
+      final String cover = _jsBlock(js, 'function musicCover(value) {');
+      expect(cover, contains('value.length > MUSIC_COVER_MAX'));
+      expect(js, contains(
+          r'/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/'));
+      // One texture is kept: the previous decode is disposed on replace, and a
+      // late decode of a superseded identity is dropped by the generation guard.
+      // The digest is part of the cache key: Qt keys covers by the decoded
+      // image's cacheKey (RhiScene.cpp:1965), so re-encoded art for the same
+      // item must replace the texture instead of being mistaken for it.
+      final String replace =
+          _jsBlock(js, 'function replaceCoverTexture(key, texture, digest) {');
+      expect(replace,
+          contains('if (coverTexture && coverTexture !== texture) coverTexture.dispose();'));
+      expect(replace, contains('coverTextureDigest = digest;'));
+      final String apply = _jsBlock(js, 'function applyCoverTexture(music) {');
+      expect(apply, contains('const generation = ++coverRequest;'));
+      // The bump happens before both early returns, so a decode of a superseded
+      // identity cannot install itself over a coverless one.
+      expect(apply.indexOf('const generation = ++coverRequest;'),
+          lessThan(apply.indexOf('if (!music || !music.cover) {')));
+      expect(apply, contains('if (generation !== coverRequest) return;'));
+      expect(apply, contains('coverTexture && coverTextureKey === wanted && '
+          'coverTextureDigest === digest'));
+      // Attaching the disc binds the texture that is already resolved instead of
+      // re-resolving it: the GLB may land mid-decode, and a second
+      // applyCoverTexture call would cancel that decode and start it again.
+      final String attach = _jsBlock(js, 'function attachDisc(shellMesh) {');
+      expect(attach, isNot(contains('applyCoverTexture(')));
+      expect(attach, contains('applyCoverToDisc(coverTexture);'));
+    });
+
+    test('an identical identity push touches no resource', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String apply = _jsBlock(js, 'function applyMusic(next) {');
+      // Compare first, work second: a repeated payload must not re-decode the
+      // cover or recompile a shell material, and identity never moves the
+      // camera (no applyView, no yaw write).
+      expect(apply, contains('const signature = musicSignature(next);'));
+      expect(apply.indexOf('if (signature === sceneMusicSignature) return false;'),
+          lessThan(apply.indexOf('applyCoverTexture(next);')));
+      expect(apply.contains('applyView'), isFalse);
+      expect(apply.contains('yawOffset'), isFalse);
+      expect(apply.contains('loadUrl'), isFalse);
+      // The signature covers the whole payload, including the cover bytes: a
+      // same-size but different cover still has to replace the texture.
+      final String signature = _jsBlock(js, 'function musicSignature(music) {');
+      expect(signature, contains('music.coverKey, musicDigest(music.cover),'));
+      expect(_jsBlock(js, 'function musicDigest(text) {'),
+          contains('hash = Math.imul(hash, 0x01000193) >>> 0;'));
     });
 
     test('a mode switch moves the target and lets the clock catch up', () {

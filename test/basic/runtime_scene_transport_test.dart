@@ -105,7 +105,7 @@ void main() {
     });
 
     test('the payload keys are the ones the renderer consumes', () {
-      for (final String key in <String>['viewId', 'theme', 'mode']) {
+      for (final String key in <String>['viewId', 'theme', 'mode', 'music']) {
         expect(dart.contains("'$key'"), isTrue, reason: 'Dart never sends $key');
         expect(kotlin.contains('"$key"'), isTrue, reason: 'Kotlin never reads $key');
       }
@@ -114,6 +114,88 @@ void main() {
       expect(bridge.contains('next.mode'), isTrue);
       // viewId is transport-only: the page has one scene and must not trust it.
       expect(bridge.contains('next.viewId'), isFalse);
+    });
+  });
+
+  // Qt composes the disc/label/cover from a real music identity, so the identity
+  // has to survive all three hops without being re-derived anywhere.
+  group('music identity crosses the seam intact', () {
+    test('Dart forwards raw cover bytes and the Kotlin view is the only encoder', () {
+      // Raw bytes on the platform channel: StandardMessageCodec carries a
+      // Uint8List natively, and base64 is a WebView concern, not Dart's.
+      expect(dart.contains("'cover': cover,"), isTrue);
+      expect(dart.contains('basicSceneMusicCoverMaxBytes'), isTrue);
+      // The renderer never sees bytes: it consumes the data URL the view built.
+      final String js = _stripJsComments(_read(_rendererPath));
+      expect(_jsBlock(js, 'function normalizeMusic(raw) {')
+          .contains('cover: musicCover(raw.coverUrl)'), isTrue);
+      expect(js.contains("'data:image/"), isFalse,
+          reason: 'the page must not build its own data URL');
+      // Kotlin encodes with the sniffed MIME and no line wrapping.
+      expect(kotlin.contains('"data:" + mime + ";base64,"'), isTrue);
+      expect(kotlin.contains('Base64.encodeToString(coverBytes, Base64.NO_WRAP)'), isTrue);
+      expect(kotlin.contains('val coverBytes = map["cover"] as? ByteArray'), isTrue);
+      // Only PNG, JPEG and WebP are trusted; everything else means "no cover".
+      expect(kotlin.contains('return "image/png"'), isTrue);
+      expect(kotlin.contains('return "image/jpeg"'), isTrue);
+      expect(kotlin.contains('return "image/webp"'), isTrue);
+      expect(kotlin.contains('coverBytes.size <= MAX_COVER_BYTES'), isTrue);
+    });
+
+    test('setScene keeps the preference and the payload is rebuilt from it', () {
+      final String setScene = _blockOf(kotlin, '"setScene" -> {');
+      expect(setScene.contains('if (next.containsKey("music")) {'), isTrue);
+      expect(setScene.contains('music = readMusic(next["music"])'), isTrue);
+      expect(setScene.contains('musicKnown = true'), isTrue);
+      // Never-sent and explicitly-cleared are different states: a null music is
+      // Qt's placeholder cover, not "keep whatever was there".
+      expect(kotlin.contains('private var musicKnown = false'), isTrue);
+      final String push = _blockOf(kotlin, 'private fun pushScene() {');
+      expect(push.contains('payload.append(",\\"music\\":")'), isTrue);
+      expect(push.contains('music?.toJson() ?: "null"'), isTrue);
+      // The view re-asserts the identity after a WebView reload, exactly like
+      // theme and mode, or the scene would come back with an empty disc.
+      expect(kotlin.contains('replayPendingScene()'), isTrue);
+    });
+
+    test('both sides bound the identity with the same limits', () {
+      // One number per field on each side; a value Dart accepts must not be
+      // dropped by Kotlin or the renderer.
+      expect(basicSceneMusicKeyMaxLength, 200);
+      expect(kotlin.contains('MAX_MUSIC_KEY = 200'), isTrue);
+      expect(kotlin.contains('MAX_MUSIC_TEXT = 200'), isTrue);
+      expect(kotlin.contains('MAX_MUSIC_KIND = 24'), isTrue);
+      expect(kotlin.contains('MAX_MUSIC_ID = 64'), isTrue);
+      expect(kotlin.contains('MAX_MUSIC_COVER_KEY = 200'), isTrue);
+      expect(kotlin.contains('MAX_COVER_BYTES = 1024 * 1024'), isTrue);
+      final String js = _stripJsComments(_read(_rendererPath));
+      expect(js.contains('const MUSIC_TEXT_MAX = 200;'), isTrue);
+      expect(js.contains('const MUSIC_KIND_MAX = 24;'), isTrue);
+      expect(js.contains('const MUSIC_ID_MAX = 64;'), isTrue);
+      expect(js.contains('const MUSIC_COVER_KEY_MAX = 200;'), isTrue);
+      // The cover ceiling is intentionally not the same number: the page counts
+      // the base64 data URL (~4/3 of the raw bytes the other two sides cap), so
+      // 2 MiB on the page can never reject a cover the transport accepted.
+      expect(basicSceneMusicCoverMaxBytes, 1024 * 1024);
+      expect(js.contains('const MUSIC_COVER_MAX = 2 * 1024 * 1024;'), isTrue);
+      // Same identity grammar on all three sides.
+      expect(kotlin.contains(
+          'Regex("^[A-Za-z0-9_.-]{1,64}:[^\\\\s]{1,160}\\$")'), isTrue);
+      expect(js.contains(r'/^[A-Za-z0-9_.-]{1,64}:\S{1,160}$/'), isTrue);
+    });
+
+    test('a repeated identity push never reloads the page or the model', () {
+      final String js = _stripJsComments(_read(_rendererPath));
+      final String setScene = _jsBlock(js, 'setScene: function (next) {');
+      expect(setScene.contains('applyMusic(normalizeMusic(next.music))'), isTrue);
+      expect(setScene.contains('loadUrl'), isFalse);
+      expect(setScene.contains('location.reload'), isFalse);
+      final String apply = _jsBlock(js, 'function applyMusic(next) {');
+      expect(apply.contains('if (signature === sceneMusicSignature) return false;'), isTrue);
+      // Identity is data, not a remount key: no GLB load and no yaw reset.
+      expect(apply.contains('GLTFLoader'), isFalse);
+      expect(apply.contains('yawOffset'), isFalse);
+      expect(apply.contains('resetView'), isFalse);
     });
   });
 

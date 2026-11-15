@@ -11,6 +11,28 @@
  *   Qt/shaders/enhancement/opticalSurface.frag:51  KEY_LIGHT direction
  *   Qt/src/NativeScene.cpp:76-78         default actor cell position
  *
+ * Qt music scene, ported in this file so far:
+ *   Qt/src/DiscGeometry.cpp:11-79        procedural annuli, exact triangle order,
+ *                                        square-crop UV over PrintRadius
+ *   Qt/src/RhiScene.cpp:822-825, 832      disc print/body/hub buffer arguments,
+ *                                        musicLabelPlane quad (label atom)
+ *   Qt/src/RhiScene.cpp:1472-1571        musicDraws: selected shell arm, disc parts
+ *   Qt/src/RhiScene.cpp:1434-1470        surface types 6 (print) and 8 (body, hub)
+ *   Qt/src/RhiScene.cpp:1958-2066        cover production and cover reuse
+ *   Qt/src/RhiScene.cpp:904-913          placeholder cover recipe
+ *   Qt/shaders/enhancement/opticalSurface.frag type 6  cover UV SETUP only
+ *                                        (sample centre 0.5, flipY); the spin
+ *                                        is the clock's, which is not ported
+ *
+ * Qt music scene NOT ported yet (each is its own later atom, not claimed here):
+ *   - the label plane (RhiScene.cpp:832 musicLabelPlane, surface type 1,
+ *     Glyphs.cpp:860-888 painter) does not exist in this file yet, so no title,
+ *     artist or kind/id text is drawn anywhere;
+ *   - the disc clock (Engine.cpp:1230-1249: identity reset :1231-1234, the
+ *     seven-field gate :1236-1239, the 2*pi/20 advance with dt <= 0.05 on
+ *     :1240-1245) is not implemented yet: the disc is static, and nothing here
+ *     advances or resets an angle.
+ *
  * Explicit gaps (nothing is invented to hide them):
  *   - Qt shadow map is not ported; no castShadow is enabled.
  *   - Qt frame.draws JSON is not part of the asset bundle, so materials come
@@ -25,6 +47,18 @@
  *     emission (RhiScene.cpp:1402,1412-1419; opticalSurface.frag:44,196). The
  *     asset bundle has no light atlas, so this port does not invent a
  *     positional light or per-pixel emission.
+ *   - GAP-5: Music_Case_Marks (mesh -5) samples the case decoration atlas, which
+ *     is not in the asset bundle; Qt's own fallback there is an untextured white
+ *     bind, i.e. an opaque slab over the case front (RhiScene.cpp:2695-2822).
+ *     The part is omitted, not faked.
+ *   - GAP-6: the case lettering atlases for mesh -6/-7 are equally absent, so no
+ *     case lettering plane is drawn. The music label plane (mesh -1, type 1)
+ *     that carries the painted title/artist text is not part of this file yet
+ *     (see the "NOT ported yet" list above); until it lands, no text is drawn at
+ *     all rather than a substitute being invented.
+ *   - GAP-7: GLB models contain zero embedded images and no Music_Disc_* nodes,
+ *     so the disc below is generated geometry. Qt's cover LRU (32 entries,
+ *     RhiScene.cpp:1958-2066) is reduced to the single current texture.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -159,6 +193,423 @@ function darkHexFor(part) {
   return DARK_DEFAULT;
 }
 
+// ---------------------------------------------------------------------------
+// Qt music identity: the HUD's selection and the player's real track
+// ---------------------------------------------------------------------------
+// Qt draws the disc from the item the HUD selected, and spins it from the
+// PLAYER identity. The two are deliberately different values:
+//   RhiScene.cpp:2637  selectedKey = musicItem["key"]
+//   RhiScene.cpp:1502  selectedShell = name == "Frosted_Polymer" && musicSelected
+//   RhiScene.cpp:1543  discAngle = musicSelected ? frame.discAngle : 0
+//   Engine.cpp:1230    identity = PlaybackQueue::identity(player.current)
+// so a selected-but-idle song keeps a static disc, and a playing song that is not
+// the selected item does not paint that item's cover.
+//
+// The producer (lib/basic/scene_preview.dart BasicSceneMusicState, forwarded by
+// BasicSceneView.kt v3 setScene) therefore sends both keys plus the exact Qt
+// clock gates. Nothing here derives one from the other, and an empty player
+// identity never falls back to the selected item.
+const MUSIC_TEXT_MAX = 200;
+const MUSIC_KIND_MAX = 24;
+const MUSIC_ID_MAX = 64;
+const MUSIC_COVER_KEY_MAX = 200;
+// Bounds the data URL this page receives, not raw image bytes: BasicSceneView.kt
+// base64-encodes the blob (Dart/both native sides cap the RAW bytes at 1 MiB),
+// and base64 is ~4/3 larger, so 2 MiB here can never reject an accepted cover.
+const MUSIC_COVER_MAX = 2 * 1024 * 1024;
+const MUSIC_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}:\S{1,160}$/;
+const MUSIC_COVER_PATTERN = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function musicText(value, max) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+/** provider:id (PlaybackQueue.cpp:36-38), or '' when the value cannot be one. */
+function musicIdentity(value) {
+  const text = musicText(value, MUSIC_TEXT_MAX);
+  return MUSIC_KEY_PATTERN.test(text) ? text : '';
+}
+
+/**
+ * Only a bounded data: raster may become a cover.
+ *
+ * The page's CSP allows data: images and nothing remote for them
+ * (web/basic_preview/index.html), so a URL from anywhere else is dropped and
+ * Qt's placeholder recipe is painted instead of a broken texture.
+ */
+function musicCover(value) {
+  if (typeof value !== 'string' || value.length > MUSIC_COVER_MAX) return '';
+  return MUSIC_COVER_PATTERN.test(value) ? value : '';
+}
+
+function normalizeMusic(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const key = musicIdentity(raw.key);
+  return {
+    key: key,
+    title: musicText(raw.title, MUSIC_TEXT_MAX),
+    artist: musicText(raw.artist, MUSIC_TEXT_MAX),
+    album: musicText(raw.album, MUSIC_TEXT_MAX),
+    kind: musicText(raw.kind, MUSIC_KIND_MAX),
+    id: musicText(raw.id, MUSIC_ID_MAX),
+    coverKey: musicText(raw.coverKey, MUSIC_COVER_KEY_MAX),
+    cover: musicCover(raw.coverUrl),
+    // musicSelected is a conjunction, never a default: Qt can only select a
+    // shell for an item that exists.
+    selected: raw.selected === true && key !== '',
+    playing: raw.playing === true,
+    playingKey: musicIdentity(raw.playingKey),
+    loading: raw.loading === true,
+    failed: raw.failed === true,
+    reducedMotion: raw.reducedMotion === true,
+    modal: raw.modal === true,
+    discRotation: raw.discRotation === true,
+    viewer: raw.viewer === true
+  };
+}
+
+/**
+ * Cheap content digest, so two covers of equal length still differ.
+ *
+ * The signature decides whether a push is a no-op; comparing cover length alone
+ * would let a same-size replacement of a different album keep the old texture.
+ */
+function musicDigest(text) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16);
+}
+
+/** Identity of one payload; equal signatures must not touch any resource. */
+function musicSignature(music) {
+  if (!music) return '';
+  return [music.key, music.title, music.artist, music.album, music.kind, music.id,
+    music.coverKey, musicDigest(music.cover), music.selected, music.playing, music.playingKey,
+    music.loading, music.failed, music.reducedMotion, music.modal, music.discRotation,
+    music.viewer].join('\u001f');
+}
+
+// Qt derives detailMode from the mode alone (RhiScene.cpp:3524): boot rides with
+// detail, viewer forces it, archive does not. sceneMode is the same three-state
+// value the page decoded from ?mode= / setScene.
+function musicDetailMode() {
+  return sceneMode === 'detail' || sceneMode === 'boot' || !!(sceneMusic && sceneMusic.viewer);
+}
+
+let sceneMusic = null;
+let sceneMusicSignature = '';
+let coverTexture = null;
+let coverTextureKey = '';
+let coverTextureDigest = '';
+let coverRequest = 0;
+let discRoot = null;
+let discPrintMaterial = null;
+const shellMaterials = [];
+
+// ---------------------------------------------------------------------------
+// Qt procedural disc (DiscGeometry.cpp), same frame as the Frosted_Polymer part
+// ---------------------------------------------------------------------------
+const DISC_CENTER_X = 0;          // Qt/src/DiscGeometry.h
+const DISC_CENTER_Y = 1.85;
+const DISC_RADIUS = 1.57;
+const DISC_PRINT_RADIUS = 1.51;
+const DISC_HUB_RADIUS = 0.23;
+const DISC_HOLE_RADIUS = 0.085;
+const DISC_SEGMENTS = 192;
+// opticalSurface.frag type 6 samples the cover and multiplies it by 0.8 in
+// linear space; the draw colour itself stays (1,1,1) (RhiScene.cpp:1530).
+const DISC_PRINT_TINT = 0.8;
+
+/**
+ * One annulus, triangle for triangle as Qt builds it (DiscGeometry.cpp:11-58).
+ *
+ * Front faces first, then the optional back faces and both rims; every vertex
+ * carries the same square-crop UV Qt writes, so the disc body and the print
+ * sample one continuous cover. A hole is real geometry here — no transparent
+ * texture is faked over a solid disc.
+ */
+function buildDiscAnnulus(inner, outer, frontZ, backZ, solid) {
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const push = function (x, y, z, nx, ny, nz) {
+    positions.push(x, y, z);
+    normals.push(nx, ny, nz);
+    uvs.push(
+        0.5 + (x - DISC_CENTER_X) / (2 * DISC_PRINT_RADIUS),
+        0.5 + (y - DISC_CENTER_Y) / (2 * DISC_PRINT_RADIUS));
+  };
+  for (let i = 0; i < DISC_SEGMENTS; i++) {
+    const a = (2 * Math.PI * i) / DISC_SEGMENTS;
+    const b = (2 * Math.PI * (i + 1)) / DISC_SEGMENTS;
+    const ix = DISC_CENTER_X + inner * Math.cos(a);
+    const iy = DISC_CENTER_Y + inner * Math.sin(a);
+    const ox = DISC_CENTER_X + outer * Math.cos(a);
+    const oy = DISC_CENTER_Y + outer * Math.sin(a);
+    const jx = DISC_CENTER_X + outer * Math.cos(b);
+    const jy = DISC_CENTER_Y + outer * Math.sin(b);
+    const kx = DISC_CENTER_X + inner * Math.cos(b);
+    const ky = DISC_CENTER_Y + inner * Math.sin(b);
+    // Front: (inner,a) (outer,a) (outer,b) and (inner,a) (outer,b) (inner,b).
+    push(ix, iy, frontZ, 0, 0, 1);
+    push(ox, oy, frontZ, 0, 0, 1);
+    push(jx, jy, frontZ, 0, 0, 1);
+    push(ix, iy, frontZ, 0, 0, 1);
+    push(jx, jy, frontZ, 0, 0, 1);
+    push(kx, ky, frontZ, 0, 0, 1);
+    if (!solid) continue;
+    // Back, wound the other way round so the normal stays (0,0,-1).
+    push(ix, iy, backZ, 0, 0, -1);
+    push(jx, jy, backZ, 0, 0, -1);
+    push(ox, oy, backZ, 0, 0, -1);
+    push(ix, iy, backZ, 0, 0, -1);
+    push(kx, ky, backZ, 0, 0, -1);
+    push(jx, jy, backZ, 0, 0, -1);
+    const nr = (a + b) / 2;
+    const nx = Math.cos(nr);
+    const ny = Math.sin(nr);
+    // Outer rim: (outer,a) (outer,a,back) (outer,b,back), then the second half.
+    push(ox, oy, frontZ, nx, ny, 0);
+    push(ox, oy, backZ, nx, ny, 0);
+    push(jx, jy, backZ, nx, ny, 0);
+    push(ox, oy, frontZ, nx, ny, 0);
+    push(jx, jy, backZ, nx, ny, 0);
+    push(jx, jy, frontZ, nx, ny, 0);
+    // Inner rim: the mixed winding is Qt's own — it faces the hole, not the eye.
+    push(ix, iy, frontZ, -nx, -ny, 0);
+    push(kx, ky, backZ, -nx, -ny, 0);
+    push(ix, iy, backZ, -nx, -ny, 0);
+    push(ix, iy, frontZ, -nx, -ny, 0);
+    push(kx, ky, frontZ, -nx, -ny, 0);
+    push(kx, ky, backZ, -nx, -ny, 0);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Qt's exact placeholder cover (RhiScene.cpp:904-913), painted at 512x512. */
+function placeholderCoverCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#5e7370';
+  context.fillRect(0, 0, 512, 512);
+  context.strokeStyle = '#b9c4b2';
+  context.lineWidth = 2;
+  context.beginPath();
+  context.ellipse(256, 256, 204, 204, 0, 0, Math.PI * 2);
+  context.stroke();
+  // Glyphs::text (Qt/src/Glyphs.cpp:530-564) treats y as the top of the run and
+  // draws the baseline at y + size * 1.044. Its advance is
+  // `x += g.advance * size + tracking`, so tracking is PIXELS, not em: the
+  // placeholder call (RhiScene.cpp:912) passes tracking 1, i.e. +1 px between
+  // glyph origins, and "RHINE LAB" at (130,340) size 34 sits on baseline 375.5.
+  context.fillStyle = '#d7dccc';
+  context.font = '600 34px sans-serif';
+  if ('letterSpacing' in context) context.letterSpacing = '1px';
+  context.fillText('RHINE LAB', 130, 340 + 34 * 1.044);
+  return canvas;
+}
+
+function makeCoverTexture(source) {
+  const texture = new THREE.Texture(source);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  // DiscGeometry.cpp writes u,v as a square crop around (CenterX,CenterY), and
+  // opticalSurface.frag type 6 spins that sample about (0.5,0.5) with
+  // mat2(z, -w, w, z) built from cos/sin, which GLSL reads column-major, i.e.
+  // R(-theta); the cover turns under a static annulus. three's
+  // texture matrix rotates in the unrotated uv frame while its default flipY
+  // applies the shader's 1.0 - v_uv.y at sampling time; the two commute only
+  // through a sign, F R(phi) = R(theta) F with phi = -theta. The clock therefore
+  // sets a NEGATIVE angle here; at rest both are the identity and the disc shows
+  // the cover upright.
+  texture.center.set(0.5, 0.5);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function applyCoverToDisc(texture) {
+  if (!discPrintMaterial) return;
+  discPrintMaterial.map = texture;
+  discPrintMaterial.needsUpdate = true;
+  needsRender = true;
+}
+
+function replaceCoverTexture(key, texture, digest) {
+  if (coverTexture && coverTexture !== texture) coverTexture.dispose();
+  coverTexture = texture;
+  coverTextureKey = key;
+  coverTextureDigest = digest;
+  applyCoverToDisc(texture);
+}
+
+/**
+ * Picks the cover texture for one identity and drops every earlier decode.
+ *
+ * Qt keeps an LRU of covers keyed by the decoded image bytes and reuses one
+ * texture while the album does not change (RhiScene.cpp:1958-2066); this page
+ * keeps exactly the current one, disposed on replace. The generation counter is
+ * the race guard: a slow decode of A that lands after B was requested is
+ * discarded rather than painted.
+ */
+function applyCoverTexture(music) {
+  // The generation is bumped first, before any early return: a decode that is
+  // still in flight belongs to an older identity and must be dropped even when
+  // the new identity has no cover at all. Qt cancels the pending cover prep when
+  // the revision changes (RhiScene.cpp:2008-2011) and binds covers.value(key,
+  // coverFallback) for the item in hand (:2737-2767), so cover art can never
+  // land on a different item.
+  const generation = ++coverRequest;
+  const wanted = music && music.cover ? (music.coverKey || music.key) : '';
+  const digest = music && music.cover ? musicDigest(music.cover) : '';
+  // Reuse needs BOTH the identity and the image content: Qt's cache key is the
+  // decoded image's own cacheKey (RhiScene.cpp:1965), so the same item with
+  // re-encoded art is a different texture, not the old one.
+  if (coverTexture && coverTextureKey === wanted && coverTextureDigest === digest) {
+    applyCoverToDisc(coverTexture);
+    return;
+  }
+  if (!music || !music.cover) {
+    replaceCoverTexture('', makeCoverTexture(placeholderCoverCanvas()), '');
+    return;
+  }
+  const image = new Image();
+  image.onload = function () {
+    if (generation !== coverRequest) return;
+    replaceCoverTexture(wanted, makeCoverTexture(image), digest);
+  };
+  image.onerror = function () {
+    if (generation !== coverRequest) return;
+    replaceCoverTexture('', makeCoverTexture(placeholderCoverCanvas()), '');
+  };
+  image.src = music.cover;
+}
+
+function makeDiscPrintMaterial() {
+  const material = new THREE.MeshPhysicalMaterial({
+    roughness: 0.36,
+    metalness: 0,
+    transmission: 0,
+    thickness: 0,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.25,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide
+  });
+  material.color.setRGB(DISC_PRINT_TINT, DISC_PRINT_TINT, DISC_PRINT_TINT, THREE.LinearSRGBColorSpace);
+  // Surface types 6 and 8 never blend the Qt dark table into their colour
+  // (surface() in RhiScene.cpp:1434-1470), so the theme pass must leave them be.
+  material.rhineDisc = true;
+  material.name = 'basic:Music_Disc_Print';
+  return material;
+}
+
+function makeDiscSilverMaterial() {
+  // Qt copies the draw once (:1528), writes the print arm (:1529-1545) and then
+  // mutates that same object for silver (:1547-1552), so silver keeps side 2,
+  // transparent=false, depthWrite=true and the print's clearcoat; only colour,
+  // metalness and roughness are overridden.
+  const material = new THREE.MeshPhysicalMaterial({
+    metalness: 0.82,
+    roughness: 0.22,
+    transmission: 0,
+    thickness: 0,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.25,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide
+  });
+  material.color.setRGB(0.68, 0.72, 0.74, THREE.LinearSRGBColorSpace);
+  material.rhineDisc = true;
+  material.name = 'basic:Music_Disc_Silver';
+  return material;
+}
+
+function makeDiscHubMaterial() {
+  // Hub is the same object mutated again (RhiScene.cpp:1553-1560): it overrides
+  // colour, metalness 0, transmission .65, thickness .02, roughness .13 and
+  // depthWrite false, but still inherits side 2 (:1541), transparent=false and
+  // the print's clearcoat.
+  const material = new THREE.MeshPhysicalMaterial({
+    metalness: 0,
+    roughness: 0.13,
+    transmission: 0.65,
+    thickness: 0.02,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.25,
+    transparent: false,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  material.color.setRGB(0.96, 0.97, 0.96, THREE.LinearSRGBColorSpace);
+  material.rhineDisc = true;
+  material.name = 'basic:Music_Disc_Hub';
+  return material;
+}
+
+/**
+ * Adds Qt's three disc parts under the one non-instanced Frosted_Polymer part.
+ *
+ * Qt copies the whole draw for every disc part (RhiScene.cpp:1528 `auto part =
+ * d`), transform included, so the disc shares the shell's local frame at
+ * identity; nothing here invents a transform. Music_Case_Marks is deliberately
+ * absent: it samples the case decoration atlas, which this asset bundle does
+ * not ship, and Qt would bind solid white there (RhiScene.cpp:2695-2822) — an
+ * opaque slab over the case.
+ */
+function attachDisc(shellMesh) {
+  if (!shellMesh || discRoot) return;
+  discRoot = new THREE.Group();
+  discRoot.name = 'basic:Music_Disc';
+  const parts = [
+    new THREE.Mesh(
+        buildDiscAnnulus(DISC_HUB_RADIUS, DISC_PRINT_RADIUS, 0.105, 0.105, false),
+        makeDiscPrintMaterial()),
+    new THREE.Mesh(
+        buildDiscAnnulus(DISC_HOLE_RADIUS, DISC_RADIUS, 0.10, 0.055, true),
+        makeDiscSilverMaterial()),
+    new THREE.Mesh(
+        buildDiscAnnulus(DISC_HOLE_RADIUS, DISC_HUB_RADIUS, 0.112, 0.055, true),
+        makeDiscHubMaterial())
+  ];
+  for (let i = 0; i < parts.length; i++) {
+    const mesh = parts[i];
+    mesh.userData.rhinePart = mesh.material.name.slice('basic:'.length);
+    // The selection event is a preview affordance over the loaded draws; the
+    // disc is procedural, so it is not offered as a selectable part.
+    mesh.raycast = function () {};
+    mesh.castShadow = false;
+    discRoot.add(mesh);
+  }
+  discPrintMaterial = parts[0].material;
+  // -5 (Music_Case_Marks) is the one generated part this page cannot draw
+  // honestly; it is reported as a gate instead of being faked.
+  shellMesh.add(discRoot);
+  // Bind whatever cover is already resolved rather than re-resolving it: the GLB
+  // can land while a cover decode is still in flight, and applyCoverTexture bumps
+  // the generation first, so calling it here would cancel that decode and start a
+  // second one of the same image. A pending decode keeps its current generation
+  // and still replaces the placeholder below when it lands.
+  if (coverTexture) {
+    applyCoverToDisc(coverTexture);
+  } else {
+    replaceCoverTexture('', makeCoverTexture(placeholderCoverCanvas()), '');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Draw-list rules (RhiScene.cpp:1472-1571)
+// ---------------------------------------------------------------------------
 // Qt keeps the shell opaque and lets the baked light atlas carry the frosted
 // look: transmission is switched off, the outer wrap goes double sided, and the
 // fasteners get a baked near-black base so they cannot read as white dots once
@@ -171,12 +622,12 @@ function darkHexFor(part) {
 // take them. Gating them on the assembly left the cassette with its GLB
 // transmission (0.9 / 0.65) and an opaque Optical_Film.
 //
-// musicSelected: this preview has no selection channel, so the shell branch can
-// only reproduce Qt's unselected arm. Qt's selected arm (opacity 0.20 in detail
-// mode, 0.62 in archive, 0.14 in viewer, depthWrite off, Frosted_Polymer only)
-// depends on musicSelected (RhiScene.cpp:1501-1516) and stays with the OptionB
-// consumer work; fabricating a selection here would misreport the pane.
-function applyMusicDrawRules(material, part) {
+// selection: Qt's selected arm (RhiScene.cpp:1500-1517) is Frosted_Polymer plus
+// musicSelected, nothing looser. view.selectedShell already carries that
+// conjunction, so no other shell part can pick up the transparent arm. Opacity
+// is 0.20 while detailMode holds, 0.62 in archive, and 0.14 in viewer mode;
+// every other shell stays opaque with depth writes on.
+function applyMusicDrawRules(material, part, view) {
   if (!material || !part) return;
   if (part === 'Titanium_Fasteners') {
     material.color.setRGB(
@@ -184,28 +635,90 @@ function applyMusicDrawRules(material, part) {
   }
   if (part.indexOf('Optical_Film') === 0 || part.indexOf('Optical_Glass') === 0 ||
       part === 'Optical_Bridge_Glass') {
-    material.transparent = true;
-    material.depthWrite = false;
+    // Qt re-writes these fields on every frame (RhiScene.cpp:1492-1499); three
+    // only needs a program refresh when a flag it compiles actually changes, so
+    // the assignment is guarded and needsUpdate stays truthful.
+    if (material.transparent !== true || material.depthWrite !== false ||
+        material.opacity !== OPTICAL_FILM_OPACITY) {
+      material.transparent = true;
+      material.depthWrite = false;
+      material.opacity = OPTICAL_FILM_OPACITY;
+      material.needsUpdate = true;
+    }
     material.side = THREE.DoubleSide;
-    material.opacity = OPTICAL_FILM_OPACITY;
-    material.needsUpdate = true;
     return;
   }
   if (ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0) {
-    material.transmission = 0;
+    const selectedShell = !!(view && view.selectedShell && part === 'Frosted_Polymer');
     // Qt: side = instanced ? 0 : 2 (RhiScene.cpp:1506). Both templates here are
     // hero draws, never instanced, so the hero value is the only one reachable.
     material.side = THREE.DoubleSide;
-    // Unselected arm of RhiScene.cpp:1503/1507-1509: transmission 0,
-    // transparent=false, depthWrite stays on, opacity 1. The selected fork
-    // (:1510-1515: 0.20 in detail mode, 0.62 in archive, 0.14 in viewer) needs
-    // Frosted_Polymer plus musicSelected; neither is available in this preview,
-    // so nothing may write those values here.
-    material.transparent = false;
-    material.depthWrite = true;
-    material.opacity = 1;
-    material.needsUpdate = true;
+    // The selected shell is the one draw Qt lets the cover show through; every
+    // other shell stays opaque with depth writes on. transmission, transparent
+    // and depthWrite all feed the compiled program, so they are compared before
+    // assignment and needsUpdate is only raised for a real change.
+    const transparent = selectedShell;
+    const depthWrite = !selectedShell;
+    const opacity = selectedShell
+        ? (view.viewer ? 0.14 : (view.detailMode ? 0.20 : 0.62))
+        : 1;
+    if (material.transmission !== 0 || material.transparent !== transparent ||
+        material.depthWrite !== depthWrite || material.opacity !== opacity) {
+      material.transmission = 0;
+      material.transparent = transparent;
+      material.depthWrite = depthWrite;
+      material.opacity = opacity;
+      material.needsUpdate = true;
+    }
   }
+}
+
+/** Current view flags for one draw rule pass (Qt frame fields, not guesses). */
+function musicDrawView() {
+  return {
+    selectedShell: !!(sceneMusic && sceneMusic.selected),
+    detailMode: musicDetailMode(),
+    viewer: !!(sceneMusic && sceneMusic.viewer)
+  };
+}
+
+/**
+ * Re-applies the shell arm after a selection, mode or viewer change.
+ *
+ * The signature guard keeps an identical push from recompiling every shell
+ * material; only a real state change re-runs the rule.
+ */
+let shellRuleSignature = '';
+function refreshShellRules() {
+  if (shellMaterials.length === 0) return;
+  const view = musicDrawView();
+  const signature = String(view.selectedShell) + '|' + String(view.detailMode) + '|' + String(view.viewer);
+  if (signature === shellRuleSignature) return;
+  shellRuleSignature = signature;
+  for (let i = 0; i < shellMaterials.length; i++) {
+    const material = shellMaterials[i];
+    applyMusicDrawRules(material, material.rhineMusicPart, view);
+  }
+  needsRender = true;
+}
+
+/**
+ * Applies one normalized identity to the mounted scene.
+ *
+ * Called from setScene and once the GLB is in place. It never reloads the page
+ * or the model, and never touches yawOffset: identity is data, not a remount
+ * key. An identical payload returns before any resource work, so a repeated
+ * push cannot re-decode a cover or recompile a shell material.
+ */
+function applyMusic(next) {
+  const signature = musicSignature(next);
+  if (signature === sceneMusicSignature) return false;
+  sceneMusicSignature = signature;
+  sceneMusic = next;
+  applyCoverTexture(next);
+  refreshShellRules();
+  needsRender = true;
+  return true;
 }
 
 // Snapshot the GLB/override day colour once, then remember the Qt dark colour
@@ -230,6 +743,9 @@ function applyMaterialTheme(themeValue) {
     for (let i = 0; i < materials.length; i++) {
       const material = materials[i];
       if (!material || !material.color) continue;
+      // Disc print/silver/hub colours come from surface() types 6 and 8, which
+      // never consult the Qt dark table (RhiScene.cpp:1434-1470).
+      if (material.rhineDisc) continue;
       if (material.rhineDayColor && material.rhineDarkColor) {
         material.color.copy(material.rhineDayColor).lerp(material.rhineDarkColor, themeValue);
       }
@@ -671,6 +1187,24 @@ function onModelLoaded(gltf) {
   // optical families only exist in the unpruned GLB; Qt removes them at export
   // (scripts/export-assets.py:84-95), so the same set reproduces its ten draws.
   const cullParts = HIDDEN_PARTS;
+  // One collection pass decides both the shell arm and which part carries the
+  // Qt disc: only a non-instanced Frosted_Polymer draw gets one
+  // (RhiScene.cpp:1525), and this preview has exactly one such draw.
+  let shellMesh = null;
+  shellMaterials.length = 0;
+  // Cleared to '' rather than the current signature, so the first
+  // refreshShellRules() after a load re-applies the same rules once. That pass
+  // only raises needsUpdate where a flag really differs (a GLB shell that ships
+  // transmission 0.9 differs on this first pass, then not again); afterwards the
+  // signature guard skips it entirely, and the load path stays free of a second
+  // signature computation.
+  shellRuleSignature = '';
+  // A load rebuilds the part tree, so the disc attached to the previous shell
+  // mesh goes with it; drop the stale handles before attachDisc targets the new
+  // one. No label exists in this file yet (see the header's NOT-ported list).
+  discRoot = null;
+  discPrintMaterial = null;
+  const drawView = musicDrawView();
   modelRoot.traverse(function (child) {
     if (!child.isMesh) return;
     const part = normalizePartName(child.name);
@@ -698,16 +1232,28 @@ function onModelLoaded(gltf) {
         // No model gate: musicDraws is applied to the loaded template every
         // frame (RhiScene.cpp:3525), and both admitted templates use the same
         // shell, film and fastener families.
-        applyMusicDrawRules(materials[i], part);
+        applyMusicDrawRules(materials[i], part, drawView);
         prepareMaterialTheme(materials[i], part);
+        if (ASSEMBLY_SHELL_PARTS.indexOf(part) >= 0) {
+          // Kept for the selection/viewer arm, which changes after load.
+          materials[i].rhineMusicPart = part;
+          shellMaterials.push(materials[i]);
+        }
       }
     }
+    if (part === 'Frosted_Polymer') shellMesh = child;
     meshes.push(child);
   });
   if (meshes.length === 0) {
     fail('glb', 'GLB has no visible meshes after Qt part filtering');
     return;
   }
+  // Qt spawns the disc under every non-instanced, non-shadowOnly Frosted_Polymer
+  // draw (RhiScene.cpp:1525); musicSelected does not gate attachment, it only
+  // scales that shell's opacity (:1507-1516) and the print's discAngle (:1543).
+  // The copy carries the draw's transform, so the disc inherits this part's
+  // local frame and its theme-free materials.
+  attachDisc(shellMesh);
   scene.add(modelRoot);
   resize();
   renderer.render(scene, camera);
@@ -843,6 +1389,9 @@ window.__rhineBasicScene = {
     if (known === null) return;
     sceneMode = known;
     sceneDetail = known === 'detail' ? 1 : 0;
+    // detailMode reads the mode (RhiScene.cpp:3524), so the selected shell's
+    // opacity has to follow a mode switch.
+    refreshShellRules();
     applyView();
   },
   // One entry point for the live push from Dart: the platform view sends the
@@ -863,7 +1412,13 @@ window.__rhineBasicScene = {
     if (nextMode !== null) {
       sceneMode = nextMode;
       sceneDetail = nextMode === 'detail' ? 1 : 0;
+      refreshShellRules();
       changed = true;
+    }
+    if (next.music !== undefined) {
+      // An explicit null is a real instruction (clear back to Qt's placeholder
+      // cover), not "no change". Identity never moves the camera.
+      applyMusic(normalizeMusic(next.music));
     }
     if (changed) applyView();
   }
