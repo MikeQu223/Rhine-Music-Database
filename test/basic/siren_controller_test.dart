@@ -120,7 +120,9 @@ class _Server {
   /// 覆盖整条路径（迟到响应/世代测试用）。
   Future<SirenHttpResult> Function(Uri uri)? override;
 
-  /// 每请求前置闸门（迟到响应测试用）：handle 先 await 它，再走原逻辑回包。
+  /// 每请求前置闸门：handle 先 await 它，再走原逻辑回包。用于两类迟到响应——
+  /// 换曲/next 的队列相位测试（按 .lrc 路径拦），以及播放中详情回包晚到的
+  /// 「按 id 落地」测试（按 /api/song/<id> 路径拦）。
   Future<void> Function(Uri uri)? hold;
 
   final List<Uri> calls = <Uri>[];
@@ -1130,6 +1132,264 @@ void main() {
       expect(controller.state.songs, isEmpty);
       expect(controller.state.status, sirenLibraryUnloadedStatus);
       expect(audio.calls, isEmpty);
+    });
+  });
+
+  group('播放身份（Qt/src/MusicDirectory.cpp:455-503 followPlayback）', () {
+    test('没播放时 playingTrack 为 null；playingSong 的冻结回退不受影响', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.selectSong(controller.state.songs[1]);
+      await _settle();
+
+      expect(controller.state.song?.id, 's2');
+      expect(
+        controller.state.playingSong?.id,
+        's2',
+        reason: 'playingSong 的回退是 basic_selection_test.dart:632-646 冻结的历史语义，不在本 lane',
+      );
+      expect(
+        controller.state.playingTrack,
+        isNull,
+        reason: '空队列时不许把浏览选区当成正在播放的曲目（124/121 只能用 playingTrack）',
+      );
+      expect(audio.calls, isEmpty, reason: 'selectSong 不取直链、不 prepare、不 play');
+
+      // 纯模型：下标越界（replace/越界后的瞬态）同样是「没有在播放」。
+      final BasicViewState invalidIndex = BasicViewState(
+        song: controller.state.songs[1],
+        queue: <SirenSong>[controller.state.songs[0]],
+        queueIndex: 3,
+      );
+      expect(
+        invalidIndex.playingTrack,
+        isNull,
+        reason: 'queueIndex 越界时也不许把浏览选区当成播放曲目',
+      );
+      expect(
+        invalidIndex.playingSong?.id,
+        's2',
+        reason: '镜像 basic_selection_test.dart:638-646 的冻结回退（越界仍退回选中项）',
+      );
+    });
+
+    test('openLyrics：没有真实播放时不进歌词页，也不带走选中项', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.selectSong(controller.state.songs.first);
+      await _settle();
+      await controller.openLyrics();
+
+      expect(
+        controller.state.phase,
+        BasicPhase.detail,
+        reason: 'Qt/src/NativeHudController.cpp:311 先判 player.current 非空',
+      );
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.playingTrack, isNull);
+      expect(controller.state.lyrics, isEmpty);
+      expect(controller.state.directory, isNull);
+    });
+
+    test('openLyrics：播放 A、选中 B 时以 A 打开歌词，并建「播放队列」目录跟随', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      await controller.selectSong(controller.state.songs[1]);
+      await _settle();
+      expect(controller.state.song?.id, 's2', reason: '浏览选区已经是 s2');
+
+      await controller.openLyrics();
+      await _settle();
+
+      expect(controller.state.phase, BasicPhase.lyrics);
+      expect(controller.state.song?.id, 's1', reason: 'Qt :314 followPlayback 把选中带到播放曲目');
+      expect(controller.state.playingTrack?.id, 's1');
+      expect(
+        controller.state.lyricTrackKey,
+        'siren:s1',
+        reason: '歌词文档身份与面板标题同源，不出现 titleB/lyricsA',
+      );
+      expect(controller.state.lyrics.length, 3);
+
+      final BasicDirectory directory = controller.state.directory!;
+      expect(directory.key, 'playback:queue', reason: 'Qt :476 key');
+      expect(directory.id, '', reason: 'Qt :477 id 是空串');
+      expect(directory.title, '播放队列');
+      expect(directory.kind, 'playlist');
+      expect(directory.virtual, isTrue);
+      expect(
+        <String>[for (final SirenSong song in directory.songs) song.id],
+        <String>['s1', 's2', 's3'],
+        reason: 'Qt :483-486 songs = player.queue.items()，顺序原样',
+      );
+      expect(
+        directory.index,
+        0,
+        reason: 'Qt :496 selectDirectory(index) 把高亮落在播放曲目',
+      );
+      expect(controller.state.directoryInfo, isFalse);
+
+      await controller.closeLyrics();
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.directory?.key, 'playback:queue');
+    });
+
+    test('openLyrics：播放曲目已在目录里时只挪高亮，不新建目录', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.openAllSirenSongs();
+      final BasicDirectory opened = controller.state.directory!;
+      await controller.playSong(opened.songs[0]);
+      await _settle();
+      await controller.selectSong(controller.state.songs[2]);
+      await _settle();
+      expect(controller.state.song?.id, 's3');
+
+      await controller.openLyrics();
+      await _settle();
+
+      expect(controller.state.directory?.key, opened.key, reason: '目录没被换成播放队列（Qt :464-465 命中分支）');
+      expect(controller.state.directory?.songs.length, opened.songs.length);
+      expect(controller.state.directory?.index, 0, reason: 'Qt :496 高亮落在播放曲目那一行');
+      expect(controller.state.song?.id, 's1');
+      expect(controller.state.phase, BasicPhase.lyrics);
+      expect(controller.state.lyricTrackKey, 'siren:s1');
+    });
+
+    test('播放中迟到的详情只按 id 落地，不覆盖后一次选中（原 _songGeneration 的职责）', () async {
+      // Qt 用 alive(token, &m_selectionGeneration) 决定要不要 current = value
+      // （Qt/src/MusicLibrary.cpp:326-328 / :365）。本 lane 的 selectSong 不发详情
+      // 请求，详情只能落到自己那一行，所以没有选择世代号也不会串标题。
+      final _Server server = _Server();
+      final Completer<void> gate = Completer<void>();
+      server.hold = (Uri uri) {
+        if (uri.path == '/api/song/s1') {
+          return gate.future;
+        }
+        return Future<void>.value();
+      };
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      await controller.selectSong(controller.state.songs[1]);
+      await _settle();
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.queueIndex, 0, reason: '播放器仍在 s1 那一行');
+
+      gate.complete();
+      await _settle();
+
+      expect(controller.state.song?.id, 's2', reason: '迟到的 s1 详情不许改写选择');
+      expect(controller.state.queueIndex, 0);
+      expect(controller.state.playingTrack?.id, 's1');
+      expect(controller.state.lyricTrackKey, 'siren:s1', reason: '歌词属于正在播放的 s1');
+      expect(controller.state.lyrics.length, 3);
+      expect(audio.calls, contains('prepare:https://file.test/s1.flac:1'));
+    });
+
+    test('播放到结尾：ended 序号经 mediaState 驱动队列前进，歌词身份跟到下一首', () async {
+      // "ended" 不是死字段：它由 _endedSerialFor 写进 _mediaState（Qt
+      // AudioPlayer.cpp:430-443 的键集），MusicPlayer.tick 读到新序号后走
+      // onEnd ?? next(1, true)（lib/domain/player/music_player.dart:397-414）。
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      expect(controller.state.lyricTrackKey, 'siren:s1');
+
+      audio.emit(const BasicAudioState(
+        playing: true,
+        positionMs: 10000,
+        durationMs: 10000,
+        generation: 1,
+        completed: true,
+      ));
+      controller.pumpForTest(0.2);
+      controller.pumpForTest(0.2);
+      await _settle();
+
+      expect(controller.state.queueIndex, 1, reason: 'Qt MusicPlayer 队列自动前进');
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.playingTrack?.id, 's2');
+      expect(audio.calls, contains('prepare:https://file.test/s2.flac:2'));
+      expect(
+        controller.state.lyricTrackKey,
+        'siren:s2',
+        reason: '歌词文档身份随真实播放换到 s2，不残留 s1 的三行',
+      );
+      expect(controller.state.lyrics.length, 3);
+    });
+
+    test('歌词页开着时换曲：「播放队列」目录的高亮跟到新行，关掉歌词页不落到旧行', () async {
+      // Qt 的 followPlayback 每次换曲都会重算 index 并 selectDirectory
+      // （Qt/src/MusicDirectory.cpp:492-499）；基础版把这一步放在
+      // _refreshPlaybackFolder 里，否则合成的播放队列目录会停在打开时的行。
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.playSong(controller.state.songs[0]);
+      await _settle();
+      await controller.selectSong(controller.state.songs[1]);
+      await controller.openLyrics();
+
+      expect(controller.state.directory?.key, 'playback:queue');
+      expect(controller.state.directory?.index, 0, reason: '打开歌词页时正在播放第 0 行');
+      expect(controller.state.phase, BasicPhase.lyrics);
+
+      audio.emit(const BasicAudioState(
+        playing: true,
+        positionMs: 10000,
+        durationMs: 10000,
+        generation: 1,
+        completed: true,
+      ));
+      controller.pumpForTest(0.2);
+      controller.pumpForTest(0.2);
+      await _settle();
+
+      expect(controller.state.phase, BasicPhase.lyrics, reason: '换曲不关闭歌词页');
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.directory?.index, 1, reason: '高亮必须跟到正在播放的那一行');
+      expect(controller.state.directory?.songs[1].id, 's2');
+      expect(controller.state.lyricTrackKey, 'siren:s2');
+
+      await controller.closeLyrics();
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.state.song?.id, 's2');
+      expect(controller.state.directory?.index, 1, reason: '关掉歌词页看到的是新详情 + 新高亮');
     });
   });
 }
