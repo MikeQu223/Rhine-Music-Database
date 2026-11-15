@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.view.View
 import android.webkit.ConsoleMessage
@@ -48,6 +49,9 @@ import java.util.Locale
  *                   "archive" | "detail" | "boot" and drives both the Qt
  *                   detail blend and the archive lens gate; an unknown value
  *                   normalises to "archive" and never to "boot")
+ *   Dart->native v3 setScene {viewId, theme?, mode?, music?}  (additive; music
+ *                   is the one identity the HUD selected, bounded here and
+ *                   forwarded as a data: cover URL — never fetched remotely)
  *   native->Dart    ready, selection, yaw, error  (each payload carries viewId)
  *   JS bridge       window.RhineSceneBridge.postMessage(json)
  */
@@ -71,6 +75,17 @@ class BasicSceneView(
         ((argsMap["theme"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.0, 1.0)
     private var mode: String = BasicSceneAssets.normalizeMode(argsMap["mode"])
 
+    /**
+     * Newest music identity forwarded by Dart, or null when the producer has
+     * none.
+     *
+     * [musicKnown] separates "never sent" from "explicitly cleared": the scene
+     * starts without an identity, and a producer that deselects everything has
+     * to be able to say so instead of leaving a stale disc on screen.
+     */
+    private var music: BasicSceneMusic? = null
+    private var musicKnown = false
+
     private var channel: MethodChannel? = null
     private var disposed = false
     private var readyReported = false
@@ -89,6 +104,15 @@ class BasicSceneView(
     private var pendingSceneReplay = false
 
     init {
+        // Creation-time identity: the producer may already know the selected or
+        // playing item when the platform view is built. Without this the first
+        // frames would show the placeholder cover and an unselected disc until
+        // the ready-time replay arrived, even though the identity was supplied.
+        if (argsMap.containsKey("music")) {
+            music = readMusic(argsMap["music"])
+            musicKnown = true
+        }
+
         container.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -198,6 +222,13 @@ class BasicSceneView(
                 if (next.containsKey("mode")) {
                     mode = BasicSceneAssets.normalizeMode(next["mode"])
                 }
+                if (next.containsKey("music")) {
+                    // Identity is copied field by field: the page never sees an
+                    // unbounded string, a made-up key or an arbitrary image
+                    // type, and a payload it cannot trust decodes to "cleared".
+                    music = readMusic(next["music"])
+                    musicKnown = true
+                }
                 if (sceneReady) {
                     pushScene()
                 } else {
@@ -209,6 +240,88 @@ class BasicSceneView(
             }
             else -> result.notImplemented()
         }
+    }
+
+    /**
+     * Copies one bounded music identity out of a StandardMessageCodec map.
+     *
+     * Validation lives here rather than in the page: the renderer may trust that
+     * a key is provider:id and that a cover is a small, sniffed raster. An
+     * unreadable identity decodes to null (cleared) instead of being forwarded
+     * half-filled, so the scene can never paint a title it did not receive.
+     */
+    private fun readMusic(raw: Any?): BasicSceneMusic? {
+        val map = raw as? Map<*, *> ?: return null
+        // Selection is a conjunction with a readable identity, exactly like
+        // Dart and the renderer: musicSelected can only describe an item that
+        // exists (RhiScene.cpp:1502).
+        val key = readIdentity(map["key"])
+        val coverBytes = map["cover"] as? ByteArray
+        val coverUrl = if (coverBytes != null && coverBytes.isNotEmpty() &&
+            coverBytes.size <= MAX_COVER_BYTES
+        ) {
+            coverMime(coverBytes)?.let { mime ->
+                "data:" + mime + ";base64," + Base64.encodeToString(coverBytes, Base64.NO_WRAP)
+            }
+        } else {
+            null
+        }
+        return BasicSceneMusic(
+            key = key,
+            title = readText(map["title"], MAX_MUSIC_TEXT),
+            artist = readText(map["artist"], MAX_MUSIC_TEXT),
+            album = readText(map["album"], MAX_MUSIC_TEXT),
+            kind = readText(map["kind"], MAX_MUSIC_KIND),
+            id = readText(map["id"], MAX_MUSIC_ID),
+            coverKey = readText(map["coverKey"], MAX_MUSIC_COVER_KEY),
+            coverDataUrl = coverUrl,
+            selected = map["selected"] == true && key.isNotEmpty(),
+            playing = map["playing"] == true,
+            playingKey = readIdentity(map["playingKey"]),
+            loading = map["loading"] == true,
+            failed = map["failed"] == true,
+            reducedMotion = map["reducedMotion"] == true,
+            modal = map["modal"] == true,
+            discRotation = map["discRotation"] == true,
+            viewer = map["viewer"] == true,
+        )
+    }
+
+    private fun readText(value: Any?, max: Int): String =
+        (value as? String)?.trim()?.take(max) ?: ""
+
+    /** provider:id, or "" when the value cannot be one (mirrors Dart and JS). */
+    private fun readIdentity(value: Any?): String {
+        val candidate = readText(value, MAX_MUSIC_KEY)
+        return if (MUSIC_KEY_PATTERN.matches(candidate)) candidate else ""
+    }
+
+    /**
+     * Sniffs the raster type of the cover bytes.
+     *
+     * The image is never trusted by extension: only a PNG, JPEG or WebP header
+     * becomes a data: URL, and anything else decodes to "no cover" so the
+     * renderer paints Qt's placeholder recipe instead of an undecodable image.
+     */
+    private fun coverMime(bytes: ByteArray): String? {
+        if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) {
+            return "image/webp"
+        }
+        return null
     }
 
     private fun MethodCall.doubleArg(key: String): Double =
@@ -227,9 +340,17 @@ class BasicSceneView(
      * page and never recreates the platform view.
      */
     private fun pushScene() {
+        val payload = StringBuilder()
+        payload.append("{\"theme\":").append(formatNumber(theme))
+        payload.append(",\"mode\":\"").append(mode).append('"')
+        if (musicKnown) {
+            // A null identity is a real instruction (clear the disc), so it is
+            // forwarded as JSON null rather than omitted.
+            payload.append(",\"music\":").append(music?.toJson() ?: "null")
+        }
+        payload.append('}')
         evaluate(
-            "window.__rhineBasicScene && window.__rhineBasicScene.setScene({" +
-                "\"theme\":${formatNumber(theme)},\"mode\":\"$mode\"})",
+            "window.__rhineBasicScene && window.__rhineBasicScene.setScene($payload)",
         )
     }
 
@@ -454,6 +575,77 @@ class BasicSceneView(
         private const val MAX_PART_NAME = 120
         private const val MAX_PARTS = 64
         private const val MAX_ERROR_MESSAGE = 400
+
+        /**
+         * Music identity ceilings.
+         *
+         * Text/kind/id/cover-key match Dart and the page exactly. The cover
+         * ceiling bounds RAW bytes here and in Dart; the page bounds the base64
+         * data URL built below (~4/3 larger), so its ceiling is 2 MiB.
+         */
+        private const val MAX_MUSIC_TEXT = 200
+        private const val MAX_MUSIC_KIND = 24
+        private const val MAX_MUSIC_ID = 64
+        private const val MAX_MUSIC_KEY = 200
+        private const val MAX_MUSIC_COVER_KEY = 200
+
+        /** One album cover is album art, not a frame: Qt keeps a 512 placeholder. */
+        private const val MAX_COVER_BYTES = 1024 * 1024
+
+        private val MUSIC_KEY_PATTERN = Regex("^[A-Za-z0-9_.-]{1,64}:[^\\s]{1,160}$")
+    }
+}
+
+/**
+ * One music identity forwarded to the page, already bounded by the view.
+ *
+ * Mirrors lib/basic/scene_preview.dart BasicSceneMusicState and the renderer's
+ * normaliseMusic: same limits, same provider:id rule. The HUD's selected item
+ * and the player's real identity are separate fields ([key] versus
+ * [playingKey]), so the page never has to infer one from the other; the flags
+ * are the exact gates Qt's disc clock reads (Qt/src/Engine.cpp:1226-1249).
+ */
+internal data class BasicSceneMusic(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val kind: String,
+    val id: String,
+    val coverKey: String,
+    val coverDataUrl: String?,
+    val selected: Boolean,
+    val playing: Boolean,
+    val playingKey: String,
+    val loading: Boolean,
+    val failed: Boolean,
+    val reducedMotion: Boolean,
+    val modal: Boolean,
+    val discRotation: Boolean,
+    val viewer: Boolean,
+) {
+    /** JSON object for setScene; strings are quoted, the cover may be null. */
+    fun toJson(): String = buildString {
+        append('{')
+        append("\"key\":").append(JSONObject.quote(key))
+        append(",\"title\":").append(JSONObject.quote(title))
+        append(",\"artist\":").append(JSONObject.quote(artist))
+        append(",\"album\":").append(JSONObject.quote(album))
+        append(",\"kind\":").append(JSONObject.quote(kind))
+        append(",\"id\":").append(JSONObject.quote(id))
+        append(",\"coverKey\":").append(JSONObject.quote(coverKey))
+        append(",\"coverUrl\":")
+        append(if (coverDataUrl == null) "null" else JSONObject.quote(coverDataUrl))
+        append(",\"selected\":").append(selected)
+        append(",\"playing\":").append(playing)
+        append(",\"playingKey\":").append(JSONObject.quote(playingKey))
+        append(",\"loading\":").append(loading)
+        append(",\"failed\":").append(failed)
+        append(",\"reducedMotion\":").append(reducedMotion)
+        append(",\"modal\":").append(modal)
+        append(",\"discRotation\":").append(discRotation)
+        append(",\"viewer\":").append(viewer)
+        append('}')
     }
 }
 

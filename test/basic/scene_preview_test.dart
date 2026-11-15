@@ -209,6 +209,39 @@ void main() {
       expect(params.toMap()['initialYaw'], 0);
       expect(params.toMap()['theme'], 1);
       expect(params.toMap()['mode'], basicSceneArchiveMode);
+      // The music identity is additive: a scene without it stays byte-identical
+      // to the v2 payload, so an older host keeps working unchanged.
+      expect(params.toMap().containsKey('music'), isFalse);
+    });
+
+    test('carries the music identity when one is supplied', () {
+      const BasicSceneMusicState music = BasicSceneMusicState(
+        key: 'netease:12345',
+        title: 'Track',
+        selected: true,
+      );
+      const BasicSceneCreationParams params = BasicSceneCreationParams(
+        songId: 'song-1',
+        albumId: 'album-1',
+        music: music,
+      );
+      final Map<String, Object?> map = params.toMap();
+      expect(map.keys.toSet(), <String>{
+        'songId',
+        'albumId',
+        'model',
+        'initialYaw',
+        'theme',
+        'mode',
+        'music',
+      });
+      final BasicSceneCreationParams decoded =
+          BasicSceneCreationParams.fromMap(map);
+      expect(decoded.music, music);
+      // A malformed music value decodes to the empty state, never to null.
+      final BasicSceneCreationParams junk = BasicSceneCreationParams.fromMap(
+          <Object?, Object?>{'music': 'not-a-map'});
+      expect(junk.music, const BasicSceneMusicState());
     });
 
     test('decodes every Qt mode and falls back to the archive framing', () {
@@ -235,6 +268,189 @@ void main() {
         basicSceneBootMode,
       ]);
       expect(basicSceneBootMode, 'boot');
+    });
+  });
+
+  group('BasicSceneMusicState', () {
+    test('bounds every field with the shared transport limits', () {
+      final BasicSceneMusicState decoded = BasicSceneMusicState.fromMap(<Object?, Object?>{
+        'key': 'netease:12345',
+        'title': 't' * 400,
+        'artist': 'a' * 400,
+        'album': 'b' * 400,
+        'kind': 'k' * 40,
+        'id': 'i' * 100,
+        'coverKey': 'c' * 400,
+      });
+      expect(decoded.key, 'netease:12345');
+      expect(decoded.title.length, basicSceneMusicTextMaxLength);
+      expect(decoded.artist.length, basicSceneMusicTextMaxLength);
+      expect(decoded.album.length, basicSceneMusicTextMaxLength);
+      expect(decoded.kind.length, basicSceneMusicKindMaxLength);
+      expect(decoded.id.length, basicSceneMusicIdMaxLength);
+      expect(decoded.coverKey.length, basicSceneMusicCoverKeyMaxLength);
+      expect(basicSceneMusicTextMaxLength, 200);
+      expect(basicSceneMusicKindMaxLength, 24);
+      expect(basicSceneMusicIdMaxLength, 64);
+      expect(basicSceneMusicCoverKeyMaxLength, 200);
+    });
+
+    test('an unaddressable identity decodes to empty, not to a near miss', () {
+      // PlaybackQueue::identity is provider + ":" + id, so anything else is not
+      // an identity the player could have produced and must not select a shell.
+      for (final Object? hostile in <Object?>[
+        'netease', 'netease:', ':12345', 'net ease:1', 'netease:12 34', 42, null,
+      ]) {
+        final BasicSceneMusicState decoded =
+            BasicSceneMusicState.fromMap(<Object?, Object?>{
+          'key': hostile,
+          'playingKey': hostile,
+          'selected': true,
+          'playing': true,
+        });
+        expect(decoded.key, '', reason: '$hostile');
+        expect(decoded.playingKey, '', reason: '$hostile');
+        expect(decoded.selected, isFalse,
+            reason: 'musicSelected cannot survive a broken identity: $hostile');
+      }
+    });
+
+    test('selection and playback are separate flags, never derived', () {
+      const BasicSceneMusicState idleSelection = BasicSceneMusicState(
+        key: 'netease:1',
+        selected: true,
+      );
+      // Select/browse is not play: a selected card does not claim playback.
+      expect(idleSelection.playing, isFalse);
+      expect(idleSelection.playingKey, '');
+
+      const BasicSceneMusicState playingElsewhere = BasicSceneMusicState(
+        key: 'netease:1',
+        selected: true,
+        playing: true,
+        playingKey: 'netease:2',
+      );
+      expect(playingElsewhere.playingKey, isNot(playingElsewhere.key));
+
+      // A payload that only sets selected=true without a readable key keeps the
+      // conjunction false.
+      final BasicSceneMusicState broken = BasicSceneMusicState.fromMap(<Object?, Object?>{
+        'key': '',
+        'selected': true,
+      });
+      expect(broken.selected, isFalse);
+
+      // Strings are not booleans; only a real true counts.
+      final BasicSceneMusicState coerced = BasicSceneMusicState.fromMap(<Object?, Object?>{
+        'key': 'netease:1',
+        'selected': 'true',
+        'playing': 1,
+        'discRotation': 'on',
+      });
+      expect(coerced.selected, isFalse);
+      expect(coerced.playing, isFalse);
+      // An unforwarded preference cannot start a spin the user never enabled.
+      expect(coerced.discRotation, isFalse);
+      expect(const BasicSceneMusicState().discRotation, isFalse);
+    });
+
+    test('the cover is bounded bytes or nothing at all', () {
+      final Uint8List bytes = Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47]);
+      final BasicSceneMusicState decoded = BasicSceneMusicState.fromMap(<Object?, Object?>{
+        'key': 'netease:1',
+        'cover': bytes,
+        'coverKey': 'cover-rev-1',
+      });
+      expect(decoded.cover, bytes);
+      expect(decoded.coverKey, 'cover-rev-1');
+
+      // Nothing oversized, empty or non-binary becomes a cover; the renderer
+      // then paints Qt's placeholder instead of a broken texture.
+      for (final Object? hostile in <Object?>[
+        Uint8List(0),
+        Uint8List(basicSceneMusicCoverMaxBytes + 1),
+        'https://example.test/cover.png',
+        null,
+      ]) {
+        final BasicSceneMusicState state = BasicSceneMusicState.fromMap(<Object?, Object?>{
+          'key': 'netease:1',
+          'cover': hostile,
+        });
+        expect(state.cover, isNull, reason: '$hostile');
+      }
+    });
+
+    test('toMap carries every field and round-trips by value', () {
+      final Uint8List bytes = Uint8List.fromList(<int>[1, 2, 3]);
+      final BasicSceneMusicState state = BasicSceneMusicState(
+        key: 'netease:1',
+        title: 'Song',
+        artist: 'Artist',
+        album: 'Album',
+        kind: 'song',
+        id: '1',
+        coverKey: 'rev',
+        cover: bytes,
+        selected: true,
+        playing: true,
+        playingKey: 'netease:1',
+        loading: true,
+        failed: true,
+        reducedMotion: true,
+        modal: true,
+        discRotation: true,
+        viewer: true,
+      );
+      final Map<String, Object?> map = state.toMap();
+      expect(map.keys.toSet(), <String>{
+        'key',
+        'title',
+        'artist',
+        'album',
+        'kind',
+        'id',
+        'coverKey',
+        'cover',
+        'selected',
+        'playing',
+        'playingKey',
+        'loading',
+        'failed',
+        'reducedMotion',
+        'modal',
+        'discRotation',
+        'viewer',
+      });
+      expect(BasicSceneMusicState.fromMap(map), state);
+      expect(BasicSceneMusicState.fromMap(map).hashCode, state.hashCode);
+      // A different cover with the same metadata is still a different state, or
+      // a same-length replacement would keep the old texture.
+      expect(
+        BasicSceneMusicState.fromMap(<Object?, Object?>{
+          'key': 'netease:1',
+          'cover': Uint8List.fromList(<int>[4, 5, 6]),
+        }) ==
+            BasicSceneMusicState.fromMap(<Object?, Object?>{
+              'key': 'netease:1',
+              'cover': Uint8List.fromList(<int>[1, 2, 3]),
+            }),
+        isFalse,
+      );
+    });
+
+    test('labelId prefers the explicit id and otherwise reads the key suffix', () {
+      expect(const BasicSceneMusicState(key: 'netease:12', id: '9').labelId, '9');
+      expect(const BasicSceneMusicState(key: 'netease:12').labelId, '12');
+      expect(const BasicSceneMusicState().labelId, '');
+    });
+
+    test('unknown keys are ignored, so a future producer stays compatible', () {
+      final BasicSceneMusicState decoded = BasicSceneMusicState.fromMap(<Object?, Object?>{
+        'key': 'netease:1',
+        'futureField': 'whatever',
+      });
+      expect(decoded.key, 'netease:1');
+      expect(decoded.toMap().containsKey('futureField'), isFalse);
     });
   });
 

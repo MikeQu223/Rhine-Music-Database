@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,10 +10,12 @@ import 'package:flutter/services.dart';
 /// BASIC-89 lane C — Siren 3D preview (real GLB inside an Android WebView).
 ///
 /// The public surface is frozen by the cross-lane contract v1, extended
-/// additively by v2 (mode + the setScene push):
+/// additively by v2 (mode + the setScene push) and v3 (the Qt music identity):
 ///   * [basicSceneViewType] == 'rhine/basic_scene'
 ///   * [ScenePreview] constructor: songId, albumId, initialYaw, model, theme,
-///     mode, onReady
+///     mode, music, onReady
+///   * [BasicSceneMusicState] is the optional producer input for the Qt disc,
+///     label and cover; omitting it keeps the v2 payload byte-identical.
 ///
 /// The widget mounts a PlatformView only on Android. Everywhere else it renders
 /// an explicit "not available" panel; it never fakes a 3D scene with images or
@@ -231,6 +234,265 @@ class BasicSceneEvent {
   }
 }
 
+/// Transport bounds for the Qt music identity carried with one scene update.
+///
+/// These bound the wire payload only; Qt fits its own text at paint time
+/// (Qt/src/Glyphs.cpp:868-886 shrinks and chops at 954 px). The text, kind, id
+/// and cover-key ceilings are identical in Dart, the Kotlin view and the
+/// renderer, so a value one side accepts can never be silently dropped by
+/// another.
+///
+/// The cover ceiling is the one deliberate asymmetry: Dart and Kotlin bound the
+/// raw image bytes ([basicSceneMusicCoverMaxBytes]), while the page bounds the
+/// base64 data URL it actually receives, which is ~4/3 of those bytes, so its
+/// limit is 2 MiB and can never reject a blob the native side accepted.
+const int basicSceneMusicKeyMaxLength = 200;
+const int basicSceneMusicTextMaxLength = 200;
+const int basicSceneMusicKindMaxLength = 24;
+const int basicSceneMusicIdMaxLength = 64;
+const int basicSceneMusicCoverKeyMaxLength = 200;
+
+/// Hard ceiling for the album-cover bytes carried with one identity.
+///
+/// Qt keys its cover cache on the cover's own cache key and falls back to a
+/// painted 512x512 placeholder (Qt/src/RhiScene.cpp:904-913, 2638), so 1 MiB
+/// fits real art (a 1024x1024 JPEG, or a lossless 512 PNG) while keeping one
+/// setScene payload bounded. The renderer never fetches a cover: this blob is
+/// the only image source, and the WebView CSP allows data: for images alone.
+/// Raw bytes are what the transport carries; BasicSceneView.kt turns them into
+/// a base64 data URL, which is why the page's own ceiling is 2 MiB (see the
+/// note above about the one intentional asymmetry).
+const int basicSceneMusicCoverMaxBytes = 1024 * 1024;
+
+/// provider:id, exactly the identity Qt compares disc rotation against
+/// (Qt/src/PlaybackQueue.cpp:36-38 builds provider + ":" + id).
+final RegExp _musicKeyPattern = RegExp(r'^[A-Za-z0-9_.-]{1,64}:[^\s]{1,160}$');
+
+/// The one music item a scene update composes a disc, label and cover from.
+///
+/// This is the producer seam for the Qt scene: the caller forwards the identity
+/// its own HUD already selected — never a guess, and never a copy of whatever
+/// happens to be playing. Qt reads the two from different sources:
+///
+///   * [selected] is musicSelected, a per-draw flag the HUD sets on the card it
+///     shows as chosen (Qt/src/RhiScene.cpp:1502, 1543).
+///   * [playing], [playingKey], [loading] and [failed] describe
+///     PlaybackQueue::identity(player.current) and the player's own state
+///     (Qt/src/Engine.cpp:1226-1249).
+///
+/// A scene must therefore not treat "something is playing" as "this is the
+/// selected item": Qt spins the disc only when the selected draw and the loaded
+/// song agree, and it keeps the selected label/cover even while a different
+/// track would be playing. [key] and [playingKey] must both be non-empty and
+/// equal for motion; an empty [playingKey] (no player identity) is not equal to
+/// anything, including an empty [key].
+///
+/// [cover] is the album cover the identity really has. When it is absent the
+/// renderer paints Qt's placeholderCover recipe instead of a generic grey
+/// square, so a missing image stays visibly missing.
+@immutable
+class BasicSceneMusicState {
+  const BasicSceneMusicState({
+    this.key = '',
+    this.title = '',
+    this.artist = '',
+    this.album = '',
+    this.kind = '',
+    this.id = '',
+    this.coverKey = '',
+    this.cover,
+    this.selected = false,
+    this.playing = false,
+    this.playingKey = '',
+    this.loading = false,
+    this.failed = false,
+    this.reducedMotion = false,
+    this.modal = false,
+    this.discRotation = false,
+    this.viewer = false,
+  });
+
+  /// Stable provider:id of the item this scene composes, or '' when the scene
+  /// has no item (Qt's "empty" key, RhiScene.cpp:2637).
+  final String key;
+
+  /// Item metadata painted into the Qt label (Glyphs::label).
+  final String title;
+  final String artist;
+  final String album;
+
+  /// Item kind ('song', 'album', ...). Qt uppercases it on the label; the
+  /// transport keeps the producer's spelling and only bounds it.
+  final String kind;
+
+  /// Provider id without the provider: prefix, for the label's
+  /// "KIND ID <id>" line. An empty value falls back to [key]'s suffix.
+  final String id;
+
+  /// Qt's cover revision (the cover image's own cache key). A new album with
+  /// identical bytes keeps its texture; identical keys with different bytes
+  /// still replace it, because [cover] is compared too.
+  final String coverKey;
+
+  /// Encoded album cover (PNG/JPEG/WebP). Null means "this identity has no
+  /// cover", which is not the same as a placeholder image.
+  final Uint8List? cover;
+
+  /// musicSelected: the HUD marks this identity as the selected card.
+  final bool selected;
+
+  /// player.state["playing"].
+  final bool playing;
+
+  /// PlaybackQueue::identity(player.current), i.e. what the player really has
+  /// loaded. Empty when the player has no current identity.
+  final String playingKey;
+
+  /// player.loading / player.failed: Qt refuses to advance the disc angle while
+  /// the player is still loading or has failed.
+  final bool loading;
+  final bool failed;
+
+  /// The host's reduced-motion preference (hud.reduced).
+  final bool reducedMotion;
+
+  /// True while a modal owns the HUD (hud.modal non-empty in Qt). Qt gates the
+  /// disc clock on it, not just on visibility.
+  final bool modal;
+
+  /// The host's disc-rotation preference (Qt/src/NativeHudController.cpp:48
+  /// reads the stored preference and :712-719 toggles it).
+  ///
+  /// Defaults to false: a producer that has not forwarded the preference must
+  /// not start a spin the user never enabled.
+  final bool discRotation;
+
+  /// Qt's viewer mode (frame.viewer): the cover-viewer page picks the 0.14
+  /// shell opacity and stops the disc clock.
+  final bool viewer;
+
+  /// Bounded, validated copy of a transport value.
+  static String _text(Object? value, int max) {
+    if (value is! String) return '';
+    final String trimmed = value.trim();
+    return trimmed.length <= max ? trimmed : trimmed.substring(0, max);
+  }
+
+  /// True only for a value the player could have produced. A malformed identity
+  /// decodes to '' instead of being forwarded as if it were addressable.
+  static String _identity(Object? value) {
+    final String candidate = _text(value, basicSceneMusicKeyMaxLength);
+    return _musicKeyPattern.hasMatch(candidate) ? candidate : '';
+  }
+
+  static Uint8List? _coverBytes(Object? value) {
+    if (value is! List<int>) return null;
+    if (value.isEmpty || value.length > basicSceneMusicCoverMaxBytes) return null;
+    return Uint8List.fromList(value);
+  }
+
+  /// Tolerant decoder; every field is normalised, nothing throws.
+  factory BasicSceneMusicState.fromMap(Object? value) {
+    if (value is! Map) return const BasicSceneMusicState();
+    final String key = _identity(value['key']);
+    return BasicSceneMusicState(
+      key: key,
+      title: _text(value['title'], basicSceneMusicTextMaxLength),
+      artist: _text(value['artist'], basicSceneMusicTextMaxLength),
+      album: _text(value['album'], basicSceneMusicTextMaxLength),
+      kind: _text(value['kind'], basicSceneMusicKindMaxLength),
+      id: _text(value['id'], basicSceneMusicIdMaxLength),
+      coverKey: _text(value['coverKey'], basicSceneMusicCoverKeyMaxLength),
+      cover: _coverBytes(value['cover']),
+      // musicSelected can only describe an item that exists; a selection
+      // without a readable identity is not one (Qt/src/RhiScene.cpp:1502).
+      selected: value['selected'] == true && key.isNotEmpty,
+      playing: value['playing'] == true,
+      playingKey: _identity(value['playingKey']),
+      loading: value['loading'] == true,
+      failed: value['failed'] == true,
+      reducedMotion: value['reducedMotion'] == true,
+      modal: value['modal'] == true,
+      discRotation: value['discRotation'] == true,
+      viewer: value['viewer'] == true,
+    );
+  }
+
+  /// StandardMessageCodec payload. Every field is present so the native side can
+  /// clear a value that disappeared, and [cover] travels as raw bytes (the
+  /// Kotlin view is the only layer that turns them into a data URL).
+  Map<String, Object?> toMap() => <String, Object?>{
+        'key': key,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'kind': kind,
+        'id': id,
+        'coverKey': coverKey,
+        'cover': cover,
+        'selected': selected,
+        'playing': playing,
+        'playingKey': playingKey,
+        'loading': loading,
+        'failed': failed,
+        'reducedMotion': reducedMotion,
+        'modal': modal,
+        'discRotation': discRotation,
+        'viewer': viewer,
+      };
+
+  /// The provider id shown on the label: [id], else the suffix of [key].
+  String get labelId {
+    if (id.isNotEmpty) return id;
+    final int colon = key.indexOf(':');
+    return colon >= 0 ? key.substring(colon + 1) : '';
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! BasicSceneMusicState) return false;
+    return key == other.key &&
+        title == other.title &&
+        artist == other.artist &&
+        album == other.album &&
+        kind == other.kind &&
+        id == other.id &&
+        coverKey == other.coverKey &&
+        listEquals(cover, other.cover) &&
+        selected == other.selected &&
+        playing == other.playing &&
+        playingKey == other.playingKey &&
+        loading == other.loading &&
+        failed == other.failed &&
+        reducedMotion == other.reducedMotion &&
+        modal == other.modal &&
+        discRotation == other.discRotation &&
+        viewer == other.viewer;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        key,
+        title,
+        artist,
+        album,
+        kind,
+        id,
+        coverKey,
+        cover == null ? 0 : Object.hashAll(cover!),
+        selected,
+        playing,
+        playingKey,
+        loading,
+        failed,
+        reducedMotion,
+        modal,
+        discRotation,
+        viewer,
+      );
+}
+
 /// Immutable creation params handed to the PlatformView factory.
 ///
 /// [toMap] is the StandardMessageCodec payload. songId/albumId are carried for
@@ -245,6 +507,7 @@ class BasicSceneCreationParams {
     this.initialYaw = 0,
     this.theme = 1,
     this.mode = basicSceneArchiveMode,
+    this.music,
   });
 
   final String songId;
@@ -261,6 +524,14 @@ class BasicSceneCreationParams {
   /// (Qt detail 1). An unknown or malformed value decodes to
   /// [basicSceneArchiveMode]; it is never guessed to be boot.
   final String mode;
+
+  /// The Qt music identity this scene composes, or null when the caller has
+  /// none (see [BasicSceneMusicState]).
+  ///
+  /// Null keeps the v1/v2 payload byte for byte: no identity key travels, so
+  /// the renderer paints the placeholder cover Qt itself falls back to for a
+  /// draw whose key is empty (Qt/src/RhiScene.cpp:2740-2743).
+  final BasicSceneMusicState? music;
 
   static const List<String> allowedModels = <String>[
     basicSceneDefaultModel,
@@ -280,6 +551,7 @@ class BasicSceneCreationParams {
         'initialYaw': initialYaw,
         'theme': theme,
         'mode': mode,
+        if (music != null) 'music': music!.toMap(),
       };
 
   /// Tolerant decoder for the platform-channel map (tests cover hostile input).
@@ -301,6 +573,9 @@ class BasicSceneCreationParams {
       initialYaw: _wrapRadians(yaw),
       theme: theme.toDouble(),
       mode: mode,
+      music: map['music'] == null
+          ? null
+          : BasicSceneMusicState.fromMap(map['music']),
     );
   }
 }
@@ -408,6 +683,7 @@ class ScenePreview extends StatelessWidget {
     this.model = basicSceneDefaultModel,
     this.theme = 1,
     this.mode = basicSceneArchiveMode,
+    this.music,
     this.onReady,
   });
 
@@ -431,6 +707,20 @@ class ScenePreview extends StatelessWidget {
   /// either this or [theme] after mount pushes a live update instead of
   /// recreating the view.
   final String mode;
+
+  /// The Qt music item this scene composes a real disc, label and cover from.
+  ///
+  /// This is the scene's only identity input: it decides which album art the
+  /// disc print samples, which title/artist the label paints, whether the
+  /// selected-shell opacity arm applies, and whether the Qt disc clock may run.
+  /// Omitting it is not "nothing to show" — the preview keeps Qt's placeholder
+  /// cover and stays still, which is exactly what Qt draws for a draw whose key
+  /// is empty.
+  ///
+  /// Changing it after mount pushes one update; an identical payload is not
+  /// re-pushed, so it cannot reload the page, rebuild the GLB or reset the
+  /// orbit yaw.
+  final BasicSceneMusicState? music;
 
   /// Called once with true after the first rendered frame, or once with false
   /// when the asset/bridge/scene fails. Never called for the placeholder path.
@@ -456,6 +746,7 @@ class ScenePreview extends StatelessWidget {
         initialYaw: initialYaw,
         theme: effectiveTheme,
         mode: effectiveMode,
+        music: music,
       ),
       onReady: onReady,
     );
@@ -645,6 +936,14 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
     if (oldWidget.params.mode != widget.params.mode) {
       update['mode'] = widget.params.mode;
     }
+    if (oldWidget.params.music != widget.params.music) {
+      // Identity travels whole or not at all: the renderer keys its cover and
+      // label textures on this payload, and a null here is a real instruction
+      // ("no identity now"), so it is forwarded instead of skipped. Equality is
+      // value-based, so a producer that rebuilds an equal state cannot make the
+      // page reload, remount the disc or reset the yaw.
+      update['music'] = widget.params.music?.toMap();
+    }
     _pushScene(update);
   }
 
@@ -674,6 +973,8 @@ class _BasicSceneHostState extends State<_BasicSceneHost> {
         _pushScene(<String, Object?>{
           'theme': widget.params.theme,
           'mode': widget.params.mode,
+          if (widget.params.music != null)
+            'music': widget.params.music!.toMap(),
         });
         widget.onReady?.call(true);
         // F7: exactly one bounded line per view. The ready payload is the only
