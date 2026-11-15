@@ -513,7 +513,8 @@ class BasicViewState {
   final bool directoryInfo;
 
   /// 当前选中的曲目（Qt 的 MusicLibrary::current）：详情页以它为准。
-  /// 播放条 / 歌词 / 3D 身份读 [playingSong]，两者在播放中重新选曲时可以不同。
+  /// 播放条 / 歌词 / 3D 身份不读这个字段：判断「是否真的有声音」用 [playingTrack]，
+  /// 两者在播放中重新选曲时可以不同。
   final SirenSong? song;
 
   final bool playing;
@@ -553,9 +554,13 @@ class BasicViewState {
   /// 'siren:<id>'，与 PlaybackQueue.identity 的 provider:id 同串，**不是**
   /// SirenSong.key 的 'siren:song:<id>'）；空串 = 没有任何歌词文档属于正在播放的曲目。
   ///
-  /// 唯一写者是 BasicController：它只在文档身份与 MusicPlayer::current 的键一致时
-  /// 发布 [lyrics] / [lyricIndex] / [lyricStatus] / [lyricMessage]，所以投影层不会
-  /// 出现「新曲目标题 + 上一首歌词」。Qt 在 MusicPlayer::play 内同步执行
+  /// 唯一写者是 BasicController：它只在三个键同时相等时发布 [lyrics] /
+  /// [lyricIndex] / [lyricStatus] / [lyricMessage]——文档身份、MusicPlayer::current、
+  /// 以及投影行（队列 [queueIndex] 行，队列为空时退回 [song]）的身份。第三个条件
+  /// 是必须的：play()/next() 先改队列、后换 current（lib/domain/player/music_player.dart
+  /// :363-367 经 :210 的 queue.addListener(_emit) 同步发布，:376/:381 才换 current），
+  /// 只比 current 会放过「新标题 + 上一首歌词」的那一次发布。Qt 在 MusicPlayer::play
+  /// 内同步执行
   /// current = track; lyrics.clear();（Qt/src/MusicPlayer.cpp:282-290）之后才
   /// emit changed()（同文件 :290）；本移植的歌词文档在控制器侧、且取词是异步的，
   /// 同一失效点因此前移到 _onPlayerChanged 里的 _alignLyricsToPlayer。
@@ -578,6 +583,21 @@ class BasicViewState {
       return queue[index];
     }
     return song;
+  }
+
+  /// 真正在播放的曲目（Qt MusicPlayer::current 的投影），**绝不回退**到浏览选区：
+  /// 只有 [queue] 的 [queueIndex] 行有效时才非空，空队列 / 下标越界一律 null。
+  ///
+  /// 与 [playingSong] 的唯一差别就是这一处回退。[playingSong] 在没播放时退回
+  /// [song]，那是 basic_selection_test.dart:632-646 冻结的历史语义（该文件不属于本
+  /// lane），不能拿来判断「是否真的有声音」。路由绑定、3D 场景身份、播放条这类
+  /// 读取方用这个访问器：null 就是没有播放，不要拿浏览选区当播放曲目。
+  SirenSong? get playingTrack {
+    final int index = queueIndex;
+    if (index >= 0 && index < queue.length) {
+      return queue[index];
+    }
+    return null;
   }
 
   bool get hasCatalog => catalogLoaded;

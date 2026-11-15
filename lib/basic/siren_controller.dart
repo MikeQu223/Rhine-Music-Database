@@ -160,12 +160,21 @@ class BasicController extends ChangeNotifier {
   bool _booted = false;
   bool _disposed = false;
 
-  /// 曲库 / 详情 / 选曲 / 播放四类异步的世代号；迟到响应整份丢弃
+  /// 曲库 / 详情 / 播放三类异步的世代号；迟到响应整份丢弃
   /// （Qt 用 MusicApi::send 的 valid(generation) 做同一件事，Qt/src/MusicApi.cpp:98-100）。
+  /// 选曲不在这三类里：selectSong 不发任何请求，也就没有可迟到的选择回包（见下）。
   int _catalogGeneration = 0;
   int _detailGeneration = 0;
-  int _songGeneration = 0;
   int _activeGeneration = 0;
+
+  // 这里原本有一个只在 8 处自增、无人读取的 _songGeneration（116 报告的缺陷 2）。
+  // 它对应 Qt 的 m_selectionGeneration：choose() 先自增、发起网络详情，迟到回包
+  // 再用 alive(token, &m_selectionGeneration)（Qt/src/MusicLibrary.cpp:326-328）
+  // 决定要不要把 current = value（:365）。本 lane 的 selectSong 不发起详情请求
+  // （只有身份登记 + 目录高亮，见下面的 selectSong），没有「可迟到的选择回包」可
+  // 丢弃，所以不设选择世代号：详情只能按 id 落到它自己那一行（_rememberDetail 里的
+  // `_song?.id == detail.id`），播放链路的迟到回包由 _activeGeneration 丢弃
+  // （_startPlayback 开头与详情 await 之后的两次检查）。别再引入只增不读的计数器。
 
   /// 播放器当前曲目 id 的上次观测值。选曲与播放是两条状态（Qt 的
   /// MusicLibrary::current vs MusicPlayer::current）：只有播放器真的换了曲目
@@ -304,7 +313,6 @@ class BasicController extends ChangeNotifier {
     if (_disposed) {
       return;
     }
-    ++_songGeneration;
     _song = song;
     _syncDirectoryIndex(song);
     // 任何显式选择都离开目录资料卡（Qt 只有 selectDirectory 会显式清 directoryInfo；
@@ -325,7 +333,6 @@ class BasicController extends ChangeNotifier {
     if (_disposed) {
       return;
     }
-    ++_songGeneration;
     _song = song;
     _syncDirectoryIndex(song);
     _directoryInfo = false;
@@ -365,7 +372,6 @@ class BasicController extends ChangeNotifier {
     }
     if (_phase == BasicPhase.detail) {
       ++_detailGeneration;
-      ++_songGeneration;
       _album = null;
       _phase = BasicPhase.library;
       _loading = false;
@@ -396,7 +402,6 @@ class BasicController extends ChangeNotifier {
     }
     _phaseBeforeLyrics = null;
     ++_detailGeneration;
-    ++_songGeneration;
     _album = null;
     _directory = null;
     _directoryInfo = false;
@@ -452,7 +457,6 @@ class BasicController extends ChangeNotifier {
       return;
     }
     ++_detailGeneration;
-    ++_songGeneration;
     _directoryInfo = true;
     // Qt :385-386 current = directory->item：资料卡不是单曲详情，清掉滞留的专辑详情。
     _album = null;
@@ -527,7 +531,6 @@ class BasicController extends ChangeNotifier {
     if (directory == null || index < 0 || index >= directory.songs.length) {
       return;
     }
-    ++_songGeneration;
     _directoryInfo = false;
     if (directory.index != index) {
       _directory = directory.copyWith(index: index);
@@ -540,16 +543,33 @@ class BasicController extends ChangeNotifier {
     _publish();
   }
 
-  /// 打开歌词页（Qt 的模态歌词面板语义；没有当前曲目时不打开）。
+  /// 打开歌词页（Qt/src/NativeHudController.cpp:310-318 的歌词动作）。
+  ///
+  /// Qt 的门是 `!player.current.isEmpty()`（同文件 :311）：没有真实播放时这个动作
+  /// 什么都不做。有播放时它先 `music.followPlayback(player.current)`（:314）把选中
+  /// 带到播放曲目，然后 `m_scene.mode("detail")`（:316）——歌词面板背后是播放曲目的
+  /// 详情，不是浏览选区。
+  ///
+  /// 旧实现只要求 _song 非空，于是「选中 B、仍在播 A」时面板会以 B 的标题打开 A 的
+  /// 歌词（titleB / lyricsA）。现在歌词页只跟着真实播放走：选中项先被
+  /// [_followPlayback] 对齐，再把阶段切到 lyrics。
   Future<void> openLyrics() async {
-    if (_disposed || _song == null) {
+    if (_disposed || _player.current.isEmpty) {
       return;
     }
-    if (_phase != BasicPhase.lyrics) {
-      _phaseBeforeLyrics = _phase;
-      _phase = BasicPhase.lyrics;
-      _publish();
+    if (_phase == BasicPhase.lyrics) {
+      return;
     }
+    _followPlayback();
+    if (_phase != BasicPhase.detail) {
+      // Qt :316：歌词面板背后的页面是播放曲目的详情。
+      _phase = BasicPhase.detail;
+      _loading = false;
+      _error = '';
+    }
+    _phaseBeforeLyrics = _phase;
+    _phase = BasicPhase.lyrics;
+    _publish();
   }
 
   /// 关闭歌词页，回到打开前的页面。
@@ -701,7 +721,6 @@ class BasicController extends ChangeNotifier {
   /// parent 记下打开前的目录，供 leaveDirectory(true) 逐级返回（Qt :221-223）。
   void _openAllSirenDirectory() {
     ++_detailGeneration;
-    ++_songGeneration;
     final List<SirenSong> songs = _catalogSongs;
     _directory = BasicDirectory(
       provider: sirenProvider,
@@ -736,7 +755,6 @@ class BasicController extends ChangeNotifier {
   BasicDirectory? _leaveDirectory({required bool restore}) {
     final BasicDirectory? leaving = _directory;
     ++_detailGeneration;
-    ++_songGeneration;
     // Qt MusicDirectory.cpp:417-452：离开目录同时清 directoryInfo。
     _directoryInfo = false;
     if (!restore) {
@@ -766,6 +784,98 @@ class BasicController extends ChangeNotifier {
       return;
     }
     _directory = directory.copyWith(index: index);
+  }
+
+  /// 让「选中」跟随真实播放（Qt/src/MusicDirectory.cpp:455-503 followPlayback）。
+  ///
+  /// Qt 的顺序是：current 与选中项同 key 同 id 时直接返回（:456-458）。本移植只比
+  /// id：SirenSong.key 是 'siren:song:<id>'（basic_models.dart:71），歌词/队列的
+  /// identity 是 '<provider>:<id>'（lyrics_controller.dart:154-164），两串本就不可比，
+  /// id 才是同一份身份。若不是同一首，就在
+  /// 当前目录里找这个 id（:463-465），找不到就按 :466-488 另建「播放队列」目录
+  /// （kind='playlist'、key='playback:queue'、id=''、title='播放队列'、
+  /// songs=player.queue.items()、ids 同序、cursor=队列长度、index=队列内下标，
+  /// parent 记下打开前的目录），再在 :492-495 用 fresh 详情替换那一行、:496-499
+  /// selectDirectory(index, 'detail')。队列里也没有这个 id 时 :489-491 直接返回，
+  /// 不造任何选区。
+  ///
+  /// 基础版的「选中」就是 _song：本方法只写 _song/_directory/_phase/_directoryInfo，
+  /// 不碰播放器，也不发任何网络请求。
+  void _followPlayback() {
+    final Map<String, Object?> current = _player.current;
+    final String id = _text(current['id']);
+    if (id.isEmpty) {
+      return;
+    }
+    if (_song?.id == id) {
+      // Qt :456-458：已经是这首，不动目录（也不重排高亮）。
+      return;
+    }
+    final SirenSong playing = _songById[id] ?? _songFromTrack(current);
+    final BasicDirectory? directory = _directory;
+    int index = directory == null
+        ? -1
+        : directory.songs.indexWhere((SirenSong song) => song.id == id);
+    if (index < 0) {
+      final List<SirenSong> queueSongs = <SirenSong>[
+        for (final Map<String, Object?> track in _player.queue.items)
+          _songFromTrack(track),
+      ];
+      index = queueSongs.indexWhere((SirenSong song) => song.id == id);
+      if (index < 0) {
+        // Qt :489-491：播放曲目不在队列里（current 与队列脱节）时不建立选区。
+        return;
+      }
+      // Qt :466-467 建立新目录时只自增 m_directoryGeneration：任何在飞的目录详情
+      // 就此作废，迟到的 current = value 不许盖上来（目录世代的守卫见
+      // Qt/src/MusicDirectory.cpp:233、:376 的 valid(m_directoryGeneration, ...)；
+      // 选择世代是另一条通道：Qt/src/MusicLibrary.cpp:328 valid(token, &m_selectionGeneration)）。本移植
+      // 把 openAlbum 的 _detailGeneration 当作同一个粗粒度通道（与 :404/:459/:723/:757
+      // 的失效点同型），所以这里显式自增：走本分支时 pending 的专辑详情会落到
+      // openAlbum 的丢弃分支，不在歌词页里换掉 _album/_status。基础版没有独立的目录
+      // 详情请求，故不另设目录世代号。
+      //
+      // 边界：选中项本来就是播放曲目时，_followPlayback 在上面 :810-813 提前返回，
+      // 走不到这里，于是那个组合（播放 s1 + 选中 s1 -> openAlbum -> openLyrics）里
+      // 迟到的专辑详情仍会落地。Qt 同样在 :456-458 提前返回、同样不自增，这是对齐
+      // 行为而不是遗漏：歌词身份由 _publish 的三重门控保证，与 _album 无关。
+      ++_detailGeneration;
+      _directory = BasicDirectory(
+        provider: sirenProvider,
+        kind: 'playlist',
+        id: '',
+        key: 'playback:queue',
+        title: '播放队列',
+        artist: sirenProviderLabel,
+        cover: playing.cover,
+        description: '正在播放的队列',
+        trackCount: queueSongs.length,
+        virtual: true,
+        songs: queueSongs,
+        ids: <String>[for (final SirenSong song in queueSongs) song.id],
+        cursor: queueSongs.length,
+        index: index,
+        parent: directory,
+      );
+      // Qt :468 建立新目录时同步清 directoryLoading；基础版的资料卡也随之关闭。
+      _directoryInfo = false;
+    }
+    final BasicDirectory folder = _directory!;
+    final int row = folder.songs.indexWhere((SirenSong song) => song.id == id);
+    if (row < 0) {
+      return;
+    }
+    _directory = folder.copyWith(
+      songs: <SirenSong>[
+        for (int i = 0; i < folder.songs.length; i += 1)
+          i == row ? playing : folder.songs[i],
+      ],
+      index: row,
+    );
+    _song = playing;
+    _phase = BasicPhase.detail;
+    _loading = false;
+    _error = '';
   }
 
   List<SirenSong> _visibleSongs() {
@@ -821,9 +931,12 @@ class BasicController extends ChangeNotifier {
       return;
     }
     // load() 会同步 _emit（lib/domain/lyrics/lyrics_controller.dart:206）→
-    // _onLyricsChanged → _publish，此刻旧文档还在 _lyricDoc 里；这次发布之所以安全，
-    // 是因为 _lyricTrackKey 已与投影身份不符（play() 已把队列与 _player.current
-    // 换成新曲，见 lib/domain/player/music_player.dart:363-367、:376/:381）。
+    // _onLyricsChanged → _publish，此刻旧文档还在 _lyricDoc 里。**跨曲目**切换时
+    // 这次发布被门控挡掉（_lyricTrackKey 与投影身份不符：play() 已把队列与
+    // _player.current 换成新曲，见 lib/domain/player/music_player.dart:363-367、
+    // :376/:381）；**同一首重播**时三个键仍相等，这一次发布可能带着上一轮的歌词行、
+    // 状态 'idle'，紧接着下面的 lyrics.load / 清空 / _publish 会把它换掉——不为这个
+    // 瞬时画面再加判断（它不含「另一首的标题 + 这一首的歌词」）。
     // 更早的那几次队列驱动的发布发生在 current 还是上一首的时候，由 _publish 的
     // 投影身份条件挡掉。清空两行必须留在下面这次 _publish 之前，不能下移。
     lyrics.load(track);
@@ -1037,10 +1150,42 @@ class BasicController extends ChangeNotifier {
       return;
     }
     _playingSongId = id;
+    final SirenSong playing = _songById[id] ?? _songFromTrack(current);
+    // 「播放队列」目录是播放器的投影：换曲后整表的行与高亮都得跟上，否则关掉歌词页
+    // 会看到详情是新的、高亮还停在旧行。Qt 的 followPlayback 每次都会重算 index 并
+    // selectDirectory（Qt/src/MusicDirectory.cpp:492-499），这里做同一件事。
+    _refreshPlaybackFolder(playing);
     if (id == _song?.id) {
       return;
     }
-    _song = _songById[id] ?? _songFromTrack(current);
+    _song = playing;
+  }
+
+  /// 让「播放队列」目录的行与高亮跟随当前播放曲目（Qt/src/MusicDirectory.cpp:492-499）。
+  ///
+  /// 只处理 key='playback:queue' 的合成目录：真实目录的行由目录自己的数据决定，
+  /// 不在播放器回调里重排。队列里找不到这一行时保持原样（Qt 同样在 :489-491 之前
+  /// 就已经有了 index，找不到就什么都不选）。
+  void _refreshPlaybackFolder(SirenSong playing) {
+    final BasicDirectory? folder = _directory;
+    if (folder == null || folder.key != 'playback:queue') {
+      return;
+    }
+    final List<SirenSong> songs = <SirenSong>[
+      for (final Map<String, Object?> track in _player.queue.items) _songFromTrack(track),
+    ];
+    final int index = songs.indexWhere((SirenSong song) => song.id == playing.id);
+    if (index < 0) {
+      return;
+    }
+    songs[index] = playing;
+    _directory = folder.copyWith(
+      songs: songs,
+      ids: <String>[for (final SirenSong song in songs) song.id],
+      cursor: songs.length,
+      trackCount: songs.length,
+      index: index,
+    );
   }
 
   void _publish() {
