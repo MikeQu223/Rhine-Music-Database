@@ -251,6 +251,10 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
   /// 绝对位置，并折断 list→Qt→list 的回声：同一位置再回写时不再产生新状态。
   double? _nativeScrollOrigin;
 
+  /// 旧手势期间收到显式意图（选行/换列/±8）的代次，随状态发给 Qt（见
+  /// [BasicViewState.intentEpoch]）：只在这种时刻 +1，普通滚动的惯性不进这里。
+  int _intentEpoch = 0;
+
   /// 曲库失败后的有界自动重试次数（冷启动 count=0 的真实 loading/error/retry）。
   int _catalogRetries = 0;
   Timer? _catalogRetryTimer;
@@ -621,6 +625,7 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
     if (items.isEmpty) {
       return;
     }
+    _cancelNativeScrollForIntent();
     final int index =
         row < 0 || row >= items.length ? basicSelectedItemIndex(_state, items) : row;
     _selectRow(items, index);
@@ -644,6 +649,9 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
     if (items.isEmpty) {
       return;
     }
+    // ↑/↓ 也是显式意图：根页只改选中、集合与来源列都不变，若不换代，Qt 会把这次
+    // index 变化当成旧手势的回声记成 pending，HUD 的上一首/下一首在拖动中就被压住。
+    _cancelNativeScrollForIntent();
     final int lane = _selectedLane;
     if (lane < 0 || lane >= _laneOffsets.length) {
       return;
@@ -808,6 +816,23 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
     _observeWindow(next);
   }
 
+  /// 旧的原生手势还开着时收到显式选行/换列：那是新意图，不是这条手势的迟到回声。
+  ///
+  /// 只改选中不换集合时，Qt 的宿主把同一份上下文里的 index 变化当成手势回声（记成
+  /// pending，等 echo/commit），显式点击/±8 就会被旧手势压住。这里收掉旧的连续窗口起点
+  /// 并 +1 [BasicViewState.intentEpoch]：身份签名换代 → 宿主按 Replacement 先退休旧
+  /// gesture/ticker，再用这份快照的 index 落地（Qt/src/EmbeddedSceneOrigin.h planApply、
+  /// EmbeddedSceneHost.cpp 的 GESTURE_RETIRED 分支）。普通滚动路径
+  /// （[_observeWindow] / [applyNativeArchiveScroll]）绝不调用它，否则惯性会被自己的代次
+  /// 掐死。没有手势时只改选中不换代：选中不是集合身份。
+  void _cancelNativeScrollForIntent() {
+    if (_nativeScrollOrigin == null) {
+      return;
+    }
+    _nativeScrollOrigin = null;
+    _intentEpoch += 1;
+  }
+
   /// ←/→：Qt/src/NativeHudController.cpp:650-662 的两条分支，逐条照抄。
   ///
   ///  - 有目录 → `music.navigateDirectory(next ? 8 : -8)`（Qt/src/MusicDirectory.cpp:321-344）：
@@ -837,6 +862,7 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
     if (songs.isEmpty) {
       return;
     }
+    _cancelNativeScrollForIntent();
     final int current =
         directory.index < 0 || directory.index >= songs.length ? 0 : directory.index;
     final int next = ((current + step) % songs.length + songs.length) % songs.length;
@@ -883,6 +909,7 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
     if (lane < 0 || lane >= basicSirenColumns.length) {
       return;
     }
+    _cancelNativeScrollForIntent();
     _selectedLane = lane;
     final List<BasicListItem> items = basicLibraryItems(_probeState());
     if (items.isEmpty) {
@@ -1910,6 +1937,7 @@ class BasicController extends ChangeNotifier implements BasicMediaSessionCommand
       playingTrack: _playingTrackOf(),
       listPosition: _listPosition,
       selectedLane: _selectedLane,
+      intentEpoch: _intentEpoch,
       laneItems: _laneItemTable(),
       laneOffsets: List<int>.unmodifiable(_laneOffsets),
       playing: playerState['playing'] == true,
