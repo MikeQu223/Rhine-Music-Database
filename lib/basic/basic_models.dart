@@ -677,6 +677,7 @@ class BasicViewState {
     this.playingTrack,
     this.listPosition,
     this.selectedLane = basicDefaultLane,
+    this.intentEpoch = 0,
     this.localCollectionsAvailable = false,
     this.localUnresolvedLikedIds = 0,
     this.localPlaylists = const <BasicLocalPlaylist>[],
@@ -779,6 +780,15 @@ class BasicViewState {
   /// ←/→ 按 [basicSirenSourceOrder] 循环换列。
   final int selectedLane;
 
+  /// 显式用户意图代次：只在**旧的原生手势还开着**时收到显式选行/换列才 +1。
+  ///
+  /// 普通滚动（拖动/惯性/落定）从不碰它：那条路径上 Qt 是按同一位产出者连续收位置，
+  /// 换代会把惯性自己掐死。但显式点击/±8 是**新意图**，Qt 的宿主会把同一份上下文里的
+  /// index 变化当成"手势回声"记成 pending 而不落地，所以这里必须让快照换代，宿主才会
+  /// 按 Replacement 先退休旧 gesture/ticker 再应用这次选中（见 qt_scene_view 的
+  /// [qtSceneIdentitySignature]）。它不参与 cells/滚动窗口，只进交互上下文签名。
+  final int intentEpoch;
+
   /// 本进程是否真的拿到了本机集合端口并查询过（Qt 的 `collections != nullptr` 同义）。
   ///
   /// false 时 lane 1/2 只声明「本地集合暂不可用」——不是空库，也不是平台前置条件缺失；
@@ -856,6 +866,7 @@ class BasicViewState {
     SirenSong? playingTrack,
     double? listPosition,
     int? selectedLane,
+    int? intentEpoch,
     bool? localCollectionsAvailable,
     int? localUnresolvedLikedIds,
     List<BasicLocalPlaylist>? localPlaylists,
@@ -896,6 +907,7 @@ class BasicViewState {
       playingTrack: dropPlayingTrack ? null : (playingTrack ?? this.playingTrack),
       listPosition: listPosition ?? this.listPosition,
       selectedLane: selectedLane ?? this.selectedLane,
+      intentEpoch: intentEpoch ?? this.intentEpoch,
       localCollectionsAvailable: localCollectionsAvailable ?? this.localCollectionsAvailable,
       localUnresolvedLikedIds: localUnresolvedLikedIds ?? this.localUnresolvedLikedIds,
       localPlaylists: localPlaylists ?? this.localPlaylists,

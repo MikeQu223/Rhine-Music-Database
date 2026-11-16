@@ -165,22 +165,44 @@ String qtSceneLaneIdentity(List<BasicListItem> lane) {
   return '${lane.length}:${_qtSceneLaneHash(lane)}:${lane.first.key}:${lane.last.key}';
 }
 
+/// 这一份场景属于资料库的哪一列（判代次用的“来源列”，不是选中的物理列）。
+///
+/// Qt 打开目录时记的是父级选中列（[BasicDirectory.parentLane]），而目录里的
+/// [BasicViewState.selectedLane] 是当前条目的物理折列 `laneAt(index)`：同一份目录普通滚动
+/// 越过 8 行边界（anchor 24 的 index 7→8 就是 3→4）就会变，但它仍然是**同一位产出者**。
+/// 目录/顺序/来源列都没变时，跨物理列、跨 40 窗口都必须保持同一份上下文；根页没有目录，
+/// 列就是它自己的 selectedLane（←/→ 换列仍要换代）。
+int qtSceneSourceLane(BasicViewState state) {
+  final BasicDirectory? directory = state.directory;
+  if (directory == null) {
+    return state.selectedLane;
+  }
+  BasicDirectory root = directory;
+  while (root.parent != null) {
+    root = root.parent!;
+  }
+  return root.parentLane;
+}
+
+/// 身份签名前缀：页面、来源列、显式意图代次、搜索词、目录、专辑。
+///
+/// 纯函数与增量缓存共用同一份判据，避免两处手写前缀漂移。
+String _qtSceneIdentityPrefix(BasicViewState state) => '${state.phase.name}'
+    '|${qtSceneSourceLane(state)}'
+    '|${state.intentEpoch}'
+    '|${state.query.trim()}'
+    '|${state.directory?.id ?? ''}'
+    '|${state.album?.id ?? ''}';
+
 /// 场景的身份签名：决定 Qt 侧"这一份交互上下文"是否还是同一个。
 ///
-/// 只放**目录/集合身份**（页面、目录、专辑、列、搜索词、每列完整有序身份），不放滚动
-/// 位置、不放 cells 窗口、不放播放/音频状态：拖动/惯性/切歌本身就是合法变化，每帧换代次
-/// 会把它们全判成旧事件，惯性就被自己的代次切换掐死了。
+/// 只放**目录/集合身份**（页面、来源列、显式意图代次、目录、专辑、搜索词、每列完整有序
+/// 身份），不放滚动位置、不放 cells 窗口、不放播放/音频状态：拖动/惯性/切歌本身就是合法
+/// 变化，每帧换代次会把它们全判成旧事件，惯性就被自己的代次切换掐死了。目录内的物理折列
+/// 也不是身份（见 [qtSceneSourceLane]）；只有旧手势期间的显式选行/±8 才会经
+/// [BasicViewState.intentEpoch] 换代。
 String qtSceneIdentitySignature(BasicViewState state) {
-  final StringBuffer buffer = StringBuffer()
-    ..write(state.phase.name)
-    ..write('|')
-    ..write(state.selectedLane)
-    ..write('|')
-    ..write(state.query.trim())
-    ..write('|')
-    ..write(state.directory?.id ?? '')
-    ..write('|')
-    ..write(state.album?.id ?? '');
+  final StringBuffer buffer = StringBuffer()..write(_qtSceneIdentityPrefix(state));
   for (final List<BasicListItem> lane in state.laneItems) {
     buffer
       ..write('|')
@@ -224,16 +246,7 @@ class QtSceneIdentityTracker {
   }
 
   String signature(BasicViewState state) {
-    final StringBuffer buffer = StringBuffer()
-      ..write(state.phase.name)
-      ..write('|')
-      ..write(state.selectedLane)
-      ..write('|')
-      ..write(state.query.trim())
-      ..write('|')
-      ..write(state.directory?.id ?? '')
-      ..write('|')
-      ..write(state.album?.id ?? '');
+    final StringBuffer buffer = StringBuffer()..write(_qtSceneIdentityPrefix(state));
     final List<List<BasicListItem>> lanes = state.laneItems;
     for (int lane = 0; lane < lanes.length; lane++) {
       buffer
