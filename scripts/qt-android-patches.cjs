@@ -5,162 +5,139 @@
 // 命中次数必须严格等于 expect（默认 1）；已应用（替换结果已存在）则跳过，
 // 反复构建幂等；锚点消失直接构建失败并指出补丁名，绝不静默略过。
 //
-// 目前唯一一项：Qt 6.12 的 Android Vulkan 窗口在系统销毁/更换 Surface 时与
-// 渲染线程的 vkQueuePresentKHR 竞态。真机 tombstone 实证：
+// 背景：Qt 6.12 的 Android Vulkan 窗口在系统销毁/更换 Surface 时，可能与渲染
+// 线程在途的 vkQueuePresentKHR 撞上。真机上见过两类观测：
 //   FORTIFY "pthread_mutex_lock called on a destroyed mutex"
 //   （Surface::hook_queueBuffer ← vulkan::driver::QueuePresentKHR ← QRhi::endFrame）
-// 错开时序时表现为静默 SIGSEGV（exit-info 只有 SIGNALED/11，无 tombstone）。
-// 修法：clearSurface() 只标记失效并撤回 expose，真正的销毁推迟到渲染线程的
-// vkSurface()（swapchain 重建的帧间安全点）或窗口析构。
+// 以及错开时序后只有 exit-info SIGNALED/11、没有 tombstone 的静默 SIGSEGV。
+// 这两类观测说明「销毁平台 surface 时渲染线程可能还有帧在途」，但**不足以**断定
+// 原始代码顺序就是根因：真机上的因果链至今未确认。
+//
+// 两条互相独立的失效路径；本文件只调整 (1) 的**顺序**，不新增任何屏障 API，
+// (2) 保持真实上游实现（见下面第 (2) 条的说明）。
+//
+// (1) 应用隐藏/挂起（applicationStateChanged <= Hidden）—— 本补丁**只**把这一条
+//     路径的顺序从「先 destroyAndClearSurface()，再调基类槽」改成
+//     「基类槽 → 同步 sendEvent(SurfaceAboutToBeDestroyed) → destroyAndClearSurface()」。
+//     析构等其它路径不在本补丁覆盖范围内。
+//       a. 基类槽 QAndroidPlatformWindow::applicationStateChanged()：状态已先落成
+//          Hidden/Suspended（QGuiApplicationPrivate::setApplicationState 先赋值再
+//          emit），基类内部调用的 isExposed() 解析到 QAndroidPlatformWindow::
+//          isExposed() —— qApp->applicationState() > Hidden && window()->isVisible()
+//          && !geometry.empty()（qandroidplatformwindow.cpp），注意这**不是**
+//          QWindow::isExposed() —— 此时为假，于是发**空** region 的 expose 并同步
+//          flushWindowSystemEvents()。空 expose 经 QQuickWindow::exposeEvent →
+//          windowManager->exposureChanged → QSGThreadedRenderLoop::handleObscurity：
+//          postEvent(WM_Obscure) 之后 waitCondition 等渲染线程在帧边界落到 obscure。
+//          这是一个真实的同步点，但只表示「GUI 走到这里时渲染线程恰好停在帧边界」，
+//          既不唯一，也不阻止之后再有帧进来。
+//       b. QCoreApplication::sendEvent(window(), SurfaceAboutToBeDestroyed)：事件先
+//          过已装好的 eventFilter —— Qt Quick 的平台窗口 eventFilter
+//          （QSGThreadedRenderLoop::eventFilter 在渲染线程 postEvent(WM_ReleaseSwapchain)
+//          并等 ACK；QSGGuiThreadRenderLoop::eventFilter 在本线程直接
+//          releaseSwapchain()）—— 渲染侧的 ACK 在 filter 内同步等回来之后，事件才
+//          继续正常分发给 QQuickWindow 的 platformSurfaceEvent → hide() /
+//          releaseResources()。Quick 默认走持久化（scene graph persistent）路径，
+//          这一层主要释放 swapchain 侧资源、QRhi 对象保留；更深一层的释放才会连
+//          RHI 一起拆掉，之后要靠新的 expose 重建。vkQueueWaitIdle + fence 等待
+//          发生在 QRhiVulkan::releaseSwapChainResources()（换 swapchain 的那条路径
+//          会走到）。
+//       c. 最后才 destroyAndClearSurface() 销毁平台层资源（VkSurfaceKHR +
+//          ANativeWindow_release）。Vulkan 要求 swapchain 先于 surface 销毁，b 之后
+//          这个前提才成立。
+//     原始代码是「c 先于 a」：平台资源在停帧与 swapchain 释放之前就被销毁，与在途
+//     present 的重叠窗口因此更大。这是否就是真机 tombstone 的根因，未确认。
+//
+// (2) 系统侧 Surface 就地失效（Android onSurfaceChanged(invalid)，前台换面也会
+//     出现，不经过任何应用状态切换）—— 这条路径应用可能仍在 Active，没有可用的
+//     停帧屏障，也不能在这里等渲染线程（会把它卡在帧中）。本 recipe **不修**
+//     这条路径：clearSurface() / destroyAndClearSurface() / vkSurface() 一律保持
+//     真实上游实现（clearSurface 当场销毁 VkSurfaceKHR + ANativeWindow）。
+//     Active 状态下的 surface 失效竞态因此仍然 open，属于上游风险。
+//     严禁在本文件里重新引入「标记失效 + 延迟到 vkSurface() 消费」那套延
+//     迟销毁方案（已整体删除，已证会破坏上游行为）。
 const fs = require('node:fs');
 const path = require('node:path');
 
 const patches = [
     {
         name: 'android-vulkan-surface-race',
-        file: 'qtbase/src/plugins/platforms/android/qandroidplatformvulkanwindow.h',
-        edits: [
-            {
-                find: `private:
-    void destroyAndClearSurface();
-
-    ANativeWindow *m_nativeWindow;
-    QSurfaceFormat m_format;
-    VkSurfaceKHR m_vkSurface;
-    PFN_vkCreateAndroidSurfaceKHR m_createVkSurface;
-    PFN_vkDestroySurfaceKHR m_destroyVkSurface;
-};`,
-                replace: `private:
-    void destroyAndClearSurface();
-    void destroySurfaceResources();
-
-    ANativeWindow *m_nativeWindow;
-    QSurfaceFormat m_format;
-    VkSurfaceKHR m_vkSurface;
-    PFN_vkCreateAndroidSurfaceKHR m_createVkSurface;
-    PFN_vkDestroySurfaceKHR m_destroyVkSurface;
-    // 系统侧已宣告 Surface 失效、但资源尚未销毁（销毁被推迟到渲染线程的
-    // 帧间安全点）。见 qandroidplatformvulkanwindow.cpp 的 clearSurface()。
-    bool m_vkSurfaceStale = false;
-};`,
-            },
-        ],
-    },
-    {
-        name: 'android-vulkan-surface-race',
         file: 'qtbase/src/plugins/platforms/android/qandroidplatformvulkanwindow.cpp',
         edits: [
             {
-                // clearSurface 改为「只标记 + 撤回 expose」，真实销毁挪进
-                // destroySurfaceResources()，由渲染线程的 vkSurface() 或析构调用。
-                find: `void QAndroidPlatformVulkanWindow::clearSurface()
-{
-    if (m_vkSurface && m_destroyVkSurface) {
-        m_destroyVkSurface(window()->vulkanInstance()->vkInstance(), m_vkSurface, nullptr);
-        m_vkSurface = 0;
-    }
-
-    if (m_nativeWindow) {
-        ANativeWindow_release(m_nativeWindow);
-        m_nativeWindow = nullptr;
-    }
-
-    decrementSurfacesCount();
-}`,
-                replace: `void QAndroidPlatformVulkanWindow::clearSurface()
-{
-    // 系统侧的 Surface 随时可能失效（前台 BLAST 换面同样会触发
-    // onSurfaceChanged(invalid)，不经过任何应用状态切换）。此刻渲染线程可能
-    // 正处于 vkQueuePresentKHR 的半程：若在这里销毁 VkSurfaceKHR 并释放
-    // ANativeWindow，Surface 对象会被从渲染线程脚下抽走——实测 tombstone：
-    // FORTIFY "pthread_mutex_lock called on a destroyed mutex"（Surface::
-    // hook_queueBuffer ← vulkan::driver::QueuePresentKHR ← QRhi::endFrame），
-    // 错开时序则表现为静默 SIGSEGV。
-    //
-    // 因此这里只做两件无竞态的事：
-    //   1. 标记失效；真正的销毁推迟到渲染线程的下一次 vkSurface()（swapchain
-    //      重建发生在帧间，是安全点）或窗口析构（渲染线程已停）。
-    //   2. 对 Qt Quick 撤回 expose。不撤回的话渲染循环会继续向这个已失效的
-    //      surface 出帧，而 surface 重生后 size 未变、swapchainJustBecame-
-    //      Renderable 不翻转，createOrResize 永远不会重查 surface，界面就此
-    //      冻结。撤回 expose 后渲染线程停摆，重 expose 时走 createOrResize
-    //      → vkSurface() → 消费失效标记并换到新 surface。
-    m_vkSurfaceStale = true;
-    QWindowSystemInterface::handleExposeEvent(window(), QRegion());
-}
-
-void QAndroidPlatformVulkanWindow::destroySurfaceResources()
-{
-    if (m_vkSurface && m_destroyVkSurface) {
-        if (QVulkanInstance *inst = window()->vulkanInstance())
-            m_destroyVkSurface(inst->vkInstance(), m_vkSurface, nullptr);
-    }
-    m_vkSurface = 0;
-
-    if (m_nativeWindow) {
-        ANativeWindow_release(m_nativeWindow);
-        m_nativeWindow = nullptr;
-    }
-
-    decrementSurfacesCount();
-}`,
+                // 需要 QPlatformSurfaceEvent（QtGui/qevent.h，public）与
+                // QCoreApplication::sendEvent（QtCore/qcoreapplication.h）。
+                find: `#include <QSurfaceFormat>
+#include <qpa/qplatformscreen.h>
+#include <qpa/qwindowsysteminterface.h>`,
+                replace: `#include <QSurfaceFormat>
+#include <QtCore/qcoreapplication.h>
+#include <QtGui/qevent.h>
+#include <qpa/qplatformscreen.h>
+#include <qpa/qwindowsysteminterface.h>`,
             },
             {
-                // 隐藏/析构路径：渲染线程已停摆，直接销毁；不能只标记失效，
-                // 析构之后再没有 vkSurface() 调用来消费标记。
-                find: `void QAndroidPlatformVulkanWindow::destroyAndClearSurface()
+                // 顺序调整：原始实现先 destroyAndClearSurface()（销毁 VkSurface +
+                // ANativeWindow）再调基类槽，销毁落在那次同步之前。改成
+                // 基类槽（同步停帧点）→ sendEvent 释放 swapchain → 销毁平台资源。
+                find: `void QAndroidPlatformVulkanWindow::applicationStateChanged(Qt::ApplicationState state)
 {
-    lockSurface();
-    destroySurface();
-    clearSurface();
-    unlockSurface();
-}`,
-                replace: `void QAndroidPlatformVulkanWindow::destroyAndClearSurface()
-{
-    lockSurface();
-    destroySurface();
-    // 应用隐藏/窗口析构路径：渲染线程此时已停摆（expose 撤回或应用状态切换
-    // 先行），直接销毁资源是安全的。不能只标记失效——析构之后再没有
-    // vkSurface() 调用来消费标记，资源会泄漏到进程退出。
-    destroySurfaceResources();
-    m_vkSurfaceStale = false;
-    unlockSurface();
-}`,
-            },
-            {
-                // 渲染线程的帧间安全点：消费失效标记，先销毁旧的 VkSurface /
-                // ANativeWindow，再按当前 Android Surface 重建。
-                find: `    bool needsExpose = false;
-    if (!m_vkSurface) {
-        clearSurface();
-
-        QMutexLocker lock(&m_surfaceMutex);`,
-                replace: `    bool needsExpose = false;
-    // 帧间安全点：消费 clearSurface() 标记的失效 surface。本函数由
-    // QRhiSwapChain::createOrResize 在渲染线程上调用，此刻没有 present 在途，
-    // 销毁 VkSurfaceKHR 与 ANativeWindow 不会与渲染竞争。
-    if (m_vkSurfaceStale) {
-        m_vkSurfaceStale = false;
-        destroySurfaceResources();
+    if (state <= Qt::ApplicationHidden) {
+        destroyAndClearSurface();
     }
-    if (!m_vkSurface) {
-        QMutexLocker lock(&m_surfaceMutex);`,
-            },
-            {
-                // 新 surface 建好即作废旧标记：创建/等待期间若又收到失效事件，
-                // 其标记针对的是旧对象，不能让它误杀刚建好的 surface。
-                find: `        VkResult err = m_createVkSurface(inst->vkInstance(), &surfaceInfo, nullptr, &m_vkSurface);
-        if (err != VK_SUCCESS)
-            qWarning("Failed to create Android VkSurface: %d", err);`,
-                replace: `        VkResult err = m_createVkSurface(inst->vkInstance(), &surfaceInfo, nullptr, &m_vkSurface);
-        if (err != VK_SUCCESS) {
-            qWarning("Failed to create Android VkSurface: %d", err);
-        } else {
-            // 新的 VkSurface + ANativeWindow 对已就位：若创建/等待期间又收到过
-            // 失效事件，其标记针对的是旧对象，就此作废，防止下一次调用误杀
-            // 刚建好的 surface。
-            m_vkSurfaceStale = false;
-        }`,
+    QAndroidPlatformWindow::applicationStateChanged(state);
+}`,
+                replace: `void QAndroidPlatformVulkanWindow::applicationStateChanged(Qt::ApplicationState state)
+{
+    if (state <= Qt::ApplicationHidden) {
+        // 三段顺序是本补丁的选择（原始代码是第 3 段在前，见文件头）：
+        //
+        // 1) 基类槽：状态已落成 Hidden/Suspended（QGuiApplicationPrivate::
+        //    setApplicationState 先赋值再 emit），所以 isExposed()——解析到
+        //    QAndroidPlatformWindow::isExposed()，不是 QWindow::isExposed()——为假，
+        //    基类发**空** region 的 expose 并同步 flushWindowSystemEvents()。空
+        //    expose 经 QQuickWindow::exposeEvent → windowManager->exposureChanged →
+        //    QSGThreadedRenderLoop::handleObscurity，postEvent(WM_Obscure) 后
+        //    waitCondition 等待：渲染线程在帧边界清掉 window 指针并唤醒，GUI 才
+        //    继续。这是一个真实的同步点，但既不唯一，也不排除之后再来新帧。
+        QAndroidPlatformWindow::applicationStateChanged(state);
+
+        // 2) 停帧 ≠ 释放：QRhiSwapChain 及其 VkSwapchainKHR / 图像视图可能还在。
+        //    Vulkan 要求 swapchain 先于 surface 销毁，直接进第 3 段会留下指向
+        //    已销毁 surface 的 swapchain。这里同步投递 SurfaceAboutToBeDestroyed
+        //    （QPlatformSurfaceEvent 是 public API，qevent.h）：sendEvent 先过 Qt
+        //    Quick 已装好的平台窗口 eventFilter，再正常分发到 QQuickWindow。
+        //      - QSGThreadedRenderLoop::eventFilter：postEvent(WM_ReleaseSwapchain)
+        //        + waitCondition 等待 ACK → 渲染线程 wm->releaseSwapchain()，
+        //        其中 delete wd->swapchain 会走到 QRhiVulkan::
+        //        releaseSwapChainResources()（vkQueueWaitIdle(gfxQueue) +
+        //        vkWaitForFences + 销毁 semaphore/fence/framebuffer/imageView）。
+        //      - QSGGuiThreadRenderLoop::eventFilter：本线程 releaseSwapchain()。
+        //    事件随后继续分发到 QQuickWindow::platformSurfaceEvent → hide() /
+        //    releaseResources()：默认走持久化（scene graph persistent）路径，
+        //    主要释放 swapchain 侧资源并保留 QRhi；更深一层的释放才会连 RHI 一起
+        //    拆掉，那种情况下要靠新的 expose 重建。
+        //    两者都对 wd->swapchain == nullptr 幂等。渲染线程从未起来时
+        //    threaded 侧跳过（w->thread->isRunning() 为假）。
+        if (m_nativeWindow || m_vkSurface) {
+            QPlatformSurfaceEvent surfaceEvent(QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed);
+            QCoreApplication::sendEvent(window(), &surfaceEvent);
+
+            // 3) 平台资源最后销毁：把销毁挪到那次同步之后。这缩小了与在途帧的
+            //    重叠窗口，真机上是否因此消除 tombstone 未验证。
+            destroyAndClearSurface();
+        }
+        return;
+    }
+
+    // 恢复（Inactive/Active）：基类发满 region 的 expose 并同步 flush。Qt Quick
+    // 的 swapchain 是惰性重建的（在上面 releaseSwapchain 之后 wd->swapchain 为
+    // nullptr，hasActiveSwapchain 为 false），下一帧 createOrResize 之前先经
+    // vkSurface() 拿 surface，因此这里不需要伪造 SurfaceCreated，也不需要保持
+    // Active 或额外唤醒。vkSurface() 保持真实上游实现：本文件不再有「失效标记」
+    // 需要消费（Active 路径的 surface 失效风险仍是 open，见文件头 (2)）。
+    QAndroidPlatformWindow::applicationStateChanged(state);
+}`,
             },
         ],
     },
@@ -214,7 +191,7 @@ function pendingQtAndroidPatches(root = path.resolve(__dirname, '..')) {
     return walkQtAndroidPatches(root, false);
 }
 
-module.exports = { applyQtAndroidPatches, pendingQtAndroidPatches };
+module.exports = { applyQtAndroidPatches, pendingQtAndroidPatches, patches };
 
 if (require.main === module) {
     const applied = applyQtAndroidPatches();
