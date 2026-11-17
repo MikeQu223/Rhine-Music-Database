@@ -13,6 +13,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.BinaryMessenger
 
 import rhine.music.database.porting.BasicSettingsChannel
@@ -72,6 +73,18 @@ class MainActivity : FlutterActivity() {
     private var installedSettingsMessenger: BinaryMessenger? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 平台视图改走 HCPP（SurfaceControl 交换链），不用旧的 AndroidExternalViewEmbedder。
+        //
+        // 为什么：旧路径在 CreateSurfaceIfNeeded 里先取 layer->surface->AcquireFrame(frame_size_)，
+        // 拿不到帧时仍解引用 frame->Canvas()（external_view_embedder.cc 的取帧分支没有判空），
+        // 在本机（Impeller + Vulkan，API 36）上稳定 SIGSEGV：fault addr 0x28、libflutter.so
+        // BuildId e5329777…，主线程经 Java 消息队列进来，进程运行数十秒到十分钟不等才炸。
+        // HCPP 路径（AndroidExternalViewEmbedder2）根本没有 AcquireFrame，故该空指针不可达。
+        //
+        // 为什么这样传：这是 SDK 自带的 intent 开关，FlutterShellArgs.fromIntent 会把它翻成
+        // --enable-hcpp-and-surface-control=true；只有在 super.onCreate 之前写进 intent，
+        // 才赶得上 delegate.onAttach 里的那次 fromIntent。不新增任何用户设置项，也不改 SDK。
+        intent.putExtra(FlutterShellArgs.ARG_KEY_ENABLE_HCPP_AND_SURFACE_CONTROL, true)
         super.onCreate(savedInstanceState)
         // 注册放在 super.onCreate 之后，而不是之前：Activity 恢复时 Flutter 会在
         // super.onCreate 内部先调一次 setFrameworkHandlesBack
