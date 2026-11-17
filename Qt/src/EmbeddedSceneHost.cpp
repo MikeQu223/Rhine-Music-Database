@@ -679,17 +679,27 @@ void destroySceneView(quint64 sceneEpochToken = 0)
 }
 
 void createSceneView(const QJniObject &javaView, jlong parentWindowReference, jint width, jint height,
-                     quint64 sceneEpochToken)
+                     jlong attachmentGeneration, quint64 sceneEpochToken)
 {
-    // 世代号先 adopt 再做事：即使下面因为父窗口为空早退，Java 侧这一代仍然持有"当前场景"
-    // 的所有权，它之后的 destroy 才能合法地拆掉进程里现存的那个场景（一个进程只有一个）。
-    RhineEmbedded::sceneEpoch().adopt(sceneEpochToken);
     auto *parentWindow = reinterpret_cast<QWindow *>(parentWindowReference);
     if (!parentWindow) {
         qWarning("RHINE_QT_EMBEDDED: null parent window");
         return;
     }
+    if (!javaView.callMethod<jboolean>("isCurrentAttachmentGeneration", attachmentGeneration)) {
+        qInfo("RHINE_QT_EMBEDDED_SCENE_CREATE_SKIPPED stale attachment=%lld",
+              static_cast<long long>(attachmentGeneration));
+        return;
+    }
+    if (sceneEpochToken <= RhineEmbedded::sceneEpoch().current()) {
+        qInfo("RHINE_QT_EMBEDDED_SCENE_CREATE_SKIPPED stale generation=%llu current=%llu",
+              static_cast<unsigned long long>(sceneEpochToken),
+              static_cast<unsigned long long>(RhineEmbedded::sceneEpoch().current()));
+        return;
+    }
+
     destroySceneView();
+    RhineEmbedded::sceneEpoch().adopt(sceneEpochToken);
 
     auto *view = new QQuickView(parentWindow);
     g_sceneView = view;
@@ -729,14 +739,15 @@ void createSceneView(const QJniObject &javaView, jlong parentWindowReference, ji
     QJniEnvironment env;
     jclass viewClass = env->GetObjectClass(javaView.object());
     jmethodID addQtWindow = env->GetMethodID(viewClass, "addQtWindow",
-                                             "(Lorg/qtproject/qt/android/QtWindow;JJ)V");
+                                             "(Lorg/qtproject/qt/android/QtWindow;JJJ)V");
     if (!addQtWindow) {
         qWarning("RHINE_QT_EMBEDDED: QtView.addQtWindow not found");
         env->DeleteLocalRef(viewClass);
         return;
     }
     env->CallVoidMethod(javaView.object(), addQtWindow, reinterpret_cast<jobject>(view->winId()),
-                        static_cast<jlong>(reinterpret_cast<qintptr>(view)), parentWindowReference);
+                        static_cast<jlong>(reinterpret_cast<qintptr>(view)), parentWindowReference,
+                        attachmentGeneration);
     env->DeleteLocalRef(viewClass);
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
@@ -764,7 +775,8 @@ void createSceneView(const QJniObject &javaView, jlong parentWindowReference, ji
 extern "C" JNIEXPORT void JNICALL
 Java_org_qtproject_qt_android_RhineQtView_createEmbeddedScene(JNIEnv *env, jobject thiz,
                                                              jlong parentWindowReference, jint width,
-                                                             jint height, jlong sceneGeneration)
+                                                             jint height, jlong attachmentGeneration,
+                                                             jlong sceneGeneration)
 {
     if (!env || !thiz)
         return;
@@ -772,8 +784,8 @@ Java_org_qtproject_qt_android_RhineQtView_createEmbeddedScene(JNIEnv *env, jobje
     const QJniObject javaView(thiz);
     QMetaObject::invokeMethod(
         qApp,
-        [javaView, parentWindowReference, width, height, sceneGeneration] {
-            createSceneView(javaView, parentWindowReference, width, height,
+        [javaView, parentWindowReference, width, height, attachmentGeneration, sceneGeneration] {
+            createSceneView(javaView, parentWindowReference, width, height, attachmentGeneration,
                             static_cast<quint64>(sceneGeneration));
         },
         Qt::AutoConnection);

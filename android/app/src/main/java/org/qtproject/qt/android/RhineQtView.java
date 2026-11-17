@@ -47,46 +47,49 @@ public class RhineQtView extends QtView {
 
     @Override
     protected void createWindow(final long parentWindowRef) {
-        // 由 Qt 的 createRootWindow 在 Qt 线程上回调（QtEmbeddedDelegate 在 onAttachedToWindow
-        // 之后 runAction）；parentWindowRef 是宿主 View 的 QWindow（QWindow::fromWinId）。
-        //
-        // 两个坑都在这一行里：
-        // 1. 回调可能早于首帧 layout，此时 getWidth()/getHeight() 是 0×0；而 QtView 的
-        //    OnLayoutChangeListener 在 m_windowReference == 0 时直接跳过，等 addQtWindow
-        //    置位之后 bounds 往往不再变化，Qt 不会再收到一次 resizeWindow —— 场景会一直
-        //    保持 0 尺寸，直到旋转/软键盘等真正改变尺寸。所以量不到尺寸就 post 到 UI 线程
-        //    等一次布局完成再建场景。
-        // 2. 下面这两个读取只当"是否已经布局"的提示用（0 就是还没布局）；真正要用的尺寸
-        //    在 post 出去的 Runnable 里、在 UI 线程上重新取一次。
+        final long attachmentToken = attachmentGeneration();
+        if (!trackParentWindowForAttachment(parentWindowRef, attachmentToken)) {
+            deleteWindow(parentWindowRef);
+            return;
+        }
+        createWindow(parentWindowRef, attachmentToken);
+    }
+
+    @Override
+    protected void createWindow(final long parentWindowRef, final long attachmentToken) {
+        runOnMainThread(() -> createWindowOnMainThread(parentWindowRef, attachmentToken));
+    }
+
+    private void createWindowOnMainThread(final long parentWindowRef, final long attachmentToken) {
+        if (!isCurrentAttachment(attachmentToken)) {
+            return;
+        }
         if (sceneRequested) {
-            // 同一轮布局里 Qt 会重复请求同一个父窗口；重复 createEmbeddedScene 会再建一个
-            // QQuickView（连带一份 RHI 上下文），所以只认第一次。
             return;
         }
         sceneRequested = true;
-        // 号在"发起请求"这一刻分配：即使下面因为没布局把这帧放弃、之后重挂再来一次，
-        // 每一次请求仍然各有一个严格递增的号（原生侧只 adopt 更大的号）。
         final long generation = sceneGeneration = RhineQtViews.nextSceneGeneration();
         final int width = getWidth();
         final int height = getHeight();
         if (width <= 0 || height <= 0) {
-            post(new Runnable() {
-                @Override
-                public void run() {
-                    // 等布局的这一帧里视图可能已经被摘下（例如页面立刻切走）。
-                    // 此时父窗口正在销毁，再挂 QQuickView 会往死掉的 ViewGroup 里 addView；
-                    // 真重挂时 Qt 自己会再回调一次 createWindow，这里直接放弃即可。
-                    if (!isAttachedToWindow()) {
-                        // 这一帧没建起来：允许重挂时再来一次。
-                        sceneRequested = false;
-                        return;
-                    }
-                    createEmbeddedScene(parentWindowRef, getWidth(), getHeight(), generation);
+            post(() -> {
+                if (!sceneRequested || sceneGeneration != generation
+                        || !isCurrentAttachment(attachmentToken)) {
+                    return;
                 }
+                final int laidOutWidth = getWidth();
+                final int laidOutHeight = getHeight();
+                if (laidOutWidth <= 0 || laidOutHeight <= 0) {
+                    sceneRequested = false;
+                    sceneGeneration = 0;
+                    return;
+                }
+                createEmbeddedScene(parentWindowRef, laidOutWidth, laidOutHeight,
+                                    attachmentToken, generation);
             });
             return;
         }
-        createEmbeddedScene(parentWindowRef, width, height, generation);
+        createEmbeddedScene(parentWindowRef, width, height, attachmentToken, generation);
     }
 
     /**
@@ -105,10 +108,6 @@ public class RhineQtView extends QtView {
      * 从窗口管理器摘除，这个 Activity 不再持有输入窗口。
      */
     public void releaseSceneForHostDestroy() {
-        if (!sceneRequested) {
-            return;
-        }
-        // 允许新宿主重挂时再走一次 createWindow。
         sceneRequested = false;
         retireScene();
     }
@@ -137,7 +136,7 @@ public class RhineQtView extends QtView {
     }
 
     private native void createEmbeddedScene(long parentWindowRef, int width, int height,
-                                            long sceneGeneration);
+                                            long attachmentGeneration, long sceneGeneration);
 
     private native void destroyEmbeddedScene(long sceneGeneration);
 }

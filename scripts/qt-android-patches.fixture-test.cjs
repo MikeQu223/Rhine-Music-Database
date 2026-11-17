@@ -1,9 +1,9 @@
 // fixture 测试：不碰真实 third_party/qt，只在临时目录里复制真实源文件后跑补丁。
 //
-// 断言（对应当前 recipe：1 个 patch / 2 个 edit）：
+// 断言：Vulkan lifecycle patch + separately registered attachment-generation API。
 //   (a) 缺上游源码 → exit 1，绝不 SKIP（静默跳过会让「补丁根本没生效」看起来像通过）
-//   (b) 干跑只报 .cpp 待改；.h 不在补丁范围
-//   (c) 应用成功，且**恰好**只有那两个替换（反推回填必须还原成原始文件）
+//   (b) 干跑列出三个有明确recipe的Qt源文件
+//   (c) 应用成功，且逐文件反推回填必须还原成原始文件
 //   (d) 幂等：二次应用与干跑都不再改动
 //   (e) applicationStateChanged 隐藏分支的执行代码顺序：基类槽（停帧）→
 //       SurfaceAboutToBeDestroyed（同步 sendEvent，释放 swapchain）→ destroyAndClearSurface()
@@ -29,8 +29,10 @@ const repoRoot = path.resolve(__dirname, '..');
 const qtRoot = process.env.QT_ANDROID_SOURCE_ROOT || path.join(repoRoot, 'third_party', 'qt');
 
 const CPP = 'qtbase/src/plugins/platforms/android/qandroidplatformvulkanwindow.cpp';
+const EMBEDDING_CPP = 'qtbase/src/plugins/platforms/android/androidwindowembedding.cpp';
+const EMBEDDING_HDR = 'qtbase/src/plugins/platforms/android/androidwindowembedding.h';
 const HDR = 'qtbase/src/plugins/platforms/android/qandroidplatformvulkanwindow.h';
-const files = [CPP, HDR];
+const files = [CPP, EMBEDDING_CPP, EMBEDDING_HDR, HDR];
 
 // (a) 缺源码必须失败。旧版本这里 print SKIP 后 exit 0，等于把「没测」当成「过了」。
 const missing = files.filter((rel) => !fs.existsSync(path.join(qtRoot, rel)));
@@ -119,17 +121,18 @@ check('缺上游源码时子进程退出码为 1（不是 SKIP / 0）', () => {
 });
 
 // ---------------------------------------------------------------- 元数据
-check('recipe 形状：1 个 patch / 2 个 edit / 只动 .cpp，不碰 .h', () => {
-    assert.equal(patches.length, 1, 'patch 数量必须为 1');
-    const [patch] = patches;
-    assert.equal(patch.name, 'android-vulkan-surface-race');
-    assert.equal(patch.file, CPP);
-    assert.equal(patch.edits.length, 2, 'edit 数量必须为 2');
-    assert.ok(!patches.some((p) => p.file === HDR), '.h 不得出现在补丁清单里');
-    // 已废弃方案不得回潮
-    for (const edit of patch.edits) {
-        for (const gone of ['m_vkSurfaceStale', 'destroySurfaceResources']) {
-            assert.ok(!edit.find.includes(gone) && !edit.replace.includes(gone), `废弃方案残留：${gone}`);
+check('recipe 保留 stock createRootWindow ABI，并分别patch header与native implementation', () => {
+    assert.equal(patches.length, 3);
+    const byFile = Object.fromEntries(patches.map((patch) => [patch.file, patch]));
+    assert.deepEqual(Object.keys(byFile).sort(), [CPP, EMBEDDING_CPP, EMBEDDING_HDR].sort());
+    assert.equal(byFile[CPP].edits.length, 2);
+    assert.equal(byFile[EMBEDDING_HDR].edits.length, 1);
+    assert.equal(byFile[EMBEDDING_CPP].edits.length, 2);
+    for (const patch of patches) {
+        for (const edit of patch.edits) {
+            for (const gone of ['m_vkSurfaceStale', 'destroySurfaceResources']) {
+                assert.ok(!edit.find.includes(gone) && !edit.replace.includes(gone), `废弃方案残留：${gone}`);
+            }
         }
     }
 });
@@ -137,16 +140,33 @@ check('recipe 形状：1 个 patch / 2 个 edit / 只动 .cpp，不碰 .h', () =
 // ---------------------------------------------------------------- 干跑 / 应用
 const root = makeFixtureRoot();
 
-check('干跑：只有 .cpp 待应用，.h 不在待改清单', () => {
-    assert.deepEqual(pendingQtAndroidPatches(root), [CPP]);
+check('干跑列出全部尚未应用的Qt源文件', () => {
+    assert.deepEqual(pendingQtAndroidPatches(root), [EMBEDDING_HDR, EMBEDDING_CPP, CPP]);
 });
 
 check('干跑不写盘：临时目录文件与上游逐字节一致', () => {
     for (const rel of files) assert.equal(read(root, rel), upstream[rel], `${rel} 被干跑改动了`);
 });
 
-check('应用补丁：恰好改动 .cpp 一个文件', () => {
-    assert.deepEqual(applyQtAndroidPatches(root), [CPP]);
+check('应用补丁：恰好改动三个声明/实现文件', () => {
+    assert.deepEqual(applyQtAndroidPatches(root), [EMBEDDING_HDR, EMBEDDING_CPP, CPP]);
+});
+
+check('token-aware native root keeps the stock JNI API and deletes only rejected roots', () => {
+    const native = stripComments(read(root, EMBEDDING_CPP));
+    const header = stripComments(read(root, EMBEDDING_HDR));
+    const legacy = bodyBetween(native, 'void createRootWindow(JNIEnv *, jclass, QtJniTypes::View rootView,', '\n    void deleteWindow');
+    const create = bodyBetween(native, 'void createRootWindowForAttachment(', '\n    bool registerNatives');
+    assert.match(legacy, /QMetaObject::invokeMethod/);
+    assert.match(header, /void createRootWindow\(JNIEnv \*, jclass, QtJniTypes::View rootView,/);
+    assert.match(header, /void createRootWindowForAttachment\([\s\S]*?jlong attachmentGeneration\)/);
+    assert.match(header, /Q_DECLARE_JNI_NATIVE_METHOD_IN_CURRENT_SCOPE\(createRootWindowForAttachment\)/);
+    assert.match(create, /jlong\s+attachmentGeneration/);
+    assert.match(create, /\[rootView,\s*x,\s*y,\s*width,\s*height,\s*attachmentGeneration\]/);
+    assert.match(create, /createWindowForAttachment/);
+    assert.match(create, /if\s*\(!accepted\)[\s\S]*?parentWindow->deleteLater\(\)/);
+    assert.match(native, /Q_JNI_NATIVE_SCOPED_METHOD\(createRootWindow, QtAndroidWindowEmbedding\)/);
+    assert.match(native, /Q_JNI_NATIVE_SCOPED_METHOD\(createRootWindowForAttachment, QtAndroidWindowEmbedding\)/);
 });
 
 check('幂等：第二次应用与干跑都不再改动', () => {
@@ -154,42 +174,34 @@ check('幂等：第二次应用与干跑都不再改动', () => {
     assert.deepEqual(pendingQtAndroidPatches(root), []);
 });
 
-// ---------------------------------------------------------------- (c) 精确两替换
-check('恰好两个替换：两个 include 各 +1，原始 include 锚点与旧函数体各归零', () => {
+// ---------------------------------------------------------------- (c) 精确函数/多文件反向还原
+check('Vulkan顺序补丁只增加两个include并替换目标函数', () => {
     const cpp = read(root, CPP);
-    assert.equal(count(cpp, '#include <QtCore/qcoreapplication.h>'), 1, 'qcoreapplication.h include 数量不对');
-    assert.equal(count(cpp, '#include <QtGui/qevent.h>'), 1, 'qevent.h include 数量不对');
-    // 原始 include 锚点（三行连续）已被替换掉，但 QSurfaceFormat / qpa 两行仍在
-    assert.equal(count(cpp, '#include <QSurfaceFormat>\n#include <qpa/qplatformscreen.h>'), 0, '原始 include 锚点未替换');
+    assert.equal(count(cpp, '#include <QtCore/qcoreapplication.h>'), 1, 'qcoreapplication.h include数量不对');
+    assert.equal(count(cpp, '#include <QtGui/qevent.h>'), 1, 'qevent.h include数量不对');
     assert.equal(count(cpp, '#include <QSurfaceFormat>'), 1);
     assert.equal(count(cpp, '#include <qpa/qplatformscreen.h>'), 1);
     assert.equal(count(cpp, '#include <qpa/qwindowsysteminterface.h>'), 1);
-    // 旧函数体（先销毁再停帧）必须消失
-    assert.equal(
-        count(cpp, 'if (state <= Qt::ApplicationHidden) {\n        destroyAndClearSurface();\n    }'),
-        0,
-        '旧的「先销毁后停帧」函数体仍在位',
-    );
-    // 新增调用点各恰好一次
+    assert.equal(count(cpp, 'if (state <= Qt::ApplicationHidden) {\n        destroyAndClearSurface();\n    }'), 0);
     assert.equal(count(cpp, 'QPlatformSurfaceEvent surfaceEvent(QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed);'), 1);
     assert.equal(count(cpp, 'QCoreApplication::sendEvent(window(), &surfaceEvent);'), 1);
 });
 
-check('只有这两个替换：把替换结果反推回填必须还原成上游原文', () => {
-    const cpp = read(root, CPP);
-    let rebuilt = cpp;
-    for (const edit of patches[0].edits) {
-        assert.equal(count(rebuilt, edit.replace), 1, '替换结果出现次数不为 1，无法反推');
-        rebuilt = rebuilt.split(edit.replace).join(edit.find);
+check('三个patch文件分别反向还原为上游原文', () => {
+    for (const patch of patches) {
+        let rebuilt = read(root, patch.file);
+        for (const edit of [...patch.edits].reverse()) {
+            assert.equal(count(rebuilt, edit.replace), 1, `${patch.file}: replacement出现次数不为1`);
+            rebuilt = rebuilt.split(edit.replace).join(edit.find);
+        }
+        assert.equal(rebuilt, upstream[patch.file], `${patch.file}: 存在recipe之外的改动`);
     }
-    assert.equal(rebuilt, upstream[CPP], '.cpp 存在两个替换之外的其他改动（或替换文本被二次污染）');
 });
 
-check('上游其它函数与头文件逐字节不变', () => {
-    // 头文件不在补丁范围：必须与上游完全一致（含 sha256）
-    assert.equal(read(root, HDR), upstream[HDR], '.h 被改动');
-    assert.equal(sha256(read(root, HDR)), upstreamSha[HDR], '.h sha256 变化');
-    // 其它函数体逐字节保留（这些是真实上游实现，本 recipe 明确不修）
+check('未列入recipe的Qt头文件逐字节不变', () => {
+    assert.equal(read(root, HDR), upstream[HDR], '.h被改动');
+    assert.equal(sha256(read(root, HDR)), upstreamSha[HDR], '.h sha256变化');
+    // 其它函数体逐字节保留（这些是真实上游实现，本recipe明确不修）
     const stripped = stripComments(read(root, CPP));
     for (const sig of [
         'void QAndroidPlatformVulkanWindow::setGeometry(const QRect &rect)',
@@ -268,16 +280,21 @@ check('不引入每帧同步 / 阻塞跨线程调用 / 发明 API', () => {
 });
 
 // ---------------------------------------------------------------- (f) 锚点失配
-check('锚点缺失必须抛错（绝不静默略过）', () => {
+check('后续patch锚点缺失时抛错且不写入任何已暂存文件', () => {
     const broken = makeFixtureRoot();
-    const cppPath = path.join(broken, 'third_party', 'qt', CPP);
-    const tampered = fs
-        .readFileSync(cppPath, 'utf8')
-        .replace('state <= Qt::ApplicationHidden', 'state < Qt::ApplicationHidden');
-    assert.notEqual(tampered, fs.readFileSync(cppPath, 'utf8'), '篡改没生效，用例本身失效');
-    fs.writeFileSync(cppPath, tampered);
+    const cppPath = path.join(broken, 'third_party', 'qt', EMBEDDING_CPP);
+    const headerBefore = read(broken, EMBEDDING_HDR);
+    const brokenText = read(broken, EMBEDDING_CPP).replace(
+        'bool registerNatives(QJniEnvironment& env)',
+        'bool registerNativesMissing(QJniEnvironment& env)',
+    );
+    assert.notEqual(brokenText, read(broken, EMBEDDING_CPP), '篡改没生效，用例本身失效');
+    fs.writeFileSync(cppPath, brokenText);
     try {
-        assert.throws(() => applyQtAndroidPatches(broken), /anchor mismatch in .*qandroidplatformvulkanwindow\.cpp/);
+        assert.throws(() => applyQtAndroidPatches(broken), /anchor mismatch in .*androidwindowembedding\.cpp/);
+        assert.equal(read(broken, EMBEDDING_HDR), headerBefore,
+                     'later-file anchor failure must not partially write the staged header');
+        assert.equal(read(broken, CPP), upstream[CPP], 'later-file failure must not apply the final Vulkan patch');
     } finally {
         keepTmpDir(broken);
     }
@@ -294,7 +311,7 @@ check('锚点重复必须抛错（命中次数必须严格等于 expect）', () 
     try {
         assert.throws(
             () => applyQtAndroidPatches(broken),
-            /anchor mismatch in .*qandroidplatformvulkanwindow\.cpp: expected 1 occurrence\(s\), found 2/,
+            /anchor mismatch in .*qandroidplatformvulkanwindow\.cpp: expected 1 pending occurrence\(s\), found 2/,
         );
         // 抛错时不得写盘：文件仍是篡改后的原文，没有半个补丁落进去
         assert.equal(read(broken, CPP), duplicated, '抛错路径不应写盘');

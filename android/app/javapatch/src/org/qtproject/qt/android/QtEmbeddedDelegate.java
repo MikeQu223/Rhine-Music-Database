@@ -83,7 +83,9 @@ class QtEmbeddedDelegate extends QtActivityDelegateBase
                 // 视图/窗口：m_views 是 HashSet<QtView>（QtView.getContext() 就是那个 Activity），
                 // m_topLevelWindows 握着 QtWindow。清掉它们，配合 RhineQtViews 注销监听 +
                 // 摘除 factory，被销毁的一轮才可能整体可回收（对象根证据见 cycle N released）。
-                m_views.clear();
+                synchronized (m_views) {
+                    m_views.clear();
+                }
                 m_topLevelWindows.clear();
                 // RHINE PATCH (FINAL-RECOVERY-138): break the framework-side GC root chain.
                 //
@@ -166,24 +168,33 @@ class QtEmbeddedDelegate extends QtActivityDelegateBase
     @Override
     public void addView(QtView view)
     {
-        if (m_views.add(view)) {
-            QtNative.runAction(() -> createRootWindow(view));
+        final long attachmentGeneration;
+        synchronized (m_views) {
+            if (!m_views.add(view)) {
+                return;
+            }
+            attachmentGeneration = view.attachmentGeneration();
         }
+        QtNative.runAction(() -> createRootWindow(view, attachmentGeneration));
     }
 
     @Override
     public void removeView(QtView view)
     {
-        m_views.remove(view);
+        synchronized (m_views) {
+            m_views.remove(view);
+        }
     }
     // QtEmbeddedViewInterface implementation end
 
-    // This gets called from Android thread
-    private void createRootWindow(QtView view) {
-        // No use in creating a QQuickView for a View that has been removed
-        if (m_views.contains(view)) {
-            QtView.createRootWindow(view, view.getLeft(), view.getTop(), view.getWidth(),
-                                view.getHeight());
+    // Runs on the Qt queue; the View snapshot and JNI root request are handed back to Android.
+    private void createRootWindow(QtView view, long attachmentGeneration) {
+        final boolean registered;
+        synchronized (m_views) {
+            registered = m_views.contains(view);
+        }
+        if (registered && view.isCurrentAttachmentGeneration(attachmentGeneration)) {
+            view.requestRootWindowForAttachment(attachmentGeneration);
         }
     }
 

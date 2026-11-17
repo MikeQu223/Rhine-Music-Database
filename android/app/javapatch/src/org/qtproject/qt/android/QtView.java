@@ -28,7 +28,56 @@ abstract class QtView extends ViewGroup implements QtNative.AppStateDetailsListe
     private QtWindow m_window;
     private long m_windowReference;
     private long m_parentWindowReference;
+    private long m_attachmentGeneration;
+    private boolean m_isAttached;
+    private long m_parentAttachmentGeneration;
+    private long m_retiredParentWindowReference;
+    private long m_retiredParentAttachmentGeneration;
     private QtWindowListener m_windowListener;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    protected final long attachmentGeneration() {
+        synchronized (this) {
+            return m_attachmentGeneration;
+        }
+    }
+
+    protected final void runOnMainThread(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            MAIN_HANDLER.post(action);
+        }
+    }
+
+    protected final boolean isCurrentAttachment(long generation) {
+        synchronized (this) {
+            return m_isAttached && m_attachmentGeneration == generation;
+        }
+    }
+
+    protected final boolean trackParentWindowForAttachment(long parentWindowRef, long generation) {
+        synchronized (this) {
+            if (!m_isAttached || m_attachmentGeneration != generation
+                    || (m_parentWindowReference != 0L && m_parentWindowReference != parentWindowRef)
+                    || (m_retiredParentWindowReference == parentWindowRef
+                            && m_retiredParentAttachmentGeneration == generation)) {
+                return false;
+            }
+            m_parentWindowReference = parentWindowRef;
+            m_parentAttachmentGeneration = generation;
+            return true;
+        }
+    }
+
+    protected final boolean canAttachQtWindow(long parentWindowRef, long generation) {
+        synchronized (this) {
+            return m_isAttached && m_attachmentGeneration == generation
+                    && m_parentWindowReference == parentWindowRef
+                    && m_parentAttachmentGeneration == generation;
+        }
+    }
+
     // RHINE PATCH (DEVICE-VISUAL-131 seq5): not final, and cleared on detach. Stock Qt keeps
     // this reference forever, so a detached QtView still roots its delegate, and the delegate
     // (QtActivityDelegateBase.m_activity is final) roots the destroyed Activity.
@@ -52,7 +101,34 @@ abstract class QtView extends ViewGroup implements QtNative.AppStateDetailsListe
     // too much JNI back and forth. Related to parent window creation, so handle with QTBUG-121511.
     abstract protected void createWindow(long parentWindowRef);
 
+    protected void createWindow(long parentWindowRef, long attachmentGeneration) {
+        createWindow(parentWindowRef);
+    }
+
+    final boolean createWindowForAttachment(long parentWindowRef, long generation) {
+        if (!trackParentWindowForAttachment(parentWindowRef, generation)) {
+            return false;
+        }
+        createWindow(parentWindowRef, generation);
+        return true;
+    }
+
+    final void requestRootWindowForAttachment(long generation) {
+        runOnMainThread(() -> {
+            if (!isCurrentAttachment(generation)) {
+                return;
+            }
+            createRootWindowForAttachment(this, getLeft(), getTop(), getWidth(), getHeight(), generation);
+        });
+    }
+
+    final boolean isCurrentAttachmentGeneration(long generation) {
+        return isCurrentAttachment(generation);
+    }
+
     static native void createRootWindow(View rootView, int x, int y, int width, int height);
+    static native void createRootWindowForAttachment(View rootView, int x, int y, int width, int height,
+                                                      long attachmentGeneration);
     static native void deleteWindow(long windowReference);
     private static native void setWindowVisible(long windowReference, boolean visible);
     private static native void resizeWindow(long windowReference,
@@ -102,6 +178,12 @@ abstract class QtView extends ViewGroup implements QtNative.AppStateDetailsListe
 
     @Override
     protected void onAttachedToWindow() {
+        synchronized (this) {
+            m_attachmentGeneration++;
+            m_isAttached = true;
+            m_parentWindowReference = 0L;
+            m_parentAttachmentGeneration = 0L;
+        }
         super.onAttachedToWindow();
         // RHINE PATCH (NATIVE-RECOVERY-132R): the delegate reference is dropped on detach (see
         // below) so a destroyed host Activity stays collectable. Stock Qt only checks for null
@@ -121,8 +203,17 @@ abstract class QtView extends ViewGroup implements QtNative.AppStateDetailsListe
 
     @Override
     protected void onDetachedFromWindow() {
+        synchronized (this) {
+            m_isAttached = false;
+            m_retiredParentWindowReference = m_parentWindowReference;
+            m_retiredParentAttachmentGeneration = m_parentAttachmentGeneration;
+            m_attachmentGeneration++;
+        }
         super.onDetachedFromWindow();
         destroyWindow();
+        synchronized (this) {
+            m_parentAttachmentGeneration = 0L;
+        }
         if (m_viewInterface != null) {
             m_viewInterface.removeView(this);
             // RHINE PATCH: drop the delegate so the destroyed host Activity becomes collectable.
@@ -243,32 +334,44 @@ abstract class QtView extends ViewGroup implements QtNative.AppStateDetailsListe
             setWindowVisible(m_windowReference, true);
     }
 
-    // Called from Qt when the QWindow has been created.
-    // window - the Java QtWindow of the created QAndroidPlatformWindow, to embed into the QtView
-    // viewReference - the reference to the created QQuickView
+    // Called from Qt when the QWindow has been created. Keep the stock signature for other clients.
     void addQtWindow(QtWindow window, long viewReference, long parentWindowRef) {
-        setWindowReference(viewReference);
-        m_parentWindowReference = parentWindowRef;
-        final Handler handler = new Handler(Looper.getMainLooper());
-        handler.post(() -> {
+        final long generation = attachmentGeneration();
+        if (!trackParentWindowForAttachment(parentWindowRef, generation)) {
+            return;
+        }
+        addQtWindow(window, viewReference, parentWindowRef, generation);
+    }
+
+    void addQtWindow(QtWindow window, long viewReference, long parentWindowRef,
+                     long attachmentGeneration) {
+        runOnMainThread(() -> {
+            if (!canAttachQtWindow(parentWindowRef, attachmentGeneration)) {
+                return;
+            }
+            setWindowReference(viewReference);
             m_window = window;
             m_window.setLayoutParams(new LayoutParams(
                                         LayoutParams.MATCH_PARENT,
                                         LayoutParams.MATCH_PARENT));
             addView(m_window, 0);
-            // Call show window + parent
             setWindowVisible(true);
             if (m_windowListener != null)
                 m_windowListener.onQtWindowLoaded();
         });
     }
 
-    // Destroy the underlying QWindow
+    // Destroy the adopted parent QWindow exactly once; deletion itself is queued by Qt.
     void destroyWindow() {
-        if (m_parentWindowReference != 0L)
-            deleteWindow(m_parentWindowReference);
-        m_parentWindowReference = 0L;
-        setWindowReference(0L);
+        final long parentWindowReference;
+        synchronized (this) {
+            parentWindowReference = m_parentWindowReference;
+            m_parentWindowReference = 0L;
+            m_parentAttachmentGeneration = 0L;
+            m_windowReference = 0L;
+        }
+        if (parentWindowReference != 0L)
+            deleteWindow(parentWindowReference);
     }
 
     @Override

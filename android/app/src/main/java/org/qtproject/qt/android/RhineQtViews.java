@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -369,6 +370,15 @@ public final class RhineQtViews {
             if (view instanceof QtNative.AppStateDetailsListener) {
                 QtNative.unregisterAppStateListener((QtNative.AppStateDetailsListener) view);
                 android.util.Log.i(TAG, "released QtView app-state listener " + view);
+            }
+            // ActivityLifecycleCallbacks run on the main thread. Removing only this old-host view
+            // dispatches QtView.onDetachedFromWindow(), which retires its native parent QWindow.
+            if (view.getContext() == activity) {
+                ViewParent parent = view.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(view);
+                    android.util.Log.i(TAG, "detached QtView from destroyed host " + view);
+                }
             }
         }
         return first;

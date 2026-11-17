@@ -61,6 +61,185 @@ const path = require('node:path');
 
 const patches = [
     {
+        name: 'android-window-attachment-generation-header',
+        file: 'qtbase/src/plugins/platforms/android/androidwindowembedding.h',
+        edits: [
+            {
+                find: `    Q_DECLARE_JNI_NATIVE_METHOD_IN_CURRENT_SCOPE(createRootWindow)
+`,
+                replace: `    Q_DECLARE_JNI_NATIVE_METHOD_IN_CURRENT_SCOPE(createRootWindow)
+    void createRootWindowForAttachment(JNIEnv *, jclass, QtJniTypes::View rootView,
+                                       jint x, jint y, jint width, jint height,
+                                       jlong attachmentGeneration);
+    Q_DECLARE_JNI_NATIVE_METHOD_IN_CURRENT_SCOPE(createRootWindowForAttachment)
+`,
+            },
+        ],
+    },
+    {
+        name: 'android-window-attachment-generation-native',
+        file: 'qtbase/src/plugins/platforms/android/androidwindowembedding.cpp',
+        edits: [
+            {
+                // deleteWindow 新实现需要的头：QPointer（弱目标）与
+                // qCInfo 分类（release 默认可见）。QCoreApplication/QEvent
+                // 已由 <QtCore/qcoreapplication.h> 链入。
+                find: `#include <QtCore/qcoreapplication.h>
+#include <QtCore/qjnienvironment.h>`,
+                replace: `#include "androidjnimain.h"
+
+#include <QtCore/qcoreapplication.h>
+#include <QtCore/qjnienvironment.h>
+#include <QtCore/qloggingcategory.h>
+#include <QtCore/qpointer.h>
+#include <QtGui/qguiapplication.h>`,
+            },
+            {
+                find: `Q_DECLARE_JNI_CLASS(QtView, "org/qtproject/qt/android/QtView");
+`,
+                replace: `Q_DECLARE_JNI_CLASS(QtView, "org/qtproject/qt/android/QtView");
+
+Q_LOGGING_CATEGORY(lcQtAndroidWindowEmbedding, "qt.qpa.androidwindowembedding")
+`,
+            },
+            {
+                find: `    bool registerNatives(QJniEnvironment& env) {`,
+                replace: `    void createRootWindowForAttachment(JNIEnv *, jclass, QtJniTypes::View rootView,
+                                       jint x, jint y, jint width, jint height,
+                                       jlong attachmentGeneration)
+    {
+        QMetaObject::invokeMethod(qApp, [rootView, x, y, width, height, attachmentGeneration] {
+            QWindow *parentWindow = QWindow::fromWinId(reinterpret_cast<WId>(rootView.object()));
+            if (!parentWindow)
+                return;
+            parentWindow->setGeometry(x, y, width, height);
+            const jboolean accepted = rootView.callMethod<jboolean>(
+                    "createWindowForAttachment", reinterpret_cast<jlong>(parentWindow),
+                    attachmentGeneration);
+            if (!accepted)
+                parentWindow->deleteLater();
+        });
+    }
+
+    bool registerNatives(QJniEnvironment& env) {`,
+            },
+            {
+                find: `                { Q_JNI_NATIVE_SCOPED_METHOD(createRootWindow, QtAndroidWindowEmbedding),`,
+                replace: `                { Q_JNI_NATIVE_SCOPED_METHOD(createRootWindow, QtAndroidWindowEmbedding),
+                  Q_JNI_NATIVE_SCOPED_METHOD(createRootWindowForAttachment, QtAndroidWindowEmbedding),`,
+            },
+            {
+                // deleteWindow 的释放路径：stock 实现只有 window->deleteLater()。
+                // 真机上最后一个 destroyed Activity 的 JNI View/Window 仍被
+                // qApp 队列里创建的那个 root QWindow 持有（root 在 qApp 队列里
+                // 由 createRootWindow* 构造，Java 侧 detach 已清 attachment 代次
+                // 并先排 scene 销毁再请求 parent 释放）。这里只增加「把释放投递
+                // 给 qApp 并在 owner 回调里对该特定 window 定点冲刷
+                // DeferredDelete」这一步；不做全局 flush、不在 UI 线程直接
+                // delete、不用 BlockingQueuedConnection、不每帧等待，也不碰
+                // Java 字段。是待实机验证的候选，不宣根因。
+                find: `    void deleteWindow(JNIEnv *, jclass, jlong windowRef)
+    {
+        QWindow *window = reinterpret_cast<QWindow*>(windowRef);
+        if (window)
+            window->deleteLater();
+    }`,
+                replace: `    void deleteWindow(JNIEnv *, jclass, jlong windowRef)
+    {
+        // 请求端只做粗检（目标还活着、qApp 还在），不做任何释放动作：
+        // 释放一律投递给 qApp 的事件循环，回到 GUI 线程再执行。
+        const QPointer<QWindow> requested = reinterpret_cast<QWindow*>(windowRef);
+        if (!requested || !qApp) {
+            qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow request-skip" << windowRef;
+            return;
+        }
+        qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow request" << windowRef;
+        // 捕获请求端的弱 QPointer 副本（不延长 QObject/Java 寿命）：queued
+        // 期间目标被删时它自动置空，windowRef 整数只留给日志。绝不从旧地址
+        // 重建 QPointer —— owner 回调执行时那个地址可能已经失效。
+        QMetaObject::invokeMethod(qApp, [requested, windowRef] {
+            // 第一行就记账：这条输出只能由 owner 线程真正执行这个 queued 回调
+            // 才会出现，且位置在弱判空之前，所以「执行到了但目标已空」
+            // （owner-skip）与「压根没执行到」在日志里可区分。同时带上实际
+            // 生效的 QT_BLOCK_EVENT_LOOPS_WHEN_SUSPENDED 取值（1 = 挂起时冻结
+            // GUI 事件循环）和此刻的应用状态，用于判断是否被 stopper 停住。
+            qCInfo(lcQtAndroidWindowEmbedding)
+                    << "deleteWindow owner-enter" << windowRef
+                    << "alive" << !requested.isNull()
+                    << "blockenv" << QtAndroid::blockEventLoopsWhenSuspended()
+                    << "appstate" << int(QGuiApplication::applicationState());
+            // owner 回调：直接复用捕获的弱 QPointer 再判空。
+            const QPointer<QWindow> target = requested;
+            if (!target || !qApp) {
+                qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow owner-skip" << windowRef;
+                return;
+            }
+            qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow owner-callback" << windowRef;
+            // 只捕获地址整数；不持有 QJniObject/QWindow 强引用。
+            QObject::connect(target.data(), &QObject::destroyed, qApp, [windowRef] {
+                qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow destroyed" << windowRef;
+            });
+            target->deleteLater();
+            // 只冲刷这个 target 的 DeferredDelete（定点，不全局 flush）。
+            // 返回后 target 可能已被析构、QPointer 已置空，不得再解引用。
+            QCoreApplication::sendPostedEvents(target.data(), QEvent::DeferredDelete);
+            qCInfo(lcQtAndroidWindowEmbedding) << "deleteWindow owner-done" << windowRef;
+        }, Qt::QueuedConnection);
+    }`,
+            },
+        ],
+    },
+    {
+        name: 'android-embedding-container-latch-header',
+        file: 'qtbase/src/plugins/platforms/android/qandroidplatformwindow.h',
+        edits: [
+            {
+                find: `    bool m_isRaster;
+
+    int m_nativeViewId = -1;
+`,
+                replace: `    bool m_isRaster;
+
+    // 嵌入容器判定一旦为真就锁定：宿主 Activity 销毁后 QtAndroid::isQtApplication()
+    // 会退回默认 true，令该判定在析构期翻转成 false。
+    mutable bool m_isEmbeddingContainer = false;
+
+    int m_nativeViewId = -1;
+`,
+            },
+        ],
+    },
+    {
+        name: 'android-embedding-container-latch-native',
+        file: 'qtbase/src/plugins/platforms/android/qandroidplatformwindow.cpp',
+        edits: [
+            {
+                // 宿主 Activity 已经销毁、QtAndroid::isQtApplication() 退回默认 true 之后，
+                // 这个判定会从 true 翻成 false，于是 QAndroidPlatformForeignWindow::setVisible(false)
+                // 走进 native 分支，去调用嵌入容器从未构造过的 m_nativeQtWindow，
+                // CheckJNI 直接 abort（GetMethodID received NULL jclass）。
+                // 只做单向锁定：一旦为真就保持为真；为假时仍按上游每次重新判定，
+                // 因此非嵌入（真 Qt 应用）路径行为完全不变。
+                find: `bool QAndroidPlatformWindow::isEmbeddingContainer() const
+{
+    // Returns true if the window is a wrapper for a foreign window solely to allow embedding Qt
+    // into a native Android app, in which case we should not try to control it more than we "need" to
+    return !QtAndroid::isQtApplication() && window()->isTopLevel();
+}
+`,
+                replace: `bool QAndroidPlatformWindow::isEmbeddingContainer() const
+{
+    // Returns true if the window is a wrapper for a foreign window solely to allow embedding Qt
+    // into a native Android app, in which case we should not try to control it more than we "need" to
+    if (!m_isEmbeddingContainer)
+        m_isEmbeddingContainer = !QtAndroid::isQtApplication() && window()->isTopLevel();
+    return m_isEmbeddingContainer;
+}
+`,
+            },
+        ],
+    },
+    {
         name: 'android-vulkan-surface-race',
         file: 'qtbase/src/plugins/platforms/android/qandroidplatformvulkanwindow.cpp',
         edits: [
@@ -148,37 +327,36 @@ const patches = [
  * 返回需要改动（或已改动）的文件列表；锚点失配会在任何一个补丁上直接抛错。
  */
 function walkQtAndroidPatches(root, write) {
-    const touched = [];
+    const staged = [];
     for (const patch of patches) {
         const file = path.join(root, 'third_party/qt', patch.file);
-        let text = fs.readFileSync(file, 'utf8');
-        let changed = false;
+        const original = fs.readFileSync(file, 'utf8');
+        let text = original;
         for (const edit of patch.edits) {
             const expect = edit.expect ?? 1;
             const pending = text.split(edit.find).length - 1;
             const settled = text.split(edit.replace).length - 1;
-            if (pending === 0 && settled >= expect) {
-                // 已应用：替换结果在位，且原始锚点已不存在。
+            const findInReplacement = edit.replace.split(edit.find).length - 1;
+            if (settled === expect && pending === expect * findInReplacement) {
                 continue;
             }
-            if (pending !== expect) {
+            if (pending !== expect || settled !== 0) {
                 throw new Error(
                     `qt-android patch "${patch.name}" anchor mismatch in ${patch.file}: ` +
-                        `expected ${expect} occurrence(s), found ${pending}. ` +
+                        `expected ${expect} pending occurrence(s), found ${pending}; ` +
+                        `expected 0 settled occurrence(s), found ${settled}. ` +
                         '上游文件结构变了，请更新 scripts/qt-android-patches.cjs 的锚点。',
                 );
             }
             text = text.split(edit.find).join(edit.replace);
-            changed = true;
         }
-        if (changed) {
-            if (write) {
-                fs.writeFileSync(file, text);
-            }
-            touched.push(patch.file);
-        }
+        if (text !== original) staged.push({ file, patch, text });
     }
-    return touched;
+
+    if (write) {
+        for (const item of staged) fs.writeFileSync(item.file, item.text);
+    }
+    return staged.map(({ patch }) => patch.file);
 }
 
 /** 把补丁应用到 third_party/qt 工作树，返回实际改动的文件列表（已应用则为空）。 */

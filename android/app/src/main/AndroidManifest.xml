@@ -40,6 +40,16 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- DEDUP-174：QtLoader 只把 QT_BLOCK_EVENT_LOOPS_WHEN_SUSPENDED 设成 "0"，
+                 当且仅当宿主 Activity 的 meta-data android.app.background_running 严格等于
+                 "true"（QtLoader.java:127-132）；缺失时设成 "1"，Suspended 后
+                 QAndroidEventDispatcherStopper 会把 GUI 事件循环 m_semaphore.acquire() 停住，
+                 destroy 时 queue 到 owner 线程的 deleteWindow 回调永远排不到。
+                 这里只要求 Qt 不再单方面冻结事件循环；真实的 Suspended/Hidden 上报、
+                 渲染停帧、ticker 暂停、Flutter 唯一播放器都不变。 -->
+            <meta-data
+                android:name="android.app.background_running"
+                android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
