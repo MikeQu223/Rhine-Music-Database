@@ -517,7 +517,13 @@ A/B 观测入口：`RHINE_STEP_PROBE`、`RHINE_POST_PROBE`、`RHINE_DRAW_PROBE` 
 
 验证方法：装新包后重录一份 `RHINE Diagnostics`，看 `latestSyncCpuMs` 是否从约 42 ms 掉下来、`presentGapMs` p50 是否接近 33 ms（30 fps）、`over33ms` 是否明显变少，同时抓一行 `HUD 脏区` 日志确认占比。没有实机数据前不要下结论。
 
-还没做：把 HUD 命令流按「静态背景 / 动态条带」拆成两张纹理叠层。那样静态层（brand、导航、footer、播放栏、右侧遮罩）连脏区那 40% 都不用重画，是这条路的终点，但需要先给命令流打上分区标记。
+#### 分层实现（静态前缀加动态条带）
+
+命令流不用额外打标记：`NativeHud::draw()` 在 `footer()` 之后记下下标（`staticCommandCount()`），切点前面就是 archiveMask、brand、navigation、footer 这四段静态背景，后面是列表或详情内容、`modalDraw()` 与 `playerBar()`。`Qt/src/render/HudLayers.h` 的 `hudSplitLayers()` 按这个下标切两段，切之前先校验前缀作用域自洽（`save/restore` 平衡、`alpha` 收敛到 1、没有泄漏到外层作用域的 `clip`），不合格就整条退回单层。依据是 `Glyphs::renderCommands` 里所有 op 都是 source-over，`(D over S) over B == D over (S over B)`，所以前缀与后缀可以各画一张 RGBA 纹理再叠。
+
+`Engine::update()` 对两段各跑一次 `hudDirtyRect()`，只记变了的层；`Hud::updatePaintNode()` 用两张 `HudUploadTexture` 加两个 `QSGSimpleTextureNode` 合成（父节点是恒等 `QSGTransformNode`，静态在前动态在后，z 序与混合顺序不变），`scheduleUpdate()` 只调度变了的层，没变的层连 `paintRegion()` 都不进。`RHINE_HUD_LAYERED=0` 退回单层，用于 A/B。
+
+代价两条：多一层 2880×1800 画布，常驻内存加约 41 MB（QImage 加 GPU 纹理）；两层各自 8 位缓冲，在「静态层半透明且动态层半透明」的重叠像素上会有 1/255 的二次舍入偏差（合成自测：240×135 画布 174/32400 像素差 1 级，全透明与不透明区域逐字节相同），要逐字节一致得上 16 位缓冲，代价是内存与带宽翻倍，本次没做。
 
 ### 4.5 HUD 换页不刷新：一个脏区归因故障
 

@@ -78,8 +78,14 @@ inline HudLayerSplit hudSplitLayers(const QJsonArray &commands, int staticCount)
     if (split <= 0 || split >= total || !hudPrefixIsSelfContained(commands, split)) {
         return result;
     }
-    result.staticCommands = commands.mid(0, split);
-    result.dynamicCommands = commands.mid(split);
+    // QJsonArray 没有 mid()（Qt 6.x 只给了 first/last），逐条 append 一遍：
+    // 每条只是一次 QJsonValue 的引用计数搬运，比重新序列化整条命令流便宜得多。
+    for (qsizetype i = 0; i < split; ++i) {
+        result.staticCommands.append(commands.at(i));
+    }
+    for (qsizetype i = split; i < total; ++i) {
+        result.dynamicCommands.append(commands.at(i));
+    }
     result.layered = true;
     return result;
 }
