@@ -83,6 +83,9 @@ const String basicSeekFractionActionPrefix = 'player:seek-fraction:';
 /// 列表行载荷前缀：`music:index:<i>`（track_ruler.dart:331 的非选中行）。
 const String basicMusicIndexActionPrefix = 'music:index:';
 
+/// 竖屏顶部来源 tab 的命中前缀：`mobile:lane:<lane>`。
+const String basicPortraitLaneActionPrefix = 'mobile:lane:';
+
 /// 音量载荷前缀：`player:volume-fraction:<0..1>`（player_bar.dart:529）。
 /// 本版没有音量 API，命中必须给可见反馈，不能静默吃掉。
 const String basicVolumeFractionActionPrefix = 'player:volume-fraction:';
@@ -1281,6 +1284,24 @@ class _BasicShellState extends State<_BasicShell>
         return;
       }
       _setModal('');
+      return;
+    }
+    // 竖屏（compact）顶部来源 tab：直接换列（只选中不播放，见 selectLane）。
+    if (action.startsWith(basicPortraitLaneActionPrefix)) {
+      final int? lane = int.tryParse(action.substring(basicPortraitLaneActionPrefix.length));
+      if (lane == null) {
+        return;
+      }
+      unawaited(controller.selectLane(lane));
+      return;
+    }
+    // 竖屏底栏：资料库 = 关掉弹层回主页；发现页本版没有内容，诚实提示不装作有。
+    if (action == 'mobile:nav:archive') {
+      _setModal('');
+      return;
+    }
+    if (action == 'mobile:nav:discover') {
+      setState(() => _actionNotice = '发现页尚未接入：本版只有资料库、搜索与设置');
       return;
     }
     if (action == 'settings') {
