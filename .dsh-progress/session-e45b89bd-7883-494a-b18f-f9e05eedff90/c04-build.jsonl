@@ -1,0 +1,50 @@
+{"v":1,"task":"c04-build","state":"running","msg":"started: cmake --build output/qt-build -j20","at":1793385234760}
+{"v":1,"task":"c04-build","msg":"CMakeLists.txt:66 (find_package)","at":1793385235768}
+{"v":1,"task":"c04-build","msg":"-- FidelityFX: FidelityFX-SDK @ c6efa6bf7f2027b3ec94f28578bb5965eabb9e55","at":1793385236771}
+{"v":1,"task":"c04-build","msg":"-- IPO/LTO enabled for Release (GNU 16.2.1)","at":1793385237776}
+{"v":1,"task":"c04-build","msg":"-- Build files have been written to: /home/aibeto/code/Rhine-Music-Database/output/qt-build","at":1793385243802}
+{"v":1,"task":"c04-build","msg":"[11/180] Automatic MOC for target RhineRenderPolicyRegression","at":1793385244807}
+{"v":1,"task":"c04-build","msg":"[13/179] Linking CXX executable RhineRenderPolicyRegression","at":1793385246817}
+{"v":1,"task":"c04-build","msg":"[15/179] Linking CXX executable ffx_sc_port/bin/ffx_sc","at":1793385248828}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_luma_instability_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385252848}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_autogen_reactive_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385253855}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_debug_view_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385254860}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_luma_pyramid_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385256869}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_prepare_reactivity_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385259884}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_rcas_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385260890}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_prepare_inputs_pass.glsl: Processed 64 shader permutations, found 56 duplicates (56 found early).","at":1793385262900}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_shading_change_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385263905}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_shading_change_pyramid_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385265916}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_debug_view_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793385266921}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793385268945}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_disocclusion_mask_pass.glsl: Processed 8 shader permutations, found 6 duplicates (6 found early).","at":1793385269943}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_inpainting_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793385271954}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_optical_flow_vector_field_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793385272959}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_shading_change_pyramid_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793385274969}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl: Processed 8 shader permutations, found 6 duplicates (6 found early).","at":1793385275974}
+{"v":1,"task":"c04-build","msg":"ffx_frameinterpolation_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793385276979}
+{"v":1,"task":"c04-build","msg":"ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl: Processed 2 shader permutations, found 1 duplicates (1 found early).","at":1793385277984}
+{"v":1,"task":"c04-build","msg":"[119/173] Automatic MOC for target RhineLocalMusicRegression","at":1793385278989}
+{"v":1,"task":"c04-build","msg":"ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl: Processed 2 shader permutations, found 1 duplicates (1 found early).","at":1793385279994}
+{"v":1,"task":"c04-build","msg":"[132/172] Linking CXX executable RhinePlaybackService","at":1793385280999}
+{"v":1,"task":"c04-build","msg":"[133/172] Linking CXX executable RhineUpdaterRegression","at":1793385282004}
+{"v":1,"task":"c04-build","msg":"[134/172] Automatic MOC for target RhineMusicDatabase","at":1793385285020}
+{"v":1,"task":"c04-build","msg":"ffx_fsr3upscaler_accumulate_pass.glsl: Processed 64 shader permutations, found 40 duplicates (0 found early).","at":1793385304119}
+{"v":1,"task":"c04-build","msg":"[139/172] Building CXX object CMakeFiles/ffx_backend_vk.dir/FidelityFX-SDK/sdk/src/backends/shared/blob_accessors/ffx_opticalflow_shaderblobs.cpp.o","at":1793385310150}
+{"v":1,"task":"c04-build","msg":"[140/172] Building CXX object CMakeFiles/ffx_backend_vk.dir/FidelityFX-SDK/sdk/src/backends/shared/blob_accessors/ffx_frameinterpolation_shaderblobs.cpp.o","at":1793385312159}
+{"v":1,"task":"c04-build","msg":"[141/172] Building CXX object CMakeFiles/ffx_backend_vk.dir/FidelityFX-SDK/sdk/src/backends/shared/blob_accessors/ffx_fsr3upscaler_shaderblobs.cpp.o","at":1793385315176}
+{"v":1,"task":"c04-build","msg":"[145/172] Automatic QML type registration for target RhineMusicDatabase","at":1793385316185}
+{"v":1,"task":"c04-build","msg":"[152/172] Generating .rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp, .rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp.aotstats","at":1793385317186}
+{"v":1,"task":"c04-build","msg":"[153/172] Linking CXX executable RhineLocalMusicRegression","at":1793385319196}
+{"v":1,"task":"c04-build","msg":"[154/172] Linking CXX executable RhineGlyphsRegression","at":1793385321207}
+{"v":1,"task":"c04-build","msg":"[155/172] Linking CXX executable RhineNativeHudRegression","at":1793385322214}
+{"v":1,"task":"c04-build","msg":"[158/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_IOSInput_qml.cpp.o","at":1793385331263}
+{"v":1,"task":"c04-build","msg":"[161/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_LocalMusicDialogs_qml.cpp.o","at":1793385333273}
+{"v":1,"task":"c04-build","msg":"[162/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_WindowChrome_qml.cpp.o","at":1793385334278}
+{"v":1,"task":"c04-build","msg":"[163/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp.o","at":1793385335283}
+{"v":1,"task":"c04-build","msg":"[164/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/Hud.cpp.o","at":1793385336288}
+{"v":1,"task":"c04-build","msg":"[166/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/FrameProfiler.cpp.o","at":1793385339304}
+{"v":1,"task":"c04-build","msg":"[169/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/render/PresentationShell.cpp.o","at":1793385340308}
+{"v":1,"task":"c04-build","msg":"[170/172] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/RhiScene.cpp.o","at":1793385343322}
+{"v":1,"task":"c04-build","msg":"[171/172] Linking CXX executable RhineMusicDatabase","at":1793385373299}
+{"v":1,"task":"c04-build","state":"done","pct":100,"msg":"finished","at":1793385373300}
