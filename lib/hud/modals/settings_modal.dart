@@ -2149,8 +2149,8 @@ class SettingsPreferenceSnapshot {
     this.reducedMotion = false,
     this.startupAnimation = false,
     this.discRotation = false,
-    this.vsync = true,
-    this.archiveMaskStrength = 50,
+    this.vsync = false,
+    this.archiveMaskStrength = 0,
     this.quality = 'exhigh',
     this.alternative = false,
     this.officialPlayerActive = false,
@@ -2249,7 +2249,6 @@ const List<SettingsChoice> settingsOnOffChoices = <SettingsChoice>[
 const List<SettingsChoice> settingsThemeChoices = <SettingsChoice>[
   SettingsChoice(value: 'light', label: '亮色'),
   SettingsChoice(value: 'dark', label: '暗色'),
-  SettingsChoice(value: 'system', label: '跟随系统'),
 ];
 
 const List<SettingsChoice> settingsMotionChoices = <SettingsChoice>[
@@ -2664,7 +2663,9 @@ final List<SettingsDescriptor> _settingsDescriptorTable = <SettingsDescriptor>[
     order: 210,
     titleEn: 'RIGHT MASK',
     titleZh: '右侧画面遮罩',
-    defaultValue: '50',
+    // Qt SettingsSchema.cpp 的出厂默认是 50；本项目按用户要求改成 0（关闭）。
+    // 曲库页因此默认不压暗右侧 3D 画面，用户可在设置里自行调高。
+    defaultValue: '0',
     minimum: 0,
     maximum: 100,
     step: 10,
@@ -2715,7 +2716,8 @@ final List<SettingsDescriptor> _settingsDescriptorTable = <SettingsDescriptor>[
     titleEn: 'V-SYNC',
     titleZh: '垂直同步',
     restartHint: '重启生效',
-    defaultValue: 'on',
+    // Qt SettingsSchema.cpp 的出厂默认是 on；本项目按用户要求改成 off。
+    defaultValue: 'off',
     action: 'vsync',
     actionPrefix: 'setting:vsync:',
     choices: settingsOnOffChoices,
@@ -3030,9 +3032,12 @@ String settingsNormalizeValue(
     case SettingsStorageType.reducedFull:
       return raw == 'reduced' || raw == 'full' ? raw : (fallback.isEmpty ? 'full' : fallback);
     case SettingsStorageType.theme:
-      return raw == 'light' || raw == 'dark' || raw == 'system'
-          ? raw
-          : (fallback.isEmpty ? 'light' : fallback);
+      // 只有亮/暗两档：「跟随系统」已按用户要求移除，旧偏好里残留的 'system'
+      // 也在这里归到亮色（默认配色），不再有任何系统亮度检测。
+      if (raw == 'light' || raw == 'dark') {
+        return raw;
+      }
+      return fallback == 'dark' ? 'dark' : 'light';
     case SettingsStorageType.trayQuit:
       return raw == 'tray' || raw == 'quit' ? raw : (fallback.isEmpty ? 'quit' : fallback);
     case SettingsStorageType.appendReplace:

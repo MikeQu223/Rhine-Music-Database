@@ -344,12 +344,19 @@ class _BasicAppState extends State<BasicApp> {
     // MaterialApp 由本 widget 提供，所以挂上去即可直接 runApp(const BasicApp())。
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      // 主题跟着真实配色走（出厂默认亮色）：Flutter 控件层与 HUD 命令流不能一暗一亮。
       theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: Colors.black),
       home: _home(),
     );
   }
 
   Widget _home() {
+    assert(() {
+      debugPrint('PROBE home bootErr=$_bootError resErr=$_resourceError '
+          'res=${_resources != null} dark=${_controller.state.dark} '
+          'phase=${_controller.state.phase} weights=${_resources?.glyphs.weights.length}');
+      return true;
+    }());
     final Object? bootError = _bootError;
     if (bootError != null) {
       return _BasicMessage(
@@ -488,8 +495,9 @@ class _BasicShellState extends State<_BasicShell>
   int _viewerCommandSeq = 0;
   String _viewerCommand = '';
 
-  /// 设置项“右侧画面遮罩”的强度真值（0..100）。默认即 Qt 常量，装载后取偏好值。
-  double _archiveMaskStrength = 55;
+  /// 设置项“右侧画面遮罩”的强度真值（0..100）。出厂默认 0（关闭），
+  /// 装载后取偏好值——偏好缺键时也是 0，不再是 Qt 的 50/55。
+  double _archiveMaskStrength = 0;
 
   /// 竖屏唯一 [StageGeometry] 的引用（横屏不用）。
   ///
@@ -600,6 +608,12 @@ class _BasicShellState extends State<_BasicShell>
     // 才把空偏好补成 "off"；用户显式关掉之后不再强制开屏。
     _startupEnabled =
         _settings.startupAnimation || _settings.startupAnimationNeverConfigured;
+    assert(() {
+      debugPrint('PROBE effects dark=${_settings.dark} startup=${_settings.startupAnimation} '
+          'never=${_settings.startupAnimationNeverConfigured} enabled=$_startupEnabled '
+          'raw=${_settings.raw}');
+      return true;
+    }());
     if (replayStartup && _startupEnabled) {
       _replayStartup();
     }

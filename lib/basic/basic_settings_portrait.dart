@@ -405,14 +405,20 @@ class _BasicPortraitSettingsPageState extends State<BasicPortraitSettingsPage> {
               ),
             ),
           ],
-          _tapArea(
-            left: _pageWidth - 198,
-            top: 4,
-            width: 178,
-            height: 44,
-            action: hitAction,
-            label: row.titleZh,
-          ),
+          // Slider / Stepper 的命中只有 ± 两个按钮（Qt `settings()` 的
+          // Slider|Stepper 分支只发 `row.decrementValue` / `row.incrementValue`）。
+          // 这里若再叠一层行级热区，它会画在 ± 之上、把点击吞掉；而这两行本来就没有
+          // `binding.action`（archive-mask / render-scale），于是整行点什么都没反应
+          // ——用户 2026-11-19「右侧遮罩和渲染分辨率无法调整」。
+          if (!stepper)
+            _tapArea(
+              left: _pageWidth - 198,
+              top: 4,
+              width: 178,
+              height: 44,
+              action: hitAction,
+              label: row.titleZh,
+            ),
           Positioned(
             left: 20,
             top: 55,
@@ -424,7 +430,6 @@ class _BasicPortraitSettingsPageState extends State<BasicPortraitSettingsPage> {
       ),
     );
   }
-
   /// 展开后的选项（Qt `chip({20, y, 353, 40})`，步进 48）。
   Widget _choiceChip(
     SettingsRowSpec row,
