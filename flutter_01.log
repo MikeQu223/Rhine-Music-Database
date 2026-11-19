@@ -1,0 +1,95 @@
+Flutter crash report.
+Please report a bug at https://github.com/flutter/flutter/issues.
+
+## command
+
+flutter test test/basic/library_scroll_inertia_test.dart --no-pub
+
+## exception
+
+_TypeError: Null check operator used on a null value
+
+```
+#0      computeTransitiveDependencies (package:flutter_tools/src/package_graph.dart:76:29)
+#1      ManifestAssetBundle.build (package:flutter_tools/src/asset.dart:425:53)
+<asynchronous suspension>
+#2      TestCommand._buildTestAsset (package:flutter_tools/src/commands/test.dart:801:23)
+<asynchronous suspension>
+#3      TestCommand.runCommand (package:flutter_tools/src/commands/test.dart:507:7)
+<asynchronous suspension>
+#4      FlutterCommand.run.<anonymous closure> (package:flutter_tools/src/runner/flutter_command.dart:1663:27)
+<asynchronous suspension>
+#5      AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#6      CommandRunner.runCommand (package:args/command_runner.dart:212:13)
+<asynchronous suspension>
+#7      FlutterCommandRunner.runCommand.<anonymous closure> (package:flutter_tools/src/runner/flutter_command_runner.dart:496:9)
+<asynchronous suspension>
+#8      AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#9      FlutterCommandRunner.runCommand (package:flutter_tools/src/runner/flutter_command_runner.dart:431:5)
+<asynchronous suspension>
+#10     FlutterCommandRunner.run.<anonymous closure> (package:flutter_tools/src/runner/flutter_command_runner.dart:307:33)
+<asynchronous suspension>
+#11     run.<anonymous closure>.<anonymous closure> (package:flutter_tools/runner.dart:104:11)
+<asynchronous suspension>
+#12     AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#13     main (package:flutter_tools/executable.dart:103:3)
+<asynchronous suspension>
+```
+
+## flutter doctor
+
+```
+[!] Flutter (Channel stable, 3.47.8, on CachyOS 7.3.4-1-cachyos-bore-lto, locale zh_CN.UTF-8) [59ms]
+    • Flutter version 3.47.8 on channel stable at /home/aibeto/flutter
+    ! The flutter binary is not on your path. Consider adding /home/aibeto/flutter/bin to your path.
+    ! The dart binary is not on your path. Consider adding /home/aibeto/flutter/bin to your path.
+    • Upstream repository https://github.com/flutter/flutter.git
+    • Framework revision 737ba8f885 (4 周前), 2026-10-22 21:37:31 -0700
+    • Engine revision cf636b1dfb
+    • Dart version 3.13.7
+    • DevTools version 2.60.0
+    • Feature flags: enable-web, enable-linux-desktop, enable-macos-desktop, enable-windows-desktop, enable-android, enable-ios, cli-animations, enable-native-assets, enable-record-use, enable-swift-package-manager, omit-legacy-version-file, enable-lldb-debugging, enable-uiscene-migration
+    • If those were intentional, you can disregard the above warnings; however it is recommended to use "git" directly to perform update checks and upgrades.
+
+[✓] Android toolchain - develop for Android devices (Android SDK version 37.0.0) [789ms]
+    • Android SDK at /home/aibeto/Android/Sdk
+    • Emulator version 37.2.12.0 (build_id 16428233) (CL:N/A)
+    • Platform android-37.0, build-tools 37.0.0
+    ! Multiple adb binaries found. This can cause conflicts and device detection issues:
+        - /home/aibeto/Android/Sdk/platform-tools/adb
+        - /usr/bin/adb
+    • Java binary at: /opt/android-studio/jbr/bin/java
+      This is the JDK bundled with the latest Android Studio installation on this machine.
+      To manually set the JDK path, use: `flutter config --jdk-dir="path/to/jdk"`.
+    • Java version OpenJDK Runtime Environment (build 25.0.4+-16339643-b508.27)
+    • All Android licenses accepted.
+
+[✗] Chrome - develop for the web (Cannot find Chrome executable at google-chrome) [13ms]
+    ! Cannot find Chrome. Try setting CHROME_EXECUTABLE to a Chrome executable.
+
+[✓] Linux toolchain - develop for Linux desktop [669ms]
+    • clang version 23.1.5
+    • cmake version 4.5.0
+    • ninja version 1.13.2
+    • pkg-config version 3.0.10
+    • OpenGL core renderer: Mesa Intel(R) Iris(R) Xe Graphics (ADL GT2)
+    • OpenGL core version: 4.6 (Core Profile) Mesa 26.2.6-arch3.1
+    • OpenGL core shading language version: 4.60
+    • OpenGL ES renderer: Mesa Intel(R) Iris(R) Xe Graphics (ADL GT2)
+    • OpenGL ES version: OpenGL ES 3.2 Mesa 26.2.6-arch3.1
+    • OpenGL ES shading language version: OpenGL ES GLSL ES 3.20
+    • GL_EXT_framebuffer_blit: yes
+    • GL_EXT_texture_format_BGRA8888: yes
+
+[✓] Connected device (2 available) [160ms]
+    • OPD2511 (mobile) • 526f6b6d • android-arm64 • Android 16 (API 36)
+    • Linux (desktop)  • linux    • linux-x64     • CachyOS 7.3.4-1-cachyos-bore-lto
+
+[!] Network resources [135.0s]
+    ✗ A network error occurred while checking "https://maven.google.com/": Connection timed out
+
+! Doctor found issues in 3 categories.
+```

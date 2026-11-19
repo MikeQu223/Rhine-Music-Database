@@ -1,0 +1,5 @@
+{"v":1,"task":"d01-build2","state":"running","msg":"started: cmake --build output/qt-build -j20 --target RhineMusicDatabase","at":1793388258175}
+{"v":1,"task":"d01-build2","msg":"[2/21] Running AUTOMOC file extraction for target RhineMusicDatabase","at":1793388259184}
+{"v":1,"task":"d01-build2","msg":"[3/4] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/RhiScene.cpp.o","at":1793388269228}
+{"v":1,"task":"d01-build2","msg":"[4/4] Linking CXX executable RhineMusicDatabase","at":1793388300766}
+{"v":1,"task":"d01-build2","state":"done","pct":100,"msg":"finished","at":1793388300767}

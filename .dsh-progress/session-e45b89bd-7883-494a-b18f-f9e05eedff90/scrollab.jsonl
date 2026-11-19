@@ -1,0 +1,9 @@
+{"v":1,"task":"scrollab","state":"running","msg":"started: bash /tmp/rhine-ab/both.sh","at":1793379285260}
+{"v":1,"task":"scrollab","pct":10,"msg":"运行 delay=0（三段滚动）","at":1793379285299}
+{"v":1,"task":"scrollab","pct":55,"msg":"delay=0 完成","at":1793379332890}
+{"v":1,"task":"scrollab","pct":10,"msg":"运行 delay=100（三段滚动）","at":1793379332919}
+{"v":1,"task":"scrollab","msg":"DONE delay0 lines=204","at":1793379333499}
+{"v":1,"task":"scrollab","pct":55,"msg":"delay=100 完成","at":1793379378859}
+{"v":1,"task":"scrollab","pct":95,"msg":"会话已还原，准备分析","at":1793379378896}
+{"v":1,"task":"scrollab","msg":"ALLDONE","at":1793379378899}
+{"v":1,"task":"scrollab","state":"done","pct":100,"msg":"finished","at":1793379378899}

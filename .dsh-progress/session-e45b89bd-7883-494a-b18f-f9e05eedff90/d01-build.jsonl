@@ -1,0 +1,10 @@
+{"v":1,"task":"d01-build","state":"running","msg":"started: cmake --build output/qt-build -j20 --target RhineMusicDatabase","at":1793388130073}
+{"v":1,"task":"d01-build","msg":"[1/41] Automatic MOC for target RhineMusicDatabase","at":1793388131084}
+{"v":1,"task":"d01-build","msg":"ffx_frameinterpolation_reconstruct_and_dilate_pass.glsl: Processed 8 shader permutations, found 4 duplicates (4 found early).","at":1793388133090}
+{"v":1,"task":"d01-build","msg":"ffx_frameinterpolation_disocclusion_mask_pass.glsl: Processed 8 shader permutations, found 6 duplicates (6 found early).","at":1793388134095}
+{"v":1,"task":"d01-build","msg":"ffx_fsr3upscaler_prepare_inputs_pass.glsl: Processed 64 shader permutations, found 56 duplicates (56 found early).","at":1793388135100}
+{"v":1,"task":"d01-build","msg":"ffx_fsr3upscaler_accumulate_pass.glsl: Processed 64 shader permutations, found 40 duplicates (0 found early).","at":1793388155204}
+{"v":1,"task":"d01-build","msg":"[18/40] Building CXX object CMakeFiles/ffx_backend_vk.dir/FidelityFX-SDK/sdk/src/backends/shared/blob_accessors/ffx_frameinterpolation_shaderblobs.cpp.o","at":1793388158219}
+{"v":1,"task":"d01-build","msg":"[21/40] Running AUTOMOC file extraction for target RhineMusicDatabase","at":1793388159224}
+{"v":1,"task":"d01-build","msg":"ninja: build stopped: subcommand failed.","at":1793388164846}
+{"v":1,"task":"d01-build","state":"failed","msg":"exit code 1","at":1793388164847}
