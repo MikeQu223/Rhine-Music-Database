@@ -18,6 +18,7 @@ import '../hud/portrait/portrait_canvas.dart';
 import '../hud/portrait/portrait_layout.dart';
 import '../hud/portrait/portrait_pages_library.dart';
 import '../hud/portrait/portrait_pages_queue.dart';
+import '../hud/portrait/portrait_pages_search_kinds.dart';
 import '../hud/portrait/portrait_pages_song.dart';
 import '../hud/player/player_bar.dart' as player;
 import '../plugin/plugin_models.dart';
@@ -250,6 +251,42 @@ class BasicHudFrame {
     );
   }
 
+  /// 分类检索页的行：把 `BasicViewState.searchRows` 的 Map 投影成
+  /// [PortraitSearchKindsRow]（标题 / 明细行 / 右锚戳 / 点击动作）。
+  ///
+  /// 动作串按分类分派（Qt `NativeHudMusic.cpp` 的 `result` 与 `index` 两个分支）：
+  /// 曲目行用 `music:index:<i>`（只选中，进入详情由宿主再决定），专辑/歌单/歌手行
+  /// 用 `music:expand:<percentEncoded 标题>`，与 Qt `music:expand:` 同一个词表。
+  static List<PortraitSearchKindsRow> _portraitSearchRows(BasicViewState state) {
+    final List<PortraitSearchKindsRow> rows = <PortraitSearchKindsRow>[];
+    for (final Map<String, Object?> item in state.searchRows) {
+      final String kind = (item['kind'] ?? '').toString();
+      final String title = (item['title'] ?? '').toString();
+      final String artist = (item['artist'] ?? '').toString();
+      // Qt `searchRowDetail`：明细行优先艺人，否则专辑（本地歌单两者皆空）。
+      final String detail = artist.isNotEmpty
+          ? artist
+          : (item['album'] ?? '').toString();
+      final String stamp = switch (kind) {
+        'album' => '${item['trackCount'] ?? 0} 首',
+        'artist' => '${item['trackCount'] ?? 0} 首',
+        'playlist' => '歌单',
+        _ => '',
+      };
+      // 行点击按分类分派：曲目只选中（`music:index:<i>`，与 Qt 的行下标同义）；
+      // 专辑进专辑列（Qt `selectResult(open=true)` 对非 song 走 enterDirectory）；
+      // 歌手/歌单本仓库还没有详情页，给可见反馈而不是静默吞掉。
+      final String action = switch (kind) {
+        'song' => 'music:index:${rows.length}',
+        'album' => 'music:search-album:${Uri.encodeComponent(title)}',
+        'playlist' => 'music:search-playlist:${Uri.encodeComponent(item['id']?.toString() ?? '')}',
+        _ => 'music:search-artist:${Uri.encodeComponent(title)}',
+      };
+      rows.add((title: title, artist: detail, stamp: stamp, action: action));
+    }
+    return rows;
+  }
+
   /// 竖屏一帧：`Qt/src/ResponsiveHudPages.cpp` 的 archive 页。
   ///
   /// 页面集合当前只有归档主页这一屏；详情/歌词/检索/设置仍由既有 Flutter 层
@@ -371,20 +408,19 @@ class BasicHudFrame {
         identifier: 'SETTINGS / 终端配置',
       );
     } else if (modal == 'search') {
-      // Qt compact `library()` 的 search 分支：检索框 + 四 tab + INDEX/N 结果区。
-      // 只有「歌曲」这一 tab 有真数据（BasicController 的搜索列是曲目列）；
-      // 歌手/专辑/歌单三列没有对应集合，画出来但不冒充有结果。
-      paintPortraitSearchPage(
+      // Qt compact `library()` 的 search 分支（ResponsiveHudPages.cpp:941-990）：
+      // 检索框 + 四分类 tab + 歌曲分类才有的分组条 + `01 检索结果 INDEX / N` +
+      // 结果行。行数据来自 `BasicViewState.searchRows`（分类检索索引的 items，
+      // 每项是 Qt `MusicData::item` 形状的 Map），已按分组视图过滤。
+      paintPortraitSearchKindsPage(
         canvas,
         query: state.query,
-        tabLabels: const <String>['歌曲', '歌手', '专辑', '歌单'],
-        selectedTab: 0,
-        rows: <(String, String, String)>[
-          for (final BasicListItem item in items)
-            (item.title, item.artist.isEmpty ? item.kind : item.artist, ''),
-        ],
-        total: items.length,
-        notice: emptyNotice,
+        searchKind: state.searchKind,
+        groupBy: state.searchGroup,
+        activeGroup: state.searchGroupKey,
+        rows: _portraitSearchRows(state),
+        total: state.searchTotal,
+        status: state.searchStatus.isEmpty ? emptyNotice : state.searchStatus,
         loading: state.loading,
       );
     } else if (modal == 'plugins' || modal == 'plugin-detail') {

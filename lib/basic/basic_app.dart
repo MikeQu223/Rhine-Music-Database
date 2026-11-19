@@ -33,6 +33,14 @@ import '../hud/modals/settings_modal.dart'
 import '../hud/modals/queue_modal.dart' show queueModalMaximumOffset;
 import '../hud/player/player_bar.dart' show playerBarHeaderHeight, playerBarRowHeight;
 import '../hud/portrait/portrait_pages_queue.dart' show portraitQueueModes;
+import '../hud/portrait/portrait_pages_search_kinds.dart'
+    show
+        portraitSearchExpandActionPrefix,
+        portraitSearchGroupActionPrefix,
+        portraitSearchGroupBackAction,
+        portraitSearchGroupKeys,
+        portraitSearchKindActionOrder,
+        portraitSearchKindKeys;
 import '../hud/pages/viewer_hud.dart';
 import '../hud/scale/hud_scale.dart';
 import '../hud/protocol/hud_frame.dart';
@@ -92,6 +100,11 @@ const String basicSeekFractionActionPrefix = 'player:seek-fraction:';
 
 /// 列表行载荷前缀：`music:index:<i>`（track_ruler.dart:331 的非选中行）。
 const String basicMusicIndexActionPrefix = 'music:index:';
+
+/// 分类检索结果行的动作前缀（`basic_hud.dart` 的 `_portraitSearchRows` 发出）。
+const String basicSearchAlbumActionPrefix = 'music:search-album:';
+const String basicSearchPlaylistActionPrefix = 'music:search-playlist:';
+const String basicSearchArtistActionPrefix = 'music:search-artist:';
 
 /// 竖屏顶部来源 tab 的命中前缀：`mobile:lane:<lane>`。
 const String basicPortraitLaneActionPrefix = 'mobile:lane:';
@@ -1693,14 +1706,41 @@ class _BasicShellState extends State<_BasicShell>
       setState(() => _actionNotice = '发现页尚未接入');
       return;
     }
-    // 竖屏检索页的四列 tab：只有「歌曲」这一列有真集合（BasicController 的搜索列
-    // 就是曲目列），其余三列本仓库没有对应数据——点了给可见反馈，不静默吃掉。
+    // 竖屏检索页的四列 tab = Qt 的四种检索分类（`music:kind:<i>`，i 是
+    // [portraitSearchKindActionOrder] 的下标：0=歌曲、1=歌手、2=专辑、3=歌单）。
+    // Qt `NativeHudMusic.cpp:218-236`：有词立即重搜、空词只换分类（见
+    // BasicController.setSearchKind）。
     if (action.startsWith(basicPortraitSearchTabActionPrefix)) {
       final int? tab = int.tryParse(action.substring(basicPortraitSearchTabActionPrefix.length));
-      if (tab == null || tab == 0) {
+      if (tab == null || tab < 0 || tab >= portraitSearchKindActionOrder.length) {
         return;
       }
-      setState(() => _actionNotice = '歌手 / 专辑 / 歌单检索尚未接入：本版只有歌曲检索');
+      final String kind = portraitSearchKindKeys[portraitSearchKindActionOrder[tab]];
+      if (!controller.setSearchKind(kind)) {
+        return;
+      }
+      return;
+    }
+    // 分组条（Qt `music:group:<i>` = none/artist/album，只对曲目分类生效）。
+    if (action.startsWith(portraitSearchGroupActionPrefix)) {
+      final int? group = int.tryParse(action.substring(portraitSearchGroupActionPrefix.length));
+      if (group == null || group < 0 || group >= portraitSearchGroupKeys.length) {
+        return;
+      }
+      controller.setSearchGroup(portraitSearchGroupKeys[group]);
+      return;
+    }
+    // 展开某个分组（Qt `music:expand:<percentEncoded 标题>`）。
+    if (action.startsWith(portraitSearchExpandActionPrefix)) {
+      final String title = Uri.decodeComponent(
+        action.substring(portraitSearchExpandActionPrefix.length),
+      );
+      controller.expandSearchGroup(title);
+      return;
+    }
+    // 退出分组视图（Qt `music:group-back`）。
+    if (action == portraitSearchGroupBackAction) {
+      controller.clearSearchGroup();
       return;
     }
     // 竖屏详情页的「随机播放 / 更多」：模式本身已在下方按词表接入
@@ -1748,6 +1788,37 @@ class _BasicShellState extends State<_BasicShell>
     // 清空待播（Qt "clear" → player.clearUpcoming()；当前曲目继续播放）。
     if (action == basicQueueClearAction) {
       controller.clearUpcoming();
+      return;
+    }
+    // 分类检索的结果行（见 basic_hud.dart 的 _portraitSearchRows）：
+    // 专辑行打开该专辑列（Qt selectResult(open=true) 对非 song 走 enterDirectory），
+    // 歌手/歌单行本仓库没有详情页，给可见反馈。
+    if (action.startsWith(basicSearchAlbumActionPrefix)) {
+      final String name = Uri.decodeComponent(
+        action.substring(basicSearchAlbumActionPrefix.length),
+      );
+      // 专辑行的数据源就是当前状态里的专辑列表（专辑分类的命中项），按标题取回。
+      SirenAlbum? album;
+      for (final SirenAlbum candidate in controller.state.albums) {
+        if (candidate.name == name) {
+          album = candidate;
+          break;
+        }
+      }
+      if (album == null) {
+        setState(() => _actionNotice = '专辑已不在当前列表里');
+        return;
+      }
+      unawaited(controller.enterAlbumColumn(album));
+      _setModal('');
+      return;
+    }
+    if (action.startsWith(basicSearchPlaylistActionPrefix)) {
+      setState(() => _actionNotice = '歌单详情尚未接入');
+      return;
+    }
+    if (action.startsWith(basicSearchArtistActionPrefix)) {
+      setState(() => _actionNotice = '歌手页尚未接入');
       return;
     }
     if (action == 'mobile:song-options') {
