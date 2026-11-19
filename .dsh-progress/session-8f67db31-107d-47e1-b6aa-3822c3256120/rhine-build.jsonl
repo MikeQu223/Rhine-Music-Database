@@ -1,0 +1,33 @@
+{"v":1,"task":"rhine-build","state":"running","msg":"started: env RHINE_NODE_BINARY=/home/aibeto/code/Rhine-Music-Database/output/node/node-v26.11.1-linux-x64/bin/node RHINE_NODE_LICENSE=/home/aibeto/code/Rhine-Music-Datab","at":1793310592960}
+{"v":1,"task":"rhine-build","msg":"Qt source tree and build commands: no legacy language dependencies","at":1793310593967}
+{"v":1,"task":"rhine-build","msg":"/home/aibeto/code/Rhine-Music-Database/output/resources","at":1793310594970}
+{"v":1,"task":"rhine-build","msg":"Upstream auth/user source hashes, Enhanced and QQ locked API integrity and removal of native protocol copy passed","at":1793310647208}
+{"v":1,"task":"rhine-build","msg":"Bridge bundle: 35 NetEase endpoints, 13.24 MB","at":1793310648212}
+{"v":1,"task":"rhine-build","msg":"-- FidelityFX: FidelityFX-SDK @ c6efa6bf7f2027b3ec94f28578bb5965eabb9e55","at":1793310649217}
+{"v":1,"task":"rhine-build","msg":"-- FidelityFX: FSR3 components=ON vk=TRUE dx12=FALSE shader_blobs=TRUE","at":1793310650222}
+{"v":1,"task":"rhine-build","msg":"-- IPO/LTO enabled for Release (GNU 16.2.1)","at":1793310651226}
+{"v":1,"task":"rhine-build","msg":"-- Configuring done (9.8s)","at":1793310657257}
+{"v":1,"task":"rhine-build","msg":"[10/143] Automatic MOC for target RhineCore","at":1793310658261}
+{"v":1,"task":"rhine-build","msg":"[14/135] Automatic MOC for target RhineLocalMusicRegression","at":1793310659266}
+{"v":1,"task":"rhine-build","msg":"[16/133] Linking CXX executable ffx_sc_port/bin/ffx_sc","at":1793310662282}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_debug_view_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310664291}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_luma_pyramid_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310665296}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_rcas_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310666301}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_shading_change_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310667306}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_rcas_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310668311}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_prepare_inputs_pass.glsl: Processed 64 shader permutations, found 56 duplicates (56 found early).","at":1793310669316}
+{"v":1,"task":"rhine-build","msg":"ffx_frameinterpolation_debug_view_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793310670321}
+{"v":1,"task":"rhine-build","msg":"ffx_frameinterpolation_disocclusion_mask_pass.glsl: Processed 8 shader permutations, found 6 duplicates (6 found early).","at":1793310671326}
+{"v":1,"task":"rhine-build","msg":"ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793310672329}
+{"v":1,"task":"rhine-build","msg":"ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl: Processed 8 shader permutations, found 6 duplicates (6 found early).","at":1793310673334}
+{"v":1,"task":"rhine-build","msg":"ffx_frameinterpolation_setup_pass.glsl: Processed 8 shader permutations, found 7 duplicates (6 found early).","at":1793310674339}
+{"v":1,"task":"rhine-build","msg":"ffx_opticalflow_prepare_luma_pass.glsl: Processed 2 shader permutations, found 1 duplicates (1 found early).","at":1793310675345}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_shading_change_pyramid_pass.glsl: Processed 64 shader permutations, found 63 duplicates (60 found early).","at":1793310676350}
+{"v":1,"task":"rhine-build","msg":"ffx_fsr3upscaler_accumulate_pass.glsl: Processed 64 shader permutations, found 40 duplicates (0 found early).","at":1793310691429}
+{"v":1,"task":"rhine-build","msg":"[130/133] Building CXX object CMakeFiles/ffx_backend_vk.dir/FidelityFX-SDK/sdk/src/backends/shared/blob_accessors/ffx_frameinterpolation_shaderblobs.cpp.o","at":1793310694442}
+{"v":1,"task":"rhine-build","msg":"[132/133] Linking CXX static library libffx_backend_vk.a","at":1793310695448}
+{"v":1,"task":"rhine-build","msg":"-- Set non-toolchain portion of runtime path of \"/home/aibeto/code/Rhine-Music-Database/output/RhineMusicDatabase.AppDir/usr/bin/RhineMusicDatabase\" to \"$ORIGIN","at":1793310724582}
+{"v":1,"task":"rhine-build","msg":"I 05:52:15.330391 waiting for segmenting/blockifying to finish...","at":1793310735626}
+{"v":1,"task":"rhine-build","msg":"I 05:52:20.504454 waiting for compression to finish...","at":1793310740646}
+{"v":1,"task":"rhine-build","pct":28.2,"msg":"/home/aibeto/code/Rhine-Music-Database/output/RhineMusicDatabase-324f7321739b-Linux-x86_64.AppImage","at":1793310826496}
+{"v":1,"task":"rhine-build","state":"done","pct":100,"msg":"finished","at":1793310826496}
