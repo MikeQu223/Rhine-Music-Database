@@ -56,14 +56,14 @@ Widget _landscapeHarness({required Size size, required BasicViewState state}) {
 }
 
 void main() {
-  test('竖屏场景占满顶部 1080 设计高度（曲目列以下留白之前）', () {
+  test('竖屏场景占上半屏（3D 与列表 1:1）', () {
     expect(
       basicSceneStageRect(portrait: true, width: 1080, height: 1920),
-      const Rect.fromLTWH(0, 0, 1080, 1080),
+      const Rect.fromLTWH(0, 0, 1080, 960),
     );
     expect(
       basicSceneStageRect(portrait: true, width: 1080, height: 900),
-      const Rect.fromLTWH(0, 0, 1080, 900),
+      const Rect.fromLTWH(0, 0, 1080, 450),
     );
   });
 

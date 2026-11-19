@@ -172,12 +172,12 @@ class PortraitFrame {
   final double listTop;
 }
 
-/// 列表带顶（Qt `archiveListTop()`）：
-/// `max(h*.5, h - 34 - 110 - 48*4)`。
-double portraitListTop(double height) => math.max(
-      height * .5,
-      height - portraitGestureInset - 110 - portraitRowHeight * 4,
-    );
+/// 列表带顶：竖屏内容区按 1:1 切成 3D 区与列表区。
+///
+/// 上半屏（`h * .5`）留给 3D 场景与列表滚动窗口，下半屏给列表行与播放条；
+/// [BasicHudSurface] 的竖屏场景矩形用同一条分割线（`stageHeight * .5`），
+/// 绘制与命中不会各算一份。
+double portraitListTop(double height) => height * .5;
 
 /// 画一帧竖屏主页（含播放条与底栏）。
 PortraitFrame paintPortraitHome(
