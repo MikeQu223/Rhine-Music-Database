@@ -3319,12 +3319,26 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       modalListRect = stageOrLogical(
           0, stage.height * 0.42, stage.width, stage.height * 0.58);
     } else if (widget.modal == 'comments') {
-      modalListRect = stageOrLogical(
-        stage.width * 0.56,
-        comments_modal.cmtListTop,
-        stage.width * 0.44 - 59,
-        comments_modal.cmtListBottom - comments_modal.cmtListTop,
-      );
+      if (portrait) {
+        // 竖屏评论页是**整页滚动**（`portrait_pages_comments.dart` 的 y 走
+        // `portraitCommentsContentTop - scroll`），内容自 158 网格起。
+        // 原先这里直接套横屏面板的 `cmtListTop = 452` / 右半幅几何，那是
+        // 1080×1920 横屏面板的像素常数，落到竖屏只剩右半边一小条，
+        // x 落在左半屏的手指完全拖不动（实机复现：满屏评论划不动）。
+        modalListRect = Rect.fromLTWH(
+          0,
+          stage.height * 0.17,
+          stage.width,
+          stage.height * 0.55,
+        );
+      } else {
+        modalListRect = stageOrLogical(
+          stage.width * 0.56,
+          comments_modal.cmtListTop,
+          stage.width * 0.44 - 59,
+          comments_modal.cmtListBottom - comments_modal.cmtListTop,
+        );
+      }
     } else if (widget.modal == 'playlist-picker') {
       // 歌单选择器：页头 + 提示之后就是列表，整段可拖（底部操作带由页面让出）。
       modalListRect = stageOrLogical(
@@ -3389,8 +3403,13 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       height: stage.height,
       directTouchStageRect: interceptStageRect,
     );
+    // 竖屏弹层页（评论/队列/发现/百科/收藏列/选择器/MV…）的可拖区必须并入**归属
+    // 区域**：`basicHudRegionRects` 只给「HUD 自己画出来的命中」＋资料库曲目列，
+    // 而竖屏曲目列只覆盖下半屏（`portraitListTop` ≈ 0.64 屏高）。评论页的正文从
+    // 0.17 就开始，手指落在上半屏时整串指针判给 Qt ⇒ HUD 收不到 drag，
+    // 实机表现为「满屏评论怎么划都不动」。这里把 modalListRect 一并登记。
     final List<Rect> regions = portrait
-        ? stageRegions
+        ? <Rect>[...stageRegions, ?modalListRect]
         : <Rect>[for (final Rect rect in stageRegions) geometry.rectToLogical(rect)];
     return Stack(
       children: <Widget>[
