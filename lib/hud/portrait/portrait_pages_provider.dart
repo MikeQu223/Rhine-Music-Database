@@ -76,6 +76,13 @@ void paintPortraitProviderPage(
   required String scrollOffset,
   List<String> playlistEditors = const <String>[],
   String userName = '',
+  /// 回存本帧算出的滚动上界（网格单位）。
+  ///
+  /// 口径与 Qt `ResponsiveHudLayout.cpp:224` 一致：`m_maximum = max(0, end - c.contentBottom)`，
+  /// `end` 是本函数最后返回的 `y + m_scroll + 20`（ResponsiveHudPages.cpp:679）。
+  /// 宿主不能按「平台数 × 64 + 固定页头」估算：ACCOUNT 段随平台类型在
+  /// 130/100/128 三种高度之间切换，估出来的上界会偏大或偏小。
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double scroll = double.tryParse(scrollOffset.trim()) ?? 0;
   // 起点按页高节奏收（矮屏上固定 158 会把最后一段平台按钮推出裁剪线）。
@@ -238,6 +245,12 @@ void paintPortraitProviderPage(
   ) + 16;
 
   c.endContent();
+
+  // Qt `return y + m_scroll + 20`（ResponsiveHudPages.cpp:679）：把滚动量加回去
+  // 才是内容总高，再统一夹取 `m_maximum = max(0, end - c.contentBottom)`
+  // （ResponsiveHudLayout.cpp:224）。y 在这里已经是「滚动后」的坐标。
+  final double end = y + scroll + 20;
+  onLayout?.call(math.max(0.0, end - c.contentBottom));
 }
 
 /// 设置页那张 `ACCESS / 音乐平台` 卡的可复用版本

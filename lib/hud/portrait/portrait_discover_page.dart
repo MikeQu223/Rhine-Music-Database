@@ -83,6 +83,12 @@ double paintPortraitDiscoverPage(
   bool more = false,
   bool loadingMore = false,
   double scroll = 0,
+  /// 回存本帧算出的滚动上界（网格单位，口径 `max(0, end - contentBottom)`）。
+  ///
+  /// Qt 统一在 `arrange()` 收尾夹取（`ResponsiveHudLayout.cpp:224`）。宿主原先用
+  /// [BasicHudFrame._discoverContentHeight] 估：瓦片列数按页宽现算、封面尺寸按
+  /// 列宽反推，但页头/分类 chip/「加载更多」的真实高度不在那个公式里。
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double w = c.gridWidth;
   c.fill(Rect.fromLTWH(0, 0, w, math.max(0, c.height)), c.paper);
@@ -255,7 +261,9 @@ double paintPortraitDiscoverPage(
 
   c.endContent();
   c.finish();
-  return math.max(y + scroll + 20, c.contentBottom + 20);
+  final double end = math.max(y + scroll + 20, c.contentBottom + 20);
+  onLayout?.call(math.max(0.0, end - c.contentBottom));
+  return end;
 }
 
 /// 两个矩形的交集（无交集返回 null）；`dart:ui` 没有现成的 intersection 方法。

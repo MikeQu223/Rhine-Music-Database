@@ -96,6 +96,13 @@ void paintPortraitArtistPage(
 
   /// 列表滚动量（网格单位）。曲目列可能有几十首，矮屏上一屏放不下就必须能滚。
   double scroll = 0,
+  /// 回存本帧算出的滚动上界（网格单位）。
+  ///
+  /// Qt 口径 `m_maximum = max(0, end - c.contentBottom)`。宿主原先按
+  /// `tracks.length * 68 - stageHeight * 0.5` 估：视口高度与页头高度都不是这两个
+  /// 常数，于是矮屏拖不动、高屏无限滑。本页的 listTop 依赖封面卡与两个 tabs 的
+  /// 实际排布，只有页面自己知道真实视口。
+  void Function(double maximumScroll)? onLayout,
 }) {
   // 「已打开：<歌手>」和页头标题重复，不再上屏；其它状态串（读取失败、正在打开）
   // 仍然要画，它们是唯一的失败反馈。
@@ -192,6 +199,8 @@ void paintPortraitArtistPage(
   final double listTop = tabY + PortraitRhythm.gap(30, height);
   final double bottom = math.max(listTop + 24, c.contentBottom);
   if (bottom - listTop < 24 || listTop >= height) {
+    // 没有可视列表区就没有可滚内容。
+    onLayout?.call(0);
     c.finish();
     return;
   }
@@ -203,6 +212,7 @@ void paintPortraitArtistPage(
     0,
     rows.length * portraitArtistRowStride - math.max(0, bottom - listTop),
   );
+  onLayout?.call(maximumScroll);
   final double offset = scroll.clamp(0.0, maximumScroll);
   final double cursor = listTop - offset;
   c.beginContent(listTop);

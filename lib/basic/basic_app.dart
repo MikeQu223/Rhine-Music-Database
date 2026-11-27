@@ -731,6 +731,18 @@ class _BasicShellState extends State<_BasicShell>
   /// 竖屏分类检索结果列表的滚动量（网格单位）。
   double _resultScroll = 0;
 
+  /// 竖屏「音乐平台」页的滚动量（网格单位）。切平台/关弹层时归零，避免下次
+  /// 打开停在半截（Qt 每次 `openModal` 后 `m_scroll` 由 arrange 夹回上界）。
+  double _providerScroll = 0;
+
+  /// 竖屏 MV 页「视频版本」列表的滚动窗口（条目单位）。与 `_mvController` 的
+  /// 播放进度无关：那个是毫秒，这个是列表位置。
+  double _mvScroll = 0;
+
+  /// 竖屏「加入歌单」选择器的滚动量（网格单位）。每次打开都归零：歌单数少于
+  /// 一屏时上界为 0，残留的旧位置会把首行推出视口。
+  double _pickerScroll = 0;
+
   /// 当前弹层（'' = 无，'search' = 检索）。Qt 的 modal 由 NativeHud 自己持有
   /// （Qt/src/NativeHudController.cpp:64-130 openModal / :132-143 closeModal /
   /// :145-163 setQuery），BasicViewState 没有这个字段，也不在本文件的改动范围
@@ -1278,6 +1290,12 @@ class _BasicShellState extends State<_BasicShell>
 
   /// 「我的音乐」总览页的滚动偏移（Qt `m_scroll`）。
   double _savedScroll = 0;
+
+  /// 竖屏歌词页的滚动偏移（Qt `m_scroll` / `m_lyricScroll`）。
+  ///
+  /// **null = 跟随播放行**（Qt `m_followLyrics == true`）；用户拖动一次后才写成
+  /// 具体值并停止跟随。进入歌词页时复位为 null（Qt 在 `newScope` 里复位）。
+  double? _lyricsScroll;
 
   /// 发现页的当前 tab（Qt `m_discover->tab`；空串 = 还没选中过，首次打开取默认）。
   String _discoverTab = '';
@@ -2263,12 +2281,28 @@ class _BasicShellState extends State<_BasicShell>
         }
         setState(() => _savedScroll = value);
       },
+      lyricsScroll: _lyricsScroll,
+      onLyricsScrollChanged: (double value) {
+        if (!mounted) {
+          return;
+        }
+        // 一旦用户拖动，就退出「跟随播放行」（Qt 置 m_followLyrics = false：
+        // ResponsiveHudLayout.cpp:436-441），之后由 m_scroll 驱动。
+        setState(() => _lyricsScroll = value);
+      },
       resultScroll: _resultScroll,
       onResultScrollChanged: (double value) {
         if (!mounted) {
           return;
         }
         setState(() => _resultScroll = value);
+      },
+      providerScroll: _providerScroll,
+      onProviderScrollChanged: (double value) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _providerScroll = value);
       },
       // 登录页（modal == 'login'）。
       loginState: _loginController?.state,
@@ -2282,6 +2316,13 @@ class _BasicShellState extends State<_BasicShell>
           ? null
           : basicMvPanelModelOf(_mvController!.state),
       mvPositionMs: _mvController?.videoPositionMs ?? 0,
+      mvScroll: _mvScroll,
+      onMvScrollChanged: (double value) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _mvScroll = value);
+      },
       // 横屏歌词面板上的「歌词偏移 ⌃」浮层（Qt `modal == "lyrics-offset"`）。
       lyricsOffsetOpen: _lyricsOffsetOpen,
       safeBottomLogical: safeBottomLogical,
@@ -2292,6 +2333,13 @@ class _BasicShellState extends State<_BasicShell>
       playlistRows: _playlistRows(),
       pickerPlaylists: _pickerPlaylists(),
       pickerNotice: _playlistPickerNotice,
+      pickerScroll: _pickerScroll,
+      onPickerScrollChanged: (double value) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _pickerScroll = value);
+      },
       canCreatePlaylist:
           _currentDescriptor?.capability(
             'playlistManagement',
@@ -3764,6 +3812,11 @@ class _BasicShellState extends State<_BasicShell>
     // 音乐平台页（Qt `providerPage`）的入口与平台切换：`provider` 打开弹层，
     // `provider:<id>` 切到该平台。找不到就留可见反馈，不猜、不静默。
     if (action == 'provider') {
+      // 每次重新打开平台页都从顶部起（Qt `openModal` 之后 arrange 会把
+      // `m_scroll` 夹回上界，但不会保留上一次的位置）。
+      if (_providerScroll != 0) {
+        setState(() => _providerScroll = 0);
+      }
       _setModal('provider');
       return;
     }
@@ -3844,7 +3897,10 @@ class _BasicShellState extends State<_BasicShell>
     // 「加入歌单」选择器（Qt `NativeHudMusic.cpp:483-486`：先开
     // `playlist-picker` 弹层，歌单列为空时再拉一次）。
     if (action == 'music:add-to-playlist') {
-      setState(() => _playlistPickerNotice = '');
+      setState(() {
+        _playlistPickerNotice = '';
+        _pickerScroll = 0;
+      });
       _setModal('playlist-picker');
       return;
     }
@@ -4535,14 +4591,22 @@ class _BasicShellState extends State<_BasicShell>
     // NativeHudController.cpp 的 "open"：已经在队列页就关闭，否则打开并把
     // 当前曲目置顶）。竖屏点播放条、横屏点播放条中部都命中这一枚。
     if (action == 'player:lyrics') {
+      // 进歌词页重新开始跟随当前行（Qt 在 `newScope` 里把 `m_followLyrics` 复位
+      // 成真、`m_lyricScroll` 归零：ResponsiveHudLayout.cpp:80-85）。
+      if (_lyricsScroll != null) {
+        setState(() => _lyricsScroll = null);
+      }
       unawaited(controller.openLyrics());
       return null;
     }
     if (action == 'player:lyrics-follow') {
       // Qt `NativeHudController.cpp` 的「回到当前句」：把歌词滚动拉回当前行。
-      // 本仓库的歌词面板每帧都按 `activeLine` 居中重画（`paintLyricsPanel`
-      // 没有独立滚动量），所以它天然就在当前句上；这里只把动作收下，
-      // 不再落到「预览中尚未实现」的兜底串上。
+      // 竖屏歌词页有独立滚动量（`_lyricsScroll`），所以要把跟随态恢复成 null 才会
+      // 重新按当前行居中；横屏歌词面板每帧都按 `activeLine` 居中重画
+      // （`paintLyricsPanel` 没有独立滚动量），天然就在当前句上。
+      if (_lyricsScroll != null) {
+        setState(() => _lyricsScroll = null);
+      }
       return null;
     }
     if (action == 'player:open') {
@@ -4598,6 +4662,10 @@ class _BasicShellState extends State<_BasicShell>
       }
       _mvResumeAfterClose = controller.state.playing;
       unawaited(_syncMv());
+      // 每次打开都从版本表顶部起（`_mvScroll` 是上个 MV 的列表位置）。
+      if (_mvScroll != 0) {
+        setState(() => _mvScroll = 0);
+      }
       _setModal('mv');
       unawaited(mv.refresh(trackId: playingId, force: true));
       return null;
@@ -4845,6 +4913,9 @@ class _BasicShellState extends State<_BasicShell>
       // 所以记住开 MV 前是否在播，关的时候补一次 resume。
       _mvResumeAfterClose = controller.state.playing;
       unawaited(_syncMv());
+      if (_mvScroll != 0) {
+        setState(() => _mvScroll = 0);
+      }
       _setModal('mv');
       unawaited(mv.refresh(trackId: state.song?.id ?? '', force: true));
       return null;

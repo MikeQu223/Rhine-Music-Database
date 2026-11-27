@@ -59,6 +59,11 @@ const String _savedBackAction = 'mobile:mine';
 /// [selectedIndex] 是当前条目在 [rows] 里的下标（越界 = 无高亮）；
 /// [loading] 为真且 [rows] 为空时，空态标题换成读取中的诚实文案；
 /// [notice] 是空态/状态文案（Qt 空态块的第二行就是 `s["status"]`），空串表示没有。
+///
+/// [onLayout] 回存本帧算出的滚动上界（`max(0, 内容总高 - 列表视口底)`）。
+/// 轨迹与 Qt `ResponsiveHudLayout.cpp:224` 的收尾夹取同源：`m_maximum = max(0, end - contentBottom)`。
+/// 宿主不能自己按「行数 × 68 − 半屏」估算，否则小屏（视口矮）会被判成拖不动，
+/// 大屏（视口高）会被判成能无限滑。
 void paintPortraitLikesPage(
   PortraitCanvas c, {
   required List<PortraitLikesRow> rows,
@@ -66,6 +71,7 @@ void paintPortraitLikesPage(
   required bool loading,
   required String notice,
   double scroll = 0,
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double width = c.gridWidth - 2 * _gutter;
   final double height = c.height;
@@ -122,9 +128,13 @@ void paintPortraitLikesPage(
   final double listTop = math.min(y, bottom);
   if (bottom - listTop < 24) {
     // 连一行的位置都没有：不留半行的假象。
+    onLayout?.call(0);
     c.finish();
     return;
   }
+  // 列表顶端在「滚动量 0」时的绝对位置：上界必须由它推（不能用已经夹过的
+  // [listTop]，那个值随 scroll 变化，推出来的上界会一直涨、永远滑不到头）。
+  final double listTopUnscrolled = y + scroll;
 
   final double previousBottom = c.contentBottom;
   c.contentBottom = bottom;
@@ -150,6 +160,13 @@ void paintPortraitLikesPage(
   c.endContent();
   c.contentBottom = previousBottom;
   c.finish();
+  // 上界：内容总高（列表顶 + 行数 × 行距）减列表视口底，再留 6 的呼吸余量。
+  // 列表视口底就是 [bottom]（页面可用底边），两端同源，小屏不会算成 0，
+  // 大屏也不会算出超过内容的高（原先宿主按「行数 × 68 − 半屏高」估算，
+  // 那两个项都没有跟真实视口对齐，才会出现「小屏拖不动、大屏无限滑」）。
+  final double contentHeight =
+      rows.isEmpty ? listTopUnscrolled + 60 : listTopUnscrolled + rows.length * portraitLikesRowStride;
+  onLayout?.call(math.max(0.0, contentHeight - bottom + 6));
 }
 
 /// 空态块（Qt `library()` 的空分支几何：细线 + 图标 + 16 demibold 标题 + 11 段落）。

@@ -131,6 +131,13 @@ void paintPortraitSearchKindsPage(
   /// 结果列表的滚动量（网格单位）。检索结果常有 30 条以上，矮屏必须能滚，
   /// 只有 `visibleRows` 裁剪等于「后面的永远看不到」。
   double scroll = 0,
+
+  /// 回存本帧算出的滚动上界（网格单位）。
+  ///
+  /// Qt 口径 `m_maximum = max(0, end - c.contentBottom)`（ResponsiveHudLayout.cpp:224）。
+  /// 本页的 listTop 取决于检索框/分类 tab/分组条/「检索结果」题头是否占位，
+  /// 宿主按 `searchTotal * 68 + 200 - stageHeight * 0.5` 估算与实际差得很远。
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double h = c.height;
 
@@ -239,6 +246,10 @@ void paintPortraitSearchKindsPage(
 
   c.endContent();
   c.contentBottom = restoreBottom;
+
+  // 内容总高 = 行数 × 68（从 listTop 起），上界 = 总高 - 真实视口高。
+  final double contentHeight = listTop + rows.length * _rowHeight;
+  onLayout?.call(math.max(0.0, contentHeight - clipBottom));
 
   c.finish();
 }

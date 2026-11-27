@@ -608,6 +608,14 @@ void paintPortraitLyricsPage(
   required List<(int startMs, String text, String translation)> lines,
   required int activeLine,
   bool liked = false,
+  /// 手动滚动量（画布网格）。**null = 跟随播放**：把当前行摆到阅读区中线。
+  ///
+  /// Qt 的口径是 `m_followLyrics`（`Qt/src/ResponsiveLyrics.cpp:180-201`）：
+  /// 自动跟随时用动画把当前行移到目标位置；用户一旦拖动就置假，之后按
+  /// `m_scroll` 手动滚，直到重新进入歌词页才恢复跟随。
+  double? scroll,
+  /// 回存实际用上的滚动量与上界（宿主拖动时要与绘制同源，否则会拖出空白或拖不动）。
+  void Function(double resolvedScroll, double maximumScroll)? onLayout,
 }) {
   final double h = c.height;
 
@@ -675,6 +683,8 @@ void paintPortraitLyricsPage(
     bottom: bandTop,
     lines: lines,
     activeLine: activeLine,
+    scroll: scroll,
+    onLayout: onLayout,
   );
   c.endContent();
 
@@ -696,9 +706,13 @@ void _lyricsRows(
   required double bottom,
   required List<(int startMs, String text, String translation)> lines,
   required int activeLine,
+  double? scroll,
+  void Function(double resolvedScroll, double maximumScroll)? onLayout,
 }) {
   final double height = math.max(0, bottom - top);
   if (lines.isEmpty) {
+    // 没有歌词时阅读区是空的：滚动量恒 0，上界 0（宿主据此把拖动吃掉，不产生空滑）。
+    onLayout?.call(0, 0);
     // 空状态摆阅读区正中，别贴着顶沿（否则歌词区看起来像没铺开）。
     c.text(
       '暂无歌词 / NO LYRICS',
@@ -744,14 +758,24 @@ void _lyricsRows(
   }
 
   final double contentHeight = math.max(0, cursor - 20);
-  // 没有滚动入参：把当前行摆到阅读区中线，越界时贴住两端（等价 Qt 的 follow 目标）。
-  double scroll = active >= 0
-      ? tops[active] + heights[active] / 2 - height / 2
-      : 0;
-  scroll = scroll.clamp(0, math.max(0, contentHeight - height + 24)).toDouble();
+  // Qt 的收尾夹取口径（`ResponsiveLyrics.cpp:196` 的 `maximum` 同源）：
+  // 上界 = 内容总高 - 阅读区高 + 24 的呼吸余量。两边必须用同一个值，
+  // 否则宿主按自己的估算拖，绘制再按另一个值夹，就会出现「拖到一半突然停」
+  // 或者「拖出大片空白」。
+  final double maximum = math.max(0.0, contentHeight - height + 24);
+  // [scroll] 为 null 表示**跟随播放**：把当前行摆到阅读区中线（越界贴两端，
+  // 等价 Qt `m_followLyrics` 的 follow 目标）。给了值就是用户手动接管
+  // （Qt 一旦拖动就把 `m_followLyrics` 置假，之后只按 `m_scroll` 画）。
+  final double resolved = (scroll ??
+          (active >= 0
+              ? tops[active] + heights[active] / 2 - height / 2
+              : 0.0))
+      .clamp(0.0, maximum)
+      .toDouble();
+  onLayout?.call(resolved, maximum);
 
   for (int index = 0; index < lines.length; index++) {
-    final double y = top + tops[index] - scroll;
+    final double y = top + tops[index] - resolved;
     final double rowHeight = heights[index];
     if (y + rowHeight < top - 12 || y > bottom + 12) {
       continue;

@@ -66,6 +66,10 @@ const String _savedBackAction = 'mobile:mine';
 /// [notice] 是空态/状态文案（Qt 这里放 `sourceMessage(lane)`），空串表示没有；
 /// [canCreate] 为真时画「+ 创建歌单」——Qt 竖屏把入口放在资料库**目录页**
 /// （ResponsiveHudPages.cpp:888-891），列表页要它得由宿主显式打开。
+///
+/// [onLayout] 回存本帧算出的滚动上界（`max(0, 内容总高 - 列表视口底)`，
+/// 与 Qt `ResponsiveHudLayout.cpp:224` 的 `m_maximum = max(0, end - contentBottom)`
+/// 同源）。宿主不得按「行数 × 68 − 半屏」估算：小屏会算成拖不动、大屏会算成无限滑。
 void paintPortraitPlaylistsPage(
   PortraitCanvas c, {
   required List<PortraitPlaylistRow> rows,
@@ -74,6 +78,7 @@ void paintPortraitPlaylistsPage(
   required String notice,
   bool canCreate = false,
   double scroll = 0,
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double width = c.gridWidth - 2 * _gutter;
   final double height = c.height;
@@ -102,9 +107,13 @@ void paintPortraitPlaylistsPage(
 
   final double listTop = math.min(y, bottom);
   if (bottom - listTop < 24) {
+    onLayout?.call(0);
     c.finish();
     return;
   }
+  // 「滚动量 0」时的列表顶：上界只能由它推，用已夹过的 [listTop] 会让上界
+  // 随滚动一直涨（永远滑不到头）。
+  final double listTopUnscrolled = y + scroll;
 
   final double previousBottom = c.contentBottom;
   c.contentBottom = bottom;
@@ -132,6 +141,10 @@ void paintPortraitPlaylistsPage(
   c.endContent();
   c.contentBottom = previousBottom;
   c.finish();
+  final double contentHeight = rows.isEmpty
+      ? listTopUnscrolled + 60
+      : listTopUnscrolled + rows.length * portraitPlaylistsRowStride;
+  onLayout?.call(math.max(0.0, contentHeight - bottom + 6));
 }
 
 /// Qt `ResponsiveHudCanvas::terminalSection`（ResponsiveHudPages.cpp:28-35）：

@@ -32,9 +32,18 @@ const double portraitPlaylistPickerContentTop = 158;
 /// 底部给「＋ 创建歌单」入口（Qt 在 `canCreatePlaylist` 时才给）。
 void paintPortraitPlaylistPicker(
   PortraitCanvas c, {
-required List<(String, String, int)> playlists,
+  required List<(String, String, int)> playlists,
   required String notice,
   required bool canCreate,
+  /// 歌单列表的滚动量（网格单位）。
+  ///
+  /// 歌单数超过可视行数时，原先的 `visible = ((contentBottom - y) / 68).floor()`
+  /// 直接把后面的截掉，等于「后面的歌单永远加不进去」。Qt 的
+  /// `music:add-to-playlist` 打开的是通用列表弹层（`NativeHudMusic.cpp:483-486`
+  /// + `NativeHudModal.cpp` 的列表分支），列表可滚。
+  double scroll = 0,
+  /// 回存本帧算出的滚动上界（网格单位，口径 `max(0, 行数 × 68 - 视口高)`）。
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double w = c.gridWidth;
   c.fill(Rect.fromLTWH(0, 0, w, c.height), c.paper);
@@ -49,17 +58,36 @@ required List<(String, String, int)> playlists,
   // 起点按页高节奏收（矮屏上固定 158 + 每行 68 会把底部「创建歌单」按钮挤掉）。
   double y = PortraitRhythm.below(110, portraitPlaylistPickerContentTop, c.height);
   if (playlists.isEmpty) {
+    onLayout?.call(0);
     c.text('还没有本地歌单', 20, y + 8, size: 16, width: w - 40, weight: 'demibold');
     c.paragraph('先创建一个歌单，之后可以把曲目加进去。', 20, y + 40, size: 11, width: w - 40,
         color: c.muted);
   } else {
     c.section(y, '本机歌单  ${playlists.length}', 'LOCAL PLAYLISTS');
     y += 29;
-    final int visible = math.max(0, ((c.contentBottom - y) / portraitPlaylistPickerRowStride).floor());
-    for (int i = 0; i < visible && i < playlists.length; i += 1) {
+    // 「＋ 创建歌单」是贴在内容底的操作条：列表视口要把它让出来，否则最后一
+    // 行永远压在按钮底下、既看不见也点不到。
+    final double listBottom =
+        math.max(y + portraitPlaylistPickerRowStride, c.contentBottom - (canCreate ? 56 : 8));
+    final double maximum =
+        math.max(0, playlists.length * portraitPlaylistPickerRowStride - (listBottom - y));
+    onLayout?.call(maximum);
+    final double offset = scroll.clamp(0.0, maximum);
+    // 行窗口：只画视口内的行（先滚再裁，与其它竖屏列表同口径）。
+    c.contentBottom = listBottom;
+    c.beginContent(y);
+    final int first = math.max(0, (offset / portraitPlaylistPickerRowStride).floor());
+    for (int i = first; i < playlists.length; i += 1) {
+      final double rowY = y + i * portraitPlaylistPickerRowStride - offset;
+      if (rowY >= listBottom) {
+        break;
+      }
+      if (rowY + portraitPlaylistPickerRowStride <= y) {
+        continue;
+      }
       final (String id, String title, int trackCount) row = playlists[i];
       c.row(
-        y + i * portraitPlaylistPickerRowStride,
+        rowY,
         title: row.$2,
         artist: '本地歌单 · ${row.$3} 首',
         stamp: '${row.$3} 首',
@@ -67,9 +95,11 @@ required List<(String, String, int)> playlists,
         number: (i + 1).toString().padLeft(2, '0'),
       );
     }
+    c.endContent();
   }
   if (canCreate) {
-    final double buttonY = math.min(c.contentBottom - 52, y + 60);
+    // 按钮钉在内容底（不再用 `y + 60`：那会压在第一行上，且列表一滚就错位）。
+    final double buttonY = math.max(y, c.contentBottom - 52);
     c.button(Rect.fromLTWH(20, buttonY, w - 40, 44), '＋ 创建歌单', 'music:create-playlist');
   }
   c.finish();

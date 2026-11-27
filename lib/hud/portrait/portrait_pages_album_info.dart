@@ -33,6 +33,11 @@ void paintPortraitAlbumInfoPage(
   int selectedIndex = -1,
   String backAction = 'back',
   double scroll = 0,
+  /// 回存本帧算出的滚动上界（网格单位，口径 `max(0, 曲目总高 - 列表视口高)`）。
+  ///
+  /// 宿主原先按 `songs.length * 68 - 420` 估，420 是「一屏曲目」的写死假设；
+  /// 真实视口高 = `contentBottom ±` 封面卡与简介的实际排版结果，只有本页知道。
+  void Function(double maximumScroll)? onLayout,
 }) {
   c.fill(Rect.fromLTWH(0, 0, c.gridWidth, c.height), c.paper);
   c.header(title.isEmpty ? '专辑信息' : title, back: true, backAction: backAction);
@@ -79,6 +84,7 @@ void paintPortraitAlbumInfoPage(
     0,
     songs.length * portraitAlbumInfoRowStride - math.max(0, c.contentBottom - listTop),
   );
+  onLayout?.call(maximum);
   final double offset = scroll.clamp(0.0, maximum);
   final double cursor = listTop - offset;
   c.beginContent(listTop);

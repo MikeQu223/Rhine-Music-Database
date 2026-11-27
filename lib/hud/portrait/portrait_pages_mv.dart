@@ -111,6 +111,12 @@ void paintPortraitMvPage(
   // 版本列表的滚动窗口（条目单位，可为小数），语义同
   // `paintPortraitCollectionPage` 的 `position`。
   double position = 0,
+  /// 回存本帧算出的滚动上界（**条目单位**，不是网格单位）。
+  ///
+  /// 版本列表按行滚动（Qt `queueOffset` 的行号语义），上界 =
+  /// `max(0, 版本数 - 可视行数)`；可视行数取决于播放条与底部操作条之间剩下的
+  /// 高度，只有本页知道。宿主按「版本数 × 68 − 半屏」估算会算错。
+  void Function(double maximumScroll)? onLayout,
 }) {
   final double h = c.height;
 
@@ -167,9 +173,13 @@ void paintPortraitMvPage(
   c.contentBottom = bottom;
   c.beginContent(y);
   if (model.versions.isEmpty) {
+    // 没有版本就没有可滚内容。
+    onLayout?.call(0);
     c.text('当前来源没有可选的视频版本', _gutter, y + 12,
         size: 12, width: _contentWidth(c), color: c.muted);
   } else {
+    final double rows = math.max(1, (bottom - y) / _versionRowHeight);
+    onLayout?.call(math.max(0.0, model.versions.length - rows));
     final double scroll = _clampScroll(position, model.versions.length, bottom - y);
     final int first = math.max(0, scroll.floor());
     for (int index = first; index < model.versions.length; index++) {

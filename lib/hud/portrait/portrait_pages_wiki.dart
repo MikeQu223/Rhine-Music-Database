@@ -37,6 +37,12 @@ void paintPortraitWikiPage(
   int startLine = 0,
   String backAction = 'back',
   double scroll = 0,
+  /// 回存本帧算出的滚动上界（`max(0, 内容总高 - 读区高)`，网格单位）。
+  ///
+  /// Qt 口径 `m_maximum = max(0, end - c.contentBottom)`（ResponsiveHudLayout.cpp:224）。
+  /// 本页的正文是按真实折行量出来的，宿主若另按 `body.length / 26` 估行数
+  /// （`BasicHudFrame._wikiContentHeight`），窄屏/长词条会算出与实际渲染不同的上界。
+  void Function(double maximumScroll)? onLayout,
 }) {
   c.fill(Rect.fromLTWH(0, 0, c.gridWidth, c.height), c.paper);
   c.header(title.isEmpty ? '歌曲百科' : title, back: true, backAction: backAction);
@@ -94,6 +100,8 @@ void paintPortraitWikiPage(
 
   c.beginContent(contentTop);
   if (lines.isEmpty) {
+    // 没有正文就没有可滚内容：上界恒 0，宿主据此把拖动吃掉。
+    onLayout?.call(0);
     // 诚实状态：没有正文就直说，不用占位数据凑版面。
     c.paragraph(
       status.isEmpty ? '暂无歌曲百科' : status,
@@ -129,6 +137,7 @@ void paintPortraitWikiPage(
     }
     final double visible = math.max(1, c.contentBottom - contentTop);
     final double maximumScroll = math.max(0, total - visible + 4);
+    onLayout?.call(maximumScroll);
     final double offset = scroll.clamp(0.0, maximumScroll);
     double y = contentTop + 4 - offset;
     for (final (String head, String body, double height) in blocks) {

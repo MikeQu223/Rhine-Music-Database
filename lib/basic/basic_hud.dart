@@ -181,6 +181,10 @@ class BasicHudFrame {
     double discoverScroll = 0,
     /// 竖屏分类检索结果列表的滚动量（网格单位）。
     double resultScroll = 0,
+    /// 竖屏「音乐平台」页的滚动量（网格单位，Qt `m_scroll`）。
+    double providerScroll = 0,
+    /// 竖屏「加入歌单」选择器列表的滚动量（网格单位）。
+    double pickerScroll = 0,
     /// 竖屏队列页的滚动量（Qt `m_scroll`，网格单位）。null = 按 Qt 的
     /// `newScope` 缺省规则「当前行置顶」（当前行 > 0 时 251 + index*68）。
     double? queueScroll,
@@ -286,6 +290,12 @@ class BasicHudFrame {
     MvPanelModel? mv,
     /// MV 面板播放位置（毫秒；面板只用来画 `静音跟随音乐 · Np` 那句附注）。
     double mvPositionMs = 0,
+    /// 竖屏 MV 页「视频版本」列表的滚动窗口（**条目单位**，可为小数）。
+    ///
+    /// 与 [mvPositionMs] 不是同一个量：那个是视频播放进度（毫秒），这个列表位置。
+    /// 原先竖屏把 `mvPositionMs` 当 `position` 传下去 —— 列表的滚动窗口等于播放
+    /// 毫秒数，播放一分钟后版本表整段滚出屏幕，而且完全拖不动。
+    double mvScroll = 0,
     /// 「加入歌单」选择器（Qt compact `playlist-picker`，`NativeHudMusic.cpp:483`）
     /// 的可选歌单与状态行；空表时页面画空态。
     List<(String, String, int)> pickerPlaylists =
@@ -298,6 +308,12 @@ class BasicHudFrame {
     List<PortraitSavedOverviewRow> savedOverviewRows = const <PortraitSavedOverviewRow>[],
     bool savedShowArtists = false,
     double savedScroll = 0,
+    /// 竖屏歌词页的手动滚动量（画布网格）。null = 跟随播放行。
+    ///
+    /// Qt 的真值是 `m_followLyrics`（`Qt/src/ResponsiveLyrics.cpp:180-201`）：
+    /// 自动跟随时用动画把当前行移到目标；用户一拖就置假，之后按 `m_scroll` 手动滚。
+    /// 宿主在这里传 null 表示「还在跟随」，传具体值表示「用户已接管」。
+    double? lyricsScroll,
     /// 发现页（`modal == 'discover'`）：tab chip、条目、状态行与「加载更多」。
     /// 发现页（`modal == 'discover'`）的一帧快照；null = 不进发现页。
     BasicDiscoverSnapshot? discover,
@@ -319,6 +335,7 @@ class BasicHudFrame {
         artistScroll: artistScroll,
         discoverScroll: discoverScroll,
         resultScroll: resultScroll,
+        providerScroll: providerScroll,
         state: state,
         ports: ports,
         width: width,
@@ -371,15 +388,18 @@ class BasicHudFrame {
         savedNotice: savedNotice,
         mv: mv,
         mvPositionMs: mvPositionMs,
+        mvScroll: mvScroll,
         pickerPlaylists: pickerPlaylists,
         pickerNotice: pickerNotice,
         canCreatePlaylist: canCreatePlaylist,
+        pickerScroll: pickerScroll,
         savedProviderName: savedProviderName,
         savedUserName: savedUserName,
         savedOverviewRows: savedOverviewRows,
         savedShowArtists: savedShowArtists,
         discover: discover,
         savedScroll: savedScroll,
+        lyricsScroll: lyricsScroll,
       );
     }
     final _HudSink sink = _HudSink();
@@ -555,6 +575,7 @@ class BasicHudFrame {
         pickerPlaylists: pickerPlaylists,
         pickerNotice: pickerNotice,
         canCreatePlaylist: canCreatePlaylist,
+        pickerScroll: pickerScroll,
       );
     }
 
@@ -720,6 +741,8 @@ class BasicHudFrame {
     double artistScroll = 0,
     double discoverScroll = 0,
     double resultScroll = 0,
+    double providerScroll = 0,
+    double pickerScroll = 0,
     required BasicViewState state,
     required BasicGlyphPorts ports,
     required double width,
@@ -772,6 +795,7 @@ class BasicHudFrame {
     String savedNotice = '',
     MvPanelModel? mv,
     double mvPositionMs = 0,
+    double mvScroll = 0,
     List<(String, String, int)> pickerPlaylists =
         const <(String, String, int)>[],
     String pickerNotice = '',
@@ -781,6 +805,12 @@ class BasicHudFrame {
     List<PortraitSavedOverviewRow> savedOverviewRows = const <PortraitSavedOverviewRow>[],
     bool savedShowArtists = false,
     double savedScroll = 0,
+    /// 竖屏歌词页的手动滚动量（画布网格）。
+    ///
+    /// **null = 跟随播放行**（Qt `m_followLyrics` 为真时用 `m_lyricScroll` 把当前行
+    /// 移到目标位置）。用户拖动一次后宿主写成具体值，页面按它画，直到重新进入
+    /// 歌词页（Qt 在 `newScope` 里把 `m_followLyrics` 复位成真）。
+    double? lyricsScroll,
     /// 发现页（`modal == 'discover'`）：tab chip、条目、状态行与「加载更多」。
     /// 发现页（`modal == 'discover'`）的一帧快照；null = 不进发现页。
     BasicDiscoverSnapshot? discover,
@@ -865,6 +895,11 @@ class BasicHudFrame {
         loading: wikiPage.loading,
         backAction: 'close-modal',
         scroll: wikiScroll,
+        // 上界由页面自报：正文按真实折行量出高度，宿主按 `length / 26` 估行数
+        // 在窄屏/长词条上会与实际渲染不一致。
+        onLayout: (double maximum) {
+          BasicHudFrame._portraitWikiMaxScroll = maximum;
+        },
       );
       finishWithFooter(null);
     } else if (albumInfoPage != null) {
@@ -883,6 +918,11 @@ class BasicHudFrame {
         selectedIndex: albumInfoPage.selectedIndex,
         backAction: 'close-modal',
         scroll: albumInfoScroll,
+        // 上界由页面自报：真实视口 = 封面卡 + 简介排版之后剩下的那块，
+        // 宿主写死的「一屏 = 420 网格」在矮屏/高屏上都不成立。
+        onLayout: (double maximum) {
+          BasicHudFrame._portraitAlbumInfoMaxScroll = maximum;
+        },
       );
       finishWithFooter(null);
     } else if (artistPage != null) {
@@ -899,6 +939,11 @@ class BasicHudFrame {
         selectedIndex: artistPage.selectedIndex,
         backAction: 'back',
         scroll: artistScroll,
+        // 上界由页面自报：listTop 依赖封面卡与两个 tab 的真实排布，
+        // 宿主按「行数 × 68 − 半屏」估出的小屏/大屏偏差都在这里消掉。
+        onLayout: (double maximum) {
+          BasicHudFrame._portraitArtistMaxScroll = maximum;
+        },
       );
       finishWithFooter(PortraitNav.archive);
     } else if (modal == 'queue') {
@@ -945,6 +990,7 @@ class BasicHudFrame {
         selected,
         ports,
         commentsAvailable: commentsAvailable,
+        lyricsScroll: lyricsScroll,
       );
     } else if (modal == 'provider') {
       // Qt compact `providerPage`（ResponsiveHudPages.cpp:612-701）：通用页头
@@ -971,8 +1017,13 @@ class BasicHudFrame {
                   .toList(growable: false),
           currentId: providerId,
           accounts: providerAccounts,
-          scrollOffset: '',
+          scrollOffset: providerScroll.toString(),
           userName: providerUserName,
+          // 上界由页面自报（`end - contentBottom`）：ACCOUNT 段随平台类型在
+          // 130/100/128 三种高度之间切换，宿主按「平台数 × 64 + 固定页头」估必错。
+          onLayout: (double maximum) {
+            BasicHudFrame._portraitProviderMaxScroll = maximum;
+          },
         ),
       );
     } else if (modal == 'comments' && comments != null) {
@@ -1009,7 +1060,15 @@ class BasicHudFrame {
       // MV（`Qt/src/PlatformFeatures.h:23-27` 的 `MusicVideo = !RHINE_MOBILE && …`），
       // 所以这一屏没有 Qt 版式真值，几何按竖屏 393 网格自拟（页面文件头已写明）。
       canvas.contentBottom = pageContentBottom;
-      paintPortraitMvPage(canvas, model: mv, position: mvPositionMs);
+      paintPortraitMvPage(
+        canvas,
+        model: mv,
+        position: mvScroll,
+        // 上界是**条目单位**（版本数 - 可视行数），与网格无关，所以直接回存。
+        onLayout: (double maximum) {
+          BasicHudFrame._portraitMvMaxScroll = maximum;
+        },
+      );
       finishWithFooter(null);
     } else if (modal == 'settings') {
       // Qt compact 的设置是「终端页」：页头（品牌/标题/编号块/校准刻度）+ 内容
@@ -1041,6 +1100,12 @@ class BasicHudFrame {
         playlists: pickerPlaylists,
         notice: pickerNotice,
         canCreate: canCreatePlaylist,
+        scroll: pickerScroll,
+        // 上界由页面自报：视口 = 内容底减掉「＋ 创建歌单」那条操作带，
+        // 与歌单数量无关，只有页面自己知道。
+        onLayout: (double maximum) {
+          BasicHudFrame._portraitPickerMaxScroll = maximum;
+        },
       );
       finishWithFooter(null);
     } else if (modal == 'discover') {
@@ -1065,6 +1130,10 @@ class BasicHudFrame {
           loadingMore: page.loadingMore,
           // 拖动时用宿主传进来的实时滚动量（快照里的 scroll 只是 Reset 初值）。
           scroll: discoverScroll,
+          // 上界由页面自报（页头/chip/瓦片/「加载更多」的真实高度只有页面知道）。
+          onLayout: (double maximum) {
+            BasicHudFrame._portraitDiscoverMaxScroll = maximum;
+          },
         ),
       );
     } else if (modal == 'saved') {
@@ -1081,7 +1150,7 @@ class BasicHudFrame {
           if (savedOverview) {
             // Qt compact `library()` 的总览分支（ResponsiveHudPages.cpp:858-892）：
             // 平台卡 + 「收藏与档案」索引行（四个收藏列 + 播放历史 + 设置 + 创建歌单）。
-            paintPortraitSavedOverview(
+            final double end = paintPortraitSavedOverview(
               c,
               providerName: savedProviderName,
               userName: savedUserName,
@@ -1090,6 +1159,9 @@ class BasicHudFrame {
               canCreatePlaylist: canCreatePlaylist,
               scroll: savedScroll,
             );
+            // Qt 收尾夹取：`m_maximum = max(0, end - c.contentBottom)`
+            // （ResponsiveHudLayout.cpp:224）。总览页没有列表内视口，直接用它。
+            _portraitSavedMaxScroll = math.max(0.0, end - bottom);
           } else if (savedLane == 2) {
             paintPortraitPlaylistsPage(
               c,
@@ -1099,6 +1171,7 @@ class BasicHudFrame {
               notice: savedNotice,
               canCreate: true,
               scroll: savedScroll,
+              onLayout: (double maximum) => _portraitSavedMaxScroll = maximum,
             );
           } else {
             paintPortraitLikesPage(
@@ -1108,6 +1181,7 @@ class BasicHudFrame {
               loading: state.loading,
               notice: savedNotice,
               scroll: savedScroll,
+              onLayout: (double maximum) => _portraitSavedMaxScroll = maximum,
             );
           }
         },
@@ -1132,6 +1206,10 @@ class BasicHudFrame {
           status: state.searchStatus.isEmpty ? emptyNotice : state.searchStatus,
           loading: state.loading,
           scroll: resultScroll,
+          // 上界由页面自报：listTop 取决于检索框/tab/分组条/题头的实际占位。
+          onLayout: (double maximum) {
+            BasicHudFrame._portraitResultMaxScroll = maximum;
+          },
         ),
       );
     } else if (modal == 'plugins' || modal == 'plugin-detail') {
@@ -1289,6 +1367,7 @@ class BasicHudFrame {
     List<(String, String, int)> pickerPlaylists = const <(String, String, int)>[],
     String pickerNotice = '',
     bool canCreatePlaylist = false,
+    double pickerScroll = 0,
   }) {
     // 横屏：这些竖屏稿一律放进 Qt 桌面的模态外框（宽 min(1260, stage-100)、top 122、高 836），
     // 铺全舞台遮罩后整体平移到外框左上角，尺寸按外框高度算。
@@ -1329,11 +1408,16 @@ class BasicHudFrame {
         scroll: page.scroll,
       );
     } else if (modal == 'playlist-picker') {
+      // 横屏选择器是通用模态里的短列表（Qt `NativeHudModal` 列表分支自己滚），
+      // 这里仍按竖屏稿重采样；滚动窗口由宿主传，横屏暂未接。
       paintPortraitPlaylistPicker(
         canvas,
         playlists: pickerPlaylists,
         notice: pickerNotice,
         canCreate: canCreatePlaylist,
+        // 横屏选择器仍是短列表（没接拖动通道），这里传 0 保持首行贴顶；
+        // 传 `pickerScroll` 会把竖屏残留的位置带过来。
+        scroll: 0,
       );
     } else if (savedOverview) {
       paintPortraitSavedOverview(
@@ -1432,6 +1516,7 @@ class BasicHudFrame {
     int selected,
     BasicGlyphPorts ports, {
     bool commentsAvailable = false,
+    double? lyricsScroll,
   }) {
     // 详情页曲目与播放曲目是**两个身份**（Qt compact `song()` 的
     // `selectedSongIsCurrent`，ResponsiveHudPages.cpp:165）：打开另一首的详情时，
@@ -1462,6 +1547,14 @@ class BasicHudFrame {
         // 收藏真态：Qt 用 `selectedLiked`（`NativeHud.cpp:472`），这里走同一个
         // 字形端口，详情页/歌词页/沉浸条三处不会出现两套答案。
         liked: ports.songLiked?.call((playingTrack ?? song).id) ?? false,
+        scroll: lyricsScroll,
+        onLayout: (double resolved, double maximum) {
+          // 回存绘制真值：拖动起手与夹取都读同一份，页面自己算的视口才算数。
+          // 宿主不能再按 `行数 × 行高` 估算，否则短歌词被判成可滑、长歌词被判成
+          // 拖不动（Qt 统一用 `end - contentBottom`，见 ResponsiveHudLayout.cpp:224）。
+          _portraitLyricsScroll = resolved;
+          _portraitLyricsMaxScroll = maximum;
+        },
       );
       return;
     }
@@ -1627,6 +1720,75 @@ class BasicHudFrame {
   /// 竖屏评论页上一次画出来的滚动上界（`PortraitCommentsLayout.maximumScroll`）。
   /// 竖屏页自己算视口，宿主要用同一个值夹取，否则会拖出空白或拖不动。
   static double _portraitCommentsMaxScroll = 0;
+
+  /// 竖屏歌词页上一帧画出来的滚动量与上界。
+  ///
+  /// Qt 的歌词上界是 `max(0, m_lyricContentHeight - (viewBottom - viewTop) + 60)`
+  /// （`Qt/src/ResponsiveLyrics.cpp:180`），只有页面自己知道 `m_lyricContentHeight`
+  /// （滚动行高随当前行放大 26/30 而变）。宿主按行数 × 行高猜必然出错：
+  /// 短歌词被判成可滑（拖出空白），长歌词被判成拖不动。所以两值一律由
+  /// `paintPortraitLyricsPage` 的 `onLayout` 回存，拖动只认这一份。
+  static double _portraitLyricsScroll = 0;
+  static double _portraitLyricsMaxScroll = 0;
+
+  /// 竖屏「我的音乐」三态（总览 / 喜欢列 / 歌单列）上一次画出来的滚动上界。
+  ///
+  /// Qt 口径统一是 `m_maximum = max(0, end - c.contentBottom)`
+  /// （`Qt/src/ResponsiveHudLayout.cpp:224`）：`end` 是页面 painter 的返回值。
+  /// 宿主原先按「行数 × 68 − stageHeight * 0.5」估算，两个项都与真实视口无关，
+  /// 才会出现小屏（视口矮）滑不动、大屏（视口高）无限滑。现在一律用页面自报值。
+  static double _portraitSavedMaxScroll = 0;
+
+  /// 竖屏「音乐平台」页上一次画出来的滚动上界。
+  ///
+  /// 同一套 `m_maximum = max(0, end - c.contentBottom)` 口径
+  /// （`Qt/src/ResponsiveHudLayout.cpp:224`）：平台页的 ACCOUNT 段按当前平台类型
+  /// 在三种高度之间切换（本地 50+58 / 塞壬 段落 / 插件 50+58+两段文案），
+  /// 宿主按「平台数 × 64 + 固定页头」估出来的上界与实际渲染必然不等。
+  static double _portraitProviderMaxScroll = 0;
+
+  /// 竖屏「歌曲百科」正文上一次画出来的滚动上界。
+  ///
+  /// `paintPortraitWikiPage` 的正文高度来自 `c.wrappedLines(...)` 的真实折行量，
+  /// 宿主原先用 `_wikiContentHeight`（按 `body.length / 26` 估每行）另算一遍，
+  /// 两个口径在窄屏与长词条上必然分叉。
+  static double _portraitWikiMaxScroll = 0;
+
+  /// 竖屏「歌手页」列表上一次画出来的滚动上界。
+  ///
+  /// `paintPortraitArtistPage` 的 listTop 由封面卡 + 两个 tab 的真实排布决定，
+  /// 宿主按「行数 × 68 − stageHeight * 0.5」估算的视口高度与实际不一致。
+  static double _portraitArtistMaxScroll = 0;
+
+  /// 竖屏「专辑信息」页同专辑曲目列表上一次画出来的滚动上界。
+  ///
+  /// 视口高由封面卡（120）+ 专辑名/艺人/元信息 + 简介（最多 4 行）之后剩下的
+  /// 部分决定，宿主不能用固定的 420 当一屏。
+  static double _portraitAlbumInfoMaxScroll = 0;
+
+  /// 竖屏「发现页」上一次画出来的滚动上界。
+  ///
+  /// 宿主的 `_discoverContentHeight` 只算了「页头 130 + 190 + 瓦片总高 + 40」，
+  /// 分类 chip 行、状态行与「加载更多」按钮都靠常数兜；页面自己算的 `end` 才是真值。
+  static double _portraitDiscoverMaxScroll = 0;
+
+  /// 竖屏分类检索结果列表上一次画出来的滚动上界。
+  ///
+  /// 宿主原先按 `searchTotal * 68 + 200 − stageHeight * 0.5` 估算：200 是「页头 +
+  /// 题头」的常数，0.5 屏是估算视口，两项都与实际排版无关。
+  static double _portraitResultMaxScroll = 0;
+
+  /// 竖屏 MV 页「视频版本」列表上一次画出来的滚动上界（**条目单位**）。
+  ///
+  /// 可视行数取决于播放条与底部操作条之间剩下的高度，只有页面自己知道；
+  /// 滚动窗口本身是条目号，所以拖动时不需要除以 unit。
+  static double _portraitMvMaxScroll = 0;
+
+  /// 竖屏「加入歌单」选择器上一次画出来的滚动上界（网格单位）。
+  ///
+  /// 视口 = 内容底减掉「＋ 创建歌单」那条操作带，与歌单数量无关；页面自己算的
+  /// `maximum` 才是真值。
+  static double _portraitPickerMaxScroll = 0;
 
   /// 竖屏播放队列页上一次画出来的滚动上界。
   ///
@@ -2411,8 +2573,15 @@ class BasicHudSurface extends StatefulWidget {
     this.discoverScroll = 0,
     this.onDiscoverScrollChanged,
     this.resultScroll = 0,
+    this.providerScroll = 0,
+    this.pickerScroll = 0,
     this.onResultScrollChanged,
+    this.onProviderScrollChanged,
+    this.onMvScrollChanged,
+    this.onPickerScrollChanged,
     this.onSavedScrollChanged,
+    this.lyricsScroll,
+    this.onLyricsScrollChanged,
     this.geometry,
     this.stage,
     this.sceneKey,
@@ -2470,6 +2639,7 @@ class BasicHudSurface extends StatefulWidget {
     this.savedNotice = '',
     this.mv,
     this.mvPositionMs = 0,
+    this.mvScroll = 0,
     this.lyricsOffsetOpen = false,
     this.safeBottomLogical = 0,
   });
@@ -2548,11 +2718,23 @@ class BasicHudSurface extends StatefulWidget {
   /// 拖动收藏页（喜欢/歌单）时回写滚动量。
   final ValueChanged<double>? onSavedScrollChanged;
 
+  /// 竖屏歌词页的滚动量（网格单位）。null = 还在跟随播放行。
+  final double? lyricsScroll;
+
+  /// 拖动歌词页时回写滚动量（一旦回写就不再跟随）。
+  final ValueChanged<double>? onLyricsScrollChanged;
+
   /// 竖屏分类检索结果列表的滚动量（网格单位）。
   final double resultScroll;
 
   /// 拖动检索结果列表时回写滚动量。
   final ValueChanged<double>? onResultScrollChanged;
+
+  /// 竖屏「音乐平台」页的滚动量（网格单位）。
+  final double providerScroll;
+
+  /// 拖动音乐平台页时回写滚动量。
+  final ValueChanged<double>? onProviderScrollChanged;
 
 
   /// 横屏由调用方按逻辑尺寸构造；竖屏用 PortraitStage 注入的 scope。
@@ -2686,6 +2868,18 @@ class BasicHudSurface extends StatefulWidget {
 
   /// MV 面板播放位置（毫秒）。
   final double mvPositionMs;
+
+  /// 竖屏 MV 页版本列表的滚动窗口（条目单位）。
+  final double mvScroll;
+
+  /// 拖动 MV 版本列表时回写窗口位置。
+  final ValueChanged<double>? onMvScrollChanged;
+
+  /// 竖屏「加入歌单」选择器列表的滚动量（网格单位）。
+  final double pickerScroll;
+
+  /// 拖动歌单选择器时回写滚动量。
+  final ValueChanged<double>? onPickerScrollChanged;
 
   /// 插件详情页的 manifest（modal == 'plugin-detail' 时用）。
   final PluginManifest? pluginDetail;
@@ -2921,6 +3115,7 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       artistScroll: widget.artistScroll,
       discoverScroll: widget.discoverScroll,
       resultScroll: widget.resultScroll,
+      providerScroll: widget.providerScroll,
       queueModesExpanded: widget.queueModesExpanded,
       stageScale: geometry.stageScale,
       plugins: widget.plugins,
@@ -2962,14 +3157,17 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       pickerPlaylists: widget.pickerPlaylists,
       pickerNotice: widget.pickerNotice,
       canCreatePlaylist: widget.canCreatePlaylist,
+      pickerScroll: widget.pickerScroll,
       savedProviderName: widget.savedProviderName,
       savedUserName: widget.savedUserName,
       savedOverviewRows: widget.savedOverviewRows,
       savedShowArtists: widget.savedShowArtists,
       savedScroll: widget.savedScroll,
+      lyricsScroll: widget.lyricsScroll,
       discover: widget.discover,
       mv: widget.mv,
       mvPositionMs: widget.mvPositionMs,
+      mvScroll: widget.mvScroll,
       lyricsOffsetOpen: widget.lyricsOffsetOpen,
       safeBottomLogical: widget.safeBottomLogical,
     );
@@ -3110,6 +3308,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         stage.width,
         stage.height * 0.58,
       );
+    } else if (widget.modal == 'provider') {
+      // 音乐平台页整页滚动：内容自 158 起到播放条上沿（页头之下都算）。
+      // Qt compact 的 `providerPage` 是 `y = 158 - m_scroll`，没有独立滚动区，
+      // 所以可拖区取「页头之下整段」。
+      modalListRect = stageOrLogical(
+          0, stage.height * 0.148, stage.width, stage.height * 0.80);
     } else if (widget.modal == 'saved') {
       // 收藏列（喜欢/歌单）也是长列表，列表区从卡片下沿起。
       modalListRect = stageOrLogical(
@@ -3120,6 +3324,31 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         comments_modal.cmtListTop,
         stage.width * 0.44 - 59,
         comments_modal.cmtListBottom - comments_modal.cmtListTop,
+      );
+    } else if (widget.modal == 'playlist-picker') {
+      // 歌单选择器：页头 + 提示之后就是列表，整段可拖（底部操作带由页面让出）。
+      modalListRect = stageOrLogical(
+          0, stage.height * 0.20, stage.width, stage.height * 0.70);
+    } else if (widget.modal == 'mv') {
+      // 竖屏 MV 页只有一个列表可滚：版本行（页面自拟版式，见
+      // `portrait_pages_mv.dart` 文件头）。页头 + 状态 + 版本附注吃上半屏，
+      // 底部是播放条与操作条，所以可拖区取中段。
+      modalListRect = Rect.fromLTWH(
+        0,
+        stage.height * 0.42,
+        stage.width,
+        stage.height * 0.40,
+      );
+    }
+    // 竖屏歌词页：阅读区（页头之下、沉浸条之上）整段可拖。Qt 没有单独的歌词
+    // 可拖矩形，歌词正文本身就是 `c.beginContent(viewTop)` 到 `c.contentBottom`
+    // 的那一块（ResponsiveLyrics.cpp 的 lyrics()，viewTop = 158）。
+    if (portrait && widget.modal.isEmpty && state.phase == BasicPhase.lyrics) {
+      modalListRect = Rect.fromLTWH(
+        0,
+        stage.height * 0.14,
+        stage.width,
+        stage.height * 0.62,
       );
     }
     // 歌手页不是弹层（modal 为空，靠 directory.kind 判定），单独一条通道；
@@ -3265,6 +3494,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   /// **横屏检索页必须是条目/像素滚动**，否则 `_dragStarted` 只记
   /// `_modalDragStartScroll` 而不初始化 `_dragPosition`，横屏检索条根本拖不动。
   bool _modalScrolls(BasicViewState state, bool portrait) {
+    // 竖屏歌词页：modal 为空、靠 phase 判定，不是弹层，但它是一整页可滚歌词
+    // （Qt `ResponsiveLyrics.cpp` 的 `lyrics()` 分支）。漏掉这条会让歌词页
+    // 落进资料库条目窗口通道，拖不动且会误改列表位置。
+    if (portrait && widget.modal.isEmpty && state.phase == BasicPhase.lyrics) {
+      return true;
+    }
     final bool artistPage = widget.modal.isEmpty && (widget.aux?.artist != null);
     if (artistPage) {
       return true;
@@ -3275,7 +3510,13 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       case 'wiki':
       case 'discover':
       case 'saved':
+      case 'provider':
         return true;
+      // MV 版本表 / 歌单选择器：只有竖屏接了页面自报上界（见 `_portraitMvMaxScroll`
+      // 与 `_portraitPickerMaxScroll`）；横屏仍走通用模态列表，不在此通道。
+      case 'mv':
+      case 'playlist-picker':
+        return portrait;
       case 'search':
         return portrait;
       default:
@@ -3316,16 +3557,27 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       return;
     }
     if (_modalScrolls(state, portrait)) {
-      final double start = switch (widget.modal) {
-        'album-info' => widget.albumInfoScroll,
-        'wiki' => widget.wikiScroll,
-        'discover' => widget.discoverScroll,
-        'saved' => widget.savedScroll,
-        'search' => widget.resultScroll,
-        _ => widget.modal.isEmpty && (widget.aux?.artist != null)
-            ? widget.artistScroll
-            : widget.commentsScroll,
-      };
+      // 竖屏歌词页的起手值来自页面回存的**实际绘制位置**，不是 `widget.lyricsScroll`：
+      // 跟随播放时那个值是 null，按 0 起手会让第一次按下就跳回开头
+      // （Qt 的 `m_scroll = m_lyricScroll` 接管当前动画位置，见
+      // ResponsiveHudLayout.cpp:436-441）。
+      final bool lyricsPage =
+          portrait && widget.modal.isEmpty && state.phase == BasicPhase.lyrics;
+      final double start = lyricsPage
+          ? math.max(0.0, BasicHudFrame._portraitLyricsScroll)
+          : switch (widget.modal) {
+              'album-info' => widget.albumInfoScroll,
+              'wiki' => widget.wikiScroll,
+              'discover' => widget.discoverScroll,
+              'saved' => widget.savedScroll,
+              'search' => widget.resultScroll,
+              'provider' => widget.providerScroll,
+              'mv' => widget.mvScroll,
+              'playlist-picker' => widget.pickerScroll,
+              _ => widget.modal.isEmpty && (widget.aux?.artist != null)
+                  ? widget.artistScroll
+                  : widget.commentsScroll,
+            };
       setState(() {
         _abortScrollMomentum();
         _abortModalMomentum();
@@ -3419,6 +3671,20 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     bool portrait,
     DragUpdateDetails details,
   ) {
+    // 竖屏歌词页：滚动量是画布网格，上界由页面回存（跟随态下也是真值），
+    // 拖动即接管（宿主把非 null 的滚动量喂回页面，页面就不再自动居中）。
+    if (portrait &&
+        widget.modal.isEmpty &&
+        widget.state.phase == BasicPhase.lyrics) {
+      final double perGrid = _stageUnitsPerGrid(geometry, true);
+      _modalDragPixels += details.delta.dy;
+      final double max = math.max(0.0, BasicHudFrame._portraitLyricsMaxScroll);
+      final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+          .clamp(0.0, max);
+      _trackModal(next, max, details);
+      widget.onLyricsScrollChanged?.call(next);
+      return;
+    }
     // 横屏发现页：面板内滚动量是**舞台 px**（`DiscoverCard` 的 scroll 直接用来
     // `translate(0, -scroll)`），所以这里 1:1 跟着手指走，不折网格。
     if (widget.modal == 'discover' && !portrait) {
@@ -3497,9 +3763,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (widget.modal == 'album-info') {
       final double perGrid = _stageUnitsPerGrid(geometry, portrait);
       _modalDragPixels += details.delta.dy;
-      // 网格单位：一屏约放 7 行，上界给到「曲目总高 - 一屏」，多拖的部分 painter 自己 clamp。
+      // 竖屏用页面自报上界（见 `_portraitAlbumInfoMaxScroll`）：真实视口取决于
+      // 封面卡 + 简介排完后的剩余高度。横屏仍用旧估法，横屏画布单位不同源。
       final int rows = widget.aux?.albumInfo?.songs.length ?? 0;
-      final double max = math.max(0.0, rows * 68.0 - 420.0);
+      final double max = portrait
+          ? math.max(0.0, BasicHudFrame._portraitAlbumInfoMaxScroll)
+          : math.max(0.0, rows * 68.0 - 420.0);
       final double next = (_modalDragStartScroll - _modalDragPixels / perGrid).clamp(0.0, max);
       _trackModal(next, max, details);
       widget.onAlbumInfoScrollChanged?.call(next);
@@ -3509,6 +3778,11 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (widget.modal == 'wiki' ||
         widget.modal == 'discover' ||
         widget.modal == 'saved' ||
+        widget.modal == 'provider' ||
+        // MV 版本表与歌单选择器只有竖屏稿接了「页面自报上界」；横屏这两个弹层
+        // 走的是 Qt 桌面模态的通用列表分支，暂不接管，保持原来的行为。
+        (widget.modal == 'mv' && portrait) ||
+        (widget.modal == 'playlist-picker' && portrait) ||
         (widget.modal == 'search' && portrait) ||
         artistPage) {
       // 这些页面的滚动量以「画布网格」为单位（发现页 196 一卡、收藏/检索 68 一行、
@@ -3516,6 +3790,85 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       // 逻辑走 stageScale。原实现只除 stageScale，竖屏下滚动量被放大了 unit 倍
       final double perGrid = _stageUnitsPerGrid(geometry, portrait);
       _modalDragPixels += details.delta.dy;
+      if (portrait && widget.modal == 'saved') {
+        // 竖屏「我的音乐」三态（总览 / 喜欢列 / 歌单列）一律用页面自己回存的
+        // 上界（`m_maximum = max(0, end - contentBottom)`，ResponsiveHudLayout.cpp:224）。
+        // 原先这里按「行数 × 68 − stageHeight * 0.5」估：视口矮的小屏会算出 0
+        // 而拖不动，视口高的大屏会算出远超内容的值而无限滑。
+        final double max = math.max(0.0, BasicHudFrame._portraitSavedMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onSavedScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'playlist-picker') {
+        // 歌单选择器是网格单位的长列表：上界由页面自报（视口要扣掉底部
+        // 「＋ 创建歌单」操作带）。
+        final double max = math.max(0.0, BasicHudFrame._portraitPickerMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onPickerScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'mv') {
+        // MV 版本列表的滚动窗口是**条目号**（不是网格），所以像素要先按一行的
+        // 舞台高度折成条目，再夹到页面自报的上界。
+        final double rowStage = 68 * _stageUnitsPerGrid(geometry, true);
+        final double max = math.max(0.0, BasicHudFrame._portraitMvMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / rowStage)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onMvScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'search') {
+        // 竖屏检索页只滚结果列表（页头检索框/tab 不参与拖动），上界用页面自报值。
+        final double max = math.max(0.0, BasicHudFrame._portraitResultMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onResultScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'discover') {
+        // 发现页同样用页面自报上界（见 `_portraitDiscoverMaxScroll`）。
+        final double max = math.max(0.0, BasicHudFrame._portraitDiscoverMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onDiscoverScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && artistPage) {
+        // 歌手页同样用页面自报上界（见 `_portraitArtistMaxScroll`）。
+        final double max = math.max(0.0, BasicHudFrame._portraitArtistMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onArtistScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'wiki') {
+        // 百科正文上界用页面自报值（见 `_portraitWikiMaxScroll` 的注释）。
+        final double max = math.max(0.0, BasicHudFrame._portraitWikiMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onWikiScrollChanged?.call(next);
+        return;
+      }
+      if (portrait && widget.modal == 'provider') {
+        // 竖屏音乐平台页同样用页面自报上界：ACCOUNT 段的高度取决于当前平台类型
+        // （本地/塞壬/插件三种），按「平台数 × 64」估算会与真实渲染不符。
+        final double max = math.max(0.0, BasicHudFrame._portraitProviderMaxScroll);
+        final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
+            .clamp(0.0, max);
+        _trackModal(next, max, details);
+        widget.onProviderScrollChanged?.call(next);
+        return;
+      }
       // 上界：内容总高 - 一屏（一屏按舞台高的 0.6/0.5 估，宁多给一点空白，
       // 也不要把最末一行永远锁在裁剪线外）。一屏是舞台 px，上界要折成网格。
       final double viewport = _stageSize.height * (widget.modal == 'wiki' ? 0.60 : 0.50);
@@ -3524,6 +3877,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         // 拖动上界只是估法：一卡 196 高一排 + 页头 260，列数按当前页宽现算。
         'discover' => _discoverContentHeight(geometry, portrait),
         'search' => widget.state.searchTotal * 68.0 + 200.0,
+        // 平台页只有竖屏排版（横屏没有 provider 弹层），竖屏已在上方提前返回；
+        // 这里给 0 只为了让 switch 保持穷尽，不会产生滚动。
+        'provider' => 0.0,
+        // 横屏「我的音乐」仍沿用旧估法：横屏画布的单位是 `panel.height / 852`，
+        // 与 `_stageUnitsPerGrid(geometry, false)` 的舞台折算不同源，页面回存的
+        // 网格上界不能直接在这里用；竖屏已在上面分支提前返回。
         'saved' => widget.state.selectedLane == 2
             ? widget.state.localPlaylists.length * 68.0 + 120.0
             : widget.state.songs.length * 68.0 + 320.0,
@@ -3637,6 +3996,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
 
   /// 弹层页动量：把当前值按所属页面派发出去（wiki/discover/saved/search/歌手）。
   void _emitModalScroll(double value) {
+    if (widget.geometry == null &&
+        widget.modal.isEmpty &&
+        widget.state.phase == BasicPhase.lyrics) {
+      widget.onLyricsScrollChanged?.call(value);
+      return;
+    }
     switch (widget.modal) {
       case 'wiki':
         widget.onWikiScrollChanged?.call(value);
@@ -3660,6 +4025,12 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         widget.onCommentsScrollChanged?.call(value);
       case 'album-info':
         widget.onAlbumInfoScrollChanged?.call(value);
+      case 'provider':
+        widget.onProviderScrollChanged?.call(value);
+      case 'mv':
+        widget.onMvScrollChanged?.call(value);
+      case 'playlist-picker':
+        widget.onPickerScrollChanged?.call(value);
       default:
         if (widget.modal.isEmpty && widget.aux?.artist != null) {
           widget.onArtistScrollChanged?.call(value);
