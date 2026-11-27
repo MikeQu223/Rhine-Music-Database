@@ -1549,9 +1549,16 @@ class _BasicShellState extends State<_BasicShell>
     return controller.likedSongs.isEmpty ? '暂无喜欢的歌曲' : '';
   }
 
-  /// 选择器里可选的歌单（Qt `music.lists[2]` 的本机歌单列）。
+  /// 选择器里可选的歌单（Qt `music.lists[2]`，与「我的歌单」列同一份真值）。
+  ///
+  /// 插件平台的 `lists[2]` 来自服务端 `userPlaylists(uid)`（`MusicLibrary.cpp:1030-1070`
+  /// 把 owned 合并进 `lists[2]`），塞壬/本地才读本机集合。旧实现恒读
+  /// `localPlaylists`，netease 下永远显示「还没有本地歌单」。
   List<(String, String, int)> _pickerPlaylists() => <(String, String, int)>[
-    for (final BasicLocalPlaylist playlist in controller.localPlaylists)
+    for (final BasicLocalPlaylist playlist
+        in controller.remoteSearchActive
+            ? controller.serverPlaylists
+            : controller.localPlaylists)
       (playlist.id, playlist.title, playlist.trackCount),
   ];
 
@@ -2340,12 +2347,9 @@ class _BasicShellState extends State<_BasicShell>
         }
         setState(() => _pickerScroll = value);
       },
-      canCreatePlaylist:
-          _currentDescriptor?.capability(
-            'playlistManagement',
-            fallback: false,
-          ) ??
-          false,
+      // Qt `NativeHud.cpp:489`：`mobile["canCreatePlaylist"] = m_music->editable()`，
+      // 也就是看 `capabilities.playlistManagement` 里是否有任一子键为真。
+      canCreatePlaylist: _currentDescriptor?.playlistEditable ?? false,
       savedProviderName: _currentDescriptor?.name ?? '塞壬唱片',
       savedUserName: _accountName,
       savedOverviewRows: _savedOverviewRows(),

@@ -168,6 +168,25 @@ class ProviderDescriptor {
   /// 布尔能力：`capabilities[key]`（Qt `ProviderRegistry::capability`，缺省 `fallback`）。
   bool capability(String key, {bool fallback = true}) => _flag(capabilities[key], fallback);
 
+  /// 歌单是否可编辑：`capabilities.playlistManagement` 是对象且**任一**子键为真
+  /// （Qt `MusicLibrary::editable()`，MusicLibrary.cpp:297-307）。
+  ///
+  /// 不能写成 `capability('playlistManagement')`：那取的是对象本身，`_flag` 对
+  /// Map 一律返回 fallback，netease 声明了三条 true 也判成 false，竖屏「我的音乐」
+  /// 于是不显示「＋ 创建歌单」、「加入歌单」选择器不给新建入口。
+  bool get playlistEditable {
+    final Object? management = capabilities['playlistManagement'];
+    if (management is! Map) {
+      return false;
+    }
+    for (final Object? value in management.values) {
+      if (_flag(value, false)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// 布尔操作面：`operations[key]`（Qt 用同一份 JSON 判断某个操作是否可用）。
   bool operation(String key, {bool fallback = false}) => _flag(operations[key], fallback);
 
