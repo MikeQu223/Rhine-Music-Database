@@ -81,7 +81,27 @@ double paintPortraitSavedOverview(
   final double h = c.height;
   final double stride = PortraitRhythm.gap(68, h);
   final double contentTop = PortraitRhythm.below(110, portraitSavedOverviewContentTop, h);
-  double y = contentTop - scroll;
+
+  // 内容总高与「滚动量 0」无关（各段推进量都是常量），所以先算出来再夹取本帧
+  // 滚动量：Qt `return y + m_scroll + 20` 里的 y 含 `-m_scroll`，两者抵消，
+  // 收尾 `m_maximum = std::max(0., end - c.contentBottom)`（ResponsiveHudLayout.cpp:224）。
+  //
+  // 旧实现把返回值写成 `max(contentHeight, pageBottom + 20)`，等于让上界恒 ≥ 20：
+  // 内容明明装得下也能滑，滑完就剩一片空白（用户报的「能显示得下仍然可以滑动」）。
+  double unscrolled = contentTop + PortraitRhythm.gap(126, h) + PortraitRhythm.gap(36, h);
+  unscrolled += stride * collectionRows.length;
+  if (showArtists) {
+    unscrolled += stride;
+  }
+  // 播放历史 + 设置两行常驻。
+  unscrolled += stride * 2;
+  if (canCreatePlaylist) {
+    unscrolled += 60;
+  }
+  final double contentHeight = unscrolled + 20;
+  final double maximum = math.max(0.0, contentHeight - pageBottom);
+  final double resolved = scroll.clamp(0.0, maximum);
+  double y = contentTop - resolved;
   // 裁剪区顶端与内容起点一样不随滚动变化（Qt `beginContent(130)`）；
   // 写成 `y` 会把裁剪线一起上移，内容穿透到页头。
   c.beginContent(contentTop);
@@ -117,7 +137,7 @@ double paintPortraitSavedOverview(
 
   c.endContent();
   c.finish();
-  // 内容总高：末行下沿 + 20（Qt 同 `return y + m_scroll + 20`），并保证不小于视口。
-  final double contentHeight = y + scroll + 20;
-  return math.max(contentHeight, pageBottom + 20);
+  // 内容总高（与滚动量无关）：Qt `y + m_scroll + 20` 里 y 含 `-m_scroll`，
+  // 两处抵消后就是「滚到 0 时的末行下沿 + 20」。
+  return contentHeight;
 }

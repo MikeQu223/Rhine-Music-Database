@@ -90,12 +90,29 @@ void paintPortraitPlaylistsPage(
   final double bottom = _pageBottom(c, top);
 
   // 歌单数量没有硬上限（`maxPlaylists = 200`），跟着滚动量整体上移才拖得动。
-  double y = top - scroll;
+  //
+  // 版面按**未滚动**的 y 排一遍：内容总高与滚动量无关，上界只能由它推。
+  // 旧实现直接用含 `-scroll` 的 y，既让上界随滚动一直涨（永远滑不到头），
+  // 又让内容装得下时也能拖出一条空白。
+  const double sectionRow = 29;
+  double unscrolled = top + sectionRow;
+  final bool createFits = canCreate && unscrolled + 44 <= bottom;
+  if (createFits) {
+    unscrolled += 56;
+  }
+  final double contentHeight = rows.isEmpty
+      ? unscrolled + 60
+      : unscrolled + rows.length * portraitPlaylistsRowStride;
+  // Qt `m_maximum = max(0, end - c.contentBottom)`（ResponsiveHudLayout.cpp:224）。
+  final double maximum = math.max(0.0, contentHeight - bottom);
+  final double offset = scroll.clamp(0.0, maximum);
+
+  double y = top - offset;
   // 终端式小标题（Qt terminalSection：03 黑底编号块 + 标题 + 右对齐 INDEX / N）。
   _terminalSection(c, y, '01', '音乐档案', 'INDEX / ${_pad(rows.length)}', width);
-  y += 29;
+  y += sectionRow;
 
-  if (canCreate && y + 44 <= bottom) {
+  if (createFits) {
     c.button(
       Rect.fromLTWH(_gutter, y, width, 44),
       '+ 创建歌单',
@@ -105,19 +122,18 @@ void paintPortraitPlaylistsPage(
     y += 56;
   }
 
-  final double listTop = math.min(y, bottom);
+  final double listTop = y;
   if (bottom - listTop < 24) {
     onLayout?.call(0);
     c.finish();
     return;
   }
-  // 「滚动量 0」时的列表顶：上界只能由它推，用已夹过的 [listTop] 会让上界
-  // 随滚动一直涨（永远滑不到头）。
-  final double listTopUnscrolled = y + scroll;
 
   final double previousBottom = c.contentBottom;
   c.contentBottom = bottom;
-  c.beginContent(listTop);
+  // 裁剪线固定在内容起点（Qt `arrange` 的 `c.beginContent(158)`），不跟滚动上移：
+  // 传 [listTop] 会让裁剪区跟着爬，滚到后面几行时标题/按钮会穿越页头。
+  c.beginContent(top);
   if (rows.isEmpty) {
     _paintEmpty(c, top: listTop, width: width, loading: loading, notice: notice);
   } else {
@@ -141,10 +157,8 @@ void paintPortraitPlaylistsPage(
   c.endContent();
   c.contentBottom = previousBottom;
   c.finish();
-  final double contentHeight = rows.isEmpty
-      ? listTopUnscrolled + 60
-      : listTopUnscrolled + rows.length * portraitPlaylistsRowStride;
-  onLayout?.call(math.max(0.0, contentHeight - bottom + 6));
+  // 上界就是夹取用的 [maximum]：内容装得下时为 0，不留「呼吸余量」。
+  onLayout?.call(maximum);
 }
 
 /// Qt `ResponsiveHudCanvas::terminalSection`（ResponsiveHudPages.cpp:28-35）：

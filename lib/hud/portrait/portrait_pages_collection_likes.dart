@@ -83,11 +83,22 @@ void paintPortraitLikesPage(
 
   // Qt `y = (search ? 130 : 158) - scroll`；小视口按比例收。
   final double top = _contentTop(c);
-  // 收藏列可能有上百首，卡片与行都跟着滚动量整体上移。
-  final double headTop = top - scroll;
   final double bottom = _pageBottom(c, top);
 
-  double y = headTop;
+  // 「滚动量 0」时的版面：上界只能由它推。用已经含 `-scroll` 的 y 推会让上界
+  // 随滚动量变化（永远滑不到头），也会把「装得下」的内容判成能滑。
+  final double unscrolledY = top + 25 + 167;
+  final bool buttonsFit = unscrolledY + 44 <= bottom;
+  final double listTopUnscrolled = buttonsFit ? unscrolledY + 63 : unscrolledY;
+  final double stride = portraitLikesRowStride;
+  final double contentHeight =
+      rows.isEmpty ? listTopUnscrolled + 60 : listTopUnscrolled + rows.length * stride;
+  // Qt `m_maximum = max(0, end - c.contentBottom)`（ResponsiveHudLayout.cpp:224）：
+  // 内容装得下时上界就是 0，不该留「呼吸余量」——那会让满屏也滑出一条空白。
+  final double maximum = math.max(0.0, contentHeight - bottom);
+  final double offset = scroll.clamp(0.0, maximum);
+
+  double y = top - offset;
   c.text(
     'PERSONAL ARCHIVE / ${rows.length} TRACKS',
     _gutter,
@@ -106,8 +117,9 @@ void paintPortraitLikesPage(
   y += 167;
 
   // 两个 44 高按钮：172 / 9 / 172 在 393 页宽下铺满 353，这里按页宽折半。
+  // 「装不装得下」按**未滚动**的版面判：用滚动后的 y 判，一拖动按钮就会自己消失。
   final double buttonWidth = (width - 9) / 2;
-  if (y + 44 <= bottom) {
+  if (buttonsFit) {
     c.button(
       Rect.fromLTWH(_gutter, y, buttonWidth, 44),
       '▶ 播放全部',
@@ -120,25 +132,23 @@ void paintPortraitLikesPage(
       portraitOpenQueueAction,
     );
     y += 63;
-  } else {
-    // 视口太矮：不硬塞按钮，直接让列表吃掉剩余高度。
-    y = math.min(y, bottom);
   }
 
-  final double listTop = math.min(y, bottom);
+  final double listTop = y;
   if (bottom - listTop < 24) {
     // 连一行的位置都没有：不留半行的假象。
     onLayout?.call(0);
     c.finish();
     return;
   }
-  // 列表顶端在「滚动量 0」时的绝对位置：上界必须由它推（不能用已经夹过的
-  // [listTop]，那个值随 scroll 变化，推出来的上界会一直涨、永远滑不到头）。
-  final double listTopUnscrolled = y + scroll;
 
   final double previousBottom = c.contentBottom;
   c.contentBottom = bottom;
-  c.beginContent(listTop);
+  // 裁剪线**必须固定**在「滚动量 0」时的列表顶（Qt `ResponsiveHudLayout.cpp:227`
+  // 的 `c.beginContent(158)`），不能跟着滚动上移：传 [listTop] 会让裁剪区一
+  // 起往上爬，滑到后面几行时文字穿透页头，压在「喜欢的歌曲」标题上。卡片与
+  // 按钮也属于滚动内容，所以裁剪线取内容起点 [top]，与 Qt 的 arrange 同源。
+  c.beginContent(top);
   if (rows.isEmpty) {
     _paintEmpty(c, top: listTop, width: width, loading: loading, notice: notice);
   } else {
@@ -160,13 +170,8 @@ void paintPortraitLikesPage(
   c.endContent();
   c.contentBottom = previousBottom;
   c.finish();
-  // 上界：内容总高（列表顶 + 行数 × 行距）减列表视口底，再留 6 的呼吸余量。
-  // 列表视口底就是 [bottom]（页面可用底边），两端同源，小屏不会算成 0，
-  // 大屏也不会算出超过内容的高（原先宿主按「行数 × 68 − 半屏高」估算，
-  // 那两个项都没有跟真实视口对齐，才会出现「小屏拖不动、大屏无限滑」）。
-  final double contentHeight =
-      rows.isEmpty ? listTopUnscrolled + 60 : listTopUnscrolled + rows.length * portraitLikesRowStride;
-  onLayout?.call(math.max(0.0, contentHeight - bottom + 6));
+  // 上界就是上面夹取用的 [maximum]：内容装得下时为 0，一眼能滑到底。
+  onLayout?.call(maximum);
 }
 
 /// 空态块（Qt `library()` 的空分支几何：细线 + 图标 + 16 demibold 标题 + 11 段落）。

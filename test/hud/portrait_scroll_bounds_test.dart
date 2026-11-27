@@ -116,7 +116,7 @@ void main() {
   });
 
   group('我的音乐滚动上界', () {
-    test('喜欢列：上界 = 列表顶 + 行数 × 68 − 视口底 + 6', () {
+    test('喜欢列：上界 = 列表顶 + 行数 × 68 − 视口底（不再留呼吸余量）', () {
       double? maximum;
       final PortraitCanvas c = _canvas();
       paintPortraitLikesPage(
@@ -145,6 +145,55 @@ void main() {
         onLayout: (double m) => maximum = m,
       );
       expect(maximum, 0.0);
+    });
+
+    /// 取本帧 `beginContent` 那条 clip 的顶端（命令流里是
+    /// `['clip', 0, top, width, height]` 四元组）。裁剪线必须钉在内容起点，
+    /// 不能随滚动上移 —— 否则滚到后面几行时内容会穿透页头。
+    double? clipTop(PortraitCanvas c) {
+      for (final List<Object?> cmd in c.commands) {
+        if (cmd.first == 'clip') {
+          return (cmd[2] as num).toDouble();
+        }
+      }
+      return null;
+    }
+
+    test('喜欢列：滚动时裁剪线仍钉在内容起点（不跟着手指上移）', () {
+      for (final double scroll in <double>[0, 200, 5000]) {
+        final PortraitCanvas c = _canvas();
+        paintPortraitLikesPage(
+          c,
+          rows: <PortraitLikesRow>[
+            for (int index = 0; index < 30; index++) ('曲目 $index', '艺人', '03:12'),
+          ],
+          selectedIndex: 0,
+          loading: false,
+          notice: '',
+          scroll: scroll,
+        );
+        expect(clipTop(c), 158.0,
+            reason: 'scroll=$scroll 时裁剪线不能跟着滚动量走');
+      }
+    });
+
+    test('歌单列：滚动时裁剪线同样钉在内容起点', () {
+      for (final double scroll in <double>[0, 200, 5000]) {
+        final PortraitCanvas c = _canvas();
+        paintPortraitPlaylistsPage(
+          c,
+          rows: <PortraitPlaylistRow>[
+            for (int index = 0; index < 30; index++)
+              PortraitPlaylistRow(id: 'id$index', title: '歌单 $index', trackCount: 3),
+          ],
+          selectedIndex: -1,
+          loading: false,
+          notice: '',
+          canCreate: true,
+          scroll: scroll,
+        );
+        expect(clipTop(c), 158.0, reason: 'scroll=$scroll');
+      }
     });
 
     test('歌单列：同口径，空态回 0', () {
@@ -202,7 +251,7 @@ void main() {
       expect(maximum, 0.0);
     });
 
-    test('总览页返回内容总高，且不小于视口（短内容不该产生空白滚动）', () {
+    test('总览页：内容装得下时上界为 0（不再因下限而恒可滑）', () {
       final PortraitCanvas c = _canvas();
       final double end = paintPortraitSavedOverview(
         c,
@@ -217,7 +266,36 @@ void main() {
           ),
         ],
       );
-      expect(end, greaterThanOrEqualTo(c.contentBottom + 20));
+      // 真值口径是 Qt `return y + m_scroll + 20`（`ResponsiveHudLayout.cpp:224`）：
+      // 返回值是**内容总高**，不含「至少一屏」的下限；装得下时宿主算出的
+      // `max(0, end - contentBottom)` 必须是 0，用户才不会滑出一条空白。
+      expect(end - c.contentBottom <= 0, isTrue, reason: '短内容不该产生可滚区间');
+      expect(end, greaterThan(0));
+    });
+
+    test('总览页：本帧滚动量先夹取再画（超出上界也不会画成一片空白）', () {
+      final double? end1 = () {
+        final PortraitCanvas c = _canvas();
+        return paintPortraitSavedOverview(
+          c,
+          providerName: '塞壬唱片',
+          userName: 'Aibeto',
+          collectionRows: const <PortraitSavedOverviewRow>[],
+          scroll: 0,
+        );
+      }();
+      final double? end2 = () {
+        final PortraitCanvas c = _canvas();
+        return paintPortraitSavedOverview(
+          c,
+          providerName: '塞壬唱片',
+          userName: 'Aibeto',
+          collectionRows: const <PortraitSavedOverviewRow>[],
+          scroll: 9999,
+        );
+      }();
+      // 内容总高与滚动量无关：两帧用同一个值，才不会出现「越滑上界越大」。
+      expect(end1, end2);
     });
   });
 }

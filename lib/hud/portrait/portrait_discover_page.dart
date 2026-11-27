@@ -261,7 +261,10 @@ double paintPortraitDiscoverPage(
 
   c.endContent();
   c.finish();
-  final double end = math.max(y + scroll + 20, c.contentBottom + 20);
+  // Qt `return y + m_scroll + 20`（ResponsiveHudPages.cpp:466）：返回值是**内容
+  // 总高**，不含「至少一屏」的下限。旧实现写成 `max(y + scroll + 20,
+  // contentBottom + 20)`，等于上界恒 ≥ 20 —— 内容装得下也能滑出一条空白。
+  final double end = y + scroll + 20;
   onLayout?.call(math.max(0.0, end - c.contentBottom));
   return end;
 }
