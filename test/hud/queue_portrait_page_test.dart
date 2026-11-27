@@ -58,6 +58,7 @@ double _paint(
   bool applicationVolume = false,
   double volume = .4,
   double? scroll,
+  void Function(double resolved, double maximum)? onLayout,
 }) {
   // 队列页由 shell 调用：contentBottom 已由 paintPortraitShell 设好（= h - 144）。
   c.contentBottom = c.height - 144;
@@ -72,6 +73,7 @@ double _paint(
     applicationVolume: applicationVolume,
     volume: volume,
     scroll: scroll,
+    onLayout: onLayout,
   );
 }
 
@@ -175,40 +177,56 @@ void main() {
   group('页面几何与音量（:516-532）', () {
     test('默认滚动量：当前行 > 0 时 251 + index*68，否则 0', () {
       final PortraitCanvas first = _canvas();
-      final double bottom0 = _paint(first, currentIndex: 0);
+      double resolved0 = -1;
+      final double bottom0 = _paint(first, currentIndex: 0,
+          onLayout: (double resolved, double _) => resolved0 = resolved);
       final PortraitCanvas third = _canvas();
-      final double bottom3 = _paint(third, currentIndex: 2);
-      // 两者总高都盖过「当前行置顶」的封底，但滚动量不同：index 2 的当前歌曲卡
-      // 被上移 251+136=387 —— 卡片矩形顶不在原来的 158 上。
-      final List<List<Object?>> cards0 = first.commands
-          .where((List<Object?> c) => c[0] == 'fill' && c[4] == 353 && c[5] == 102)
-          .toList();
-      final List<List<Object?>> cards3 = third.commands
-          .where((List<Object?> c) => c[0] == 'fill' && c[4] == 353 && c[5] == 102)
-          .toList();
-      expect(cards0.single[3], 158);
-      expect(cards3.single[3], 158 - (251 + 2 * 68));
+      double resolved2 = -1;
+      final double bottom2 = _paint(third, currentIndex: 2,
+          onLayout: (double resolved, double _) => resolved2 = resolved);
+      // 默认滚动量由当前行推算（Qt `newScope && currentIndex > 0` 分支）；
+      // 断言走 `onLayout` 回存值而不是从命令流里捞卡片：页面整页都在
+      // `beginContent` 裁剪区内（与 Qt `arrange` 同序），滚出视口的卡片本来就
+      // 不该有绘制命令，捞命令会把「正确的裁剪」误判成排版丢失。
+      expect(resolved0, 0);
+      expect(resolved2, 251 + 2 * 68);
       // 两者的「最后一首置顶」封底相同（都由 contentBottom 决定），说明总高
       // 取的是 max(y + scroll + 20, 409 + (N-1)*68 + contentBottom - 158)。
-      expect(bottom0, bottom3);
+      expect(bottom0, bottom2);
       expect(bottom0, greaterThanOrEqualTo(409 + 2 * 68 + (700 - 144) - 158));
     });
 
     test('手机端不画音量区；applicationVolume 时才画滑轨 + 百分比 + field', () {
-      final PortraitCanvas phone = _canvas();
+      // 音量区排在队列行与尾部说明之后，属**可滚内容**：格子只有 700 高时它
+      // 早就越过 `contentBottom`，被裁剪掉是 Qt 的正确行为。所以这里给一块
+      // 足够高的画布，专门验「applicationVolume 决定画不画」。
+      final PortraitCanvas phone = _canvas(height: 1400);
       _paint(phone);
       expect(_texts(phone), isNot(contains('OUTPUT / 音量')));
       expect(phone.fields.containsKey('volume'), isFalse);
 
-      final PortraitCanvas desktop = _canvas();
+      final PortraitCanvas desktop = _canvas(height: 1400);
       _paint(desktop, applicationVolume: true, volume: .62);
       expect(_texts(desktop), contains('OUTPUT / 音量'));
       expect(_texts(desktop), contains('62%'));
       expect(desktop.fields.containsKey('volume'), isTrue);
       // 越界音量被 clamp（Qt std::clamp(volume, 0., 1.)）。
-      final PortraitCanvas over = _canvas();
+      final PortraitCanvas over = _canvas(height: 1400);
       _paint(over, applicationVolume: true, volume: 3.5);
       expect(_texts(over), contains('100%'));
+    });
+
+    test('整页都在同一个裁剪区内（卡/模式/队列行一起滚，不漏到页头）', () {
+      final PortraitCanvas c = _canvas();
+      _paint(c);
+      final List<List<Object?>> clips = c.commands
+          .where((List<Object?> cmd) => cmd[0] == 'clip')
+          .toList();
+      // Qt `arrange()` 在调 painter 之前 `c.beginContent(158)`，页面里不再自己开
+      // 第二个裁剪区；页面若自带一层只包队列行的裁剪，卡与模式按钮滚出视口后
+      // 会继续画在页头标题上（实机复现）。
+      expect(clips, hasLength(1));
+      expect(clips.single[2], 158);
     });
 
     test('页宽变宽时右缘跟随 gridWidth（不再写死 393）', () {

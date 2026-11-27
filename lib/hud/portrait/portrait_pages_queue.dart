@@ -129,6 +129,13 @@ double paintPortraitQueuePage(
       scroll ?? (currentIndex > 0 ? (rowsTop - contentTop) + currentIndex * _rowHeight : 0);
 
   // 队列页把整页（含当前歌曲卡与模式按钮）一起上移：Qt 是 `y = 158 - m_scroll`。
+  // 裁剪区必须从**第一笔可滚内容之前**就开：Qt 的 `arrange()` 在调 painter 之前
+  // 就 `c.beginContent(158)`（ResponsiveHudLayout.cpp:227），所以整页（卡/模式/
+  // 分节/行）都在裁剪里。旧实现只把队列行包进裁剪，卡与模式按钮滚出视口后仍
+  // 照画，会直接压在页头「播放队列」标题上（实机 s2 截图复现）。
+  final double restoreBottom = c.contentBottom;
+  c.beginContent(contentTop);
+
   double y = contentTop - resolvedScroll;
 
   // ── 当前歌曲卡 ────────────────────────────────────────────────────────
@@ -185,9 +192,7 @@ double paintPortraitQueuePage(
   c.hit(Rect.fromLTWH(w - 102, y - 5, 82, 44), 'player:clear', '清空队列');
   y = rowsTop - resolvedScroll;
 
-  // ── 队列行（只画可视区间，裁剪由 beginContent 承担）──────────────────
-  final double restoreBottom = c.contentBottom;
-  c.beginContent(contentTop);
+  // ── 队列行（只画可视区间，裁剪由上面那次 beginContent 承担）────────────
   final (int first, int last) = c.visibleRows(y, _rowHeight, tracks.length);
   for (int index = first; index < last; index++) {
     if (index < 0 || index >= tracks.length) {
@@ -210,8 +215,6 @@ double paintPortraitQueuePage(
       hasImage: row.image.isNotEmpty,
     );
   }
-  c.endContent();
-  c.contentBottom = restoreBottom;
   y += tracks.length * _rowHeight;
 
   // ── 空态 + 尾部说明 ───────────────────────────────────────────────────
@@ -247,6 +250,9 @@ double paintPortraitQueuePage(
     c.field('volume', Rect.fromLTWH(_left, y + 16, railWidth, 32));
     y += 62;
   }
+
+  c.endContent();
+  c.contentBottom = restoreBottom;
 
   // Qt: max(y + m_scroll + 20, 409 + max(0, size-1)*68 + contentBottom - 158)。
   // 409/158 在这里换成随屏高算出来的 rowsTop/contentTop，「最后一首置顶」的封底

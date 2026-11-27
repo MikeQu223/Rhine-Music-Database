@@ -139,10 +139,14 @@ void main() {
 
     testWidgets('模式展开后四个 chip 都在，且选中项与 queueMode 一致',
         (WidgetTester tester) async {
+      // `queueScroll: 0`：默认规则会把当前行（index 1）置顶，整页上移 415，
+      // 当前歌曲卡与模式区随之滚到裁剪区以上——Qt 的 `beginContent(158)`
+      // 同样会裁掉它们。这里要看 chip 本身，所以显式置顶。
       final BasicHudFrame frame = _build(
         portrait: true,
         queueModesExpanded: true,
         queueMode: 'one',
+        queueScroll: 0,
       );
       expect(
         _actions(frame),
@@ -161,13 +165,17 @@ void main() {
       final BasicHudFrame top = _build(portrait: true, queueScroll: 0);
       final BasicHudFrame scrolled = _build(portrait: true, queueScroll: 200);
       // 102 高的当前歌曲卡：fill 命令 [fill, color, x, y, 353, 102]。
-      double cardTop(BasicHudFrame frame) => frame.commands
+      // 整页都在 `beginContent(contentTop)` 的裁剪区内（Qt `arrange()` 在调
+      // painter 之前就开裁剪），所以卡片上移到裁剪线以上时不再产生命令。
+      List<Object?>? card(BasicHudFrame frame) => frame.commands
+          .cast<List<Object?>?>()
           .firstWhere(
-            (List<Object?> c) => c.length >= 6 && c[0] == 'fill' && c[4] == 353 && c[5] == 102,
-          )[3]! as double;
+            (List<Object?>? c) => c != null && c.length >= 6 && c[0] == 'fill' && c[4] == 353 && c[5] == 102,
+            orElse: () => null,
+          );
       // 竖屏画布以 ['scale', unit, unit] 打头，命令里的坐标仍是 393 网格单位。
-      expect(cardTop(top), closeTo(158, 0.01));
-      expect(cardTop(scrolled), closeTo(158 - 200, 0.01));
+      expect(card(top)?[3] as double?, closeTo(158, 0.01));
+      expect(card(scrolled), isNull);
     });
 
     testWidgets('空队列：画「播放队列为空」且没有行命中与清空按钮',

@@ -3408,8 +3408,20 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     // 而竖屏曲目列只覆盖下半屏（`portraitListTop` ≈ 0.64 屏高）。评论页的正文从
     // 0.17 就开始，手指落在上半屏时整串指针判给 Qt ⇒ HUD 收不到 drag，
     // 实机表现为「满屏评论怎么划都不动」。这里把 modalListRect 一并登记。
+    // 竖屏全屏画布页（弹层 + 歌词页 + 歌手页）整屏都归 HUD：这些页面铺满舞台、
+    // 底下没有可交互的 3D 场景，指针再判给 Qt 只会「拖不动」。资料库页不在此列
+    // —— 它的上半屏是唱片场景，必须留给 Qt 的直触手势。
+    final bool wholeStagePage = portrait &&
+        (panelModal ||
+            (widget.modal.isEmpty &&
+                (widget.state.phase == BasicPhase.lyrics ||
+                    widget.aux?.artist != null)));
     final List<Rect> regions = portrait
-        ? <Rect>[...stageRegions, ?modalListRect]
+        ? <Rect>[
+            if (wholeStagePage) Rect.fromLTWH(0, 0, stage.width, stage.height),
+            ...stageRegions,
+            ?modalListRect,
+          ]
         : <Rect>[for (final Rect rect in stageRegions) geometry.rectToLogical(rect)];
     return Stack(
       children: <Widget>[
