@@ -86,6 +86,10 @@ List<HudHit> _portraitHits(BasicGlyphPorts ports) => paintPortraitDiscWarning(
       ),
     );
 
+/// 逐条比对两份命令流的字面形态（解码后的对象带 index，toString 只含字段）。
+List<String> _wire(List<HudCommand> commands) =>
+    <String>[for (final HudCommand command in commands) command.toString()];
+
 /// 舞台坐标 -> widget 本地坐标（舞台 scale 恒 1.0，视为同一坐标系）。
 Offset _centerOf(HudHit hit) => Offset(hit.x + hit.width / 2, hit.y + hit.height / 2);
 
@@ -205,8 +209,13 @@ void main() {
     expect(expected[1].width, 260);
     expect(expected[2].x, 670);
     expect(expected[2].width, 180);
-    final List<HudCommand> expectedCommands = _commands(paint);
-    expect(expectedCommands, commands, reason: '横屏绘制必须与 DiscWarningModal 同一份命令流');
+    // 命令流逐条比对：宿主走的就是 DiscWarningModal.build 的那一份，
+    // 不是另起一条近似路径（解码后的对象携带 index，先拍平成同构 Map 再比）。
+    expect(
+      _wire(_commands(paint)),
+      _wire(decodeHudCommands(sink.commands).commands),
+      reason: '横屏绘制必须与 DiscWarningModal 同一份命令流',
+    );
 
     // 横屏点 cancel 也走真实命中（坐标仍是 1080 舞台绝对坐标）。
     await tester.tapAt(_centerOf(expected[2]));
