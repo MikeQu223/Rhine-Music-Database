@@ -1,4 +1,7 @@
 import '../hud/modals/settings_modal.dart';
+// 只取展开偏好的纯函数，避开 settings_modal.dart 里同名的 settingsRowExpanded。
+import '../hud/widgets/settings_row.dart' show toggleExpandedPreference;
+
 import 'basic_settings.dart';
 import 'basic_settings_store.dart';
 
@@ -187,8 +190,12 @@ class BasicSettingsRuntime {
   String get appliedGraphicsBackend => rawValue('graphics-backend');
   bool get appliedVsync => rawValue('vsync') == 'on';
 
+  /// 展开态的单一入口，语义与 Qt `expand:` 分支一致
+  /// （Qt/src/NativeHudController.cpp:1639）：同一行再点一次折叠（置空），
+  /// 点另一行切换成那一行，因此始终最多一行展开；传空串一律收起
+  /// （Qt 的 closeModal / 换页 `expandedPreference.clear()`，同文件 :222、:635）。
   void setExpanded(String rowId) {
-    _expandedId = rowId;
+    _expandedId = toggleExpandedPreference(_expandedId, rowId);
   }
 
   void setDark(bool dark) {
@@ -206,7 +213,9 @@ class BasicSettingsRuntime {
         basicSettingsCommandFor(action, context: context, snapshot: _snapshot);
     switch (command) {
       case BasicSettingsExpandCommand():
-        _expandedId = command.rowId;
+        // 展开态走与 Qt `expand:` 同一条真值（NativeHudController.cpp:1639）：
+        // 同一行再点折叠、换一行则切换，不再「只赋值、永不置空」。
+        setExpanded(command.rowId);
         return BasicSettingsApplyResult(command: command);
       case BasicSettingsWriteCommand():
         final String key = command.declaredPreferenceKey.isNotEmpty
@@ -227,6 +236,8 @@ class BasicSettingsRuntime {
           );
         }
         _adoptWrittenValue(key, command.value);
+        // 选中即收起：这次写入的目标是一行下拉（choice / switchRow）时收起它的选项区。
+        _collapseAfterWrite(command.descriptorId);
         final bool restart = command.restart == BasicSettingsRestart.nextLaunch;
         if (restart && !_pendingRestart.contains(_restartLabelFor(key))) {
           _pendingRestart.add(_restartLabelFor(key));
@@ -265,6 +276,19 @@ class BasicSettingsRuntime {
         );
       case BasicSettingsUnavailableCommand(:final String message):
         return BasicSettingsApplyResult(command: command, notice: message);
+    }
+  }
+
+  /// 「选中即收起」：写入成功后收起该行的选项区。
+  ///
+  /// Qt 的等价点是 NativeHudController.cpp:1652（fsr-quality）与 :1683（aa-mode）
+  /// 写入成功后的 `expandedPreference.clear()`。这里按「写入的正是当前展开行」
+  /// 判定：本面板的选项列表只会写它自己那一行（settings_row.dart:668 的命中串是
+  /// `actionFor(row) + choice.value`），因此与 Qt「选中下拉项就收起」等价；同时
+  /// 不会在其它行（如步进 `+/-`）写入成功时误收一个用户正在浏览的下拉。
+  void _collapseAfterWrite(String descriptorId) {
+    if (descriptorId.isNotEmpty && _expandedId == descriptorId) {
+      _expandedId = '';
     }
   }
 
