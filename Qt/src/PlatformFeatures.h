@@ -4,6 +4,18 @@
 
 // 平台特性宏
 namespace PlatformFeatures {
+#ifdef Q_OS_IOS
+bool discRotationAvailable();
+bool textScaleAvailable();
+#else
+inline constexpr bool discRotationAvailable() {
+    return true;
+}
+inline constexpr bool textScaleAvailable() {
+    return true;
+}
+#endif
+
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 inline constexpr bool GlobalShortcuts = true;
 #else
@@ -15,6 +27,11 @@ inline constexpr bool NativeAppleAudio = true;
 inline constexpr bool NativeAppleAudio = false;
 #endif
 inline constexpr bool SpatialAudio = NativeAppleAudio;
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
+inline constexpr bool InterfaceSounds = true;
+#else
+inline constexpr bool InterfaceSounds = false;
+#endif
 #ifdef Q_OS_WIN
 inline constexpr bool AutomaticTransition = true;
 #else

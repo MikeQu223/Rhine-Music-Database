@@ -7,12 +7,29 @@ ResponsiveHudCanvas::ResponsiveHudCanvas(Glyphs &glyphs, double scale, double h,
     ink = dark ? QJsonArray{.925, .933, .886, 1} : QJsonArray{.082, .110, .090, 1};
     muted = dark ? QJsonArray{.63, .68, .60, 1} : QJsonArray{.404, .431, .388, 1};
     line = dark ? QJsonArray{.23, .28, .24, 1} : QJsonArray{.741, .753, .702, 1};
-    paper = dark ? QJsonArray{.075, .110, .094, 1} : QJsonArray{.933, .925, .894, 1};
+    paper = paperColor(dark);
     surface = dark ? QJsonArray{.125, .165, .137, 1} : QJsonArray{.910, .902, .863, 1};
     raised = dark ? QJsonArray{.165, .208, .173, 1} : QJsonArray{.871, .875, .820, 1};
     amber = {.780, .608, .224, 1};
+    terminal = {.133, .165, .145, 1};
+    terminalText = {.929, .941, .875, 1};
     commands.append(QJsonArray{"save"});
     commands.append(QJsonArray{"scale", unit, unit});
+}
+QJsonArray ResponsiveHudCanvas::paperColor(bool dark) {
+    return dark ? QJsonArray{.075, .110, .094, 1} : QJsonArray{.933, .925, .894, 1};
+}
+void ResponsiveHudCanvas::setForeground(const QJsonObject &colors) {
+    const auto assign = [&](const char *key, QJsonArray &target) {
+        const auto value = colors.value(QLatin1String(key));
+        if (value.isArray() && value.toArray().size() >= 3) {
+            target = value.toArray();
+        }
+    };
+    assign("ink", ink);
+    assign("muted", muted);
+    assign("line", line);
+    assign("amber", amber);
 }
 QPair<int, int> ResponsiveHudCanvas::visibleRows(double top, double stride, int count) const {
     const int first = std::clamp(int(std::floor((m_clipTop - top) / stride)), 0, count);
@@ -25,11 +42,29 @@ void ResponsiveHudCanvas::fill(QRectF r, QJsonArray c) {
     }
     commands.append(QJsonArray{"fill", c, r.x(), r.y(), r.width(), r.height()});
 }
+void ResponsiveHudCanvas::ellipseOutline(QRectF r, QJsonArray c, double width) {
+    commands.append(QJsonArray{"ellipse-stroke", c, r.x(), r.y(), r.width(), r.height(), width});
+}
 void ResponsiveHudCanvas::border(QRectF r, QJsonArray c) {
     fill({r.x(), r.y(), r.width(), .7}, c);
     fill({r.x(), r.bottom(), r.width(), .7}, c);
     fill({r.x(), r.y(), .7, r.height()}, c);
     fill({r.right(), r.y(), .7, r.height()}, c);
+}
+void ResponsiveHudCanvas::save() {
+    commands.append(QJsonArray{"save"});
+}
+void ResponsiveHudCanvas::restore() {
+    commands.append(QJsonArray{"restore"});
+}
+void ResponsiveHudCanvas::alpha(double opacity) {
+    commands.append(QJsonArray{"alpha", opacity});
+}
+void ResponsiveHudCanvas::translate(double x, double y) {
+    commands.append(QJsonArray{"translate", x, y});
+}
+void ResponsiveHudCanvas::clip(QRectF rect) {
+    commands.append(QJsonArray{"clip", rect.x(), rect.y(), rect.width(), rect.height()});
 }
 void ResponsiveHudCanvas::text(QString v, double x, double y, double size, double width, QString weight,
                                QJsonArray c) {
@@ -38,12 +73,39 @@ void ResponsiveHudCanvas::text(QString v, double x, double y, double size, doubl
     }
 
     if (m_glyphs.width(v, size, weight) > width) {
+        const auto original = v;
         while (!v.isEmpty() && m_glyphs.width(v + "…", size, weight) > width) {
             v.chop(1);
         }
-        v += "…";
+        if (v != original) {
+            const auto boundary = v.lastIndexOf(' ');
+            if (boundary > 0) {
+                v = v.left(boundary).trimmed();
+            }
+            v += "…";
+        }
     }
     commands.append(QJsonArray{"text", v, x, y, size, weight, 0, c.isEmpty() ? ink : c});
+}
+void ResponsiveHudCanvas::blurText(QString v, double x, double y, double size, double width, QString weight,
+                                   QJsonArray c, double radius) {
+    if ((m_content && (y + size < m_clipTop || y > contentBottom)) || v.isEmpty() || width <= 0) {
+        return;
+    }
+    if (m_glyphs.width(v, size, weight) > width) {
+        const auto original = v;
+        while (!v.isEmpty() && m_glyphs.width(v + "…", size, weight) > width) {
+            v.chop(1);
+        }
+        if (v != original) {
+            const auto boundary = v.lastIndexOf(' ');
+            if (boundary > 0) {
+                v = v.left(boundary).trimmed();
+            }
+            v += "…";
+        }
+    }
+    commands.append(QJsonArray{"blur-text", v, x, y, size, weight, 0, c.isEmpty() ? ink : c, radius});
 }
 void ResponsiveHudCanvas::rightText(QString v, double right, double y, double size, QString weight,
                                     QJsonArray color) {
@@ -95,6 +157,9 @@ void ResponsiveHudCanvas::icon(QString name, double x, double y, double size, QJ
         {"song-heart", "M 12 21 C 8 18 2 14 2 8 C 2 2 9 1 12 5 C 15 1 22 2 22 8 C 22 14 16 18 12 21 Z"},
         {"queue-note",
          "M 2 5 L 18 5 M 2 12 L 13 12 M 2 19 L 10 19 M 21 5 L 21 17 C 21 23 13 23 13 19 C 13 15 19 15 21 17"},
+        {"comment",
+         "M 4 3 H 20 Q 22 3 22 5 V 15 Q 22 17 20 17 H 10 L 5 21 V 17 H 4 Q 2 17 2 15 V 5 Q 2 3 4 3 "
+         "Z M 7 8 H 17 M 7 12 H 14"},
         {"lyrics-lines", "M 3 5 L 21 5 M 3 11 L 15 11 M 3 17 L 18 17"},
         {"queue", "M 3 5 L 21 5 M 3 10 L 21 10 M 3 15 L 12 15 M 17 14 L 22 18 L 17 22 Z"},
         {"volume", "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z M 15 8 C 17 10 17 14 15 16 M 18 5 C 22 9 22 "
@@ -106,7 +171,8 @@ void ResponsiveHudCanvas::icon(QString name, double x, double y, double size, QJ
         {"heart", "M 12 24 L 0 12 L 0 5 L 5 0 L 10 0 L 12 3 L 14 0 L 19 0 L 24 5 L 24 12 Z"},
         {"close", "M 6 6 L 18 18 M 6 18 L 18 6"},
         {"user", "M 16 6 C 16 12 8 12 8 6 C 8 0 16 0 16 6 Z M 4 22 C 4 12 20 12 20 22"},
-        {"more", "M 5 12 L 6 12 M 11 12 L 12 12 M 17 12 L 18 12"}};
+        {"more", "M 5 12 L 6 12 M 11 12 L 12 12 M 17 12 L 18 12"},
+        {"sort", "M 4 6 L 20 6 M 7 12 L 17 12 M 10 18 L 14 18"}};
     commands.append(QJsonArray{"save"});
     commands.append(QJsonArray{"translate", x, y});
     commands.append(QJsonArray{"scale", size / 24, size / 24});
@@ -122,6 +188,11 @@ void ResponsiveHudCanvas::icon(QString name, double x, double y, double size, QJ
 void ResponsiveHudCanvas::image(QString key, QRectF r) {
     if (!key.isEmpty() && (!m_content || (r.bottom() > m_clipTop && r.top() < contentBottom))) {
         commands.append(QJsonArray{"image", key, r.x(), r.y(), r.width(), r.height()});
+    }
+}
+void ResponsiveHudCanvas::roundedImage(QString key, QRectF r, double radius) {
+    if (!key.isEmpty() && (!m_content || (r.bottom() > m_clipTop && r.top() < contentBottom))) {
+        commands.append(QJsonArray{"rounded-image", key, r.x(), r.y(), r.width(), r.height(), radius});
     }
 }
 void ResponsiveHudCanvas::hit(QRectF r, QString action, QString label) {
@@ -157,6 +228,27 @@ void ResponsiveHudCanvas::button(QRectF r, QString title, QString action, bool p
     text(title, r.x() + 12, r.y() + (r.height() - 13) / 2 - 1, 13, r.width() - 24,
          primary ? "demibold" : "regular", primary ? QJsonArray{.09, .125, .08, 1} : ink);
     hit(r, action, title);
+}
+void ResponsiveHudCanvas::actionButton(QRectF r, QString iconName, QString title, QString action,
+                                       bool primary, bool selected, bool enabled) {
+    if (primary && enabled) {
+        fill(r, terminal);
+    } else {
+        border(r, line);
+    }
+    if (selected && enabled) {
+        fill({r.x() + 8, r.bottom() - 2, r.width() - 16, 2}, amber);
+    }
+    QJsonArray contentColor = muted;
+    if (enabled) {
+        contentColor = primary ? terminalText : ink;
+    }
+    icon(iconName, r.x() + 14, r.y() + (r.height() - 16.) / 2., 16, contentColor);
+    text(title, r.x() + 38, r.y() + (r.height() - 12.) / 2. - 1, 12, std::max(0., r.width() - 48.),
+         primary && enabled ? "demibold" : "regular", contentColor);
+    if (enabled) {
+        hit(r, action, title);
+    }
 }
 void ResponsiveHudCanvas::chip(QRectF r, QString title, QString action, bool selected) {
     if (selected) {

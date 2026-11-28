@@ -8,9 +8,11 @@
 #include "MusicLibrary.h"
 #include "SettingsSchema.h"
 #include "UiMotion.h"
+#include "fg/FgConfig.h"
 #include <QCache>
 #include <QPointF>
 #include <QRectF>
+#include <QTimer>
 #include <QtGlobal>
 #include <map>
 #include <optional>
@@ -28,6 +30,7 @@ struct HudSceneActions {
 };
 
 class DiscoverArtwork;
+class UiSoundFeedback;
 
 class NativeHud : public QObject {
     Q_OBJECT
@@ -63,8 +66,10 @@ class NativeHud : public QObject {
     void wheel(double x, double y, double delta, std::optional<int> steps = std::nullopt,
                std::optional<double> distance = std::nullopt);
     void form(QJsonObject fields);
-    void openModal(QString kind);
+    void openModal(QString kind, bool returning = false);
     void closeModal();
+    void playSurfaceSound(bool opened);
+    void playStartupSound();
     void setQuery(QString value);
     // ！？ 325 ？！
     void openHiddenVideo();
@@ -85,18 +90,21 @@ class NativeHud : public QObject {
     QRectF detailBounds(double width) const;
     Layout containerLayout(double width) const;
     QJsonArray commands;
+#ifdef Q_OS_ANDROID
     /// 分层切分点：commands 里 [0, staticCommandCount()) 是静态前缀（遮罩 / 品牌 /
     /// 导航 / footer），其余是每帧可能变化的动态条带。0 表示这帧不分层
     /// （boot 启动动画、viewer 全屏播放页）。
     int staticCommandCount() const {
         return m_staticCommands;
     }
+#endif
     QJsonArray hits;
     QJsonObject frame;
     QString tab = "overview";
     QString modal;
     QString pluginManagerMessage;
     QString pluginDetailId;
+    QJsonObject pluginInstall;
     QString query;
     QString formKind;
     QString formPID;
@@ -154,7 +162,10 @@ class NativeHud : public QObject {
     // 清除缓存后的结果提示；重新打开设置页时清空。
     QString cacheMessage;
     QString storageUsage;
+    QString sentryDiagnosticMessage;
+    bool sentryDiagnosticBusy = false;
     void refreshStorageUsage();
+    void runSentryDiagnostic();
     // 从主设置页进入桌面歌词页时保留原滚动位置。
     double settingsReturnScroll = 0;
     // 桌面歌词样式页使用独立滚动区。
@@ -177,10 +188,12 @@ class NativeHud : public QObject {
     bool startupAnimation = false;
     bool discRotation = false;
     bool skipDetailOnSwitch = false;
-    bool vsync = false;
+    bool vsync = RhineFg::DefaultVSyncEnabled;
     int archiveMaskStrength = 0;
     bool closing = false;
     bool lyricsMode = false;
+    bool lyricsControlsVisible = true;
+    static constexpr int LyricsControlsHideMs = 3400;
     bool commentsMode = false;
     QString commentsReturnTab = "overview";
     QString commentsTrackKey;
@@ -196,11 +209,19 @@ class NativeHud : public QObject {
     bool m_playMorphTarget = false;
     bool m_playMorphReady = false;
     bool m_boxedPlayButton = false;
+    double m_interfaceScale = 1.;
+    double m_appliedInterfaceScale = 1.;
+    double textScale() const {
+        return m_appliedInterfaceScale;
+    }
     double playMorph(double time) const;
     /// 进入 detail 的真实墙钟时刻（QDateTime 毫秒）。HUD 淡入不能只依赖
     /// frame["detail"]：那个值来自 m_animationTime 伪时钟，引擎休眠时会永久停住。
     qint64 m_detailEnterWallMs = -1;
     UiMotion::SurfaceMotion motion;
+    UiMotion::SurfaceMotion m_playerModeMotion;
+    UiMotion::SurfaceMotion m_lyricsControlsMotion;
+    bool m_playerModeTarget = false;
     std::optional<QRectF> playerBounds;
     std::optional<QRectF> playerSeekRect;
     std::optional<QRectF> playerVolumeRect;
@@ -208,6 +229,7 @@ class NativeHud : public QObject {
   signals:
     void localImportRequested(bool folder);
     void pluginImportRequested();
+    void pluginPackageRequested();
     void mvRequested();
 
   private:
@@ -242,9 +264,12 @@ class NativeHud : public QObject {
     Host *m_host;
     Glyphs *m_glyphs;
     MusicLibrary *m_music;
+#ifdef Q_OS_ANDROID
     /// commands 的静态前缀长度，见 public 区 staticCommandCount()。
     int m_staticCommands = 0;
+#endif
     HudSceneActions m_scene;
+    UiSoundFeedback *m_uiSounds = nullptr;
     quint64 m_searchGeneration = 0;
     // ！？ 325 ？！
     QString m_secretKeys;
@@ -265,6 +290,8 @@ class NativeHud : public QObject {
     DiscoverArtwork *m_detailArtwork = nullptr;
     DiscoverArtwork *m_queueArtwork = nullptr;
     QString m_discoverScrollScope;
+    std::optional<bool> m_discoverCompactLayout;
+    QString m_pendingDiscoverSection;
     QString m_songQueueFeedbackKey;
     QHash<QString, QString> m_songQueueFeedback;
     // 每个按钮独立计时，重复点击重启计时器；HUD 销毁时自动取消回调。
@@ -279,12 +306,47 @@ class NativeHud : public QObject {
     QString m_playlistFeedbackKey;
     QHash<QString, QString> m_playlistFeedback;
     QHash<QString, QTimer *> m_playlistFeedbackTimers;
+    QTimer m_lyricsControlsTimer;
     QString m_sortContainerKey;
     QJsonArray m_sortTracks;
     QString m_sortField;
     QString m_trackFilter;
     int m_detailSearchCursor = -1;
     QVector<int> m_trackOrder;
+    struct PlaylistSearchScope {
+        QString key;
+        QString id;
+        QString title;
+        std::shared_ptr<MusicDirectory> directory;
+        int lane = -1;
+        QString provider;
+        quint64 account = 0;
+    };
+    std::optional<PlaylistSearchScope> m_playlistSearchScope;
+    QVector<int> m_playlistSearchOrder;
+    QString m_playlistSearchQuery;
+    QString m_playlistSearchStatus;
+    int m_playlistSearchRequestedCursor = -1;
+    int m_playlistSearchLoaded = 0;
+    int m_playlistSearchTotal = 0;
+    bool m_playlistSearchPagePending = false;
+    bool m_playlistSearchLoadDispatched = false;
+    bool m_playlistSearchLoadFailed = false;
+    bool m_playlistSearchLoading = false;
+    bool m_playlistSearchComplete = false;
+    QString m_likedArchiveSort = "none";
+    QJsonArray m_likedArchiveRows;
+    QJsonArray m_likedArchiveRawIndices;
+    bool m_likedArchiveCacheDirty = true;
+    bool m_likedSortLoading = false;
+    int m_likedSortRequestedCount = -1;
+    bool isLikedArchive() const;
+    void continueLikedSort();
+    bool isPlaylistSearchScoped() const;
+    void openPlaylistSearch();
+    void clearPlaylistSearchScope();
+    void refreshPlaylistSearchResults();
+    void ensurePlaylistSearchLoaded();
     QString m_rowsKey;
     QJsonArray m_rowsSource;
     QVector<Row> m_rows;
@@ -293,12 +355,17 @@ class NativeHud : public QObject {
     ResponsiveHudLayout m_responsive;
     ResponsiveHudTransition m_mobileTransition;
     QJsonObject sourceState() const;
-    void drawMobile(double time, const QString &scope);
+    void drawMobile(double time, const QString &scope, double stageWidth);
     ResponsiveHudContent::Model *m_contentSink = nullptr;
     QVector<ResponsiveHudContent::Item> auxiliaryContent();
     void modalBody(double x, double y, double usable);
     bool m_modalControls = false;
     QJsonObject m_lyricsDocument;
+    QJsonObject m_lyricsColors;
+    QJsonObject m_lyricsColorFrom;
+    QJsonObject m_lyricsColorTarget;
+    QString m_lyricsColorCoverKey;
+    double m_lyricsColorStart = -1;
     double m_lyricsWidth = 0;
     QVector<LyricRow> m_lyricsLayout;
     double m_lyricsScroll = 0;
@@ -309,6 +376,9 @@ class NativeHud : public QObject {
     std::optional<UiMotion::ReelCurve> m_lyricsCurve;
     int m_lyricsPlainOffset = 0;
     void finishPage();
+    void updateLyricsColors(double time);
+    void revealLyricsControls();
+    void suspendLyricsControls();
     void musicAction(const QStringList &parts, const QString &action);
     void playerAction(const QStringList &parts);
     QJsonArray ink() const;
@@ -322,6 +392,8 @@ class NativeHud : public QObject {
     void fill(double x, double y, double width, double height, QJsonArray color = {});
     void text(QString value, double x, double y, double size, QString weight = "regular", double tracking = 0,
               QJsonArray color = {});
+    void blurText(QString value, double x, double y, double size, QString weight = "regular",
+                  double tracking = 0, QJsonArray color = {}, double radius = 1.6);
     void aligned(QString value, double x, double y, double size, QString weight = "regular",
                  double tracking = 0);
     QString fit(QString value, double size, double width, QString weight = "regular");
@@ -399,6 +471,8 @@ class NativeHud : public QObject {
     void platformChoices(double x, double y, double width, bool expanded = false);
     void platformPanel(double x, double y, double width);
     void pluginsPanel(double x, double y, double width);
+    void pluginInstallPanel(double x, double y, double width);
+    QStringList pluginInstallLines() const;
     void pluginDetailPanel(double x, double y, double width);
     void settingsPanel(double x, double y, double width);
     void paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll);
@@ -409,6 +483,10 @@ class NativeHud : public QObject {
     void refreshDesktopLyricsAppearance();
     void desktopLyricsPanel(double x, double y, double width);
     void applyDesktopLyricsAction(const QString &value);
+#ifdef Q_OS_MACOS
+    void menuBarLyricsPanel(double x, double y, double width);
+    void applyMenuBarLyricsAction(const QString &value);
+#endif
     void qualityPanel(double x, double y, double width);
     void qualityChoice(const QString &id, int number, double x, double y, double width, bool featured);
     void logo(double x, double y, double width);

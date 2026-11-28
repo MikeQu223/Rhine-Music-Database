@@ -1,4 +1,6 @@
 #include "BridgeProcess.h"
+#include "Host.h"
+#include "PluginInstaller.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
@@ -6,8 +8,14 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <functional>
+
+bool disconnectIOSBridgeForTest();
+bool replaceIOSBridgeConnectionForTest(QEventLoop *loop, bool recoverInBackground,
+                                       std::function<void(bool)> complete);
 
 namespace {
 /** 启动一次会话并发送单条请求；超时或传输失败时返回空对象。 */
@@ -43,6 +51,53 @@ QJsonObject exchange(BridgeProcess &bridge, const QString &root, const QString &
     return QJsonDocument::fromJson(output.trimmed()).object();
 }
 
+/** 确认新连接接管成功，或在保持后台时丢弃不响应的连接。 */
+bool checkTransportTakeover(bool recoverInBackground) {
+    QEventLoop loop;
+    bool completed = false;
+    bool replaced = false;
+    const auto complete = [guard = QPointer(&loop), &completed, &replaced](bool ok) {
+        if (guard) {
+            completed = true;
+            replaced = ok;
+            guard->quit();
+        }
+    };
+    if (!replaceIOSBridgeConnectionForTest(&loop, recoverInBackground, complete)) {
+        return false;
+    }
+    if (!completed) {
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return replaced;
+}
+
+/** 通过 Host 打断已发送的只读请求，确认调用者直接收到重试结果。 */
+bool checkInterruptedHostRequest(const QString &root, const QString &temporary) {
+    Host host(root, false, nullptr, false, nullptr, temporary + "/reconnect-cache.sqlite");
+    const auto request = [&](const QString &content, bool reset) {
+        QEventLoop loop;
+        int replies = 0;
+        bool success = false;
+        host.requestJson("/local/lyrics", {{"content", content}}, [&](QJsonObject reply, QString error) {
+            ++replies;
+            success = error.isEmpty() && reply["body"].toObject()["code"].toInt() == 200;
+            loop.quit();
+        });
+        const bool disconnected = !reset || disconnectIOSBridgeForTest();
+        if (replies == 0) {
+            QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        if (replies == 0) {
+            host.shutdown();
+        }
+        return disconnected && replies == 1 && success;
+    };
+    return request(QStringLiteral("启动"), false) && request(QStringLiteral("断线后重试"), true);
+}
+
 /** 把随包 fixture 插件复制进用户插件目录，复现市场安装后的目录布局。 */
 bool installFixturePlugin(const QString &root, const QString &plugins) {
     const auto fixture = root + "/MusicBridge/plugins/sdk/fixtures/plugins/alpha";
@@ -55,6 +110,33 @@ bool installFixturePlugin(const QString &root, const QString &plugins) {
         }
     }
     return true;
+}
+
+/** 安装在初始化回调里同步复验，回环通道必须能接收下一条回复。 */
+bool checkPluginControlFollowup(const QString &root, const QString &plugins, const QString &scratch) {
+    QEventLoop loop;
+    const auto directory = plugins + "/alpha";
+    const QJsonObject initialize{{"control", "plugins.initialize"},
+                                 {"path", directory},
+                                 {"scratchPath", scratch}};
+    bool completed = false;
+    bool ok = false;
+    PluginInstaller::run(&loop, root, initialize, [&](QJsonObject result, QString error) {
+        if (error.isEmpty() && result["initialized"].toBool()) {
+            const auto inspected = PluginInstaller::runSynchronously(
+                root, {{"control", "plugins.inspect"}, {"path", directory}}, error);
+            ok = error.isEmpty() && inspected["manifest"].toObject()["id"] == "alpha";
+        }
+        if (!ok) {
+            qWarning().noquote() << "iOS plugin control follow-up failed:" << error;
+        }
+        completed = true;
+        loop.quit();
+    });
+    if (!completed) {
+        loop.exec();
+    }
+    return ok;
 }
 }
 
@@ -79,11 +161,24 @@ bool runIOSBridgeChecks(const QString &root) {
             break;
         }
     }
+    for (const bool recoverInBackground : {false, true}) {
+        if (!ok) {
+            break;
+        }
+        const bool replaced = checkTransportTakeover(recoverInBackground);
+        const auto response = exchange(bridge, root, temporary.path(), {}, lyricsRequest);
+        ok = replaced && response["id"] == "embedded-check" &&
+             response["body"].toObject()["code"].toInt() == 200;
+        qInfo() << (recoverInBackground ? "iOS bridge recovery without foreground activation:"
+                                        : "iOS embedded bridge authenticated takeover:")
+                << (ok ? "passed" : "FAILED");
+    }
     // 市场插件装在数据目录；内嵌运行时必须按宿主传入的用户插件根发现并加载同一个包。
     const auto plugins = temporary.path() + "/plugins";
     QJsonObject pluginResponse;
     ok &= installFixturePlugin(root, plugins);
     if (ok) {
+        ok &= checkPluginControlFollowup(root, plugins, temporary.path());
         const QJsonObject pluginRequest{{"id", "plugin-check"},
                                         {"route", "/native/alpha/search"},
                                         {"params", QJsonObject{{"args", QJsonArray{"embedded", "song"}}}}};
@@ -91,6 +186,10 @@ bool runIOSBridgeChecks(const QString &root) {
             exchange(bridge, root, temporary.path(), {{"RHINE_USER_PLUGINS", plugins}}, pluginRequest);
         ok &= pluginResponse["id"] == "plugin-check" &&
               pluginResponse["body"].toObject()["code"].toInt() == 200;
+    }
+    if (ok) {
+        ok = checkInterruptedHostRequest(root, temporary.path());
+        qInfo() << "iOS Host request retry after disconnect:" << (ok ? "passed" : "FAILED");
     }
     if (!ok) {
         qInfo().noquote() << "iOS bridge response:"

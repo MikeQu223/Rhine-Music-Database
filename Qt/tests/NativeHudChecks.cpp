@@ -1,3 +1,4 @@
+#include <QEventLoop>
 #include "NativeHud.h"
 #include "AppStorage.h"
 #include "ProviderRegistry.h"
@@ -6,6 +7,12 @@
 #include "fg/FgConfig.h"
 #include "NativeApplication.h"
 #include "NativeCards.h"
+#ifdef Q_OS_MACOS
+#include "MacMenuBarSettings.h"
+#endif
+#if RHINE_SENTRY
+#include "SentryTelemetry.h"
+#endif
 #include <cstring>
 #include "MusicData.h"
 #include "MusicDiscover.h"
@@ -114,7 +121,6 @@ bool checkSettingsSchema() {
             return false;
         }
     }
-
     QStringList audio{"quality"};
     if constexpr (PlatformFeatures::AutomaticTransition) {
         audio.append("apple-smart-transition");
@@ -127,14 +133,21 @@ bool checkSettingsSchema() {
     audio.append("audio-exclusive");
 #endif
     audio.append("alternative");
+    QStringList preferences{"theme", "text-scale", "archive-mask", "play-button-style"};
+    if constexpr (PlatformFeatures::InterfaceSounds) {
+        preferences.append("ui-sounds");
+    }
+    preferences.append({"window", "close-behavior", "startup-animation", "replay", "official-player"});
     const QVector<QPair<SettingsSchema::SectionId, QStringList>> expectedRows{
         {SettingsSchema::SectionId::Audio, audio},
         {SettingsSchema::SectionId::Playback,
-         {"desktop-lyrics", "global-shortcuts-settings", "single-play-mode", "detail-autoplay",
+         {"desktop-lyrics",
+#ifdef Q_OS_MACOS
+          "menu-bar-lyrics",
+#endif
+          "global-shortcuts-settings", "single-play-mode", "detail-autoplay",
           "skip-detail-on-switch"}},
-        {SettingsSchema::SectionId::Preferences,
-         {"theme", "archive-mask", "play-button-style", "window", "close-behavior", "startup-animation", "replay",
-          "official-player"}},
+        {SettingsSchema::SectionId::Preferences, preferences},
         {SettingsSchema::SectionId::Rendering,
          {"graphics-backend", "gpu-index", "vsync", "render-scale", "aa-mode", "aa-scale", "msaa",
           "fsr-quality", "fsr-sharpness", "fg", "motion"}},
@@ -150,11 +163,76 @@ bool checkSettingsSchema() {
 
     SettingsSchema::SettingsContext context;
     const auto *theme = SettingsSchema::find("theme");
+    const auto *textScale = SettingsSchema::find("text-scale");
     const auto *transition = SettingsSchema::find("apple-smart-transition");
     if (!theme || SettingsSchema::resolvedDefault(*theme, context) != "system" ||
+        SettingsSchema::choices(*theme, context).size() != 3 ||
+        SettingsSchema::normalize(*theme, context, "system") != "system" ||
+        SettingsSchema::displayLabel(*theme, context) != QStringLiteral("跟随系统") ||
         (transition && SettingsSchema::resolvedDefault(*transition, context) != "on")) {
-        qCritical() << "Settings defaults did not adopt system theme and enabled transitions";
+        qCritical() << "界面配色未恢复系统选项或播放过渡未默认启用";
         return false;
+    }
+    if (!textScale || textScale->binding.preferenceKey != "text-scale" ||
+        SettingsSchema::resolvedDefault(*textScale, context) != "100" ||
+        SettingsSchema::choices(*textScale, context).size() != 4 ||
+        SettingsSchema::normalize(*textScale, context, "invalid") != "100" ||
+        SettingsSchema::normalize(*textScale, context, "200") != "130" ||
+        !Host::isPreferenceKey("text-scale")) {
+        qCritical() << "Interface scale preference is missing its default, choices, migration, or key";
+        return false;
+    }
+    const auto *mask = SettingsSchema::find("archive-mask");
+    const auto *debug = SettingsSchema::find("debug-mode");
+    const auto *vsync = SettingsSchema::find("vsync");
+#ifdef Q_OS_ANDROID
+    constexpr bool expectedVSync = false;
+#else
+    constexpr bool expectedVSync = true;
+#endif
+    if (!vsync || SettingsSchema::resolvedDefault(*vsync, context) != (expectedVSync ? "on" : "off") ||
+        SettingsSchema::read(*vsync, context).boolean != expectedVSync ||
+        RhineFg::windowVSyncEnabled({}) != expectedVSync ||
+        !RhineFg::windowVSyncEnabled(QStringLiteral("on")) ||
+        RhineFg::windowVSyncEnabled(QStringLiteral("off"))) {
+        qCritical() << "垂直同步默认值或已保存设置不符合平台约定";
+        return false;
+    }
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    constexpr bool debugModeVisible = true;
+#else
+    constexpr bool debugModeVisible = false;
+#endif
+#if RHINE_SENTRY
+    const bool debugModeEnabled = !RhineSentry::enabled();
+#else
+    constexpr bool debugModeEnabled = true;
+#endif
+    if (!mask || SettingsSchema::resolvedDefault(*mask, context) != "0" || context.archiveMaskStrength != 0 ||
+        !debug || SettingsSchema::resolvedDefault(*debug, context) != "off" ||
+        SettingsSchema::visible(*debug, context) != debugModeVisible ||
+        SettingsSchema::enabled(*debug, context) != debugModeEnabled) {
+        qCritical() << "Right mask default or telemetry-gated debug mode settings are invalid";
+        return false;
+    }
+    if constexpr (PlatformFeatures::InterfaceSounds) {
+        const auto *sounds = SettingsSchema::find("ui-sounds");
+        if (!sounds || SettingsSchema::displayLabel(*sounds, context) != QStringLiteral("开启")) {
+            qCritical() << "Interface sounds preference lost its enabled label";
+            return false;
+        }
+        const auto options = SettingsSchema::choices(*sounds, context);
+        if (options.size() != 2 || options.at(0).value != "off" ||
+            options.at(0).label != QStringLiteral("关闭") || options.at(1).value != "on" ||
+            options.at(1).label != QStringLiteral("开启")) {
+            qCritical() << "Interface sounds preference has missing or invalid dropdown choices";
+            return false;
+        }
+        if (!SettingsSchema::read(*sounds, context).boolean ||
+            SettingsSchema::switchTarget(*sounds, context) != "off" || !Host::isPreferenceKey("ui-sounds")) {
+            qCritical() << "Interface sounds preference did not default to on";
+            return false;
+        }
     }
 
     SettingsSchema::SettingDescriptor title;
@@ -232,7 +310,7 @@ MusicLibrary *createTestMusicLibrary(Host *host, const QString &provider, const 
     music->keyword = "本地";
     music->loginStatus = "等待确认";
     music->coverImage.clear();
-    music->likedIDs = QJsonArray{"1"};
+    music->replaceLikedIDs(QJsonArray{"1"});
 
     QJsonArray songs;
     for (int index = 1; index <= 20; ++index) {
@@ -284,7 +362,9 @@ bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &conten
                               track(4, "A2", "", "A")};
     if (MusicData::sortOrder(original, "title") != QVector<int>{2, 3, 1, 0} ||
         MusicData::sortOrder(original, "album") != QVector<int>{1, 2, 0, 3} ||
-        MusicData::sortOrder(original, "artist") != QVector<int>{2, 3, 1, 0}) {
+        MusicData::sortOrder(original, "artist") != QVector<int>{2, 3, 1, 0} ||
+        MusicData::searchOrder(original, "A2") != QVector<int>{2, 3} ||
+        MusicData::searchOrder(original, "", "title") != QVector<int>{2, 3, 1, 0}) {
         qCritical() << "Stable natural sorting or missing-name placement failed";
         return false;
     }
@@ -424,6 +504,108 @@ bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &conten
     if (hud.state()["sortLoading"].toBool() || pages != beforeClose ||
         hasAction(hud.hits, "music:sort-menu") || hasAction(hud.hits, "music:sort:library:title")) {
         qCritical() << "Library exposed sorting controls or kept loading a closed detail page";
+        return false;
+    }
+    return true;
+}
+
+/** 竖屏歌单搜索只限定当前目录，结果播放沿用完整歌单队列并保持排序不改队列。 */
+bool checkMobilePlaylistActions(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    Host host(root, true);
+    std::unique_ptr<MusicLibrary> music(createTestMusicLibrary(&host, hudTestProvider(), content));
+    const auto track = [](int id, QString title) {
+        auto value = song(id);
+        value["title"] = title;
+        value["album"] = "Archive";
+        value["artist"] = "Artist";
+        value["provider"] = hudTestProvider();
+        return value;
+    };
+    const QJsonArray songs{track(1, "Alpha"), track(2, "Remote Alpha"), track(3, "Last")};
+    QJsonArray ids;
+    for (const auto &value : songs) {
+        ids.append(value.toObject()["id"]);
+    }
+    auto directory = std::make_shared<MusicDirectory>();
+    directory->item = MusicData::item("playlist", "88", "核心歌单");
+    directory->item["trackCount"] = songs.size();
+    directory->songs = songs;
+    directory->ids = ids;
+    directory->cursor = ids.size();
+    directory->parentLane = 2;
+    music->directory = directory;
+    music->current = directory->item;
+    music->tracks = songs;
+    music->trackIDs = ids;
+    music->trackCursor = ids.size();
+    music->selectedLane = 2;
+    music->player.queue.replace(songs);
+    music->player.current = songs.first().toObject();
+    music->player.queue.select(0);
+    host.fixture = [songs](QString route, QJsonObject) {
+        QJsonValue value;
+        if (route.endsWith("/songs")) {
+            value = songs;
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", value}}}};
+    };
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    scene.pointer = [](QString, double, double, double) {};
+    NativeHud hud(&host, &glyphs, music.get(), scene);
+    hud.reduced = true;
+    const QJsonObject frame{{"mode", "archive"}, {"detail", 1}, {"selected", 0}};
+    music->frame = frame;
+    constexpr double width = 393. * 1080 / 852;
+    hud.draw(frame, width, 1);
+    if (hud.state()["archiveKind"].toString() != "playlist" || !hasAction(hud.hits, "mobile:play-archive") ||
+        !hasAction(hud.hits, "mobile:playlist-search") || !hasAction(hud.hits, "mobile:playlist-sort")) {
+        qCritical() << "Mobile playlist toolbar is incomplete";
+        return false;
+    }
+
+    const auto queueBeforeSort = music->player.queue.items();
+    hud.action("mobile:playlist-sort");
+    hud.draw(frame, width, 2);
+    if (music->directory->sortField != "title" || music->player.queue.items() != queueBeforeSort) {
+        qCritical() << "Playlist sorting changed playback queue";
+        return false;
+    }
+
+    music->keyword = "global";
+    const auto globalResults = music->lists[0];
+    hud.action("mobile:playlist-search");
+    hud.draw(frame, width, 3);
+    hud.setQuery("Remote");
+    hud.draw(frame, width, 4);
+    if (!hud.state()["playlistSearchScoped"].toBool() || !hud.state()["playlistSearchComplete"].toBool() ||
+        !hasAction(hud.hits, "music:result:0:2") || music->keyword != "global" ||
+        music->lists[0] != globalResults) {
+        qCritical() << "Playlist-scoped search leaked global state or missed its result";
+        return false;
+    }
+    const auto expectedQueue = music->directory->orderedSongs();
+    hud.action("music:result:0:2");
+    QCoreApplication::processEvents();
+    if (music->player.current["id"] != "2" || music->player.queue.items() != expectedQueue ||
+        music->player.queue.index() != 2) {
+        qCritical() << "Playlist search result did not use the complete playlist queue";
+        return false;
+    }
+
+    hud.draw(frame, width, 5);
+    music->directory.reset();
+    music->selectedLane = 1;
+    music->columns[1] = "收藏的歌曲";
+    music->lists[1] = songs;
+    music->totals[1] = songs.size();
+    music->hasMore[1] = false;
+    music->current = songs.first().toObject();
+    music->changed();
+    hud.draw(frame, width, 6);
+    if (!hasAction(hud.hits, "mobile:play-liked") || !hasAction(hud.hits, "mobile:playlist-search") ||
+        !hasAction(hud.hits, "mobile:playlist-sort")) {
+        qCritical() << "Liked archive depended on its display label";
         return false;
     }
     return true;
@@ -662,7 +844,47 @@ bool checkSupersamplingSettings(Host &host, Glyphs &glyphs, const QJsonObject &c
     qputenv("RHINE_SUPERSAMPLE", "2");
     MusicLibrary music(&host, content);
     NativeHud hud(&host, &glyphs, &music, {});
+    if (hud.archiveMaskStrength != 0) {
+        qCritical() << "Right mask must start disabled without a saved preference";
+        return false;
+    }
+    hud.archiveMaskStrength = 50;
+    const bool wasOffline = host.offline;
+    host.offline = false;
+    const auto restoreOffline = qScopeGuard([&host, wasOffline] { host.offline = wasOffline; });
+    host.setPreference("debug-mode", "on");
     hud.action("settings:restore-defaults");
+    const bool debugModeDisabled = host.preference("debug-mode") == "off";
+    if (hud.archiveMaskStrength != 0) {
+        qCritical() << "Restoring defaults must disable the right mask";
+        return false;
+    }
+    if (!debugModeDisabled) {
+        qCritical() << "Restoring defaults must disable debug mode";
+        return false;
+    }
+#if RHINE_SENTRY
+    const auto *debugSetting = SettingsSchema::find("debug-mode");
+    SettingsSchema::SettingsContext debugContext;
+    debugContext.host = &host;
+    const bool debugModeEnabled = debugSetting && SettingsSchema::enabled(*debugSetting, debugContext);
+    if (!debugModeEnabled) {
+        host.setPreference("debug-mode", "on");
+        hud.action("debug-mode");
+        if (host.preference("debug-mode") != "off") {
+            qCritical() << "Enabled telemetry must force debug mode off";
+            return false;
+        }
+    } else {
+        host.setPreference("debug-mode", "off");
+        hud.action("debug-mode");
+        if (host.preference("debug-mode") != "on") {
+            qCritical() << "Disabled telemetry must leave debug mode editable";
+            return false;
+        }
+        host.setPreference("debug-mode", "off");
+    }
+#endif
     return qEnvironmentVariable("RHINE_RENDER_SCALE") == SettingsSchema::resolvedDefault(*scale, context) &&
            qgetenv("RHINE_AA_MODE") == "off";
 }
@@ -687,8 +909,8 @@ bool checkPlayButtonStyles(Glyphs &glyphs) {
         const auto play = draw(0);
         const auto transition = draw(0.5);
         const auto pause = draw(1);
-        if ((play.pixelColor(3, 3).alpha() == 255) != boxed || play == pause ||
-            transition == play || transition == pause) {
+        if ((play.pixelColor(3, 3).alpha() == 255) != boxed || play == pause || transition == play ||
+            transition == pause) {
             qCritical() << "Play button style, endpoints or in-between frame regressed" << boxed;
             return false;
         }
@@ -786,6 +1008,33 @@ bool checkPlayerBar(Glyphs &glyphs) {
         return false;
     }
     return true;
+}
+
+/** 独立 Qt 在减少动效时也应在手势尚未释放的情况下跟随横拖切列。 */
+bool checkSceneArchiveDrag(const QString &root) {
+    NativeScene scene(root);
+    scene.resize(1920, 1080);
+    scene.diagnostics(true);
+    if (!scene.review("archive")) {
+        return false;
+    }
+    scene.setMode("archive");
+    scene.reduced(true);
+    const auto before = scene.sample(2.12).value("stats").toObject();
+    const auto left = before.value("topLeft").toArray();
+    const auto right = before.value("topRight").toArray();
+    if (left.size() != 2 || right.size() != 2 || !before.value("selectedCell").isObject()) {
+        return false;
+    }
+    // 按画面里卡片的横轴拖一张卡的宽度，隔离纵向轨道的位移。
+    const QPointF delta(right.at(0).toDouble() - left.at(0).toDouble(),
+                        right.at(1).toDouble() - left.at(1).toDouble());
+    scene.pointer("pointerdown", 960, 540);
+    scene.pointer("pointermove", 960 + delta.x() * 1.2, 540 + delta.y() * 1.2);
+    const auto during = scene.sample(2.14).value("stats").toObject();
+    return during.value("holdingArchive").toBool() &&
+           during.value("selectedCell").toObject().value("lane") !=
+               before.value("selectedCell").toObject().value("lane");
 }
 
 /** 留白输入不能触发详情返回、关闭弹窗或滚动后方队列。 */
@@ -950,9 +1199,41 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
             return false;
         }
     }
+    ResponsiveHudLayout onePagePolicy;
+    onePagePolicy.resize(393. * 1080. / 852.);
+    DiscoverMusicCard::Model onePageModel;
+    onePageModel.onePage = true;
+    for (const auto &id : {"featured", "daily", "recommended", "artists", "charts"}) {
+        DiscoverMusicCard::Section section;
+        section.id = id;
+        section.featured = QString::fromLatin1(id) == "featured";
+        for (int index = 0; index < 8; ++index) {
+            DiscoverMusicCard::Entry entry;
+            entry.section = id;
+            entry.index = index;
+            section.entries.append(entry);
+        }
+        onePageModel.sections.append(section);
+    }
+    onePagePolicy.setDiscover(onePageModel);
+    const auto initialCoverEntries = onePagePolicy.discoverVisibleEntries(onePageModel);
+    if (initialCoverEntries.isEmpty() || std::any_of(initialCoverEntries.cbegin(), initialCoverEntries.cend(),
+                                                     [](const auto &entry) { return entry.first >= 3; })) {
+        qCritical() << "Discovery one-page cover prefetch escaped the visible sections";
+        return false;
+    }
 
     Host host(root, true);
     std::unique_ptr<MusicLibrary> music(createTestMusicLibrary(&host, hudTestProvider(), content));
+    auto discoverItems = music->discover->items;
+    auto firstPlaylist = discoverItems.at(0).toObject();
+    firstPlaylist["kind"] = "playlist";
+    firstPlaylist["artist"] = "暂无创建者";
+    discoverItems[0] = firstPlaylist;
+    auto secondPlaylist = discoverItems.at(1).toObject();
+    secondPlaylist["kind"] = "playlist";
+    discoverItems[1] = secondPlaylist;
+    music->discover->items = discoverItems;
     HudSceneActions scene;
     scene.mode = [](QString) {};
     scene.pointer = [](QString, double, double, double) {};
@@ -1140,9 +1421,29 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     // 后续检查仍以原选中项为基准，滚动验证后恢复。
     music->selectLibraryIndex(beforeScroll);
     hud.draw(frame, width, 70);
+    const QStringList discoverSectionIds = {"playlists",  "daily",   "charts", "albums",
+                                            "categories", "artists", "history"};
+    const auto seedDiscoverSections = [&] {
+        music->discover->sections.clear();
+        music->discover->sectionOrder = discoverSectionIds;
+        for (const auto &id : discoverSectionIds) {
+            MusicDiscover::SectionState section;
+            const int count = id == "categories" ? 2 : discoverItems.size();
+            for (int index = 0; index < count; ++index) {
+                section.items.append(discoverItems.at(index));
+            }
+            section.status = QStringLiteral("已载入 %1 条").arg(section.items.size());
+            section.attempted = true;
+            section.more = id != "history";
+            music->discover->sections.insert(id, section);
+        }
+    };
     for (const QString &page :
          {QString("search"), QString("settings"), QString("discover"), QString("player")}) {
         hud.openModal(page);
+        if (page == "discover") {
+            seedDiscoverSections();
+        }
         hud.draw(frame, width, 50);
         if (!validHits()) {
             qCritical() << "Out-of-bounds mobile target" << page;
@@ -1164,9 +1465,172 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
                 return false;
             }
         }
-        if (page == "discover" && !hasAction(hud.hits, "discover:item:3")) {
-            qCritical() << "Visible discovery cover lost its clipped hit target";
-            return false;
+        if (page == "discover") {
+            seedDiscoverSections();
+            hud.draw(frame, width, 50.1);
+            const auto firstCard = getHit(hud.hits, "discover:item:featured:0");
+            const auto nextCard = getHit(hud.hits, "discover:item:featured:1");
+            const auto firstPlay = getHit(hud.hits, "mobile:play-discover:featured:0");
+            const auto hasText = [&](const QString &value, double minimumX) {
+                for (const auto &entry : hud.commands) {
+                    const auto command = entry.toArray();
+                    if (command.first() == "text" && command.at(1) == value &&
+                        (minimumX < 0. || command.at(2).toDouble() >= minimumX)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const double featuredTitleY = [&] {
+                for (const auto &entry : hud.commands) {
+                    const auto command = entry.toArray();
+                    if (command.first() == "text" && command.at(1) == QStringLiteral("精选推荐")) {
+                        return command.at(3).toDouble();
+                    }
+                }
+                return -1.;
+            }();
+            const double dailyTitleY = [&] {
+                for (const auto &entry : hud.commands) {
+                    const auto command = entry.toArray();
+                    if (command.first() == "text" && command.at(1) == QStringLiteral("每日推荐")) {
+                        return command.at(3).toDouble();
+                    }
+                }
+                return -1.;
+            }();
+            bool tabOrCategoryControls = false;
+            for (const auto &entry : hud.hits) {
+                const auto action = entry.toObject()["action"].toString();
+                tabOrCategoryControls =
+                    tabOrCategoryControls || action.startsWith("discover:tab:") ||
+                    action.startsWith("mobile:discover-step:tabs:") || action == "discover:categories" ||
+                    action.startsWith("discover:category-page:") || action == "discover:more";
+            }
+            for (const auto &entry : hud.state()["discoverSwipeZones"].toArray()) {
+                tabOrCategoryControls =
+                    tabOrCategoryControls || entry.toObject()["group"].toString() == "tabs";
+            }
+            const double previewLeft = nextCard["x"].toDouble() / unit;
+            const double previewWidth = nextCard["width"].toDouble() / unit;
+            const double featuredWidth = firstCard["width"].toDouble() / unit;
+            const QString firstTitle = music->discover->items[0].toObject()["title"].toString();
+            const QString secondTitle = music->discover->items[1].toObject()["title"].toString();
+            const QString secondArtist = music->discover->items[1].toObject()["artist"].toString();
+            if (firstCard.isEmpty() || nextCard.isEmpty() || firstPlay.isEmpty() || featuredTitleY < 0. ||
+                dailyTitleY <= featuredTitleY || tabOrCategoryControls || previewWidth <= 0. ||
+                previewWidth >= featuredWidth - .5 || firstCard["label"].toString() != "打开 " + firstTitle ||
+                hasText("暂无创建者", -1.) || hasText(secondArtist, previewLeft + 10.) ||
+                hasText("打开 ↗", -1.) || !hasText("PLAYLIST / 歌单", previewLeft + 10.) ||
+                !hasText(secondTitle, previewLeft + 10.)) {
+                qCritical() << "Discovery one-page layout lost its section order or card behavior";
+                return false;
+            }
+
+            constexpr double metadataHeight = 70.;
+            const double cardTop = firstCard["y"].toDouble();
+            const double cardHeight = firstCard["height"].toDouble();
+            const double metadataTop = cardTop + cardHeight - metadataHeight * unit;
+            const double metadataBottom = cardTop + cardHeight;
+            const double playCenter = firstPlay["y"].toDouble() + firstPlay["height"].toDouble() / 2.;
+            if (std::abs(firstPlay["width"].toDouble() - 44. * unit) >= .01 ||
+                std::abs(firstPlay["height"].toDouble() - 44. * unit) >= .01 ||
+                firstPlay["y"].toDouble() < metadataTop ||
+                firstPlay["y"].toDouble() + firstPlay["height"].toDouble() > metadataBottom ||
+                std::abs(playCenter - (metadataTop + metadataBottom) / 2.) > .5 * unit) {
+                qCritical() << "Discovery play button left the centered metadata area";
+                return false;
+            }
+
+            hud.action("mobile:discover-scroll:featured:-137.25");
+            hud.action("mobile:discover-scroll:daily:-53.4");
+            hud.action("mobile:discover-scroll:charts:-83.4");
+            hud.draw(frame, width, 50.2);
+            const auto draggedOffsets = hud.state()["discoverHorizontalOffsets"].toObject();
+            hud.draw(frame, width, 50.3);
+            const auto releasedOffsets = hud.state()["discoverHorizontalOffsets"].toObject();
+            if (std::abs(draggedOffsets["featured"].toDouble() - 137.25) > .5 ||
+                std::abs(draggedOffsets["daily"].toDouble() - 53.4) > .5 ||
+                std::abs(draggedOffsets["charts"].toDouble() - 83.4) > .5 ||
+                std::abs(releasedOffsets["featured"].toDouble() - draggedOffsets["featured"].toDouble()) >
+                    .01 ||
+                std::abs(releasedOffsets["daily"].toDouble() - draggedOffsets["daily"].toDouble()) > .01 ||
+                std::abs(releasedOffsets["charts"].toDouble() - draggedOffsets["charts"].toDouble()) > .01) {
+                qCritical() << "Discovery horizontal rails did not retain free scroll offsets";
+                return false;
+            }
+            hud.action("mobile:discover-scroll:categories:-200");
+            hud.draw(frame, width, 50.4);
+            if (std::abs(hud.state()["discoverHorizontalOffsets"].toObject()["categories"].toDouble()) >
+                .01) {
+                qCritical() << "Discovery short category rail scrolled into empty space";
+                return false;
+            }
+
+            const QStringList expectedSections = {"featured", "daily",  "recommended", "artists",
+                                                  "charts",   "albums", "categories",  "history"};
+            QStringList seenSections;
+            QJsonObject firstChart;
+            QJsonObject secondChart;
+            const auto collectSections = [&] {
+                for (const auto &entry : hud.hits) {
+                    const auto hit = entry.toObject();
+                    const auto action = hit["action"].toString();
+                    tabOrCategoryControls =
+                        tabOrCategoryControls || action.startsWith("discover:tab:") ||
+                        action.startsWith("mobile:discover-step:tabs:") || action == "discover:categories" ||
+                        action.startsWith("discover:category-page:") || action == "discover:more";
+                    if (!action.startsWith("discover:item:")) {
+                        continue;
+                    }
+                    const auto parts = action.split(':');
+                    const auto section = parts.value(2);
+                    if (!seenSections.contains(section)) {
+                        seenSections.append(section);
+                    }
+                    if (action == "discover:item:charts:0") {
+                        firstChart = hit;
+                    } else if (action == "discover:item:charts:1") {
+                        secondChart = hit;
+                    }
+                }
+            };
+            for (int step = 0; step < 14 && !seenSections.contains("history"); ++step) {
+                hud.draw(frame, width, 51 + step * .1);
+                collectSections();
+                hud.wheel(width / 2, 400, 0, 0, 220.);
+            }
+            if (!seenSections.contains("history")) {
+                hud.wheel(width / 2, 400, 0, 0, 10000.);
+                hud.draw(frame, width, 52.5);
+                collectSections();
+            }
+            if (seenSections != expectedSections || firstChart.isEmpty() || secondChart.isEmpty() ||
+                std::abs(firstChart["y"].toDouble() - secondChart["y"].toDouble()) > .01 ||
+                firstChart["x"].toDouble() >= secondChart["x"].toDouble() || tabOrCategoryControls) {
+                qCritical() << "Discovery single page missed a section or rendered charts vertically"
+                            << seenSections;
+                return false;
+            }
+            for (const auto &section : {QStringLiteral("history"), QStringLiteral("artists")}) {
+                hud.action("mobile:" + section);
+                seedDiscoverSections();
+                hud.draw(frame, width, 52 + (section == "history" ? 0.1 : 0.2));
+                if (!hasAction(hud.hits, "discover:item:" + section + ":0")) {
+                    qCritical() << "Discovery entry did not focus its target section" << section;
+                    return false;
+                }
+            }
+            music->discover->sections.clear();
+            hud.draw(frame, 1920, 53);
+            hud.draw(frame, width, 53.1);
+            if (music->discover->sections.isEmpty()) {
+                qCritical() << "Discovery orientation switch did not load the compact sections";
+                return false;
+            }
+            hud.wheel(width / 2, 400, 0, 0, -10000.);
+            hud.draw(frame, width, 51.5);
+            capture("discover-horizontal");
         }
         if (page == "search" &&
             (!hud.state()["compactInputVisible"].toBool() || hud.state()["inputWidth"].toDouble() <= 0)) {
@@ -1208,14 +1672,12 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     }
     hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100);
     capture("song");
-    const auto closeSong = getHit(hud.hits, "back");
-    const auto moreSong = getHit(hud.hits, "mobile:song-options");
     const auto queueSong = getHit(hud.hits, "player:open");
-    if (closeSong["label"] != "关闭播放页面" || closeSong["width"].toDouble() < 56 * width / 393 ||
-        moreSong["y"] != queueSong["y"] || moreSong["x"].toDouble() <= queueSong["x"].toDouble()) {
-        qCritical() << "Song close and bottom more actions lost their requested placement";
-        return false;
-    }
+    const auto modeSong = getHit(hud.hits, "player:mode");
+    const auto lyricsSong = getHit(hud.hits, "player:lyrics");
+    const auto prevSong = getHit(hud.hits, "player:prev");
+    const auto toggleSong = getHit(hud.hits, "player:toggle");
+    const auto nextSong = getHit(hud.hits, "player:next");
     if (!validHits()) {
         return false;
     }
@@ -1225,6 +1687,10 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
             qCritical() << "Full player dropped a control" << route;
             return false;
         }
+    }
+    if (hud.state()["commentsAvailable"].toBool() && !hasAction(hud.hits, "music:comments")) {
+        qCritical() << "Available comments entry was not exposed in the bottom function row";
+        return false;
     }
     if (hasAction(hud.hits, "home") || hud.state()["seek"].toObject().isEmpty()) {
         return false;
@@ -1262,12 +1728,12 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     hud.action("player:lyrics");
     hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100);
     capture("lyrics");
-    bool opaqueLyrics = false;
+    bool opaqueLyricsBackground = false;
     for (const auto &value : hud.commands) {
         const auto op = value.toArray();
         if (op[0] == "fill" && op[2] == 0 && op[3] == 0 && op[4] == 393 &&
             std::abs(op[5].toDouble() - 852) < .01 && op[1].toArray()[3] == 1) {
-            opaqueLyrics = true;
+            opaqueLyricsBackground = true;
         }
     }
     for (const auto &value : hud.hits) {
@@ -1276,10 +1742,64 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
             return false;
         }
     }
-    if (!opaqueLyrics || !hasAction(hud.hits, "player:lyrics-close") || !validHits()) {
+    if (opaqueLyricsBackground || !hasAction(hud.hits, "back") ||
+        !hasAction(hud.hits, "mobile:song-options") || hud.state()["playerBounds"].isNull() ||
+        hud.state()["playerModeProgress"].toDouble() < .99 || !validHits()) {
         return false;
     }
-    hud.action("player:lyrics-close");
+    if (hud.state()["lyricsControlsTop"].toDouble() <= 0) {
+        qCritical() << "Lyrics controls top was not published for the backdrop";
+        return false;
+    }
+    bool firstLyricVisible = false;
+    for (const auto &value : hud.commands) {
+        const auto op = value.toArray();
+        if (op[0] == "text" && op[1].toString() == "第一句测试歌词") {
+            firstLyricVisible = true;
+        }
+    }
+    if (!firstLyricVisible) {
+        qCritical() << "Lyrics content missing after entering the shared player page";
+        return false;
+    }
+    const auto sameHit = [](const QJsonObject &left, const QJsonObject &right) {
+        return left["x"] == right["x"] && left["y"] == right["y"] && left["width"] == right["width"] &&
+               left["height"] == right["height"];
+    };
+    if (!sameHit(prevSong, getHit(hud.hits, "player:prev")) ||
+        !sameHit(toggleSong, getHit(hud.hits, "player:toggle")) ||
+        !sameHit(nextSong, getHit(hud.hits, "player:next")) ||
+        !sameHit(modeSong, getHit(hud.hits, "player:mode")) ||
+        !sameHit(queueSong, getHit(hud.hits, "player:open")) ||
+        !sameHit(lyricsSong, getHit(hud.hits, "player:lyrics"))) {
+        qCritical() << "Shared player controls moved when entering lyrics";
+        return false;
+    }
+    music->player.lyrics.index = 1;
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100.5);
+    bool lastLineAtTop = false;
+    const double lyricsTop = hud.state()["lyricsContentTop"].toDouble() * 393. / width;
+    for (const auto &value : hud.commands) {
+        const auto op = value.toArray();
+        if (op[0] == "text" && op[1].toString() == "第二句测试歌词" &&
+            std::abs(op[3].toDouble() - (lyricsTop + 32.)) < .5) {
+            lastLineAtTop = true;
+        }
+    }
+    if (!lastLineAtTop) {
+        qCritical() << "Last active lyric did not stay near the lyric viewport top";
+        return false;
+    }
+    hud.wheel(200, 400, -120, 1);
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 102);
+    if (!hasAction(hud.hits, "player:toggle") || !validHits()) {
+        return false;
+    }
+    hud.action("player:lyrics");
+    if (hud.lyricsMode || hud.frame.value("mode").toString() != "detail") {
+        qCritical() << "Second lyrics button press did not exit lyrics presentation";
+        return false;
+    }
     for (const QString &kind : {QString("album"), QString("playlist"), QString("artist")}) {
         music->current =
             MusicData::item(kind, "42", kind == "artist" ? "塞壬唱片-MSR" : "音乐档案", "塞壬唱片-MSR");
@@ -1394,7 +1914,7 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
 }
 }
 
-/** 验证普通切页保留内容与命中区，歌词拖动仅在超过阈值后请求关闭。 */
+/** 验证普通切页保留内容与命中区，评论页拖动保留固定纸色底并按阈值关闭。 */
 static bool checkResponsiveTransitions() {
     ResponsiveHudTransition transition;
     // 显式追加命令，避免单个嵌套数组的构造重载歧义。
@@ -1411,15 +1931,33 @@ static bool checkResponsiveTransitions() {
         qCritical() << "Tab switch lost its content or actions";
         return false;
     }
-    transition.apply(commands, hits, "lyrics", 12, 1080, false);
+    commands = {};
+    commands.append(QJsonArray{"text", "comments"});
+    const QJsonArray background{"fill", "paper", 0, 0, 1080, 1080};
+    transition.apply(commands, hits, "comments", 12, 1080, false, ResponsiveHudTransition::ScenePage::Other,
+                     0, background);
+    bool oldDetailVisible = false;
+    bool newCommentsVisible = false;
+    for (const auto &value : commands) {
+        const auto op = value.toArray();
+        if (op[0] != "text") {
+            continue;
+        }
+        oldDetailVisible |= op[1].toString() == "detail";
+        newCommentsVisible |= op[1].toString() == "comments";
+    }
+    if (oldDetailVisible || !newCommentsVisible || commands.first().toArray() != background) {
+        qCritical() << "Opening comments lost its page content or fixed paper background";
+        return false;
+    }
     transition.drag(40);
     if (transition.release()) {
-        qCritical() << "Short lyric drag unexpectedly dismissed the page";
+        qCritical() << "Short comments drag unexpectedly dismissed the page";
         return false;
     }
     transition.drag(120);
     if (!transition.release()) {
-        qCritical() << "Long lyric drag did not request dismissal";
+        qCritical() << "Long comments drag did not request dismissal";
         return false;
     }
     return true;
@@ -1746,6 +2284,32 @@ bool checkSkipDetailOnSwitch(const QString &root, Glyphs &glyphs, const QJsonObj
     return true;
 }
 
+QString importPluginForCheck(Host &host, const QString &directory) {
+    QEventLoop wait;
+    QString error;
+    const auto confirmation = QObject::connect(&host, &Host::pluginInstallConfirmation,
+                                               &wait, [&host] { host.confirmPluginInstall(); });
+    const auto finished = QObject::connect(&host, &Host::pluginInstallFinished,
+                                           &wait, [&](const QString &problem) {
+        error = problem;
+        wait.quit();
+    });
+    error = host.importPlugin(directory);
+    if (error.isEmpty()) {
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &wait, [&] {
+            error = QStringLiteral("插件安装回归超时");
+            wait.quit();
+        });
+        timeout.start(5000);
+        wait.exec();
+    }
+    QObject::disconnect(confirmation);
+    QObject::disconnect(finished);
+    return error;
+}
+
 /** 更新当前来源后 descriptor 与歌词来源必须立即重建，且无需用户再次切换平台。 */
 bool checkPluginReload(const QString &root, const QJsonObject &content) {
     const auto id = QStringLiteral("hud-plugin-reload-fixture");
@@ -1770,7 +2334,7 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
         return manifestFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
                manifestFile.write(QJsonDocument(manifest).toJson()) > 0 &&
                entryFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
-               entryFile.write("module.exports = { create() { return {}; } };\n") > 0;
+               entryFile.write("module.exports = { create() { return { dispatchNative() {} }; } };\n") > 0;
     };
     bool ok = writeFixture("1.0.0", "旧列");
     if (!ok) {
@@ -1787,7 +2351,7 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
                 {"body", QJsonObject{{"code", 200}, {"value", QJsonObject{{"items", QJsonArray{}}}}}}};
         };
         MusicLibrary music(&host, content);
-        const auto firstImport = host.importPlugin(directory);
+        const auto firstImport = importPluginForCheck(host, directory);
         if (!firstImport.isEmpty()) {
             qCritical() << "Initial plugin import failed" << firstImport;
             ok = false;
@@ -1802,7 +2366,7 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
             qCritical() << "Cannot prepare plugin update fixture";
             ok = false;
         }
-        const auto secondImport = host.importPlugin(directory);
+        const auto secondImport = importPluginForCheck(host, directory);
         if (!secondImport.isEmpty()) {
             qCritical() << "Plugin update import failed" << secondImport;
             ok = false;
@@ -1833,7 +2397,7 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
     const auto pluginRoot = AppStorage::dataDirectory() + "/plugins";
     QDir(pluginRoot + "/.backup-" + id).removeRecursively();
     QDir(pluginRoot + "/" + id).removeRecursively();
-    ProviderRegistry::instance().load(root, pluginRoot, {});
+    ProviderRegistry::instance().load(root);
     if (!ok) {
         qCritical() << "Plugin reload did not refresh the current provider or lyrics sources";
     }
@@ -1856,6 +2420,56 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("plugin reload", checkPluginReload(root, content));
+    ok &= record("mobile playlist actions", checkMobilePlaylistActions(root, glyphs, content));
+    {
+        // 快速切换可见页时，迟到的封面不能重新写回新页；只保留当前页的键。
+        QTemporaryDir directory;
+        QImage red(24, 24, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        QImage green(24, 24, QImage::Format_RGB32);
+        green.fill(Qt::green);
+        const auto redPath = directory.path() + "/first.png";
+        const auto greenPath = directory.path() + "/second.png";
+        if (!directory.isValid() || !red.save(redPath) || !green.save(greenPath)) {
+            qCritical() << "Cannot prepare discovery artwork fixture";
+            return false;
+        }
+        DiscoverArtwork artwork(&host);
+        const auto first = QUrl::fromLocalFile(redPath).toString();
+        const auto second = QUrl::fromLocalFile(greenPath).toString();
+        artwork.show("old-account", {first});
+        artwork.show("new-account", {second});
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (artwork.image(second).isEmpty() && elapsed.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        if (artwork.hasCachedImage(first) || !artwork.hasCachedImage(second) ||
+            host.image(artwork.image(second)).isNull()) {
+            qCritical() << "Discovery artwork accepted stale data or lost the current image";
+            ok = false;
+        }
+        artwork.show("new-account", {second, first});
+        if (!artwork.hasCachedImage(second)) {
+            qCritical() << "Discovery artwork discarded an image that remained visible";
+            ok = false;
+        }
+        artwork.show("new-account", {});
+        if (artwork.hasCachedImage(second)) {
+            qCritical() << "Discovery artwork retained a hidden-page image";
+            ok = false;
+        }
+        // 队列和详情页先传空可见列表，再通过 image() 惰性取图；
+        // 成功回调必须能写回。
+        DiscoverArtwork lazy(&host);
+        lazy.show("lazy-account", {});
+        const auto lazyKey = lazy.image(second);
+        if (lazyKey.isEmpty() || host.image(lazyKey).isNull()) {
+            qCritical() << "Discovery artwork dropped a lazy image result";
+            ok = false;
+        }
+    }
     QStringList providers;
     for (const auto &id : ProviderRegistry::instance().ids()) {
         if (id != "local" && id != "siren") {
@@ -1893,40 +2507,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("player bar", checkPlayerBar(glyphs));
     ok &= record("player input", checkPlayerInput(root, glyphs, content));
-    {
-        // 快速切换可见页时，迟到的封面不能重新写回新页；只保留当前页的键。
-        QTemporaryDir directory;
-        QImage red(24, 24, QImage::Format_RGB32);
-        red.fill(Qt::red);
-        QImage green(24, 24, QImage::Format_RGB32);
-        green.fill(Qt::green);
-        const auto redPath = directory.path() + "/first.png";
-        const auto greenPath = directory.path() + "/second.png";
-        if (!directory.isValid() || !red.save(redPath) || !green.save(greenPath)) {
-            qCritical() << "Cannot prepare discovery artwork fixture";
-            return false;
-        }
-        DiscoverArtwork artwork(&host);
-        const auto first = QUrl::fromLocalFile(redPath).toString();
-        const auto second = QUrl::fromLocalFile(greenPath).toString();
-        artwork.show("old-account", {first});
-        artwork.show("new-account", {second});
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (artwork.image(second).isEmpty() && elapsed.elapsed() < 3000) {
-            QCoreApplication::processEvents();
-            QThread::msleep(5);
-        }
-        if (!artwork.image(first).isEmpty() || host.image(artwork.image(second)).isNull()) {
-            qCritical() << "Discovery artwork accepted stale data or lost the current image";
-            ok = false;
-        }
-        artwork.show("new-account", {});
-        if (!artwork.image(second).isEmpty()) {
-            qCritical() << "Discovery artwork retained a hidden-page image";
-            ok = false;
-        }
-    }
+    ok &= record("scene archive drag", checkSceneArchiveDrag(root));
     int testCount = 0;
 
     for (const auto &provider : providers) {
@@ -2084,13 +2665,13 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                                                "single-play-mode",
                                                "quality",
                                                "disc-rotation",
-                                               // 用户 m10082：性能面板不是用户要求的功能 ——
-                                               // 该动作不再存在，断言随面板停用。
-                                               // "performance:toggle",
                                                "update:check",
                                                "replay",
                                                "settings:restore-defaults"};
             QStringList reachableSettings = requiredSettings;
+#ifndef Q_OS_ANDROID
+            reachableSettings.append("performance:toggle");
+#endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
             // 关闭行为只在持有托盘入口的桌面平台出现。
             reachableSettings.append("close-behavior");
@@ -2099,12 +2680,24 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             // 帧生成开关仅 Apple 可见；能力可用时标题区应能命中切换动作。
             reachableSettings.append("fg");
 #endif
+#if RHINE_SENTRY
+            // 诊断行始终可点击，便于未配置或关闭遥测时在行内显示原因。
+            reachableSettings.append("sentry:diagnose");
+#endif
             QSet<QString> visibleSettings;
+#if RHINE_SENTRY
+            bool sentryDiagnosticLabelOk = false;
+#endif
             for (double offset = 0;; offset += 400) {
                 hud.settingsScroll = std::min(offset, hud.settingsScrollMaximum());
                 hud.draw(archiveFrame, 1920, 50);
                 for (const auto &value : hud.hits) {
-                    visibleSettings.insert(value.toObject()["action"].toString());
+                    const auto hit = value.toObject();
+                    visibleSettings.insert(hit["action"].toString());
+#if RHINE_SENTRY
+                    sentryDiagnosticLabelOk |= hit["action"].toString() == "sentry:diagnose" &&
+                                               hit["label"].toString() == "遥测诊断";
+#endif
                 }
                 if (hud.settingsScroll == hud.settingsScrollMaximum()) {
                     break;
@@ -2116,6 +2709,23 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                     ok = false;
                 }
             }
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+            SettingsSchema::SettingsContext debugContext;
+            debugContext.host = &host;
+            const auto *debugSetting = SettingsSchema::find("debug-mode");
+            const bool debugModeReachable =
+                debugSetting && SettingsSchema::enabled(*debugSetting, debugContext);
+            if (visibleSettings.contains("debug-mode") != debugModeReachable) {
+                qCritical() << "Debug mode reachability does not match telemetry state" << provider << dark;
+                ok = false;
+            }
+#endif
+#if RHINE_SENTRY
+            if (!sentryDiagnosticLabelOk) {
+                qCritical() << "Telemetry diagnostic action lost its label" << provider << dark;
+                ok = false;
+            }
+#endif
 #ifdef Q_OS_DARWIN
             // Apple 默认同步呈现；设置页仍隐藏该行，诊断覆盖由启动配置负责。
             if (hud.vsync != RhineFg::metalVSyncEnabled() || visibleSettings.contains("vsync")) {
@@ -2141,6 +2751,45 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 hud.draw(archiveFrame, 1920, 50);
             }
 
+#ifdef Q_OS_MACOS
+            {
+                const bool wasOffline = host.offline;
+                host.offline = false;
+                hud.action("menu-bar-lyrics:open");
+                hud.draw(archiveFrame, 1920, 50);
+                const auto translationOn = getHit(hud.hits, "menu-bar-lyrics:translation:on");
+                const auto translationOff = getHit(hud.hits, "menu-bar-lyrics:translation:off");
+                if (hud.modal != "menu-bar-lyrics" || translationOn.isEmpty() || translationOff.isEmpty() ||
+                    translationOn["label"].toString() != QStringLiteral("歌词显示 翻译") ||
+                    translationOff["label"].toString() != QStringLiteral("歌词显示 原文")) {
+                    qCritical() << "Menu-bar lyric translation controls are missing or mislabeled";
+                    ok = false;
+                }
+
+                hud.action("menu-bar-lyrics:translation:on");
+                if (!MacMenuBar::usesTranslation(host.preference(MacMenuBar::TranslationPreference))) {
+                    qCritical() << "Menu-bar lyric translation option was not persisted";
+                    ok = false;
+                }
+                hud.action("menu-bar-lyrics:translation:off");
+                if (MacMenuBar::usesTranslation(host.preference(MacMenuBar::TranslationPreference))) {
+                    qCritical() << "Menu-bar lyric original option was not persisted";
+                    ok = false;
+                }
+
+                host.setPreference(MacMenuBar::TranslationPreference, {});
+                hud.action("menu-bar-lyrics:back");
+                hud.draw(archiveFrame, 1920, 50);
+                const bool translationAfterReset =
+                    MacMenuBar::usesTranslation(host.preference(MacMenuBar::TranslationPreference));
+                if (hud.modal != "settings" || translationAfterReset) {
+                    qCritical() << "Menu-bar lyric settings did not restore the default original lyrics";
+                    ok = false;
+                }
+                host.offline = wasOffline;
+            }
+#endif
+
             // === 测试 3: 设置项切换功能 ===
             const bool initialStartupAnim = hud.startupAnimation;
             hud.action("startup-animation");
@@ -2160,6 +2809,12 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 host.preference("startup-animation") != startupPreference) {
                 qCritical()
                     << "Manual initialization must close settings without changing startup preference";
+                ok = false;
+            }
+            hud.draw({{"mode", "boot"}}, 1920, 50);
+            hud.key("Enter", false);
+            if (requestedMode != "archive" || !hud.modal.isEmpty()) {
+                qCritical() << "Enter must dismiss the startup animation and open the archive";
                 ok = false;
             }
             hud.openModal("settings");
@@ -2520,6 +3175,26 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 hud.wheel(viewport.center().x(), viewport.center().y(), 120, -1, -10000.);
             }
             music->discover->more = originalMore;
+            hud.categoryPicker = true;
+            music->discover->tab = "categories";
+            music->discover->categories = {};
+            music->discover->categoriesLoading = false;
+            music->discover->categoryStatus = QStringLiteral("网络不可用");
+            hud.draw(archiveFrame, 1920, 51);
+            bool desktopCategoryFailure = false;
+            for (const auto &value : hud.commands) {
+                const auto command = value.toArray();
+                desktopCategoryFailure =
+                    desktopCategoryFailure || (command.first() == "text" && command.at(1) == "分类读取失败");
+            }
+            if (!desktopCategoryFailure || !hasAction(hud.hits, "discover:categories-retry")) {
+                qCritical() << "Desktop discovery category failure lost its status or retry entry";
+                ok = false;
+            }
+            hud.categoryPicker = false;
+            music->discover->categoryStatus.clear();
+            music->discover->tab = "playlists";
+            hud.draw(archiveFrame, 1920, 51.1);
             const auto originalFirst = music->discover->items.first();
             const auto originalThird = music->discover->items.at(2);
             const QString coverKey = "file:///rhine-offline/discovery-cover.png";
@@ -2739,11 +3414,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         QDir().mkpath(directory);
         QFile manifest(directory + "/manifest.json");
         QFile entry(directory + "/plugin.cjs");
-        const auto manifestValue = QJsonObject{{"schemaVersion", 1},
-                                               {"apiVersion", "1.0"},
-                                               {"id", id},
-                                               {"schemaVersion", 2},
+        const auto manifestValue = QJsonObject{{"schemaVersion", 2},
                                                {"apiVersion", "2.0"},
+                                               {"id", id},
                                                {"version", "1.0.0"},
                                                {"entry", QJsonObject{{"file", "plugin.cjs"}}},
                                                {"display", QJsonObject{{"name", "HUD Import Fixture"}}},
@@ -2753,10 +3426,10 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             ok = false;
         } else {
             manifest.write(QJsonDocument(manifestValue).toJson());
-            entry.write("module.exports = { create() { return {}; } };\n");
+            entry.write("module.exports = { create() { return { dispatchNative() {} }; } };\n");
             manifest.close();
             entry.close();
-            const auto importError = host.importPlugin(directory);
+            const auto importError = importPluginForCheck(host, directory);
             const auto detail = host.pluginDetail(id);
             const auto uninstallError = host.uninstallPlugin(id);
             ok &= record("plugin folder import and uninstall",

@@ -155,6 +155,9 @@ set(RHINE_APP_SOURCES
     Qt/src/MusicApi.h
     Qt/src/ProviderRegistry.cpp
     Qt/src/ProviderRegistry.h
+    Qt/src/HostPlugins.cpp
+    Qt/src/PluginInstaller.cpp
+    Qt/src/PluginInstaller.h
     Qt/src/CommentsController.cpp
     Qt/src/CommentsController.h
     Qt/src/LyricsController.cpp
@@ -195,6 +198,8 @@ set(RHINE_APP_SOURCES
     Qt/src/ResponsiveHudLayout.h
     Qt/src/NativeHud.cpp
     Qt/src/NativeHudController.cpp
+    Qt/src/UiSoundFeedback.cpp
+    Qt/src/UiSoundFeedback.h
     Qt/src/NativeHudMusic.cpp
     Qt/src/NativeHudInput.cpp
     Qt/src/NativeHudDetail.cpp
@@ -261,6 +266,8 @@ set(RHINE_APP_SOURCES
     Qt/src/DeferredWindowTransition.h
     Qt/src/Hud.cpp
     Qt/src/Hud.h
+    Qt/src/LyricsBackdrop.cpp
+    Qt/src/LyricsBackdrop.h
     Qt/src/RhiScene.cpp
     Qt/src/RhiScene.h
     Qt/src/render/MotionPass.cpp
@@ -316,7 +323,7 @@ endif()
 # Core/Gui/Network/Concurrent/Multimedia。
 set(RHINE_CORE_SOURCES ${RHINE_APP_SOURCES})
 list(FILTER RHINE_CORE_SOURCES EXCLUDE REGEX
-     "/(main|Engine|Icon|RhiScene|Hud|FrameProfiler)\\.(cpp|h)$|/tests/|/fsr/|/fg/|/render/")
+     "/(main|Engine|Icon|RhiScene|Hud|LyricsBackdrop|FrameProfiler)\\.(cpp|h)$|/tests/|/fsr/|/fg/|/render/")
 list(REMOVE_ITEM RHINE_APP_SOURCES ${RHINE_CORE_SOURCES})
 # 桌面后台只链接播放源码；场景、字形、资料库与 HUD 不进入服务二进制。
 set(RHINE_SYSTEM_CORE RhineCore)
@@ -327,7 +334,7 @@ if(NOT RHINE_MOBILE_PLATFORM)
         RHINE_PLAYBACK_SOURCES
         INCLUDE
         REGEX
-        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|PlaybackDiagnostics|PlaybackConnection|Host|MusicApi|MusicPlayer|PlaybackQueue|LyricsController|Platform|ProviderRegistry)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator)\\.(cpp|h)$|/qrcodegen\\.cpp$"
+        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|PlaybackDiagnostics|PlaybackConnection|Host|HostPlugins|MusicApi|MusicPlayer|PlaybackQueue|LyricsController|Platform|ProviderRegistry|PluginInstaller)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator)\\.(cpp|h)$|/qrcodegen\\.cpp$"
     )
     list(REMOVE_ITEM RHINE_CORE_SOURCES ${RHINE_PLAYBACK_SOURCES})
     add_library(RhinePlaybackCore STATIC ${RHINE_PLAYBACK_SOURCES})
@@ -349,6 +356,10 @@ if(NOT RHINE_MOBILE_PLATFORM)
     set(RHINE_SYSTEM_CORE RhinePlaybackCore)
 endif()
 add_library(RhineCore STATIC ${RHINE_CORE_SOURCES})
+if(APPLE AND NOT IOS)
+    target_sources(RhineCore PRIVATE Qt/src/MacMenuBar.cpp Qt/src/MacMenuBar.h
+                                     Qt/src/MacMenuBarSettings.h Qt/src/NativeHudMenuBarLyrics.cpp)
+endif()
 target_include_directories(
     RhineCore
     PUBLIC Qt/src
@@ -431,6 +442,26 @@ set_source_files_properties(Qt/qml/Main.qml TARGET_DIRECTORY RhineMusicDatabase 
 target_include_directories(RhineMusicDatabase PRIVATE vendor/qrcodegen Qt/src)
 target_sources(RhineMusicDatabase PRIVATE Qt/src/MvController.cpp Qt/src/MvController.h
                                           Qt/src/DesktopWallpaper.cpp Qt/src/DesktopWallpaper.h)
+if(WIN32 OR IOS OR (APPLE AND NOT RHINE_MOBILE_PLATFORM))
+    qt_add_resources(
+        RhineMusicDatabase
+        "rhine_ui_audio"
+        PREFIX
+        "/ui-audio"
+        BASE
+        "Assets/audio/ui"
+        FILES
+        Assets/audio/ui/archive-select.wav
+        Assets/audio/ui/startup-voice-1.wav
+        Assets/audio/ui/startup-voice-2.wav
+        Assets/audio/ui/startup-voice-3.wav
+        Assets/audio/ui/startup-voice-4.wav
+        Assets/audio/ui/startup-voice-5.wav
+        Assets/audio/ui/startup-voice-6.wav
+        Assets/audio/ui/startup-voice-7.wav
+        Assets/audio/ui/startup-voice-8.wav
+        Assets/audio/ui/window-transition.wav)
+endif()
 qt_add_resources(
     RhineMusicDatabase
     "rhine_animation"
@@ -454,7 +485,9 @@ qt_add_resources(
     Assets/icons/icon-128.png
     Assets/icons/icon-256.png
     Assets/icons/icon-512.png
-    Assets/icons/icon-1024.png)
+    Assets/icons/icon-1024.png
+    Assets/icons/menubar-infinity.png
+    Assets/icons/menubar-infinity.svg)
 # 着色器按原通道顺序打包，所有后端使用同一份公式。 GLSL 130 兼容 Windows 随包的软件 OpenGL，其他后端仍保留原有版本。
 qt_add_shaders(
     RhineMusicDatabase
@@ -472,6 +505,8 @@ qt_add_shaders(
     FILES
     Qt/shaders/quad.vert
     Qt/shaders/copyColor.frag
+    Qt/shaders/lyricsBackdrop.vert
+    Qt/shaders/lyricsBackdrop.frag
     Qt/shaders/aaFragment.frag
     Qt/shaders/taa.frag
     Qt/shaders/motion.vert
@@ -631,24 +666,32 @@ if(NOT RHINE_MOBILE_PLATFORM)
         install(TARGETS RhinePlaybackService RUNTIME DESTINATION bin)
     endif()
     add_dependencies(RhineMusicDatabase RhinePlaybackService)
+    if(WIN32 OR APPLE)
+        include(cmake/SentryTelemetry.cmake)
+    endif()
 endif()
 if(APPLE)
     target_sources(
         RhineMusicDatabase
         PRIVATE Qt/src/render/MetalFxBackend.mm Qt/src/render/MetalFxBackend.h
+                Qt/src/render/MetalRenderDiagnostics.mm Qt/src/render/MetalRenderDiagnostics.h
                 Qt/src/render/MetalTemporalResolve.cpp Qt/src/render/MetalTemporalResolve.h
                 Qt/src/render/FrameGenerator.h Qt/src/render/SceneResources.h)
+    if(NOT IOS)
+        target_sources(RhineMusicDatabase PRIVATE Qt/src/MacMenuBar.mm)
+    endif()
     target_link_libraries(RhineMusicDatabase PRIVATE "-framework Metal")
-    # iOS 模拟器 SDK 不带 MetalFX，仍构建共用呈现层并报告原生效果不可用。
-    find_library(RHINE_METALFX_FRAMEWORK MetalFX)
-    if(RHINE_METALFX_FRAMEWORK)
-        target_link_libraries(RhineMusicDatabase PRIVATE "-weak_framework MetalFX")
+    if(NOT IOS)
+        find_library(RHINE_METALFX_FRAMEWORK MetalFX)
+        if(RHINE_METALFX_FRAMEWORK)
+            target_link_libraries(RhineMusicDatabase PRIVATE "-weak_framework MetalFX")
+        endif()
     endif()
     target_compile_options(RhineMusicDatabase PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 endif()
 if(WIN32)
     target_sources(RhineCore PRIVATE Qt/src/GlobalShortcutsWindows.cpp)
-    target_link_libraries(RhineCore PRIVATE user32)
+    target_link_libraries(RhineCore PRIVATE user32 winmm)
     add_library(
         RhineWindowsTransition STATIC
         Qt/src/TransitionPcm.cpp Qt/src/WindowsTransitionPlan.cpp Qt/src/WindowsTransitionAudio.cpp
@@ -660,6 +703,9 @@ if(WIN32)
     target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE RhineWindowsTransition)
 endif()
 if(APPLE)
+    target_sources(RhineCore PRIVATE Qt/src/UiSoundOutputApple.mm Qt/src/UiSoundOutputApple.h)
+    target_link_libraries(RhineCore PRIVATE "-framework AVFAudio")
+    target_compile_options(RhineCore PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     add_library(
         RhineApplePlayback STATIC
         Qt/src/AppleAudioPlayer.mm Qt/src/AppleTransitionPlan.mm Qt/src/TransitionPcm.cpp
@@ -686,11 +732,11 @@ if(IOS)
     target_sources(RhineCore PRIVATE Qt/src/IOSDisplayLink.mm Qt/src/IOSDisplayLink.h Qt/src/PlatformIOS.mm
                                      Qt/src/BridgeProcessIOS.cpp Qt/src/BridgeProcess.h)
     target_link_libraries(RhineCore PRIVATE "-framework Security" "-framework UIKit" "-framework QuartzCore"
-                                            "-framework AVFAudio" "-framework MediaPlayer")
-    target_compile_options(RhineCore PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+                                            "-framework MediaPlayer")
     # Xcode 不会把混合目标的 OBJCXX 专用编译选项传给 .mm 文件。
     set_target_properties(RhineCore RhineMusicDatabase PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
     include(Qt/IOS.cmake)
+    include(cmake/SentryTelemetryIOS.cmake)
 elseif(ANDROID)
     # 平台源码、Node 运行时、包元数据与内嵌资源都在 Qt/Android.cmake 里装配。 放在 APPLE/WIN32/UNIX 之前：Android 同时满足 UNIX，走错分支会把
     # PlatformLinux.cpp 编进来（它按桌面目录查找 orpheus:// 处理器）。
@@ -879,6 +925,11 @@ if(APPLE)
     target_include_directories(RhineSceneTransformHistoryRegression PRIVATE Qt/src)
     target_link_libraries(RhineSceneTransformHistoryRegression PRIVATE Qt6::Core Qt6::Gui)
     add_test(NAME qt_scene_transform_history_regression COMMAND RhineSceneTransformHistoryRegression)
+
+    qt_add_executable(RhineMacMenuBarRegression Qt/tests/MacMenuBarChecks.cpp Qt/src/MacMenuBar.cpp)
+    target_include_directories(RhineMacMenuBarRegression PRIVATE Qt/src)
+    target_link_libraries(RhineMacMenuBarRegression PRIVATE Qt6::Core)
+    add_test(NAME qt_mac_menu_bar_regression COMMAND RhineMacMenuBarRegression)
 endif()
 
 # 快速滚动的冷纹理准入（B01）与封面需求账本（B03）是 header-only 纯逻辑，不碰 QRhi/窗口： 边界差 1ms、逻辑取消提前归还名额都不会崩，只会让界面变慢或并发慢慢失控，只能靠用例拦。
@@ -909,26 +960,30 @@ if(MSVC)
 endif()
 add_test(NAME qt_vulkan_resource_regression COMMAND RhineVulkanResourceRegression)
 
-# 149：可见格业务资源投影（身份不含位置、绝对行号、A→B→A 作废、稳定窗准入、有界淘汰）。
-# 纯函数 + 可注入时钟的状态机，只依赖 Qt6::Core，离线可跑。
-qt_add_executable(RhineEmbeddedCellResources149Test Qt/tests/EmbeddedCellResources149Test.cpp)
-target_include_directories(RhineEmbeddedCellResources149Test PRIVATE Qt/src)
-target_link_libraries(RhineEmbeddedCellResources149Test PRIVATE Qt6::Core)
-if(MSVC)
-    target_compile_options(RhineEmbeddedCellResources149Test PRIVATE /utf-8)
-endif()
-add_test(NAME qt_embedded_cell_resources_149 COMMAND RhineEmbeddedCellResources149Test)
+# Android 的嵌入协议可以在桌面宿主上离线验证，默认桌面构建无需编译这些回归。
+option(RHINE_ENABLE_ANDROID_SCENE_TESTS "Build Android scene protocol tests for the desktop host" OFF)
+if(RHINE_ENABLE_ANDROID_SCENE_TESTS)
+    # 149：可见格业务资源投影（身份不含位置、绝对行号、A→B→A 作废、稳定窗准入、有界淘汰）。
+    # 纯函数 + 可注入时钟的状态机，只依赖 Qt6::Core，离线可跑。
+    qt_add_executable(RhineEmbeddedCellResources149Test Qt/tests/EmbeddedCellResources149Test.cpp)
+    target_include_directories(RhineEmbeddedCellResources149Test PRIVATE Qt/src)
+    target_link_libraries(RhineEmbeddedCellResources149Test PRIVATE Qt6::Core)
+    if(MSVC)
+        target_compile_options(RhineEmbeddedCellResources149Test PRIVATE /utf-8)
+    endif()
+    add_test(NAME qt_embedded_cell_resources_149 COMMAND RhineEmbeddedCellResources149Test)
 
-# 153：origin / 生命周期判据（排队输入按起手 origin、惯性 ticker 带起手 origin、拆场景
-# fail-closed、旧世代 destroy 被拒、149 contextGeneration 契约、M1 手势阶段、M2 换人）。
-# 判据全在 Qt/src/EmbeddedSceneOrigin.h（header-only），只依赖 Qt6::Core，离线可跑。
-qt_add_executable(RhineEmbeddedSceneOrigin153Test Qt/tests/EmbeddedSceneOrigin153Test.cpp)
-target_include_directories(RhineEmbeddedSceneOrigin153Test PRIVATE Qt/src)
-target_link_libraries(RhineEmbeddedSceneOrigin153Test PRIVATE Qt6::Core)
-if(MSVC)
-    target_compile_options(RhineEmbeddedSceneOrigin153Test PRIVATE /utf-8)
+    # 153：origin / 生命周期判据（排队输入按起手 origin、惯性 ticker 带起手 origin、拆场景
+    # fail-closed、旧世代 destroy 被拒、149 contextGeneration 契约、M1 手势阶段、M2 换人）。
+    # 判据全在 Qt/src/EmbeddedSceneOrigin.h（header-only），只依赖 Qt6::Core，离线可跑。
+    qt_add_executable(RhineEmbeddedSceneOrigin153Test Qt/tests/EmbeddedSceneOrigin153Test.cpp)
+    target_include_directories(RhineEmbeddedSceneOrigin153Test PRIVATE Qt/src)
+    target_link_libraries(RhineEmbeddedSceneOrigin153Test PRIVATE Qt6::Core)
+    if(MSVC)
+        target_compile_options(RhineEmbeddedSceneOrigin153Test PRIVATE /utf-8)
+    endif()
+    add_test(NAME qt_embedded_scene_origin_153 COMMAND RhineEmbeddedSceneOrigin153Test)
 endif()
-add_test(NAME qt_embedded_scene_origin_153 COMMAND RhineEmbeddedSceneOrigin153Test)
 
 qt_add_executable(RhineSceneLifetimeRegression Qt/tests/SceneLifetimeChecks.cpp)
 target_include_directories(RhineSceneLifetimeRegression PRIVATE Qt/src)
@@ -1150,11 +1205,14 @@ endif()
 if(WIN32 AND RHINE_ENABLE_D3D12_BACKEND)
     qt_add_executable(
         RhinePresentationBackendRegression Qt/tests/PresentationBackendChecks.cpp
-        Qt/src/render/RhiPresentationBackend.cpp Qt/src/render/PresentationWindow.cpp
+        Qt/src/CrashDiagnostics.cpp Qt/src/render/RhiPresentationBackend.cpp
+        Qt/src/render/PresentationWindow.cpp Qt/src/render/SceneLayerHost.cpp
         Qt/src/WindowsRoundedCorners.cpp)
     set_target_properties(RhinePresentationBackendRegression PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
     target_include_directories(RhinePresentationBackendRegression PRIVATE Qt/src)
     target_link_libraries(RhinePresentationBackendRegression PRIVATE Qt6::Quick Qt6::GuiPrivate dwmapi)
     target_compile_options(RhinePresentationBackendRegression PRIVATE /utf-8)
     add_test(NAME qt_d3d12_presentation_regression COMMAND RhinePresentationBackendRegression)
+    add_test(NAME qt_windows_vulkan_overlay_regression COMMAND RhinePresentationBackendRegression --vulkan)
+    set_tests_properties(qt_windows_vulkan_overlay_regression PROPERTIES SKIP_RETURN_CODE 77)
 endif()

@@ -14,6 +14,7 @@
 #include "storage/StorageCoordinator.h"
 #include "storage/CacheManager.h"
 #include <QQueue>
+#include <QLockFile>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <functional>
@@ -57,10 +58,15 @@ class Host : public QObject {
     Q_INVOKABLE QString installMarketplacePlugin(QString id);
     Q_INVOKABLE bool pluginEnabled(QString id) const;
     Q_INVOKABLE bool pluginUpdateAvailable(QString id) const;
-    Q_INVOKABLE void setPluginEnabled(QString id, bool enabled);
+    Q_INVOKABLE QString setPluginEnabled(QString id, bool enabled);
     Q_INVOKABLE QString rollbackPlugin(QString id);
     Q_INVOKABLE QString uninstallPlugin(QString id);
     QString importPlugin(QString directory);
+    QString importPluginPackage(const QUrl &url);
+    void confirmPluginInstall();
+    void cancelPluginInstall();
+    bool pluginInstallPending() const { return bool(m_pluginStaging); }
+    QJsonObject pluginCatalog() const;
     void reloadPlugins();
     // v2 凭据封装：按 provider 隔离 cookie 与 secretState；旧扁平 jar 在加载时迁移。
     static QJsonObject migrateCredential(const QJsonObject &legacy);
@@ -76,6 +82,7 @@ class Host : public QObject {
                                bool paused = false);
     Q_INVOKABLE void mediaControl(QString action, double value = 0);
     Q_INVOKABLE QVariantMap mediaState() const;
+    bool isMusicPlaybackRequested() const;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void setAppleTransitionPreparation(AppleTransitionPreparation preparation);
     bool prepareAppleTransition(const QUrl &next, bool alternative);
@@ -96,6 +103,7 @@ class Host : public QObject {
     QJsonObject clearNetworkImages();
     void clearMetadata(StorageCoordinator::Completion done);
     Q_INVOKABLE QString preference(QString key) const;
+    void readPreferenceAsync(const QString &key, TextReply callback);
     Q_INVOKABLE void setPreference(QString key, QString value);
     QString writeStoragePreference(const QString &key, const QString &value);
     void forgetPreference(const QString &key);
@@ -117,13 +125,17 @@ class Host : public QObject {
     AppUpdater updater;
     QString root;
     bool offline;
-    /// 内嵌渲染层模式（Flutter PlatformView，RHINE_QT_EMBEDDED=1）。
+    /// Android 内嵌渲染层模式（Flutter PlatformView，RHINE_QT_EMBEDDED=1）。
     ///
     /// 内嵌时 Qt 只负责把场景画出来：Flutter 是 Siren 曲库、播放和账号的唯一权威。
     /// 因此这一层必须**在副作用发生之前**就隔离掉第二个播放器（AudioPlayer→
     /// QMediaPlayer→QtAndroidMediaPlayer.mContext 正是 137 堆里那条 JNI 根）、
     /// 会话/账号恢复和系统媒体会话注册。它不阻止远程封面：封面走 loadCover。
+#ifdef Q_OS_ANDROID
     bool renderOnly = false;
+#else
+    static constexpr bool renderOnly = false;
+#endif
     std::function<QJsonObject(QString, QJsonObject)> fixture;
     QJsonObject credentials;
     int epoch = 0;
@@ -150,6 +162,9 @@ class Host : public QObject {
     void playbackDiagnostic(QString event, QJsonObject values);
     void invalidated();
     void pluginsReloaded();
+    void pluginInstallConfirmation(QJsonObject details);
+    void pluginInstallFinished(QString error);
+    void pluginRuntimeFailed(QString id, QString reason);
 
   private:
     friend class AudioPlayerRegression;
@@ -168,6 +183,9 @@ class Host : public QObject {
         std::optional<CacheKey> diskKey;
         quint64 diskGeneration = 0;
         int cacheRevision = 0;
+#ifdef Q_OS_IOS
+        bool retriedAfterDisconnect = false;
+#endif
     };
     struct Entry {
         qint64 expiry;
@@ -191,6 +209,12 @@ class Host : public QObject {
     quint64 imageCacheGeneration = 0;
     mutable qint64 lastMediaUpdate = 0;
     QNetworkAccessManager network;
+    QJsonObject m_pluginCatalog;
+    QJsonObject m_pluginRuntimeProblems;
+    QJsonObject m_marketComparisons;
+    QJsonObject m_preparedPlugin;
+    std::unique_ptr<QTemporaryDir> m_pluginStaging;
+    std::unique_ptr<QLockFile> m_pluginStageLease;
     QJsonArray marketplacePlugins;
     QString marketplaceStatus;
     bool marketplaceLoading = false;
@@ -207,12 +231,22 @@ class Host : public QObject {
     double marketplaceInstallSpeed = 0;
     double marketplaceInstallProgress = 0;
     void updateMarketplaceInstallProgress(bool force = false);
+    QString pluginRoot() const;
+    QJsonObject pluginControlRequest(const QString &control) const;
+    void refreshPluginCatalog(bool reloadService = false);
+    void updateMarketplaceComparisons();
+    QString beginPluginInstall(const QString &id = {});
+    void preparePlugin(QString source, QString kind, QString origin, const QJsonObject &expected = {});
+    void finishPluginInstall(const QString &error);
+    QString pluginDirectory(const QString &id) const;
+    QString pluginProblem(const QString &id) const;
+    void markPluginRuntimeFailure(const QString &id, const QString &reason);
     QJsonArray installedPluginManifests() const;
     QStringList disabledPlugins() const;
-    void writeDisabledPlugins(const QStringList &disabled);
+    bool writeDisabledPlugins(const QStringList &disabled);
     QString marketplaceUrl() const;
-    void downloadPluginFile(const QString &url, const QString &path, std::function<void(QString)> done);
-    void downloadPluginFiles(QStringList files, QString base, QString directory, QString id,
+    void downloadPluginFile(const QUrl &url, const QString &path, qint64 limit, TextReply done);
+    void downloadPluginFiles(QStringList files, QUrl base, QString directory,
                              std::function<void(QString)> done);
     mutable QCache<QString, QImage> images{32 * 1024};
     mutable QCache<QString, QImage> thumbnailImages{8 * 1024};
@@ -257,6 +291,9 @@ void platformSetActivates(bool value);
 void platformMediaCommands(std::function<void(QString)> callback);
 void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
                        const QString &coverPath = {});
+#ifdef Q_OS_IOS
+std::unique_ptr<QObject> beginIOSPlaybackBackgroundTask();
+#endif
 #ifdef Q_OS_MACOS
 void platformInterfaceMediaCommands(std::function<void(QString)> callback);
 void platformInterfaceMediaInfo(bool hasTrack);

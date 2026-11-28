@@ -3,12 +3,18 @@
 #include "AppleTransitionPlan.h"
 #include "AudioOutputFormat.h"
 #include "DiagnosticsDirectory.h"
+#ifdef Q_OS_IOS
+#include "IOSWindow.h"
+#endif
 
 #include "fg/FgCapability.h"
 #include "fg/FgConfig.h"
 #include "Engine.h"
 #include "ProcessMetrics.h"
 #include "render/RenderModePolicy.h"
+#ifdef Q_OS_DARWIN
+#include "render/MetalRenderDiagnostics.h"
+#endif
 #if defined(Q_OS_ANDROID)
 #include "render/HudPaintStats.h"
 #endif
@@ -33,6 +39,14 @@
 #include <QQuickWindow>
 
 namespace {
+#ifdef Q_OS_IOS
+/** 与崩溃报告共用目录，只枚举性能面板生成的文件。 */
+QFileInfoList performanceReports(const QDir &directory) {
+    return directory.entryInfoList({QStringLiteral("rhine-performance-*.json")},
+                                   QDir::Files | QDir::NoSymLinks, QDir::Time);
+}
+#endif
+
 QString transitionTime(qint64 ms) {
     return QStringLiteral("%1:%2.%3")
         .arg(ms / 60000, 2, 10, QLatin1Char('0'))
@@ -181,7 +195,7 @@ FrameProfiler::FrameProfiler(Engine *engine, const QString &path, QObject *paren
     : QObject(parent), m_engine(engine), file(path), stream(&file) {
     clock.start();
     epochMs = QDateTime::currentMSecsSinceEpoch();
-    m_directory = diagnosticsDirectory();
+    setReportDirectory(diagnosticsDirectory());
     m_sampleTimer.setInterval(500);
     // 详情默认 1 s 重建一次：headline（一行）保持 500 ms，长文本的布局次数减半。
     // 设成 0 表示每次采样都重建，用于排查"数字跳得太慢"。
@@ -272,9 +286,14 @@ void FrameProfiler::attach(QQuickWindow *window) {
         Qt::DirectConnection);
     connect(
         window, &QQuickWindow::afterRendering, this,
-        [this] {
+        [this, window] {
             if (m_enabled.load(std::memory_order_relaxed) && renderTimer.isValid()) {
                 submitNs.store(renderTimer.nsecsElapsed(), std::memory_order_relaxed);
+#ifdef Q_OS_DARWIN
+                RhineRender::observeMetalWindow(window);
+#else
+                Q_UNUSED(window);
+#endif
             }
         },
         Qt::DirectConnection);
@@ -361,6 +380,12 @@ void FrameProfiler::collectStep() {
 
 FrameProfiler::~FrameProfiler() {
     m_enabled.store(false, std::memory_order_relaxed);
+#ifdef Q_OS_DARWIN
+    RhineRender::setMetalDiagnosticsEnabled(false);
+    if (m_recording) {
+        RhineRender::markMetalDiagnosticsRecording(false);
+    }
+#endif
     m_capture.store(false, std::memory_order_relaxed);
     if (file.isOpen()) {
         stream.flush();
@@ -385,15 +410,64 @@ void FrameProfiler::toggleRecording() {
 }
 
 void FrameProfiler::setReportDirectory(const QString &directory) {
-    if (!m_recording) {
-        m_directory = directory;
+    if (m_recording) {
+        return;
     }
+    m_directory = directory;
+#ifdef Q_OS_IOS
+    const auto reports = performanceReports(QDir(m_directory));
+    m_reportPath = reports.isEmpty() ? QString() : reports.first().absoluteFilePath();
+    emit recordingChanged();
+#endif
+}
+
+bool FrameProfiler::sharesReports() const {
+#ifdef Q_OS_IOS
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool FrameProfiler::reportShareEnabled() const {
+#ifdef Q_OS_IOS
+    return !m_recording && !m_saving && !m_sharingReport && !m_reportPath.isEmpty();
+#else
+    return false;
+#endif
 }
 
 void FrameProfiler::openReportFolder() {
+#ifndef Q_OS_IOS
     if (QDir().mkpath(m_directory)) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(m_directory));
     }
+#endif
+}
+
+void FrameProfiler::shareReport() {
+#ifdef Q_OS_IOS
+    if (!reportShareEnabled()) {
+        return;
+    }
+    if (!QFileInfo(m_reportPath).isFile()) {
+        m_reportPath.clear();
+        m_status = QStringLiteral("诊断报告已不存在，请重新收集。");
+    } else {
+        // 分享扩展可能延后读取文件；系统回调结束之前保留本次报告。
+        m_sharingReport = shareIOSFile(m_reportPath, [profiler = QPointer(this)] {
+            if (profiler) {
+                profiler->m_sharingReport = false;
+                emit profiler->recordingChanged();
+            }
+        });
+        m_status = m_sharingReport ? QStringLiteral("诊断收集已完成，可以分享报告。")
+                                   : QStringLiteral("无法打开系统分享面板，请重试。");
+    }
+    emit recordingChanged();
+    emit statusChanged();
+    emit changed();
+#endif
 }
 
 /** 只在需要时开启原生计时，重置统计基线，避免把暂停期间的时间当成卡顿。 */
@@ -410,6 +484,9 @@ bool FrameProfiler::windowShown() const {
 void FrameProfiler::updateSampling() {
     const bool shown = windowShown();
     const bool enabled = (m_visible && shown) || m_recording || file.isOpen();
+#ifdef Q_OS_DARWIN
+    RhineRender::setMetalDiagnosticsEnabled((m_visible && shown) || m_recording);
+#endif
     m_engine->host.enablePlaybackDiagnostics((m_visible && shown) || m_recording);
     const bool previous = m_enabled.exchange(enabled, std::memory_order_relaxed);
     if (enabled != previous) {
@@ -492,6 +569,14 @@ void FrameProfiler::sample() {
     m_metrics.insert("mainProcessResidentBytes", process.residentBytes);
     m_metrics.insert("mainProcessCpuOneCorePercent", cpu);
     m_metrics.insert("stepSamples", qulonglong(m_stepCount));
+    const auto hud = m_engine->state();
+    m_metrics.insert("compactLayout", hud.value("compactLayout").toBool());
+    m_metrics.insert("sceneMode", hud.value("mode"));
+    m_metrics.insert("hudModal", hud.value("modal"));
+    m_metrics.insert("lyricsMode", hud.value("lyricsMode"));
+    m_metrics.insert("commentsMode", hud.value("commentsMode"));
+    m_metrics.insert("sceneLayerVisible", m_engine->sceneLayerVisible());
+    m_metrics.insert("sceneLayerFrozen", m_engine->sceneLayerFrozen());
     m_metrics.insert("stepMeanCpuMs", m_stepCount ? m_stepTotalMs / m_stepCount : 0.);
     m_metrics.insert("stepMaxCpuMs", m_stepMaxMs);
     m_metrics.insert("latestSyncCpuMs", syncNs.load(std::memory_order_relaxed) / 1000000.);
@@ -528,6 +613,9 @@ void FrameProfiler::sample() {
     m_metrics.insert("gpuTimeMs", resources.value("gpuTimeMs"));
     // 状态与数值分开透传：面板要在"没有样本"时说明是没样本、没请求还是设备不支持。
     m_metrics.insert("gpuTimingStatus", resources.value("gpuTimingStatus"));
+#ifdef Q_OS_DARWIN
+    m_metrics.insert("metalDiagnostics", RhineRender::takeMetalDiagnostics());
+#endif
     {
         QMutexLocker lock(&m_gapMutex);
         m_metrics.insert("gpuAdapter", m_adapterName);
@@ -551,7 +639,8 @@ void FrameProfiler::sample() {
         renderSettings.renderPercent, renderSettings.supersample, renderSettings.modeName,
         renderSettings.interpolation && renderSettings.nativeInterpolationAvailable);
     const bool frameGenerationRequested = renderSettings.interpolation;
-    const bool frameGenerationEffective = renderMode.frameGeneration;
+    const bool frameGenerationEffective =
+        renderMode.frameGeneration && m_engine->sceneLayer() == Engine::SceneLayer::Live;
 #else
     const auto renderMode = RhineRender::currentRenderMode(qEnvironmentVariable("RHINE_AA_MODE"),
                                                            RhineFg::parseBool(qgetenv("RHINE_FG"), false));
@@ -923,8 +1012,35 @@ void FrameProfiler::formatMetrics(bool withDetails) {
                             .arg(gpuTiming.isEmpty() ? QStringLiteral("没有状态字段") : gpuTiming);
     }
     m_details += QStringLiteral("\n\nGPU 时间  %1").arg(gpuTimingText);
+#ifdef Q_OS_DARWIN
+    const auto metal = m_metrics.value("metalDiagnostics").toMap();
+    const auto describeMetal = [](const QVariantMap &samples) {
+        const int count = samples.value("samples").toInt();
+        const int missing = samples.value("missing").toInt();
+        if (!count) {
+            return missing ? QStringLiteral("无有效时间戳（%1 次缺样）").arg(missing)
+                           : QStringLiteral("无样本");
+        }
+        return QStringLiteral("中位数 %1 ms · P95 %2 ms · %3 个样本 · %4 次缺样")
+            .arg(samples.value("medianMs").toDouble(), 0, 'f', 2)
+            .arg(samples.value("p95Ms").toDouble(), 0, 'f', 2)
+            .arg(count)
+            .arg(missing);
+    };
+    const QStringList thermalLevels{
+        QStringLiteral("正常"), QStringLiteral("偏高"), QStringLiteral("严重"), QStringLiteral("危急"),
+    };
+    m_details += QStringLiteral("\nMetal 渲染命令  %1\nMetal 异步插帧命令  %2"
+                                "\n系统热状态  %3 · 低电量模式 %4"
+                                "\n应用 GPU 功率（W）  Apple 未开放应用级读数")
+                     .arg(describeMetal(metal.value("rendering").toMap()),
+                          describeMetal(metal.value("asyncInterpolation").toMap()),
+                          thermalLevels.value(metal.value("thermalState", -1).toInt(), QStringLiteral("未知")),
+                          metal.value("lowPowerMode").toBool() ? QStringLiteral("开") : QStringLiteral("关"));
+#endif
     const auto audio = m_metrics.value("audio").toMap();
-    if (audio.value("outputBackend").toInt() == 2) {
+    const int outputBackend = audio.value("outputBackend").toInt();
+    if (outputBackend == 2) {
         const auto codec = quint32(audio.value("sourceCodecFourCC").toDouble());
         const auto rate = audio.value("sourceSampleRateHz").toInt();
         const auto channels = audio.value("sourceChannels").toInt();
@@ -983,6 +1099,37 @@ void FrameProfiler::formatMetrics(bool withDetails) {
                                                audio.value(format).toInt());
         };
         const bool outputKnown = audio.value("outputClientFormatStatus").toInt() == 1;
+        const bool wasapi = outputBackend == 3;
+        QString outputPath =
+            outputBackend == 1 ? QStringLiteral("QAudioSink / 系统音频路径") : QStringLiteral("未获取");
+        if (wasapi) {
+            switch (audio.value("outputShareMode").toInt()) {
+            case 1:
+                outputPath = QStringLiteral("WASAPI · 共享");
+                break;
+            case 2:
+                outputPath = QStringLiteral("WASAPI · 独占");
+                break;
+            default:
+                outputPath =
+                    outputKnown ? QStringLiteral("WASAPI · 模式未获取") : QStringLiteral("WASAPI · 未打开");
+                break;
+            }
+        }
+        QString submittedFormat = audioFormat("outputSampleRateHz", "outputChannels", "outputSampleFormat");
+        const int validBits = audio.value("outputValidBits").toInt();
+        const int containerBits = audio.value("outputContainerBits").toInt();
+        if (wasapi && outputKnown && validBits > 0 && containerBits >= validBits &&
+            audio.value("outputSampleFormat").toInt() != QAudioFormat::Float) {
+            const auto bits =
+                validBits == containerBits
+                    ? QStringLiteral("PCM %1 位").arg(validBits)
+                    : QStringLiteral("PCM %1 位有效 / %2 位容器").arg(validBits).arg(containerBits);
+            submittedFormat = QStringLiteral("%1 Hz / %2 / %3 声道")
+                                  .arg(audio.value("outputSampleRateHz").toInt())
+                                  .arg(bits)
+                                  .arg(audio.value("outputChannels").toInt());
+        }
         QStringList conversions;
         if (audio.value("outputSampleRateConverted").toBool()) {
             conversions << QStringLiteral("采样率");
@@ -994,17 +1141,16 @@ void FrameProfiler::formatMetrics(bool withDetails) {
             conversions << QStringLiteral("声道布局");
         }
         const int resampler = audio.value("outputResampler", -1).toInt();
-        const auto outputMode = audio.value("outputPolicy").toInt() == 1 ? QStringLiteral("保留源格式")
-                                                                         : QStringLiteral("跟随系统");
+        const bool preferSource = audio.value("outputPolicy").toInt() == 1;
         m_details +=
-            QStringLiteral("\n\n音频输出链路 · %1\n解码 PCM  %2\n应用提交  %3\n系统当前  %4\n设备首选  "
-                           "%5\n硬件格式  未获取\n")
-                .arg(outputMode)
-                .arg(audioFormat("sampleRateHz", "channels", "sampleFormat"))
-                .arg(audioFormat("outputSampleRateHz", "outputChannels", "outputSampleFormat"))
-                .arg(audioFormat("outputSystemSampleRateHz", "outputSystemChannels",
-                                 "outputSystemSampleFormat"))
-                .arg(audioFormat("outputPreferredSampleRateHz", "outputPreferredChannels",
+            QStringLiteral("\n\n音频输出链路 · %1\n输出  %2\n解码 PCM  %3\n应用提交  %4\n%5  %6\n"
+                           "设备首选  %7\n硬件格式  未获取\n")
+                .arg(preferSource ? QStringLiteral("保留源格式") : QStringLiteral("跟随系统"), outputPath,
+                     audioFormat("sampleRateHz", "channels", "sampleFormat"), submittedFormat,
+                     wasapi ? QStringLiteral("系统混音格式") : QStringLiteral("系统当前"),
+                     audioFormat("outputSystemSampleRateHz", "outputSystemChannels",
+                                 "outputSystemSampleFormat"),
+                     audioFormat("outputPreferredSampleRateHz", "outputPreferredChannels",
                                  "outputPreferredSampleFormat"));
         if (audio.value("outputSystemFormatStatus").toInt() == 2) {
             m_details += QStringLiteral("系统路由采样率  %1 Hz / %2 声道（采样格式未知）\n")
@@ -1012,16 +1158,13 @@ void FrameProfiler::formatMetrics(bool withDetails) {
                              .arg(audio.value("outputSystemChannels").toInt());
         }
         m_details +=
-            QStringLiteral(
-                "输出  QAudioSink / 系统音频路径\n转换  %1 · %2%3\n重采样  %4 · 抖动 %5\n转换均值 / 峰值  %6 "
-                "/ "
-                "%7 ms\n"
-                "输出缓冲  %8 ms · 欠载 %9\n输出错误 / 重建  %10 / %11\n系统内部转换  未测量；有效位深未获取")
+            QStringLiteral("转换  %1 · %2%3\n重采样  %4 · 抖动 %5\n转换均值 / 峰值  %6 / %7 ms\n"
+                           "输出缓冲  %8 ms · 欠载 %9\n输出错误 / 重建  %10 / %11\n系统内部转换  未测量")
                 .arg(outputKnown
                          ? (conversions.isEmpty() ? QStringLiteral("PCM 格式保持") : conversions.join(" / "))
                          : QStringLiteral("未打开"))
-                .arg(audio.value("outputPolicy").toInt() == 1 ? QStringLiteral("优先保留音源格式")
-                                                              : QStringLiteral("匹配系统或设备首选格式"))
+                .arg(preferSource ? QStringLiteral("优先保留音源格式")
+                                  : QStringLiteral("匹配系统或设备首选格式"))
                 .arg(audio.value("outputFallback").toBool() ? QStringLiteral("（源格式不支持，已回退）")
                                                             : QString())
                 .arg(resampler < 0    ? QStringLiteral("未运行")
@@ -1034,6 +1177,10 @@ void FrameProfiler::formatMetrics(bool withDetails) {
                 .arg(audio.value("outputUnderruns").toInt())
                 .arg(audio.value("outputError").toInt())
                 .arg(audio.value("outputRebuilds").toInt());
+        const auto wasapiError = quint32(audio.value("outputWasapiError").toInt());
+        if (wasapiError != 0) {
+            m_details += QStringLiteral("\nWASAPI 错误  0x%1").arg(wasapiError, 8, 16, QLatin1Char('0'));
+        }
     }
     // 当前渲染配置：后端取自窗口实际使用的图形 API（不是启动时的选择，回退后也能看出来），
     // 其余取自运行时环境变量——RhiScene 读的是同一份值，所以这里显示的就是真正生效的配置。
@@ -1157,6 +1304,11 @@ bool FrameProfiler::startRecording() {
     if (m_recording || !m_samples.isEmpty()) {
         return false;
     }
+#ifdef Q_OS_IOS
+    if (m_sharingReport) {
+        return false;
+    }
+#endif
     if (!QDir().mkpath(m_directory)) {
         m_status = QStringLiteral("无法创建诊断目录，请检查文稿目录权限。");
         emit statusChanged();
@@ -1165,6 +1317,10 @@ bool FrameProfiler::startRecording() {
     }
     // 丢弃打开面板时已有的半个采样区间，让录制从用户按下按钮时开始。
     sample();
+#ifdef Q_OS_DARWIN
+    RhineRender::setMetalDiagnosticsEnabled(false);
+    RhineRender::markMetalDiagnosticsRecording(true);
+#endif
     m_recordStartedMs = clock.elapsed();
     m_recordStoppedMs = 0;
     presentNs.store(0, std::memory_order_relaxed);
@@ -1194,9 +1350,18 @@ bool FrameProfiler::saveRecording() {
     if (m_saving) {
         return false;
     }
+#ifdef Q_OS_IOS
+    // 导出失败后仍可分享上一份报告。分享扩展尚在读取时，不能重试导出并清理旧报告。
+    if (m_sharingReport) {
+        return false;
+    }
+#endif
     m_saving = true;
     if (m_recording) {
         sample();
+#ifdef Q_OS_DARWIN
+        RhineRender::markMetalDiagnosticsRecording(false);
+#endif
         m_recordStoppedMs = clock.elapsed();
         m_engine->host.playbackDiagnostics.record("snapshot", m_engine->host.playbackSnapshot());
         m_engine->host.playbackDiagnostics.stop();
@@ -1243,7 +1408,6 @@ bool FrameProfiler::saveRecording() {
         emit changed();
         return false;
     }
-    m_saving = false;
     m_samples = {};
     m_audioReport = {};
     m_engine->host.playbackDiagnostics.clear();
@@ -1251,7 +1415,20 @@ bool FrameProfiler::saveRecording() {
         QMutexLocker lock(&m_gapMutex);
         QList<FrameEvent>().swap(m_trace);
     }
+#ifdef Q_OS_IOS
+    m_reportPath = report.fileName();
+    // 新报告已原子写入。旧报告清理失败只保留其文件，不影响新报告的分享。
+    const auto reports = performanceReports(QDir(m_directory));
+    for (const auto &previous : reports) {
+        if (previous.fileName() != name && !QFile::remove(previous.absoluteFilePath())) {
+            qWarning("无法清理旧的性能诊断报告，已保留该文件。");
+        }
+    }
+    m_status = QStringLiteral("诊断收集已完成，可以分享报告。");
+#else
     m_status = QStringLiteral("已保存：%1").arg(QFileInfo(report.fileName()).fileName());
+#endif
+    m_saving = false;
     updateSampling();
     emit statusChanged();
     emit recordingChanged();

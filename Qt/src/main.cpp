@@ -12,14 +12,19 @@
 #include "storage/RenderCacheStorage.h"
 #include <optional>
 #include "CrashDiagnostics.h"
+#if RHINE_SENTRY
+#include "SentryTelemetry.h"
+#include <QElapsedTimer>
+#include <QScopeGuard>
+#endif
 #include "Engine.h"
+#ifdef Q_OS_ANDROID
 #include "EmbeddedSceneHost.h"
+#endif
 #include "MvController.h"
 #include <QQmlComponent>
 #include "fg/FgCapability.h"
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
 #include "fg/FgConfig.h"
-#endif
 #ifdef Q_OS_ANDROID
 // 注意：当前默认禁用（RHINE_ANDROID_SIGNAL_DIAG=0），native 崩溃由 Bugly 接管；
 // 下面这套链只保留作离线排障的回退手段，include 供文件后面的代码使用。
@@ -456,6 +461,8 @@ void rhineOpenSignalDiagFile() {
 #include "FrameProfiler.h"
 #include "GraphicsBackend.h"
 #include "Hud.h"
+#include "LyricsBackdrop.h"
+#include "PluginInstaller.h"
 #if RHINE_LINUX_DESKTOP
 #include "LinuxGraphics.h"
 #include "LinuxX11.h"
@@ -463,6 +470,11 @@ void rhineOpenSignalDiagFile() {
 #include "RhiScene.h"
 #if !RHINE_MOBILE
 #include "PlaybackConnection.h"
+#endif
+#ifndef Q_OS_ANDROID
+#include "PluginOpenRequest.h"
+#include <QPointer>
+#include <utility>
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #include "DesktopLyricsController.h"
@@ -481,6 +493,9 @@ void rhineOpenSignalDiagFile() {
 #endif
 #include <QDir>
 #include <QFileInfo>
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
+#include <QFileOpenEvent>
+#endif
 #include <QFontDatabase>
 #include <QGuiApplication>
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
@@ -497,7 +512,11 @@ void rhineOpenSignalDiagFile() {
 #include <QSettings>
 #include <QSGRendererInterface>
 #include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
+#include <QUuid>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -713,8 +732,7 @@ static void applyVSyncSetting() {
     if (!qEnvironmentVariableIsEmpty("RHINE_VSYNC")) {
         return;
     }
-    // 垂直同步出厂默认关闭：只有显式存过 panel/vsync=on 才保留默认交换间隔。
-    if (graphicsSettings().value("panel/vsync").toString() == "on") {
+    if (RhineFg::windowVSyncEnabled(graphicsSettings().value("panel/vsync").toString())) {
         return;
     }
     auto format = QSurfaceFormat::defaultFormat();
@@ -782,7 +800,8 @@ static void applyFrameGenerationSetting() {
     // 呈现层的垂直同步也来自设置页：只有关掉 vsync，呈现层才会去选 MAILBOX。
     // 实测这台机器上 FIFO 只给到约半个刷新率（47.4fps），MAILBOX 能到 125fps。
     if (qEnvironmentVariableIsEmpty("RHINE_FG_VSYNC")) {
-        const auto vsync = graphicsSettings().value("panel/vsync", "off").toString();
+        const auto defaultVSync = RhineFg::DefaultVSyncEnabled ? "on" : "off";
+        const auto vsync = graphicsSettings().value("panel/vsync", defaultVSync).toString();
         qputenv("RHINE_FG_VSYNC", vsync.compare("off", Qt::CaseInsensitive) == 0 ? "off" : "on");
     }
 #endif
@@ -817,6 +836,86 @@ static void activateWindow(QWindow *window) {
     window->raise();
     window->requestActivate();
 }
+
+#ifndef Q_OS_ANDROID
+/** 在首个窗口就绪前保存系统交付的 URL，保留 iOS 文件提供者分配的访问权限。 */
+class PluginFileOpenRequests final : public QObject {
+  public:
+    void enqueue(const QUrl &url) {
+        if (!PluginOpenRequest::isPackageUrl(url)) {
+            return;
+        }
+        if (m_backend) {
+#if !RHINE_MOBILE
+            if (m_window && (!m_window->isVisible() || m_window->visibility() == QWindow::Minimized)) {
+                activateWindow(m_window);
+            }
+#endif
+            m_backend->importPluginPackage(url);
+        } else if (m_pending.size() < PluginOpenRequest::MaxPendingFiles && !m_pending.contains(url)) {
+            m_pending.append(url);
+        }
+    }
+
+    void setReceiver(Engine *backend, QWindow *window) {
+        m_backend = backend;
+        m_window = window;
+        for (const auto &url : std::exchange(m_pending, {})) {
+            enqueue(url);
+        }
+    }
+
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == QCoreApplication::instance() && event->type() == QEvent::FileOpen) {
+            const auto *request = static_cast<QFileOpenEvent *>(event);
+            const auto url = request->url();
+            if (PluginOpenRequest::isPackageUrl(url)) {
+                enqueue(url);
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+#endif
+
+  private:
+    QList<QUrl> m_pending;
+    QPointer<Engine> m_backend;
+    QPointer<QWindow> m_window;
+};
+
+#if !RHINE_MOBILE
+static QJsonArray pluginPackageArguments(const QStringList &arguments) {
+    QJsonArray paths;
+    bool readingPaths = false;
+    for (const auto &argument : arguments) {
+        if (argument.startsWith("--")) {
+            readingPaths = argument == "--import-plugin";
+        } else if (readingPaths && paths.size() < PluginOpenRequest::MaxPendingFiles) {
+            const auto absolutePath = QFileInfo(argument).absoluteFilePath();
+            if (PluginOpenRequest::isPackagePath(absolutePath)) {
+                paths.append(absolutePath);
+            }
+        }
+    }
+    return paths;
+}
+
+#if RHINE_SENTRY
+static void triggerSentryRenderCrashTest(RhineSentry::RenderTelemetryState state) {
+    state.phase = QStringLiteral("command_submit");
+    state.targetState = QStringLiteral("out_of_date");
+    RhineSentry::renderContext(state);
+    RhineSentry::renderEvent(u"command-submit");
+    std::raise(SIGSEGV);
+    std::abort();
+}
+#endif
+#endif
+#endif
+
 /**
  * 建立应用身份、Qt 引擎和原生窗口。
  * 离线测试与正式播放沿用同一入口，资源只从独立应用读取。
@@ -825,6 +924,10 @@ int main(int argc, char **argv) {
 #if defined(Q_OS_ANDROID) && RHINE_ANDROID_SIGNAL_DIAG
     // 段错误诊断链必须抢在一切组件（Qt 插件、Node、GPU 驱动）可能安装的处理之前。
     rhineInstallSignalDiag();
+#endif
+#if RHINE_SENTRY
+    QElapsedTimer sentryStartup;
+    sentryStartup.start();
 #endif
     // 诊断对象必须比应用实例更晚析构，保留窗口与 GPU 资源销毁阶段的崩溃采集。
     CrashDiagnostics crashDiagnostics;
@@ -893,6 +996,12 @@ int main(int argc, char **argv) {
 #else
     QGuiApplication application(argc, argv);
 #endif
+#ifndef Q_OS_ANDROID
+    PluginFileOpenRequests pluginFileOpenRequests;
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
+    application.installEventFilter(&pluginFileOpenRequests);
+#endif
+#endif
 #if defined(Q_OS_ANDROID)
     // 必须早于任何 QML 场景：系统无障碍服务一旦激活，Qt 会把每次对象显示/隐藏
     // 同步回主线程递归遍历可访问树，滑动时能把主线程打满并触发前台 ANR。
@@ -908,6 +1017,7 @@ int main(int argc, char **argv) {
     QGuiApplication::setApplicationDisplayName(AppIdentity::DisplayName);
     const auto args = application.arguments();
 #if !RHINE_MOBILE
+    const auto startupPackages = pluginPackageArguments(args);
     // 界面回归使用隔离的用户目录；必须在读取任何偏好之前建立。
     const bool playbackGuiTest = args.contains("--playback-gui-test");
     if (playbackGuiTest) {
@@ -916,9 +1026,77 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+    const bool sentryCrashTest = args.contains("--sentry-crash-test");
+    const bool sentryPlaybackFailureTest = args.contains("--sentry-playback-failure-test");
+    const bool sentryRenderCrashTest = args.contains("--sentry-render-crash-test");
+    const bool sentryPluginInstallFailureTest = args.contains("--sentry-plugin-install-failure-test");
+    const int verificationModeCount = int(sentryCrashTest) + int(sentryPlaybackFailureTest) +
+                                      int(sentryRenderCrashTest) + int(sentryPluginInstallFailureTest);
+    if (verificationModeCount > 1) {
+        std::fprintf(stderr, "Sentry verification modes are mutually exclusive\n");
+        return 1;
+    }
+    if (verificationModeCount == 1) {
+#if RHINE_RELEASE_BUILD
+        std::fprintf(stderr, "Sentry verification modes are disabled in release builds\n");
+        return 1;
+#else
+        QString verificationFlag;
+        if (sentryCrashTest) {
+            verificationFlag = QStringLiteral("--sentry-crash-test");
+        } else if (sentryPlaybackFailureTest) {
+            verificationFlag = QStringLiteral("--sentry-playback-failure-test");
+        } else if (sentryPluginInstallFailureTest) {
+            verificationFlag = QStringLiteral("--sentry-plugin-install-failure-test");
+        } else {
+            verificationFlag = QStringLiteral("--sentry-render-crash-test");
+        }
+        const auto directory = args.value(args.indexOf(verificationFlag) + 1);
+        if (directory.isEmpty() || !AppStorage::initializePortable(directory).isEmpty()) {
+            std::fprintf(stderr, "Sentry verification requires an isolated writable directory\n");
+            return 1;
+        }
+#endif
+    }
 #endif
     // 调试模式默认关闭；关闭时不注册 Crashpad，也不保留上次会话的诊断数据。
-    const bool debugMode = AppStorage::settings().value("panel/debug-mode").toString() == QLatin1String("on");
+#if RHINE_SENTRY
+    const auto sentryClose = qScopeGuard([] { RhineSentry::stop(); });
+    const bool sentryNormalStartup = !args.contains("--self-test") && !args.contains("--offline") &&
+                                     !args.contains("--playback-gui-test") && !args.contains("--taskbar-self-test") &&
+                                     !args.contains("--make-icon") && !args.contains("--capture") &&
+                                     qEnvironmentVariableIntValue("RHINE_OFFLINE") != 1;
+    const bool sentryEnabled = RhineSentry::enabled();
+    const bool forceSentryOverDebug = sentryNormalStartup && sentryEnabled;
+    // 仅在正常启动且遥测启用时迁移旧的本地调试偏好；离线诊断模式不得改写配置。
+    if (forceSentryOverDebug) {
+        auto settings = AppStorage::settings();
+        if (settings.value("panel/debug-mode").toString() != QLatin1String("off")) {
+            settings.setValue("panel/debug-mode", QStringLiteral("off"));
+            settings.sync();
+        }
+    }
+    if (sentryNormalStartup &&
+        (forceSentryOverDebug || AppStorage::settings().value("panel/debug-mode").toString() != "on")) {
+#if !RHINE_MOBILE
+        RhineSentry::start(false, verificationModeCount == 1);
+#else
+        RhineSentry::start();
+#endif
+        QObject::connect(&application, &QGuiApplication::applicationStateChanged, &application,
+                         [](Qt::ApplicationState state) {
+                             if (state == Qt::ApplicationActive) {
+                                 RhineSentry::foreground();
+                             }
+                         });
+    }
+#endif
+    bool debugMode = AppStorage::settings().value("panel/debug-mode").toString() == QLatin1String("on");
+#if RHINE_SENTRY
+    if (forceSentryOverDebug) {
+        debugMode = false;
+    }
+#endif
     if (debugMode && CrashDiagnostics::supported()) {
         crashDiagnostics.start(application);
     } else if (!debugMode) {
@@ -934,10 +1112,140 @@ int main(int argc, char **argv) {
     applyRenderScaleSetting();
     applyAntialiasingSetting();
     applyFrameGenerationSetting();
+#if RHINE_SENTRY
+    RhineSentry::renderSettings(RhineGraphics::activeBackend());
+#if !RHINE_MOBILE
+    if (sentryPluginInstallFailureTest) {
+        if (!RhineSentry::active()) {
+            std::fprintf(stderr, "Sentry SDK is not active; refusing plugin install failure test\n");
+            return 2;
+        }
+        RhineSentry::startup(0);
+        QTemporaryDir pluginFixture(AppStorage::cacheDirectory() + "/plugin-install-test-XXXXXX");
+        QDir pluginRoot(pluginFixture.path());
+        const auto existing = pluginRoot.filePath("telemetry-plugin");
+        const auto candidate = pluginRoot.filePath(".staging-telemetry/candidate");
+        if (!pluginFixture.isValid() || !pluginRoot.mkpath("telemetry-plugin") ||
+            !pluginRoot.mkpath(".staging-telemetry/candidate")) {
+            std::fprintf(stderr, "Unable to create isolated plugin install fixture\n");
+            return 3;
+        }
+        const auto installError = PluginInstaller::commit(
+            pluginRoot.path(), "telemetry-plugin", candidate,
+            [] { return QStringLiteral("provider route conflict"); });
+        if (installError.isEmpty() || !QDir(existing).exists()) {
+            std::fprintf(stderr, "Plugin install failure fixture did not fail transactionally\n");
+            return 4;
+        }
+        RhineSentry::PluginInstallFailure failure;
+        failure.phase = QStringLiteral("activation");
+        failure.code = QStringLiteral("provider_route_conflict");
+        failure.format = QStringLiteral("package");
+        failure.sourceKind = QStringLiteral("local_file");
+        failure.conflictKind = QStringLiteral("provider_route");
+        failure.rollbackResult = QStringLiteral("not_needed");
+        failure.candidateVersion = QStringLiteral("2.1.0");
+        failure.existingVersion = QStringLiteral("2.0.0");
+        failure.schemaVersion = 2;
+        failure.apiVersion = 2;
+        failure.fileCount = 14;
+        failure.packageBytes = 734003;
+        failure.compatibilityPassed = true;
+        failure.existingPluginPreserved = true;
+        failure.upgrade = true;
+        RhineSentry::pluginInstallContext(failure);
+        for (const auto event : {u"package-received", u"validation-started", u"compatibility-passed",
+                                 u"staging-completed", u"activation-started",
+                                 u"provider-route-conflict"}) {
+            RhineSentry::pluginInstallEvent(event);
+        }
+        RhineSentry::pluginInstallFailure(failure);
+        QThread::msleep(250);
+        return 0;
+    }
+    if (sentryPlaybackFailureTest) {
+        if (!RhineSentry::active()) {
+            std::fprintf(stderr, "Sentry SDK is not active; refusing playback failure test\n");
+            return 2;
+        }
+        RhineSentry::startup(0);
+        RhineSentry::action(u"sentry:playback-failure-test");
+        RhineSentry::PlaybackFailure failure;
+        failure.stage = RhineSentry::PlaybackFailureStage::MissingSource;
+        failure.code = QStringLiteral("provider_source_missing");
+        failure.attemptElapsedMs = 160;
+        failure.details = QJsonObject{
+            {QStringLiteral("failureStage"), QStringLiteral("provider")},
+            {QStringLiteral("failureReason"), QStringLiteral("empty_audio_url")},
+            {QStringLiteral("sourceKind"), QStringLiteral("unknown")},
+            {QStringLiteral("attemptId"),
+             QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        };
+        RhineSentry::playbackFailure(failure);
+        QThread::msleep(250);
+        return 0;
+    }
+    if (sentryRenderCrashTest) {
+        if (!RhineSentry::active()) {
+            std::fprintf(stderr, "Sentry SDK is not active; refusing render crash test\n");
+            return 2;
+        }
+        // 让外部崩溃处理器完成启动并载入刚写入的授权文件。
+        QThread::msleep(2000);
+        RhineSentry::startup(0);
+        const auto backend = RhineGraphics::activeBackend().toLower();
+        RhineSentry::renderDevice(backend, 0, 0, -1, QString());
+        RhineSentry::RenderTelemetryState render;
+        render.backend = backend;
+        render.phase = QStringLiteral("frame_begin");
+        render.targetState = QStringLiteral("valid");
+        render.renderWidth = 2560;
+        render.renderHeight = 1440;
+        render.displayWidth = 2560;
+        render.displayHeight = 1440;
+        render.resourceGeneration = 7;
+        render.boundGeneration = 7;
+        render.resizeSerial = 6;
+        render.framesInFlight = 2;
+        RhineSentry::renderContext(render);
+        RhineSentry::renderEvent(u"frame-begin");
+
+        render.phase = QStringLiteral("resize");
+        render.targetState = QStringLiteral("out_of_date");
+        render.renderWidth = 1920;
+        render.renderHeight = 1080;
+        render.displayWidth = 1920;
+        render.displayHeight = 1080;
+        render.resourceGeneration = 8;
+        render.boundGeneration = 7;
+        render.resizeSerial = 7;
+        RhineSentry::renderContext(render);
+        RhineSentry::renderEvent(u"resize");
+        render.phase = QStringLiteral("pipeline_bind");
+        RhineSentry::renderContext(render);
+        RhineSentry::renderEvent(u"pipeline-bind");
+        triggerSentryRenderCrashTest(render);
+    }
+    if (sentryCrashTest) {
+        if (!RhineSentry::active()) {
+            std::fprintf(stderr, "Sentry SDK is not active; refusing crash test\n");
+            return 2;
+        }
+        // 让外部崩溃处理器完成启动并载入刚写入的授权文件。
+        QThread::msleep(2000);
+        RhineSentry::startup(0);
+        RhineSentry::action(u"sentry:crash-test");
+        std::raise(SIGSEGV);
+        std::abort();
+    }
+#endif
+#endif
     // 写给设置界面的能力快照：先按"没编进来"落盘，下面的 FG 分支真正接管后再改写。
     // 设置界面在 RhineCore 里，不能反向 include 依赖 vulkan.h 的实现，只能读这份结论。
-#if (defined(RHINE_FSR3_VULKAN) && RHINE_FSR3_VULKAN) || defined(Q_OS_DARWIN)
-    // Apple 的 MetalFX 补帧不依赖 Vulkan 构建开关；真正可用性稍后由渲染线程/呈现层刷新。
+#if defined(Q_OS_IOS)
+    RhineFg::publishCapability(false, false, false, QStringLiteral("iOS 已禁用帧生成"));
+#elif (defined(RHINE_FSR3_VULKAN) && RHINE_FSR3_VULKAN) || defined(Q_OS_DARWIN)
+    // macOS 的 MetalFX 补帧不依赖 Vulkan 构建开关；真正可用性稍后由渲染线程/呈现层刷新。
     RhineFg::publishCapability(true, false, false);
 #else
     RhineFg::publishCapability(false, false, false, QStringLiteral("此构建未编入 Vulkan 帧生成"));
@@ -1003,7 +1311,16 @@ int main(int argc, char **argv) {
         Engine direct(root, offline);
         return direct.selfTest();
     }
-    // 性能面板停用：--frame-profile 帧采样 CSV 参数不再接收。
+#ifndef Q_OS_ANDROID
+    QString profilePath;
+    if (args.contains("--frame-profile")) {
+        profilePath = args.value(args.indexOf("--frame-profile") + 1);
+        if (profilePath.isEmpty() || profilePath.startsWith("--")) {
+            qWarning() << "--frame-profile requires an output CSV path";
+            return 1;
+        }
+    }
+#endif
     // 桌面版：音频、账号与播放队列由独立后台服务持有，界面进程只负责渲染。
     // 服务随界面启动并与其生命周期绑定：界面退出或崩溃都会停止播放并结束服务。
     std::unique_ptr<PlaybackConnection> playback;
@@ -1019,11 +1336,21 @@ int main(int argc, char **argv) {
             qCritical("GUI 回归只允许连接隔离的离线服务");
             return 1;
         }
+        QJsonObject attachArguments{{"pid", double(application.applicationPid())}};
+        if (!startupPackages.isEmpty()) {
+            attachArguments["pluginPackages"] = startupPackages;
+        }
 #ifdef Q_OS_LINUX
         // 带上本次已经解析出的后端：后台服务据此判断在跑的界面进程是否还符合当前配置。
-        const auto attached = playback->call("attach", {{"pid", double(application.applicationPid())},
-                                                        {"backend", RhineGraphics::activeBackend()}});
+        attachArguments["backend"] = RhineGraphics::activeBackend();
+#endif
+        const auto attached = playback->call("attach", attachArguments);
+        if (!playback->error().isEmpty()) {
+            qCritical().noquote() << playback->error();
+            return 1;
+        }
         if (attached["existing"].toBool()) {
+#ifdef Q_OS_LINUX
             // 这两条分支都只让本进程退出；不打日志的话，"点了没有窗口"与启动失败无法区分。
             if (attached["restarted"].toBool()) {
                 qInfo().noquote() << "图形后端已变更，后台服务正在按新配置重建界面进程。";
@@ -1031,14 +1358,14 @@ int main(int argc, char **argv) {
                 qInfo().noquote() << "已有界面进程在运行，本次启动只激活该窗口（后端"
                                   << RhineGraphics::activeBackend() << "）。";
             }
-            return 0;
-        }
-#else
-        const auto attached = playback->call("attach", {{"pid", double(application.applicationPid())}});
-        if (attached["existing"].toBool()) {
-            return 0;
-        }
 #endif
+            return 0;
+        }
+        QObject::connect(
+            playback.get(), &PlaybackConnection::pluginPackageOpened, &pluginFileOpenRequests,
+            [&pluginFileOpenRequests](const QString &path) {
+                pluginFileOpenRequests.enqueue(QUrl::fromLocalFile(path));
+            }, Qt::QueuedConnection);
         // 服务在界面连接断开时自行停止，退出流程里不再发送可能阻塞的同步命令。
         QObject::connect(playback.get(), &PlaybackConnection::quitRequested, &application,
                          &QCoreApplication::quit, Qt::QueuedConnection);
@@ -1049,7 +1376,10 @@ int main(int argc, char **argv) {
             playback.get(), &PlaybackConnection::restartRequested, &application,
             [] { QCoreApplication::quit(); }, Qt::QueuedConnection);
 #endif
-        QTimer::singleShot(0, playback.get(), [raw = playback.get()] { raw->call("interface.ready"); });
+    } else {
+        for (const auto &path : startupPackages) {
+            pluginFileOpenRequests.enqueue(QUrl::fromLocalFile(path.toString()));
+        }
     }
 #endif
     std::optional<RenderCacheStorage> renderCache;
@@ -1058,18 +1388,61 @@ int main(int argc, char **argv) {
     }
     auto backend = std::make_unique<Engine>(root, offline, nullptr, playback.get(),
                                             renderCache ? &*renderCache : nullptr);
-    // 性能面板停用：不再创建 FrameProfiler、不连接 performanceRequested、不挂窗口采样。
-    // FrameProfiler.h/.cpp 本体（共用环境/指标显示内容）保留，但不执行性能面板逻辑。
+#if RHINE_SENTRY
+    if (playback) {
+        RhineSentry::audioBackend(RhineSentry::AudioBackend::SeparateProcess);
+    }
+#endif
+#ifndef Q_OS_ANDROID
+    const auto acceptPluginFileOpens = [&](QWindow *window) {
+        pluginFileOpenRequests.setReceiver(backend.get(), window);
+#if !RHINE_MOBILE
+        if (playback) {
+            QTimer::singleShot(0, playback.get(), [raw = playback.get()] { raw->call("interface.ready"); });
+        }
+#endif
+    };
+#endif
+#ifdef Q_OS_ANDROID
+    // Flutter 内嵌场景不启动 Qt 性能面板或采样。
     std::unique_ptr<FrameProfiler> profiler;
+#else
+    auto profiler = std::make_unique<FrameProfiler>(backend.get(), profilePath);
+    QObject::connect(backend.get(), &Engine::performanceRequested, profiler.get(),
+                     &FrameProfiler::toggleVisible);
+    QObject::connect(profiler.get(), &FrameProfiler::visibleChanged, backend.get(),
+                     [engineBackend = backend.get(), panel = profiler.get()] {
+        engineBackend->playSurfaceSound(panel->visible());
+    });
+#endif
     backend->start();
-    // main 新增：设置页的调试模式开关直接驱动采集生命周期；关闭会同时清空已有诊断数据。
+    // 内部 debug-mode 偏好驱动采集生命周期；关闭会同时清空已有诊断数据。
     QObject::connect(
         &backend->host, &Host::preferenceChanged, &application,
         [&crashDiagnostics, &application, host = &backend->host](const QString &key, const QString &value) {
+#if RHINE_SENTRY
+            if (key == QLatin1String(RhineSentry::ConsentKey) &&
+                value == QLatin1String(RhineSentry::DisabledPreference)) {
+                RhineSentry::revoke();
+                return;
+            }
+            if (key == "vsync" || key == "supersample" || key == "render-scale" || key == "aa-mode" ||
+                key == "msaa" || key == "fg") {
+                // HUD 在偏好通知后还可能写入生效的配置，等本次动作结束再取值。
+                QMetaObject::invokeMethod(&application, [] {
+                    RhineSentry::renderSettings(RhineGraphics::activeBackend());
+                }, Qt::QueuedConnection);
+            }
+#endif
             if (key != QLatin1String("debug-mode")) {
                 return;
             }
             if (value == QLatin1String("on")) {
+#if RHINE_SENTRY
+                if (RhineSentry::ownsCrashHandler()) {
+                    return;
+                }
+#endif
                 // 启动失败时回写关闭，避免界面显示已开启但实际没有采集。
                 if (!crashDiagnostics.start(application)) {
                     host->setPreference(QStringLiteral("debug-mode"), QStringLiteral("off"));
@@ -1084,7 +1457,7 @@ int main(int argc, char **argv) {
     // QML 类型注册、场景字体、把 Engine/FrameProfiler 发布给后来的 QQuickView。
     // 不创建 QQmlApplicationEngine，不加载 Main.qml，也就不存在第二个 Qt 窗口、
     // 不了锁横屏、不改 Activity 的窗口形态（沉浸式由 Flutter 宿主自己负责）。
-    if (RhineEmbedded::requested()) {
+    if (backend->host.renderOnly) {
         // 内嵌窗口由 Flutter 的 PlatformView 持有，Activity 销毁时会被同步销毁；
         // quitOnLastWindowClosed 默认 true 会让 Qt 跟着退出，整个进程随 Activity 一起死。
         QGuiApplication::setQuitOnLastWindowClosed(false);
@@ -1103,6 +1476,7 @@ int main(int argc, char **argv) {
     QQmlApplicationEngine engine;
     qmlRegisterType<RhiScene>("Rhine.Native", 1, 0, "RhiScene");
     qmlRegisterType<Hud>("Rhine.Native", 1, 0, "Hud");
+    qmlRegisterType<LyricsBackdrop>("Rhine.Native", 1, 0, "LyricsBackdrop");
     qmlRegisterUncreatableType<Engine>("Rhine.Native", 1, 0, "Engine", "Provided by application");
     // 无边框
     if (qEnvironmentVariableIntValue("RHINE_FRAMELESS_PREVIEW") == 1) {
@@ -1117,7 +1491,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("rhineFontFamily",
                                              families.isEmpty() ? QString("sans-serif") : families.first());
     engine.rootContext()->setContextProperty("rhine", backend.get());
-    // 性能面板停用：不再向 QML 暴露 profiler。
+    engine.rootContext()->setContextProperty("profiler", profiler.get());
 #if !RHINE_MOBILE
     MvController mv(&backend->host, &backend->app->music.player);
     engine.rootContext()->setContextProperty("rhineMv", &mv);
@@ -1133,6 +1507,7 @@ int main(int argc, char **argv) {
         if (auto window = qobject_cast<QWindow *>(mvWindow.get())) {
             QQmlEngine::setObjectOwnership(window, QQmlEngine::CppOwnership);
             mv.setWindow(window);
+            QObject::connect(window, &QWindow::visibleChanged, backend.get(), &Engine::playSurfaceSound);
         } else {
             qWarning() << "MV window:" << component.errors();
         }
@@ -1199,7 +1574,7 @@ int main(int argc, char **argv) {
 #endif
     const bool fgCandidate =
 #if defined(Q_OS_DARWIN)
-        // Apple 的 MetalFX 补帧在普通 QQuickWindow 内完成，macOS/iOS 共用同一条管线。
+        // macOS 的 MetalFX 补帧在普通 QQuickWindow 内完成。
         false;
 #else
         !test && !args.contains("--capture") && !fgLayerDisabled && hasNativeWindowSystem &&
@@ -1250,6 +1625,7 @@ int main(int argc, char **argv) {
                     backend->setWindow(fallbackWindow);
                     fallbackWindow->installEventFilter(backend.get());
                     configureIOSWindow(fallbackWindow, backend.get());
+                    profiler->attach(fallbackWindow);
                     QObject::connect(
                         fallbackWindow, &QQuickWindow::sceneGraphInvalidated, backend.get(),
                         [raw = backend.get()] { raw->recordResourceRelease(); }, Qt::DirectConnection);
@@ -1282,7 +1658,7 @@ int main(int argc, char **argv) {
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
             std::unique_ptr<DesktopTray> tray;
-            tray = std::make_unique<DesktopTray>(shell->window(), &application);
+            tray = std::make_unique<DesktopTray>(shell->window(), backend.get(), &application);
             if (tray && desktopLyricsSettings) {
                 tray->attachDesktopLyrics(desktopLyricsSettings.get());
             }
@@ -1292,6 +1668,12 @@ int main(int argc, char **argv) {
 #if !RHINE_MOBILE
             // Establish the primary presentation window before an enabled MV can show.
             QTimer::singleShot(0, &engine, initializeMvWindows);
+#endif
+#ifndef Q_OS_ANDROID
+            acceptPluginFileOpens(shell->window());
+#endif
+#if RHINE_SENTRY
+            RhineSentry::startup(sentryStartup.elapsed());
 #endif
             return application.exec();
         }
@@ -1335,7 +1717,7 @@ int main(int argc, char **argv) {
     backend->setWindow(window);
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     std::unique_ptr<DesktopTray> tray;
-    tray = std::make_unique<DesktopTray>(window, &application);
+    tray = std::make_unique<DesktopTray>(window, backend.get(), &application);
     if (tray && desktopLyricsSettings) {
         tray->attachDesktopLyrics(desktopLyricsSettings.get());
     }
@@ -1346,6 +1728,9 @@ int main(int argc, char **argv) {
     configureAndroidWindow(window, backend.get());
 #endif
     window->installEventFilter(backend.get());
+#ifndef Q_OS_ANDROID
+    profiler->attach(window);
+#endif
 #if !RHINE_MOBILE
     if (playbackGuiTest) {
         qInfo("PLAYBACK_GUI_READY");
@@ -1429,5 +1814,11 @@ int main(int argc, char **argv) {
         });
         poll->start();
     }
+#ifndef Q_OS_ANDROID
+    acceptPluginFileOpens(window);
+#endif
+#if RHINE_SENTRY
+    RhineSentry::startup(sentryStartup.elapsed());
+#endif
     return application.exec();
 }

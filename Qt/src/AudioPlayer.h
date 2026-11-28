@@ -33,6 +33,9 @@ class AudioPlayer {
               double position = 0, bool paused = false);
     void control(QString action, double value = 0);
     QVariantMap state() const;
+    bool isPlaybackRequested() const {
+        return playbackRequested;
+    }
     QJsonObject diagnosticState() const;
     void enableDiagnostics(bool enabled);
     void enableSpectrum(bool enabled);
@@ -81,6 +84,7 @@ class AudioPlayer {
     int sourceSerial = 0;
     int sourceKind = 0;
     int sourceProvider = 0;
+    int errorCode = 0;
     int backendFailureCategory = 0;
     int reportedHttpStatus = 0;
     qint64 decodedBuffers = 0;

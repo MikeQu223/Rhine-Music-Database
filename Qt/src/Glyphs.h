@@ -22,13 +22,19 @@ class Glyphs : public QObject {
         double advance = 1;
         QPainterPath path;
     };
+    double textScale() const;
+    void setTextScale(double scale);
     Q_INVOKABLE double width(QString text, double size, QString weight = "regular", double tracking = 0);
     Q_INVOKABLE QVariantMap bounds(QString text, double size, QString weight = "regular");
     Q_INVOKABLE double inset(QString text, double size, QString weight = "regular");
     Q_INVOKABLE QStringList wrap(QString text, double width, double size, QString weight = "regular");
+    double widthAtSize(const QString &text, double size, const QString &weight, double tracking = 0);
+    QStringList wrapAtSize(const QString &text, double width, double size, const QString &weight);
     Q_INVOKABLE double artWidth(QString key, double size, double tracking = 0, int count = -1);
     void text(QPainter &ctx, QString text, double x, double y, double size, QString weight, double tracking,
               QColor color);
+    void blurredText(QPainter &ctx, QString text, double x, double y, double size, QString weight,
+                     double tracking, QColor color, double radius);
     void art(QPainter &ctx, QString key, double x, double y, double size, int count, double tracking);
     QPainterPath path(const QString &svg);
     void commands(QPainter &ctx, const QJsonArray &commands, std::function<QImage(QString)> image);
@@ -40,8 +46,12 @@ class Glyphs : public QObject {
     quint64 rasterCacheHits();
 #endif
     QImage label(const QJsonObject &item);
+    void clearBlurCache();
 
   private:
+    // 界面线程测量时读取倍率，绘制线程直接消费命令中的实际字号。
+    double m_textScale = 1.;
+    QVariantMap boundsAtSize(const QString &text, double size, const QString &weight);
     // 字体只读映射必须晚于 QRawFont 析构，避免后端仍引用输入字节。
     std::vector<std::unique_ptr<QFile>> mappedFonts;
     QRawFont loadFont(const QString &filename);
@@ -52,6 +62,11 @@ class Glyphs : public QObject {
     QCache<QString, QPainterPath> paths{1024};
     QCache<QString, double> widths{1024};
     QCache<QString, QStringList> wrapped{128 * 1024};
+    struct BlurredText {
+        QImage image;
+        QRectF localRect;
+    };
+    QCache<QString, BlurredText> blurredTexts{8 * 1024 * 1024};
     QList<int> applicationFonts;
     QHash<QString, QString> layoutFamilies;
     QCache<QString, Glyph> shapedText{32 * 1024};

@@ -3,10 +3,10 @@
 #include "MobileTarget.h"
 #include "render/HotPathProbe.h"
 #if defined(Q_OS_ANDROID)
+#include "EmbeddedSceneHost.h"
 #include "render/HudPaintStats.h"
 #endif
 #include "AppStorage.h"
-#include "EmbeddedSceneHost.h"
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -15,14 +15,42 @@
 #include <cmath>
 
 HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
-    return {[scene](QString mode) { scene->setMode(mode); },
+    return {[this](QString mode) { setSceneMode(std::move(mode)); },
             [scene](bool dark) { scene->theme(dark); },
             [scene](bool reduced) { scene->reduced(reduced); },
             [scene](QString type, double x, double y, double delta) { scene->pointer(type, x, y, delta); },
-            [scene](QString action) { scene->viewerAction(action); },
-            [scene](QString key) { scene->viewerKey(key); },
-            [scene]() { scene->openViewer(); },
+            [this, scene](QString action) {
+                const bool wasVisible = scene->viewerTargetVisible();
+                scene->viewerAction(std::move(action));
+                playViewerTransition(wasVisible);
+            },
+            [this, scene](QString key) {
+                const bool wasVisible = scene->viewerTargetVisible();
+                scene->viewerKey(std::move(key));
+                playViewerTransition(wasVisible);
+            },
+            [this, scene]() {
+                const bool wasVisible = scene->viewerTargetVisible();
+                scene->openViewer();
+                playViewerTransition(wasVisible);
+            },
             [scene](bool front) { scene->coverFront(front); }};
+}
+
+void NativeApplication::setSceneMode(QString mode) {
+    const bool wasDetail = m_scene->mode() == "detail";
+    const bool isDetail = mode == "detail";
+    m_scene->setMode(std::move(mode));
+    if (wasDetail != isDetail) {
+        hud.playSurfaceSound(isDetail);
+    }
+}
+
+void NativeApplication::playViewerTransition(bool wasVisible) {
+    const bool visible = m_scene->viewerTargetVisible();
+    if (wasVisible != visible) {
+        hud.playSurfaceSound(visible);
+    }
 }
 
 // 与 RhineMediaService.ACTION_SEEK 对应；会话回调的动作串形如 rhine.media.SEEK:<毫秒>。
@@ -54,7 +82,7 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
     connect(&music, &MusicLibrary::invalidated, host, &Host::invalidate);
     connect(&music, &MusicLibrary::selectionRequested, this,
             [scene](int index, QJsonObject navigation) { scene->select(index, navigation); });
-    connect(&music, &MusicLibrary::modeRequested, this, [scene](QString mode) { scene->setMode(mode); });
+    connect(&music, &MusicLibrary::modeRequested, this, &NativeApplication::setSceneMode);
     connect(&music, &MusicLibrary::navigationRequested, this,
             [scene](QString axis, int direction) { scene->navigate(axis, direction); });
     connect(&music, &MusicLibrary::musicIdentityRequested, this,
@@ -62,21 +90,16 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
     connect(&music, &MusicLibrary::musicClearRequested, this, [scene]() { scene->musicClear(); });
 }
 void NativeApplication::initialize() {
-    // 内嵌路径（Flutter PlatformView + Flutter HUD）必须与上层 HUD 同一个主题：
-    // Flutter 的 HUD 只画浅色文字（暗色调色板），而 Qt 场景默认跟随 "theme" 偏好（缺省 light），
-    // light 主题会把雾底渲成亮色；场景一旦铺满舞台，浅色文字叠在亮底上就看不见列表。
-    // 所以内嵌时强制暗色场景，让 3D 与 HUD 是同一套明暗，而不是亮底 + 浅字混搭。
-    if (RhineEmbedded::requested()) {
-        // 内嵌渲染层：到这里为止只做"让 3D 场景与 Flutter HUD 同一套明暗"这一件事。
-        // 后面全部是业务副作用——音量会经 Host::mediaControl 建出第二个 AudioPlayer，
-        // 会话/账号恢复会写回 Flutter 的权威状态，周期落盘会与 Flutter 抢同一个文件。
-        // 所以在这一行之前就返回，standalone 路径完全不受影响（那时 requested() 为假）。
+#if defined(Q_OS_ANDROID)
+    if (m_host->renderOnly) {
+        // 内嵌场景用暗色衬托 Flutter HUD 的浅色文字。播放和账号初始化由 Flutter 完成。
         hud.dark = true;
         m_scene->theme(hud.dark);
         m_scene->reduced(hud.reduced);
         m_scene->setMode("archive");
         return;
     }
+#endif
     m_scene->theme(hud.dark);
     m_scene->reduced(hud.reduced);
     const auto startupPreference = m_host->preference("startup-animation");
@@ -188,6 +211,7 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
                           {"state", hud.state()},
                           {"current", music.current},
                           {"cover", music.coverImage}};
+#if defined(Q_OS_ANDROID)
     if (m_host->renderOnly) {
         // 内嵌 render-only：Qt 侧不持有曲库/播放器，`music.current` 与 `music.coverImage`
         // 永远是空的。渲染需要的「当前选中」由 Flutter 投影过来（读的是 Flutter 选中的
@@ -199,6 +223,7 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
         }
         nacResult["cover"] = RhineEmbedded::projectedCover();
     }
+#endif
     if (nacProbe) {
         const double nacTotal = double(nacTimer.nsecsElapsed()) / 1e6;
         const double nacObserveMs = nacObserveEnd - nacSampleMs;
@@ -292,7 +317,7 @@ void NativeApplication::pointer(QString type, double x, double y) {
     // 窄屏阅读页面覆盖整个场景；资料库主界面仍可在列表以外拖动真实场景。
     if (hud.compactLayout() && !hud.frame["viewer"].toBool()) {
         const auto region = hud.state()["playerBounds"].toObject();
-        if (!hud.modal.isEmpty() || hud.frame["mode"] == "detail" ||
+        if (!hud.modal.isEmpty() || hud.lyricsMode || hud.commentsMode || hud.frame["mode"] == "detail" ||
             (!region.isEmpty() && y >= region["y"].toDouble())) {
             m_dragging = false;
             m_moved = false;

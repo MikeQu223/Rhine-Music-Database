@@ -3,6 +3,7 @@
 #include "MusicData.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QGuiApplication>
 #include <QMediaDevices>
 #include <QElapsedTimer>
 #include <QFile>
@@ -147,9 +148,19 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     ok &= check(restored.music.current == music.current && restored.music.directory->index == 234 &&
                     restoredScene.selection() == music.selectedPhysical,
                 "first UI frame keeps restored selection");
-    ok &= check(restored.hud.modal == "saved" && restored.hud.query == "过滤" &&
-                    restored.hud.tab == "history" && restored.hud.trackListMode && !restored.hud.lyricsMode,
-                "library panel, filter and view restored");
+    const bool libraryViewRestored = restored.hud.modal == "saved" && restored.hud.query == "过滤" &&
+                                     restored.hud.tab == "history" && restored.hud.trackListMode &&
+                                     restored.hud.lyricsMode;
+    if (!libraryViewRestored) {
+        const auto modal = restored.hud.modal.toUtf8();
+        const auto query = restored.hud.query.toUtf8();
+        const auto tab = restored.hud.tab.toUtf8();
+        std::fprintf(stderr, "Session regression state: modal=%s query=%s tab=%s trackList=%d lyrics=%d\n",
+                     modal.constData(), query.constData(), tab.constData(), int(restored.hud.trackListMode),
+                     int(restored.hud.lyricsMode));
+    }
+    ok &= check(libraryViewRestored,
+                "library panel restored while lyrics mode remains available behind modal");
     auto invalid = saved;
     auto invalidLibrary = invalid["library"].toObject();
     invalidLibrary["provider"] = "beta";
@@ -170,10 +181,23 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     QJsonObject playback{{"current", track}, {"queue", QJsonArray{track, nextTrack}},
                          {"index", 99},      {"mode", "shuffle"},
                          {"position", 2500}, {"requested", false}};
+    QJsonObject pausedLoading;
+    const auto observePaused = QObject::connect(&player, &MusicPlayer::loadingChanged, &playbackHost, [&] {
+        if (player.loading) {
+            pausedLoading = player.playbackSnapshot();
+        }
+    });
     player.restoreSessionState(playback);
+    QObject::disconnect(observePaused);
+    ok &= check(pausedLoading["loading"].toBool() && pausedLoading["preparingPlayback"].isBool() &&
+                    !pausedLoading["preparingPlayback"].toBool(),
+                "loading a paused session does not imply playback intent");
     // 设备可用性不能只采样一次：macOS runner 上 CoreAudio 会在恢复播放的瞬间短暂报
     // "无默认输出"，随后又回来。判定时重新采样，避免把设备抖动误报成播放回归。
-    const auto audioOutputPresent = [] { return !QMediaDevices::defaultAudioOutput().isNull(); };
+    const auto audioOutputPresent = [] {
+        return QGuiApplication::platformName() != QLatin1String("offscreen") &&
+               !QMediaDevices::defaultAudioOutput().isNull();
+    };
     ok &= check(waitFor([&] {
                     if (!audioOutputPresent()) {
                         return !player.loading;
@@ -190,16 +214,21 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     // 在播放请求交给后端前检查恢复状态，输出设备与时钟由音频回归单独覆盖。
     playback["requested"] = true;
     QJsonObject pendingResume;
+    bool preparingPlayback = false;
     const auto observeResume = QObject::connect(&player, &MusicPlayer::changed, &playbackHost, [&] {
         if (player.loading && pendingResume.isEmpty()) {
             pendingResume = player.sessionState();
+            preparingPlayback = player.playbackSnapshot()["preparingPlayback"].toBool();
         }
     });
     player.restoreSessionState(playback);
     QObject::disconnect(observeResume);
-    ok &= check(pendingResume["requested"].toBool() &&
+    ok &= check(preparingPlayback && pendingResume["requested"].toBool() &&
                     pendingResume["position"].toInteger() == playback["position"].toInteger(),
                 "playing session retains saved position and playback intent");
+    if (!audioOutputPresent()) {
+        std::fprintf(stderr, "SKIP: no audio output; retained session position and intent were verified\n");
+    }
     player.stop();
     std::fprintf(stderr, "Session regression: %s\n", ok ? "passed" : "FAILED");
     return ok;

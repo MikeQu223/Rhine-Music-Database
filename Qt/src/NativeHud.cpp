@@ -1,8 +1,13 @@
 #include "NativeHud.h"
+#if RHINE_SENTRY
+#include "SentryTelemetry.h"
+#endif
 #include "MusicData.h"
 #include "ProviderRegistry.h"
 #include <QDateTime>
 #include <QDebug>
+#include <QColor>
+#include <QImage>
 #include <QJsonDocument>
 #include <QUrl>
 #include "MusicDiscover.h"
@@ -10,6 +15,135 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+QJsonArray colorArray(const QColor &color) {
+    return {color.redF(), color.greenF(), color.blueF(), color.alphaF()};
+}
+
+double relativeLuminance(const QColor &color) {
+    const auto channel = [](double value) {
+        return value <= .03928 ? value / 12.92 : std::pow((value + .055) / 1.055, 2.4);
+    };
+    return .2126 * channel(color.redF()) + .7152 * channel(color.greenF()) + .0722 * channel(color.blueF());
+}
+
+double contrastRatio(const QColor &left, const QColor &right) {
+    const double first = relativeLuminance(left);
+    const double second = relativeLuminance(right);
+    return (std::max(first, second) + .05) / (std::min(first, second) + .05);
+}
+
+QColor blendColor(const QColor &first, const QColor &second, double amount) {
+    const double t = std::clamp(amount, 0., 1.);
+    return QColor::fromRgbF(first.redF() * (1. - t) + second.redF() * t,
+                            first.greenF() * (1. - t) + second.greenF() * t,
+                            first.blueF() * (1. - t) + second.blueF() * t);
+}
+
+QColor readablePrimary(const QColor &background) {
+    const QColor dark(13, 20, 15);
+    const QColor light(244, 245, 235);
+    return contrastRatio(dark, background) >= contrastRatio(light, background) ? dark : light;
+}
+
+QJsonObject semanticColors(const QColor &background) {
+    const auto primary = readablePrimary(background);
+    auto muted = blendColor(primary, background, .28);
+    if (contrastRatio(muted, background) < 3.) {
+        muted = blendColor(primary, background, .12);
+    }
+    auto line = blendColor(primary, background, .38);
+    if (contrastRatio(line, background) < 3.) {
+        line = blendColor(primary, background, .22);
+        if (contrastRatio(line, background) < 3.) {
+            line = primary;
+        }
+    }
+    const QColor darkGold(154, 108, 22);
+    const QColor lightGold(238, 191, 83);
+    const auto amber =
+        contrastRatio(darkGold, background) >= contrastRatio(lightGold, background) ? darkGold : lightGold;
+    return {{"ink", colorArray(primary)},
+            {"muted", colorArray(muted)},
+            {"line", colorArray(line)},
+            {"amber", colorArray(amber)}};
+}
+
+QColor averageBand(const QImage &image, double start, double end) {
+    if (image.isNull()) {
+        return {};
+    }
+    auto source = image;
+    if (source.width() != source.height()) {
+        const int side = std::min(source.width(), source.height());
+        source = source.copy((source.width() - side) / 2, (source.height() - side) / 2, side, side);
+    }
+    source = source.scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                 .convertToFormat(QImage::Format_RGB32);
+    const int first = std::clamp(int(std::floor(start * source.height())), 0, source.height() - 1);
+    const int last = std::clamp(int(std::ceil(end * source.height())), first + 1, source.height());
+    double red = 0;
+    double green = 0;
+    double blue = 0;
+    double total = 0;
+    for (int y = first; y < last; ++y) {
+        for (int x = 0; x < source.width(); ++x) {
+            const auto color = source.pixelColor(x, y);
+            const double weight = .15 + 1.85 * color.saturationF();
+            red += color.redF() * weight;
+            green += color.greenF() * weight;
+            blue += color.blueF() * weight;
+            total += weight;
+        }
+    }
+    if (total <= 0) {
+        return QColor(128, 128, 128);
+    }
+    return QColor::fromRgbF(red / total, green / total, blue / total);
+}
+
+QJsonObject adaptiveColorGroups(const QImage &image) {
+    if (image.isNull()) {
+        return {};
+    }
+    return {{"top", semanticColors(averageBand(image, 0., .28))},
+            {"lyrics", semanticColors(averageBand(image, .24, .74))},
+            {"controls", semanticColors(averageBand(image, .62, 1.))}};
+}
+
+QJsonArray blendColorArrays(const QJsonArray &first, const QJsonArray &second, double amount) {
+    if (first.size() < 3 || second.size() < 3) {
+        return amount < .5 ? first : second;
+    }
+    QJsonArray result;
+    for (int index = 0; index < 4; ++index) {
+        const double left = first.at(index).toDouble(1.);
+        const double right = second.at(index).toDouble(left);
+        result.append(left + (right - left) * amount);
+    }
+    return result;
+}
+
+QJsonObject blendColorGroups(const QJsonObject &first, const QJsonObject &second, double amount) {
+    if (first.isEmpty() || second.isEmpty()) {
+        return amount < .5 ? first : second;
+    }
+    QJsonObject result;
+    for (const auto &group : {"top", "lyrics", "controls"}) {
+        const auto left = first.value(QLatin1String(group)).toObject();
+        const auto right = second.value(QLatin1String(group)).toObject();
+        QJsonObject colors;
+        for (const auto &key : {"ink", "muted", "line", "amber"}) {
+            colors.insert(QLatin1String(key),
+                          blendColorArrays(left.value(QLatin1String(key)).toArray(),
+                                           right.value(QLatin1String(key)).toArray(), amount));
+        }
+        result.insert(QLatin1String(group), colors);
+    }
+    return result;
+}
+}
 
 QJsonArray NativeHud::ink() const {
     if (dark) {
@@ -49,7 +183,18 @@ void NativeHud::text(QString value, double x, double y, double size, QString wei
         m_contentSink->text(value);
         return;
     }
-    op({"text", value, x, y, size, weight, tracking, color.isEmpty() ? ink() : color});
+    const auto scale = textScale();
+    op({"text", value, x, y, size * scale, weight, tracking * scale, color.isEmpty() ? ink() : color});
+}
+void NativeHud::blurText(QString value, double x, double y, double size, QString weight, double tracking,
+                         QJsonArray color, double radius) {
+    if (m_contentSink) {
+        m_contentSink->text(value);
+        return;
+    }
+    const auto scale = textScale();
+    op({"blur-text", value, x, y, size * scale, weight, tracking * scale,
+        color.isEmpty() ? ink() : color, radius});
 }
 void NativeHud::aligned(QString value, double x, double y, double size, QString weight, double tracking) {
     if (m_contentSink) {
@@ -86,7 +231,12 @@ QString NativeHud::fit(QString value, double size, double width, QString weight)
     }
     auto result = value;
     if (length != value.size()) {
-        result = value.left(std::max(qsizetype(0), length - 1)) + "…";
+        auto prefix = value.left(std::max(qsizetype(0), length - 1));
+        const auto boundary = prefix.lastIndexOf(' ');
+        if (boundary > 0) {
+            prefix = prefix.left(boundary).trimmed();
+        }
+        result = prefix + "…";
     }
     m_fitCache.insert(key, new QString(result));
     return result;
@@ -106,10 +256,12 @@ void NativeHud::centeredText(QString value, double x, double cy, double size, QS
 }
 void NativeHud::rollingText(QString key, QString value, double x, double y, double size, QString weight,
                             double tracking, bool numeric) {
+    const auto scale = textScale();
     const auto result = m_rolling[key].render(
-        value, x, y, size, weight, tracking, lastTime, !reduced && frame["mode"] == "archive", numeric, ink(),
+        value, x, y, size * scale, weight, tracking * scale, lastTime,
+        !reduced && frame["mode"] == "archive", numeric, ink(),
         [this](const QString &text, double size, const QString &weight, double tracking) {
-            return m_glyphs->width(text, size, weight, tracking);
+            return m_glyphs->widthAtSize(text, size, weight, tracking);
         });
     for (const auto &command : result) {
         commands.append(command);
@@ -144,8 +296,14 @@ void NativeHud::button(QString label, double x, double y, double width, double h
         fill(x, y, width, height,
              dark ? QJsonArray{0.55, 0.59, 0.46, 0.13} : QJsonArray{0.44, 0.49, 0.36, 0.1});
     }
-    text(m_modalControls ? fit(label, size, width - inset * 2) : label, x + inset,
-         y + (height - size) / 2 - 4, size, weight);
+    const auto scale = textScale();
+    if (scale > 1) {
+        size = std::min(size, std::max(1., height - 10) / scale);
+    }
+    if (m_modalControls || scale > 1) {
+        label = fit(label, size, width - inset * 2, scale > 1 ? weight : QStringLiteral("regular"));
+    }
+    text(label, x + inset, y + (height - size * scale) / 2 - 4, size, weight);
 }
 
 /** 插件面板按钮：主操作用实底，其余用细线轮廓，避免整页灰色实底。 */
@@ -173,8 +331,12 @@ void NativeHud::pluginButton(const QString &label, double x, double y, double wi
         color =
             primary ? (dark ? QJsonArray{0.08, 0.085, 0.075, 1} : QJsonArray{0.96, 0.95, 0.91, 1}) : ink();
     }
-    text(fit(label, size, width - 16, "demibold"), x + 8, y + (height - size) / 2 - 4, size, "demibold", 0,
-         color);
+    const auto scale = textScale();
+    if (scale > 1) {
+        size = std::min(size, std::max(1., height - 10) / scale);
+    }
+    text(fit(label, size, width - 16, "demibold"), x + 8, y + (height - size * scale) / 2 - 4,
+         size, "demibold", 0, color);
 }
 void NativeHud::control(QString label, double x, double y, double width, QString action) {
     if (m_contentSink) {
@@ -182,7 +344,18 @@ void NativeHud::control(QString label, double x, double y, double width, QString
         return;
     }
     hit(x - 10, y, width + 20, 54, action, label);
-    aligned(label, x, y + 14, 20, "demibold");
+    constexpr double baseSize = 20.;
+    const auto scale = textScale();
+    auto size = baseSize;
+    if (scale > 1) {
+        const auto available = std::max(1., width - 6);
+        const auto measured = m_glyphs->width(label, baseSize, "demibold");
+        size = std::clamp(baseSize * available / std::max(1., measured), baseSize / scale, baseSize);
+        if (m_glyphs->width(label, size, "demibold") > width) {
+            label = fit(label, size, width, "demibold");
+        }
+    }
+    aligned(label, x, y + 14 - (size * scale - baseSize) / 2, size, "demibold");
 }
 void NativeHud::rule(double x, double y, double width, double opacity) {
     auto color = ink();
@@ -262,12 +435,39 @@ QJsonObject NativeHud::sourceState() const {
         inputWidth = 230;
         inputHeight = 44;
     }
+    const auto &player = m_music->player;
+    const bool playbackActive = !player.current.isEmpty() && player.state["playing"].toBool() &&
+                                !player.state["buffering"].toBool() && !player.loading && !player.failed;
+    const bool likedArchive = isLikedArchive();
+    QString archiveKind;
+    QString archiveKey;
+    QString archiveSort;
+    if (m_music->directory) {
+        archiveKind = m_music->directory->item["kind"].toString();
+        archiveKey = m_music->directory->item["key"].toString(m_music->directory->item["id"].toString());
+        archiveSort = m_music->directory->sortField;
+    } else if (likedArchive) {
+        archiveKind = QStringLiteral("playlist");
+        archiveSort = m_likedArchiveSort;
+    } else {
+        archiveSort = detailSort;
+    }
+    const auto visibleQuery = isPlaylistSearchScoped() ? m_playlistSearchQuery : query;
     return {{"lyricsMode", lyricsMode},
+            {"playerModeProgress", m_playerModeMotion.opacity},
+            {"lyricsColors", m_lyricsColors},
+            {"lyricsControlsVisible", lyricsControlsVisible},
+            {"lyricsControlsOpacity", m_lyricsControlsMotion.opacity},
+            {"lyricsControlsOffset", m_lyricsControlsMotion.offset},
+            {"playbackActive", playbackActive},
             {"commentsMode", commentsMode},
             {"commentsAvailable", m_music->commentsAvailable()},
             {"archiveName", m_music->libraryName()},
             {"archiveIndex", m_music->libraryIndex()},
             {"archiveTotal", m_music->libraryTotal()},
+            {"archiveKind", archiveKind},
+            {"archiveKey", archiveKey},
+            {"archiveSort", archiveSort},
             {"inputX", inputX},
             {"inputY", inputY},
             {"inputWidth", inputWidth},
@@ -287,11 +487,13 @@ QJsonObject NativeHud::sourceState() const {
             {"formKind", formKind},
             {"formPID", formPID},
             {"modal", modal},
-            {"query", query},
+            {"query", visibleQuery},
             {"closing", closing},
             {"modalOpacity", motion.opacity},
             {"modalOffset", motion.offset},
             {"dark", dark},
+            {"interfaceScale", m_interfaceScale},
+            {"textScale", textScale()},
             {"reduced", reduced},
             {"editingSetting", !editingSettingId.isEmpty()},
             {"editingSettingValue", editingSettingText},
@@ -304,10 +506,55 @@ QJsonObject NativeHud::sourceState() const {
             {"detailSort", detailSort},
             {"detailQuery", detailQuery},
             {"playlistSearchActive", playlistSearchActive},
-            {"sortLoading", m_sortRequest.has_value()},
+            {"playlistSearchScoped", isPlaylistSearchScoped()},
+            {"playlistSearchTitle", m_playlistSearchScope ? m_playlistSearchScope->title : QString()},
+            {"playlistSearchStatus", m_playlistSearchStatus},
+            {"playlistSearchLoading", m_playlistSearchLoading},
+            {"playlistSearchComplete", m_playlistSearchComplete},
+            {"playlistSearchLoaded", m_playlistSearchLoaded},
+            {"playlistSearchTotal", m_playlistSearchTotal},
+            {"playlistSearchResultCount", m_playlistSearchOrder.size()},
+            {"sortLoading", m_sortRequest.has_value() || m_likedSortLoading},
             {"mode", frame["mode"]},
             {"viewer", frame["viewer"]},
             {"status", m_music->status}};
+}
+
+/** 根据当前封面分区域生成前景语义色；封面切换时平滑过渡，避免控件闪烁。 */
+void NativeHud::updateLyricsColors(double time) {
+    QString coverKey = m_music->coverImage;
+    if (coverKey.isEmpty()) {
+        coverKey = m_music->player.coverImage;
+    }
+    if (!coverKey.isEmpty() && coverKey != m_lyricsColorCoverKey) {
+        const QImage image = m_host->image(coverKey);
+        const auto target = adaptiveColorGroups(image);
+        if (!target.isEmpty()) {
+            m_lyricsColorCoverKey = coverKey;
+            m_lyricsColorFrom = m_lyricsColors;
+            m_lyricsColorTarget = target;
+            if (m_lyricsColors.isEmpty() || reduced) {
+                m_lyricsColors = target;
+                m_lyricsColorStart = -1;
+            } else {
+                m_lyricsColorStart = time;
+            }
+        }
+    }
+    if (m_lyricsColorStart >= 0) {
+        if (reduced) {
+            m_lyricsColors = m_lyricsColorTarget;
+            m_lyricsColorStart = -1;
+            return;
+        }
+        const double progress = std::clamp((time - m_lyricsColorStart) / .34, 0., 1.);
+        const double eased = progress * progress * (3. - 2. * progress);
+        m_lyricsColors = blendColorGroups(m_lyricsColorFrom, m_lyricsColorTarget, eased);
+        if (progress >= 1.) {
+            m_lyricsColors = m_lyricsColorTarget;
+            m_lyricsColorStart = -1;
+        }
+    }
 }
 
 /** 每帧清空绘制与命中数组，再按原顺序生成；文字动画由原生曲线维护。 */
@@ -323,13 +570,64 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         }
     }
     m_responsive.resize(stageWidth);
+    const bool compactLayout = m_responsive.compact();
+    const auto appliedScale = compactLayout || next["mode"] == "boot" ? 1. : m_interfaceScale;
+    if (appliedScale != textScale()) {
+        m_appliedInterfaceScale = appliedScale;
+        m_fitCache.clear();
+        m_rolling.clear();
+        m_lyricsWidth = 0;
+    }
+    m_glyphs->setTextScale(appliedScale);
+    if (modal == "discover" && m_discoverCompactLayout.has_value() &&
+        *m_discoverCompactLayout != compactLayout) {
+        if (compactLayout) {
+            m_music->discover->loadSections();
+        } else {
+            m_music->discover->load();
+        }
+    }
+    m_discoverCompactLayout = compactLayout;
+    if (lyricsMode != m_playerModeTarget) {
+        m_playerModeTarget = lyricsMode;
+        m_playerModeMotion.set(lyricsMode, time, reduced, .36, .32);
+        if (lyricsMode) {
+            // 进入歌词模式时共享控制区已经是页面的一部分，
+            // 不额外做一次入场动画。
+            lyricsControlsVisible = true;
+            m_lyricsControlsMotion.set(true, time, true);
+            if (m_responsive.compact()) {
+                m_lyricsControlsTimer.start(LyricsControlsHideMs);
+            }
+        } else {
+            m_lyricsControlsTimer.stop();
+            lyricsControlsVisible = false;
+            m_lyricsControlsMotion.set(false, time, true);
+        }
+    }
+    if (!lyricsMode || !m_responsive.compact() || !modal.isEmpty()) {
+        m_lyricsControlsTimer.stop();
+        if (!lyricsMode) {
+            lyricsControlsVisible = false;
+        }
+    } else if (lyricsControlsVisible && !m_lyricsControlsTimer.isActive()) {
+        // 从弹层返回后重新开始无操作计时；弹层打开期间计时被暂停。
+        m_lyricsControlsTimer.start(LyricsControlsHideMs);
+    }
     m_music->followPlaybackDetails = !m_responsive.compact();
     m_music->followPlaybackForLyrics = lyricsMode;
     const double actualStageWidth = stageWidth;
     stageWidth = m_responsive.sourceWidth(stageWidth);
     frame = next;
+#if RHINE_SENTRY
+    if (RhineSentry::active()) {
+        RhineSentry::page(frame.value("mode").toString(), modal, lyricsMode, commentsMode,
+                          frame.value("viewer").toBool());
+    }
+#endif
     width = stageWidth;
     lastTime = time;
+    updateLyricsColors(time);
     m_responsive.setMotion(time, reduced);
     // 真实墙钟记录进入详情的时刻。frame["detail"] 来自 m_detail，而 m_detail 挂在
     // m_animationTime 这个「每帧最多 +50ms、引擎休眠即停」的伪时钟上；一旦引擎在
@@ -343,7 +641,9 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     }
     commands = {};
     hits = {};
+#ifdef Q_OS_ANDROID
     m_staticCommands = 0;
+#endif
     playerBounds.reset();
     playerSeekRect.reset();
     playerVolumeRect.reset();
@@ -353,20 +653,27 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         m_trackListScope.clear();
     }
     motion.sample(time);
+    m_playerModeMotion.sample(time);
+    m_lyricsControlsMotion.sample(time);
     if (closing && motion.finished()) {
         modal.clear();
         closing = false;
+        clearPlaylistSearchScope();
     }
     if (m_responsive.compact() && frame["mode"] != "boot") {
-        const auto scope = modal + ":" + frame["mode"].toString() + ":" +
-                           m_music->current.value("kind").toString() + ":" +
-                           m_music->current.value("id").toString() + ":" + tab + ":" +
-                           (lyricsMode ? QStringLiteral("lyrics")
-                                       : commentsMode ? QStringLiteral("comments:") + m_music->comments.sort + ":" +
-                                                            m_music->comments.status
-                                                      : QStringLiteral("info")) +
-                           ":" + m_music->discover->tab + ":" + QString::number(musicCollection) + ":" + artistTab +
-                           ":" + query;
+        const auto searchViewScope = m_playlistSearchScope
+                                         ? QStringLiteral("playlist:") + m_playlistSearchScope->key
+                                         : QStringLiteral("global");
+        const auto discoverScope =
+            m_music->provider + ":" + QString::number(m_music->accountGeneration()) + ":sections";
+        const auto scope =
+            modal + ":" + frame["mode"].toString() + ":" + m_music->current.value("kind").toString() + ":" +
+            m_music->current.value("id").toString() + ":" + tab + ":" +
+            (commentsMode
+                 ? QStringLiteral("comments:") + m_music->comments.sort + ":" + m_music->comments.status
+                 : QStringLiteral("info")) +
+            ":" + discoverScope + ":" + QString::number(musicCollection) + ":" + artistTab + ":" + query +
+            ":" + searchViewScope;
         const bool home = modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode && !commentsMode;
         m_responsive.prepare(scope, home);
         if (!frame["viewer"].toBool()) {
@@ -379,13 +686,13 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
             } else if (!modal.isEmpty() && modal != "search" && modal != "saved" && modal != "provider" &&
                        modal != "plugins" && modal != "plugin-detail") {
                 m_responsive.setAuxiliary(auxiliaryContent());
-            } else if (modal.isEmpty() && frame["mode"] == "detail" && !lyricsMode && !commentsMode &&
+            } else if (modal.isEmpty() && frame["mode"] == "detail" && !commentsMode &&
                        !m_music->current.isEmpty()) {
                 detail(width, frame["detail"].toDouble());
             }
         }
         playerBar(0, 984, width);
-        drawMobile(time, scope);
+        drawMobile(time, scope, actualStageWidth);
         return;
     }
     if (frame["viewer"].toBool()) {
@@ -409,11 +716,13 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         brand();
         navigation(width);
         footer(width);
+#ifdef Q_OS_ANDROID
         // 分层切分点：以上的遮罩 / 品牌 / 导航 / footer 只在换页、换主题、改名时变，
         // 之后的详情 / 列表 / 浮层 / 播放条每帧都在动（见 render/HudLayers.h）。
         // 切在 footer 之后而不是 archiveMask 之后，是因为 brand/navigation/footer 也
         // 都属于「静态背景」，把它们留在动态层等于每帧照画一遍静态大头。
         m_staticCommands = int(commands.size());
+#endif
         if (modal != "search") {
             if (frame["mode"] == "detail" || (lyricsMode && !m_music->player.current.isEmpty())) {
                 double opacity = lyricsMode ? 1 : frame["detail"].toDouble();
@@ -457,7 +766,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     }
 }
 /** 移动端只消费展示模型，不先生成再丢弃横屏 HUD。 */
-void NativeHud::drawMobile(double time, const QString &scope) {
+void NativeHud::drawMobile(double time, const QString &scope, double stageWidth) {
     if (commentsMode && ((!m_music->commentsAvailable()) ||
                          CommentsController::trackKey(m_music->current) != commentsTrackKey)) {
         commentsMode = false;
@@ -501,12 +810,81 @@ void NativeHud::drawMobile(double time, const QString &scope) {
             {"lane", lane}, {"label", m_music->columns.value(lane)}, {"selected", lane == sourceLane}});
     }
     mobile["archiveSources"] = archiveSources;
-    const auto archiveItems =
-        modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode ? m_music->libraryItems() : QJsonArray{};
+    const bool archiveVisible = modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode;
+    QJsonArray archiveItems;
+    QJsonArray archiveRawIndices;
+    const bool likedArchive = isLikedArchive();
+    if (likedArchive) {
+        if (m_likedArchiveCacheDirty) {
+            const auto sourceRows = m_music->libraryItems();
+            const auto order = MusicData::sortOrder(sourceRows, m_likedArchiveSort);
+            m_likedArchiveRows = {};
+            m_likedArchiveRawIndices = {};
+            for (const auto position : order) {
+                m_likedArchiveRows.append(sourceRows.at(position));
+                m_likedArchiveRawIndices.append(position);
+            }
+            m_likedArchiveCacheDirty = false;
+        }
+        if (archiveVisible) {
+            archiveItems = m_likedArchiveRows;
+            archiveRawIndices = m_likedArchiveRawIndices;
+            const auto selectedRaw = m_music->libraryIndex();
+            mobile["archiveIndex"] = 0;
+            for (int index = 0; index < archiveRawIndices.size(); ++index) {
+                if (archiveRawIndices.at(index).toInt() == selectedRaw) {
+                    mobile["archiveIndex"] = index;
+                    break;
+                }
+            }
+        }
+    } else if (archiveVisible) {
+        archiveItems = m_music->libraryItems();
+    }
     mobile["archiveRows"] = archiveItems;
+    mobile["archiveRawIndices"] = archiveRawIndices;
     mobile["canPlayArchive"] = !archiveItems.isEmpty() && archiveItems.first().toObject()["kind"] == "song";
+    mobile["archivePlayEnabled"] = mobile["canPlayArchive"].toBool() || (likedArchive && m_music->hasMore[1]);
     mobile["archiveColumnIndex"] = columnIndex;
-    if (modal == "search" || modal == "saved") {
+    mobile["archiveLiked"] = likedArchive;
+    mobile["archivePlaylist"] = mobile["archiveKind"] == "playlist";
+    mobile["archivePlayAction"] =
+        likedArchive ? QStringLiteral("mobile:play-liked") : QStringLiteral("mobile:play-archive");
+    mobile["archiveKey"] = (likedArchive ? QStringLiteral("liked:") + m_music->provider + ":" +
+                                               QString::number(m_music->accountGeneration())
+                                         : mobile["archiveKey"].toString()) +
+                           ":" + mobile["archiveSort"].toString() + ":" + QString::number(columnIndex);
+    if (modal == "search" && isPlaylistSearchScoped()) {
+        QJsonArray entries;
+        const auto directory = m_playlistSearchScope->directory;
+        const bool likedSearch = m_playlistSearchScope->lane == 1;
+        QJsonArray songs;
+        if (likedSearch) {
+            songs = m_music->lists[1];
+        } else if (directory) {
+            songs = directory->orderedSongs();
+        }
+        const auto [first, last] =
+            m_responsive.resultWindow(int(m_playlistSearchOrder.size()), true, false, false);
+        mobile["resultTotalCount"] = m_playlistSearchOrder.size();
+        for (int index = first; index < last; ++index) {
+            const auto position = m_playlistSearchOrder.at(index);
+            if (position < 0 || position >= songs.size()) {
+                continue;
+            }
+            QString action;
+            if (m_playlistSearchComplete) {
+                const int resultLane = likedSearch ? 1 : 0;
+                action = "music:result:" + QString::number(resultLane) + ":" + QString::number(position);
+            }
+            entries.append(QJsonObject{
+                {"index", index},
+                {"value", songs.at(position)},
+                {"action", action},
+            });
+        }
+        mobile["resultRows"] = entries;
+    } else if (modal == "search" || modal == "saved") {
         QJsonArray entries;
         const int lane = modal == "search" ? 0 : musicCollection;
         const auto values = rows(lane);
@@ -550,27 +928,45 @@ void NativeHud::drawMobile(double time, const QString &scope) {
         mobile["pluginInstalled"] = m_host->pluginManagerState();
         mobile["pluginMessage"] = pluginManagerMessage;
         mobile["pluginImportAvailable"] = !RHINE_MOBILE;
+#ifndef Q_OS_ANDROID
+        mobile["pluginPackageAvailable"] = true;
+#endif
     } else if (modal == "plugin-detail") {
         mobile["pluginDetail"] = m_host->pluginDetail(pluginDetailId);
         mobile["pluginMessage"] = pluginManagerMessage;
+    } else if (modal == "plugin-install") {
+        mobile["pluginInstall"] = pluginInstall;
+        mobile["pluginInstallLines"] = QJsonArray::fromStringList(pluginInstallLines());
     }
     m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs);
     QString pageKey = modal + ":" + frame["mode"].toString();
-    if (lyricsMode && modal.isEmpty()) {
-        pageKey = "lyrics";
-    } else if (commentsMode && modal.isEmpty()) {
+    if (commentsMode && modal.isEmpty()) {
         pageKey = "comments";
     } else if (modal.isEmpty() && frame["mode"] == "detail") {
-        pageKey += ":" + m_music->current["key"].toString();
+        // 歌曲详情与歌词是同一个播放器页面的两种模式；
+        // 切歌只更新内容，不触发整页换页动画。
+        const bool playerPage = m_music->current.value("kind").toString() == "song";
+        pageKey += ":" + (playerPage ? QStringLiteral("player") : m_music->current["key"].toString());
     }
     if (!lyricsMode && modal.isEmpty() && frame["mode"] == "archive") {
         pageKey += ":" + QString::number(mobile["archiveColumnIndex"].toInt()) + ":" + m_music->libraryName();
-    } else if (modal == "discover") {
-        pageKey += ":" + m_music->discover->tab;
     } else if (modal == "search") {
         pageKey += ":" + m_music->searchKind;
     }
-    m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, frame["detail"].toDouble());
+    using ScenePage = ResponsiveHudTransition::ScenePage;
+    auto scenePage = ScenePage::Other;
+    if (m_responsive.showsSongPage()) {
+        scenePage = ScenePage::Song;
+    } else if (frame["mode"] == "archive" && !frame["viewer"].toBool() && modal.isEmpty() && !lyricsMode &&
+               !commentsMode) {
+        scenePage = ScenePage::Archive;
+    }
+    QJsonArray pageBackground;
+    if (m_mobileTransition.needsBackground(pageKey)) {
+        pageBackground = {"fill", ResponsiveHudCanvas::paperColor(dark), 0, 0, stageWidth, 1080};
+    }
+    m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, scenePage,
+                             frame["detail"].toDouble(), pageBackground);
 
     // 列表滚动把固定槽位上的歌曲交给原有选择流程；下一帧再绘制新的选中状态。
     if (const int selection = m_responsive.takeArchiveSelection(); selection >= 0) {
@@ -594,7 +990,8 @@ void NativeHud::archiveMask(double width) {
     restore();
 }
 void NativeHud::brand() {
-    roll("music-brand", m_music->libraryName(), 59, 115.425, 44, std::min(720.0, width * 0.45), "bold");
+    roll("music-brand", m_music->libraryName(), 59, 115.425 - 40 * (textScale() - 1), 44,
+         std::min(720.0, width * 0.45), "bold");
     aligned("RHINE LAB / MUSIC DATABASE", 59, 173, 14, "demibold", 1);
 }
 void NativeHud::brandLine(int index) {
@@ -631,9 +1028,10 @@ void NativeHud::footer(double width) {
     } else if (!m_music->uid.isEmpty()) {
         session = ProviderRegistry::instance().sessionLabel(m_music->provider);
     }
-    text(session, 75, 967, 10, "regular", 0.9);
+    const auto captionY = 967 - 10 * (textScale() - 1);
+    text(session, 75, captionY, 10, "regular", 0.9);
     const auto credit = QStringLiteral("POWERED BY RHINE LAB");
-    text(credit, width - 59 - m_glyphs->width(credit, 10, "demibold"), 967, 10, "demibold");
+    text(credit, width - 59 - m_glyphs->width(credit, 10, "demibold"), captionY, 10, "demibold");
 }
 void NativeHud::empty(double width) {
     const auto x = navigationLeft(width);
@@ -719,7 +1117,8 @@ void NativeHud::archive(double width) {
         }
         text("TRACK / SELECT", 60, 865, 11);
         const auto number = MusicData::pad(music.libraryIndex() + 1);
-        const auto numberSize = std::min(58.0, 58.0 * 77 / std::max(1.0, m_glyphs->width(number, 58)));
+        const auto numberSize = std::min({58., 64. / textScale(),
+                                         58. * 77 / std::max(1., m_glyphs->width(number, 58))});
         rollingText("music-number", number, 60, 901.2, numberSize, "regular", 0, true);
         text("/", 141, 925, 32, "light");
         text(QString::number(music.libraryTotal()), 172, 932, 22);
@@ -809,6 +1208,9 @@ void NativeHud::archiveTrackList(double x, double width) {
     const auto position = archiveTrackPosition(selected);
     constexpr double titleY = 509;
     constexpr double titleSize = 28;
+    const auto extraHeight = titleSize * (textScale() - 1);
+    const auto adjacentStep = 88 + extraHeight;
+    const auto rowStep = 52 + extraHeight;
     const auto bounds = m_glyphs->bounds("音乐", titleSize, "bold");
     const auto centerY = titleY + bounds["y"].toDouble() + bounds["height"].toDouble() / 2;
     // 标尺与指示使用固定锚点，长歌名只截断显示，不再推动标尺左右跳动。
@@ -828,7 +1230,7 @@ void NativeHud::archiveTrackList(double x, double width) {
             continue;
         }
         // 第一段保留当前行两侧的大间隙，后续行按固定行距连续滑入和滑出。
-        const auto offset = distance <= 1 ? distance * 88 : 88 + (distance - 1) * 52;
+        const auto offset = distance <= 1 ? distance * adjacentStep : adjacentStep + (distance - 1) * rowStep;
         const auto rowY = titleY + std::copysign(offset, relative);
         const auto emphasis = std::max(0.0, 1 - distance);
         auto color = ink();
@@ -851,7 +1253,7 @@ void NativeHud::archiveTrackList(double x, double width) {
         text(shown, left, rowY, titleSize, "bold", 0, color);
         restore();
         if (rowY >= titleY - 270 && rowY <= titleY + 270 && opacity > 0.5) {
-            hit(x, rowY - 4, textWidth, 44,
+            hit(x, rowY - 4, textWidth, 44 + extraHeight,
                 index == selected ? "open" : "music:index:" + QString::number(index), name);
         }
     }

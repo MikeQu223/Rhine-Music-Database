@@ -5,6 +5,9 @@
 #include "MusicPlayer.h"
 #include "PlatformFeatures.h"
 #include "ProviderRegistry.h"
+#if RHINE_SENTRY
+#include "SentryTelemetry.h"
+#endif
 #include "render/AndroidRenderPolicy.h"
 #include "render/RenderModePolicy.h"
 #include "fg/FgCapability.h"
@@ -25,9 +28,9 @@ QVector<SettingChoice> onOffChoices() {
 }
 
 QVector<SettingChoice> themeChoices() {
-    // 只有亮/暗两档：「跟随系统」已按用户要求移除，不再做系统亮度检测。
     return {{"light", QStringLiteral("亮色")},
-            {"dark", QStringLiteral("暗色")}};
+            {"dark", QStringLiteral("暗色")},
+            {"system", QStringLiteral("跟随系统")}};
 }
 
 QVector<SettingChoice> motionChoices() {
@@ -59,6 +62,14 @@ bool alwaysVisible(const SettingsContext &) {
     return true;
 }
 
+bool discRotationVisible(const SettingsContext &) {
+    return PlatformFeatures::discRotationAvailable();
+}
+
+bool textScaleVisible(const SettingsContext &) {
+    return PlatformFeatures::textScaleAvailable();
+}
+
 bool desktopWindowVisible(const SettingsContext &) {
     return PlatformFeatures::DesktopWindowControls;
 }
@@ -80,6 +91,20 @@ bool debugModeVisible(const SettingsContext &) {
     return true;
 #else
     return false;
+#endif
+}
+
+bool debugModeEnabled(const SettingsContext &context) {
+#if RHINE_SENTRY
+    // 遥测开启时由远端诊断接管，本地调试模式必须保持关闭。
+    if (!context.host) {
+        return !RhineSentry::enabled();
+    }
+    const auto consent = context.host->preference(QLatin1String(RhineSentry::ConsentKey));
+    return !RhineSentry::preferenceEnabled(consent);
+#else
+    Q_UNUSED(context)
+    return true;
 #endif
 }
 
@@ -178,6 +203,10 @@ bool fsrVisible(const SettingsContext &context) {
     return nonDarwinVisible(context) && (mode == "fsr" || mode == "fsr1" || mode == "fsr3");
 }
 
+bool aaVisible(const SettingsContext &) {
+    return RhineRender::SupportsRenderUpscaling;
+}
+
 bool aaEnabled(const SettingsContext &context) {
     if (usesSupersampling(context)) {
         return false;
@@ -191,7 +220,7 @@ bool aaEnabled(const SettingsContext &context) {
 
 bool fgVisible(const SettingsContext &) {
 #if defined(Q_OS_DARWIN)
-    return true;
+    return RhineRender::SupportsFrameGeneration;
 #else
     return false;
 #endif
@@ -271,7 +300,9 @@ QVector<SettingChoice> gpuChoices(const SettingsContext &) {
 }
 
 QVector<SettingChoice> aaChoices(const SettingsContext &) {
-#if defined(Q_OS_DARWIN)
+#if defined(Q_OS_IOS)
+    return {{"off", QStringLiteral("关闭")}};
+#elif defined(Q_OS_DARWIN)
     return {{"off", QStringLiteral("关闭")}, {"metalfx", "MetalFX Temporal"}};
 #else
     return {{"off", QStringLiteral("关闭")},
@@ -466,6 +497,19 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = "system",
              .choices = themeChoices(),
              .label = themeLabel});
+        add({.id = "text-scale",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "text-scale",
+                         .actionPrefix = "setting:text-scale:"},
+             .storage = StorageType::Enum,
+             .order = 105,
+             .titleEn = "TEXT SCALE",
+             .titleZh = "文本缩放",
+             .defaultValue = "100",
+             .choices = {{"100", "100%"}, {"110", "110%"}, {"120", "120%"}, {"130", "130%"}},
+             .visible = textScaleVisible});
         add({.id = "play-button-style",
              .section = SectionId::Preferences,
              .kind = SettingKind::Choice,
@@ -478,6 +522,22 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "播放键样式",
              .defaultValue = "plain",
              .choices = {{"boxed", QStringLiteral("方块")}, {"plain", QStringLiteral("无方块")}}});
+        if constexpr (PlatformFeatures::InterfaceSounds) {
+            add({.id = "ui-sounds",
+                 .section = SectionId::Preferences,
+                 .kind = SettingKind::Choice,
+                 .binding = {.kind = BindingKind::Preference,
+                             .preferenceKey = "ui-sounds",
+                             .actionPrefix = "setting:ui-sounds:"},
+                 .storage = StorageType::OnOff,
+                 .order = 117,
+                 .titleEn = "INTERFACE SOUNDS",
+                 .titleZh = "界面音效",
+                 .description = "在音乐未播放时，为资料库唱片切换提供反馈。",
+                 .showDescription = true,
+                 .defaultValue = On,
+                 .choices = onOffChoices()});
+        }
         add({.id = "motion",
              .section = SectionId::Rendering,
              .kind = SettingKind::Choice,
@@ -664,6 +724,16 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "桌面歌词",
              .actionLabel = "样式与同步",
              .visible = desktopLyricsVisible});
+#ifdef Q_OS_MACOS
+        add({.id = "menu-bar-lyrics",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Action,
+             .binding = {.kind = BindingKind::Action, .action = "menu-bar-lyrics:open"},
+             .order = 105,
+             .titleEn = "MENU BAR LYRICS",
+             .titleZh = "菜单栏歌词",
+             .actionLabel = "显示与布局"});
+#endif
         add({.id = "global-shortcuts-settings",
              .section = SectionId::Playback,
              .kind = SettingKind::Action,
@@ -690,7 +760,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .restartHint = QStringLiteral("关闭后完全停止底层采集需重启应用"),
              .defaultValue = Off,
              .choices = onOffChoices(),
-             .visible = debugModeVisible});
+             .visible = debugModeVisible,
+             .enabled = debugModeEnabled});
         add({.id = "archive-mask",
              .section = SectionId::Preferences,
              .kind = SettingKind::Stepper,
@@ -752,8 +823,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "V-SYNC",
              .titleZh = "垂直同步",
              .restartHint = QStringLiteral("重启生效"),
-              // 出厂默认关闭。
-             .defaultValue = Off,
+             .defaultValue = RhineFg::DefaultVSyncEnabled ? On : Off,
              .choices = onOffChoices(),
              .visible = vsyncVisible});
         add({.id = "render-scale",
@@ -787,6 +857,7 @@ const QVector<SettingDescriptor> &descriptors() {
 #endif
              .defaultValue = "off",
              .choicesFor = aaChoices,
+             .visible = aaVisible,
              .enabled = aaEnabled,
              .label = aaModeLabel});
         add({.id = "aa-scale",
@@ -899,9 +970,13 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Preferences, 4, 40, "TERMINAL PREFERENCES", "终端偏好", {}, 0, alwaysVisible},
         {SectionId::Rendering, 5, 50, "RENDERING SETTINGS", "渲染设置", {}, 0, alwaysVisible},
         {SectionId::Experimental, 6, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
-         alwaysVisible},
+         discRotationVisible},
         {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 174, alwaysVisible},
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if RHINE_SENTRY && (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+        {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 436, alwaysVisible},
+#elif RHINE_SENTRY
+        {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 328, alwaysVisible},
+#elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 220, alwaysVisible},
 #else
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 120, alwaysVisible},
@@ -944,9 +1019,8 @@ QString normalize(const SettingDescriptor &descriptor, const SettingsContext &co
     case StorageType::ReducedFull:
         return raw == "reduced" || raw == "full" ? raw : defaultFor(descriptor, context, "full");
     case StorageType::Theme: {
-        // 只有亮/暗两档；旧偏好里残留的 "system" 在这里归到亮色（默认配色）。
-        const bool valid = raw == "light" || raw == "dark";
-        return valid ? raw : defaultFor(descriptor, context, "light");
+        const bool valid = raw == "light" || raw == "dark" || raw == "system";
+        return valid ? raw : defaultFor(descriptor, context, "system");
     }
     case StorageType::TrayQuit:
         return raw == "tray" || raw == "quit" ? raw : defaultFor(descriptor, context, "quit");
@@ -987,6 +1061,11 @@ QString normalize(const SettingDescriptor &descriptor, const SettingsContext &co
     }
     case StorageType::Enum: {
         auto value = raw;
+        // 旧版放大档位沿用 130%，其中 125% 在相邻两档之间取较高档。
+        if (descriptor.id == "text-scale" &&
+            (value == "125" || value == "150" || value == "175" || value == "200")) {
+            value = "130";
+        }
         if (descriptor.id == "aa-mode" && (value == "fsr1" || value == "fsr3")) {
             value = "fsr";
         }
@@ -1070,7 +1149,9 @@ SettingsValue read(const SettingDescriptor &descriptor, const SettingsContext &c
     }
     value.isDefault = value.raw.isEmpty();
     value.canonical = normalize(descriptor, context, value.raw);
-    if ((descriptor.id == "aa-mode" || descriptor.id == "fg") && usesSupersampling(context)) {
+    if ((descriptor.id == "aa-mode" && !RhineRender::SupportsRenderUpscaling) ||
+        (descriptor.id == "fg" && !RhineRender::SupportsFrameGeneration) ||
+        ((descriptor.id == "aa-mode" || descriptor.id == "fg") && usesSupersampling(context))) {
         value.canonical = Off;
     }
     value.boolean = value.canonical == On || value.canonical == "reduced" || value.canonical == "tray" ||

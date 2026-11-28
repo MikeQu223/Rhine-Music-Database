@@ -13,6 +13,9 @@ node-*
 */__pycache__/
 /.gradle/
 
+# 本地 Filament 研究克隆，不参与构建
+/third_party/filament-src/
+
 # 本地会话和临时工作文件
 /.codex/
 /.dsh-progress/
@@ -21,6 +24,7 @@ node-*
 .env
 .env.*
 !.env.example
+/.sentry-dsn
 .npmrc
 credentials.json
 cookies.json
@@ -45,7 +49,6 @@ Thumbs.db
 # 本地开发笔记和发布暂存
 [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
 [Rr][Ee][Aa][Dd][Aa][Bb][Ii][Ll][Ii][Tt][Yy]-[Pp][Ll][Aa][Nn].[Mm][Dd]
-/docs/PLUGIN/
 # 本地插件包：先在工作树验证，后续拆到独立仓库
 /MusicBridge/local-plugins/
 # /docs/

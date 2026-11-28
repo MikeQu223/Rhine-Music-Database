@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Dialogs
 import Rhine.Native 1.0
 
 // UI 叠加层：HUD、透明输入层、表单、搜索框、窗口边框与性能面板。
@@ -31,7 +32,12 @@ Item {
     property bool frameless: controlledHost && Qt.platform.os === "windows"
     readonly property bool ios: Qt.platform.os === "ios"
     readonly property bool compactLayout: rhine.state.compactLayout === true
+    readonly property real textScale: rhine.state.textScale || 1
     readonly property bool android: Qt.platform.os === "android"
+    readonly property bool phoneLogin: rhine.state.modal === "login" && rhine.state.loginMethod === "phone"
+    // 背景和原生按钮共用快捷键层。手机号表单可输入时，离屏宿主可以从该层补回焦点。
+    readonly property bool phoneLoginNeedsFocus: phoneLogin && accountField.visible && !accountField.readOnly &&
+        !accountField.activeFocus && !captchaField.activeFocus
 
     // 手指比鼠标指针粗：Android 上把每个命中矩形四周各外扩 touchHitPadding 个舞台像素。
     // 舞台坐标按 1080 高归一化，16 在常见手机上约 1~1.5 mm；按手感调这一个值即可。
@@ -53,7 +59,11 @@ Item {
             focusInputLayer();
             return;
         }
-        if (searchInput.visible && searchInput.enabled) {
+        if (phoneLogin && accountField.visible) {
+            if (!accountField.activeFocus && !captchaField.activeFocus) {
+                accountField.forceActiveFocus();
+            }
+        } else if (searchInput.visible && searchInput.enabled) {
             searchInput.forceActiveFocus();
         } else if (formFields.visible && accountField.enabled) {
             accountField.forceActiveFocus();
@@ -78,6 +88,95 @@ Item {
             hostWindow: overlay.windows ? overlay.chromeHostWindow : Window.window
             backend: rhine
         }
+    }
+    Loader {
+        active: !overlay.android
+        sourceComponent: Item {
+            id: pluginDialogs
+
+            readonly property var nativeParent: overlay.controlledHost ? rhineHostWindow : overlay.hostWindow
+
+            function openDialog(dialog) {
+                dialog.parentWindow = nativeParent;
+                dialog.open();
+                // 受控 Linux 窗口只有 QWindow。桌面未提供原生文件框时，Qt Quick 回退需要 QQuickWindow。
+                if (Qt.platform.os === "linux" && overlay.controlledHost && !dialog.visible) {
+                    fallback.activeDialog = dialog;
+                    fallback.show();
+                    dialog.parentWindow = fallback;
+                    dialog.open();
+                }
+            }
+
+            function closeFallback() {
+                fallback.activeDialog = null;
+                fallback.hide();
+            }
+
+            Window {
+                id: fallback
+                property var activeDialog: null
+                title: "导入莱茵插件"
+                width: 720
+                height: 520
+                transientParent: pluginDialogs.nativeParent
+                modality: Qt.WindowModal
+                flags: Qt.Dialog
+                onClosing: {
+                    if (activeDialog) {
+                        activeDialog.close();
+                    }
+                }
+            }
+            FileDialog {
+                id: pluginPackageDialog
+                objectName: "pluginPackageDialog"
+                title: "导入插件包"
+                nameFilters: ["莱茵插件包 (*.rhineplugin)"]
+                onVisibleChanged: rhine.playSurfaceSound(visible)
+                onAccepted: {
+                    pluginDialogs.closeFallback();
+                    rhine.importPluginPackage(selectedFile);
+                }
+                onRejected: pluginDialogs.closeFallback()
+            }
+            FolderDialog {
+                id: pluginFolderDialog
+                objectName: "pluginFolderDialog"
+                title: "导入插件文件夹"
+                onVisibleChanged: rhine.playSurfaceSound(visible)
+                onAccepted: {
+                    pluginDialogs.closeFallback();
+                    rhine.importPluginFolder(selectedFolder);
+                }
+                onRejected: pluginDialogs.closeFallback()
+            }
+            Connections {
+                target: rhine
+                function onPluginPackageRequested() {
+                    pluginDialogs.openDialog(pluginPackageDialog);
+                }
+                function onPluginImportRequested() {
+                    pluginDialogs.openDialog(pluginFolderDialog);
+                }
+            }
+        }
+    }
+    // 竖屏歌词页的封面色彩背景独立于 HUD，避免背景动画触发整张 HUD 重绘。
+    LyricsBackdrop {
+        id: lyricsBackdrop
+        anchors.fill: parent
+        engine: rhine
+        playbackActive: rhine.state.playbackActive === true
+        reducedMotion: rhine.state.reduced === true
+        darkTheme: rhine.state.dark === true
+        controlsOpacity: {
+            const value = rhine.state.lyricsControlsOpacity;
+            return value === undefined ? 1 : value;
+        }
+        controlsTop: (rhine.state.lyricsControlsTop || 0) / 1080
+        opacity: rhine.state.playerModeProgress || 0
+        visible: overlay.compactLayout && rhine.state.modal === "" && (rhine.state.playerModeProgress || 0) > 0.001
     }
     Hud {
         anchors.fill: parent
@@ -168,7 +267,12 @@ Item {
         enabled: overlay.hostShortcutsEnabled
         onActivated: rhine.toggleFullscreen()
     }
-    // 性能面板停用：F10 入口随之移除（profiler 上下文属性已不再注册）。
+    Shortcut {
+        sequence: "F10"
+        context: overlay.shortcutContext
+        enabled: !overlay.android && overlay.hostShortcutsEnabled
+        onActivated: rhine.action("performance:toggle")
+    }
     Item {
         id: controls
         width: overlay.stageWidth
@@ -344,7 +448,7 @@ Item {
     // 验证码只在输入组件和单次登录请求中短暂存在，提交后立即清空。
     Item {
         id: formFields
-        visible: rhine.state.modal === "playlist-form" || (rhine.state.modal === "login" && rhine.state.loginMethod === "phone")
+        visible: rhine.state.modal === "playlist-form" || overlay.phoneLogin
         x: (rhine.state.inputX || 0) * overlay.stageScale
         y: (rhine.state.modalOffset || 0) * overlay.stageScale
         width: (rhine.state.inputWidth || 0) * overlay.stageScale
@@ -371,29 +475,32 @@ Item {
             captchaField.text = "";
         }
         Rectangle {
+            id: accountBackground
             visible: formFields.accountVisible
             x: 0
             y: formFields.accountTop * overlay.stageScale
             width: rhine.state.modal === "login" ? parent.width - 180 * overlay.stageScale : parent.width
             height: 55 * overlay.stageScale
             color: rhine.state.dark ? "#30312b" : "#d9d8ce"
+            border.width: 1
+            border.color: accountField.activeFocus ? "#929876" : (rhine.state.dark ? "#66675e" : "#a29f92")
         }
         TextInput {
             id: accountField
             objectName: "accountField"
             visible: formFields.accountVisible
-            x: 14 * overlay.stageScale
-            y: formFields.accountTop * overlay.stageScale
-            width: parent.width - (rhine.state.modal === "login" ? 208 : 28) * overlay.stageScale
-            height: 55 * overlay.stageScale
+            anchors.fill: accountBackground
+            leftPadding: 14 * overlay.stageScale
+            rightPadding: leftPadding
             verticalAlignment: TextInput.AlignVCenter
             color: rhine.state.dark ? "#eeeeeb" : "#161914"
-            font.pixelSize: 19 * overlay.stageScale
+            font.pixelSize: 19 * overlay.stageScale * overlay.textScale
             cursorVisible: activeFocus && !rhine.performance.idle
             maximumLength: rhine.state.modal === "login" ? 11 : 100
-            enabled: rhine.state.modal !== "login" || !rhine.state.loginBusy
+            readOnly: rhine.state.modal === "login" && rhine.state.loginBusy
             inputMethodHints: rhine.state.modal === "login" ? Qt.ImhDigitsOnly : Qt.ImhNone
             Accessible.name: rhine.state.modal === "playlist-form" ? "歌单名称" : "手机号码"
+            KeyNavigation.tab: captchaField.visible ? captchaField : null
             Keys.onReturnPressed: {
                 if (rhine.state.modal !== "login") {
                     formFields.submit();
@@ -416,7 +523,7 @@ Item {
                 anchors.centerIn: parent
                 text: rhine.state.smsRetrySeconds > 0 ? rhine.state.smsRetrySeconds + " 秒后重发" : "发送验证码"
                 color: "#f0eee5"
-                font.pixelSize: 14 * overlay.stageScale
+                font.pixelSize: 14 * overlay.stageScale * overlay.textScale
             }
             Accessible.role: Accessible.Button
             Accessible.name: "发送短信验证码"
@@ -431,29 +538,32 @@ Item {
             }
         }
         Rectangle {
+            id: captchaBackground
             visible: rhine.state.modal === "login" && formFields.captchaVisible
             x: 0
             y: formFields.captchaTop * overlay.stageScale
             width: parent.width
             height: 55 * overlay.stageScale
             color: rhine.state.dark ? "#30312b" : "#d9d8ce"
+            border.width: 1
+            border.color: captchaField.activeFocus ? "#929876" : (rhine.state.dark ? "#66675e" : "#a29f92")
         }
         TextInput {
             id: captchaField
             objectName: "captchaField"
             visible: rhine.state.modal === "login" && formFields.captchaVisible
-            x: 14 * overlay.stageScale
-            y: formFields.captchaTop * overlay.stageScale
-            width: parent.width - 28 * overlay.stageScale
-            height: 55 * overlay.stageScale
+            anchors.fill: captchaBackground
+            leftPadding: 14 * overlay.stageScale
+            rightPadding: leftPadding
             verticalAlignment: TextInput.AlignVCenter
             color: rhine.state.dark ? "#eeeeeb" : "#161914"
-            font.pixelSize: 19 * overlay.stageScale
+            font.pixelSize: 19 * overlay.stageScale * overlay.textScale
             cursorVisible: activeFocus && !rhine.performance.idle
             maximumLength: 8
-            enabled: !rhine.state.loginBusy
+            readOnly: rhine.state.loginBusy
             inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
             Accessible.name: "短信验证码"
+            KeyNavigation.backtab: accountField
             Keys.onReturnPressed: formFields.submit()
             Keys.onEscapePressed: rhine.action("close-modal")
         }
@@ -470,7 +580,7 @@ Item {
                 anchors.centerIn: parent
                 text: rhine.state.modal === "login" ? "登录 →" : "保存 →"
                 color: "#f0eee5"
-                font.pixelSize: 14 * overlay.stageScale
+                font.pixelSize: 14 * overlay.stageScale * overlay.textScale
             }
             Accessible.role: Accessible.Button
             Accessible.name: "提交表单"
@@ -519,6 +629,7 @@ Item {
         id: searchInput
         objectName: "musicSearchInput"
         readonly property bool playlistSearch: rhine.state.playlistSearchActive === true
+        readonly property bool playlistPageSearch: rhine.state.playlistSearchScoped === true
         readonly property bool modalSearch: rhine.state.modal === "search" || rhine.state.modal === "saved"
         readonly property real inputOffset: playlistSearch ? 0 : (rhine.state.modalOffset || 0)
         readonly property real searchFontSize: {
@@ -531,6 +642,9 @@ Item {
             return 22;
         }
         readonly property string searchPlaceholder: {
+            if (playlistPageSearch) {
+                return "搜索当前歌单中的歌曲、歌手或专辑";
+            }
             if (playlistSearch) {
                 return "搜索当前歌单内的歌曲";
             }
@@ -556,20 +670,33 @@ Item {
         width: (rhine.state.inputWidth || 0) * overlay.stageScale
         height: (rhine.state.inputHeight || 54) * overlay.stageScale
         font.family: rhineFontFamily
-        font.pixelSize: searchFontSize * overlay.stageScale
+        font.pixelSize: Math.min(searchFontSize * overlay.stageScale * overlay.textScale,
+                                 Math.max(searchFontSize * overlay.stageScale, height - 8 * overlay.stageScale))
         color: searchTextColor
         opacity: overlay.compactLayout || playlistSearch ? 1 : (rhine.state.modalOpacity || 0)
         clip: true
         cursorVisible: activeFocus && !rhine.performance.idle
         selectByMouse: true
         Accessible.name: searchPlaceholder
+        function syncTextFromState() {
+            if (playlistSearch) {
+                text = rhine.state.detailQuery || "";
+            } else {
+                text = rhine.state.query || "";
+            }
+        }
         onTextEdited: rhine.query(text)
         onVisibleChanged: {
             if (visible) {
-                text = playlistSearch ? (rhine.state.detailQuery || "") : (rhine.state.query || "");
+                syncTextFromState();
                 forceActiveFocus();
             } else {
                 inputLayer.forceActiveFocus();
+            }
+        }
+        onPlaylistPageSearchChanged: {
+            if (visible) {
+                syncTextFromState();
             }
         }
         Keys.onEscapePressed: {
@@ -619,7 +746,7 @@ Item {
         height: settingEditBackground.height
         verticalAlignment: TextInput.AlignVCenter
         font.family: rhineFontFamily
-        font.pixelSize: 16 * overlay.stageScale
+        font.pixelSize: 16 * overlay.stageScale * overlay.textScale
         color: rhine.state.dark ? "#e9e7da" : "#222a25"
         clip: true
         selectByMouse: true
@@ -652,5 +779,10 @@ Item {
             dark: rhine.state.dark === true
         }
     }
-    // 性能面板停用，不再实例化。
+    Loader {
+        anchors.fill: parent
+        z: 1000
+        active: !overlay.android
+        sourceComponent: PerformancePanel {}
+    }
 }

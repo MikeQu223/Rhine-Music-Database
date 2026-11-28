@@ -1,6 +1,10 @@
 #pragma once
 #include "LyricsController.h"
 #include "PlaybackQueue.h"
+#include "SentryPlaybackFailure.h"
+#include <QElapsedTimer>
+#include <QString>
+#include <memory>
 #include <optional>
 
 class MusicPlayer : public QObject {
@@ -32,6 +36,7 @@ class MusicPlayer : public QObject {
     QJsonObject clearPlayHistory();
     void registerStorageOperations(StorageCoordinator &storage);
     QJsonObject playbackSnapshot() const;
+    bool isPreparingPlayback() const;
     void applyPlaybackSnapshot();
     static QVector<QPair<QString, QString>> qualityOptions(const QString &provider);
     static QString localQuality(const QJsonObject &track);
@@ -56,6 +61,8 @@ class MusicPlayer : public QObject {
 
   signals:
     void changed();
+    void loadingChanged();
+    void playbackStarting();
     void trackSelected(QJsonObject track);
 
   private:
@@ -70,15 +77,21 @@ class MusicPlayer : public QObject {
     int m_recoveryAttempts = 0;
     int m_selectionSerial = 0;
     bool m_receivedSnapshot = false;
+    QString m_playAttemptId;
+    QElapsedTimer m_playAttemptClock;
     QString m_remoteCover;
+#ifdef Q_OS_IOS
+    std::unique_ptr<QObject> m_playbackBackgroundTask;
+#endif
     bool remoteCommand(const QString &method, QJsonObject arguments = {});
+    void setLoading(bool value);
     void recoverPlayback();
     MusicApi::Valid valid(quint64 generation);
     void prepare(QJsonObject track, quint64 generation, bool reload = false, bool alreadyPlaying = false,
                  const QJsonObject &adoptedAudio = {});
     QString effectivePlaybackQuality() const;
     void finishOnlinePlayback(const QJsonObject &track, const QJsonObject &audio);
-    void fail(QString error);
+    void fail(QString error, RhineSentry::PlaybackFailure failure = {});
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     bool m_appleTransitionsEnabled = false;
     bool m_appleTransitionAttempted = false;

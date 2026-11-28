@@ -1,6 +1,9 @@
 #include <QtGlobal>
 #include "SceneLayerHost.h"
 #include "../CrashDiagnostics.h"
+#ifdef Q_OS_DARWIN
+#include "MetalRenderDiagnostics.h"
+#endif
 
 #include <QColor>
 #include <QDebug>
@@ -231,9 +234,15 @@ bool SceneLayerHost::createLayerTargets(Layer &layer, const char *name) {
                         .arg(pixelSize().height()));
     }
 
-    // Qt Quick 的二维批次仍会启用深度测试，裁剪也可能使用模板；目标必须提供对应附件。
+    // Qt Quick 的不透明二维批次会使用深度测试，裁剪也可能使用模板。
     QRhiTextureRenderTargetDescription description{QRhiColorAttachment(layer.texture)};
-    if (m_rhi->backend() == QRhi::Metal) {
+    const auto backend = m_rhi->backend();
+#ifdef Q_OS_WIN
+    const bool overlayDepthStencil = &layer == &m_overlay && (backend == QRhi::D3D12 || backend == QRhi::Vulkan);
+#else
+    constexpr bool overlayDepthStencil = false;
+#endif
+    if (backend == QRhi::Metal || overlayDepthStencil) {
         layer.depthStencil = m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, pixelSize());
         if (!layer.depthStencil->create()) {
             releaseLayerTargets(layer);
@@ -266,6 +275,9 @@ bool SceneLayerHost::createLayerTargets(Layer &layer, const char *name) {
 }
 
 void SceneLayerHost::releaseLayerTargets(Layer &layer) {
+    if (&layer == &m_scene) {
+        m_sceneTargetReady = false;
+    }
     // 先摘掉窗口对 target 的引用，再销毁底层 QRhi 资源，避免窗口持有悬空指针。
     if (layer.window) {
         layer.window->setRenderTarget(QQuickRenderTarget());
@@ -406,6 +418,11 @@ bool SceneLayerHost::renderLayer(Layer &layer, const char *name) {
     layer.recordMs = blendMs(layer.recordMs, stage.nsecsElapsed());
     stage.restart();
 #endif
+#ifdef Q_OS_DARWIN
+    if (m_rhi->backend() == QRhi::Metal) {
+        RhineRender::observeMetalCommands(control->commandBuffer());
+    }
+#endif
     control->endFrame();
 #ifdef Q_OS_LINUX
     layer.submitMs = blendMs(layer.submitMs, stage.nsecsElapsed());
@@ -443,6 +460,29 @@ bool SceneLayerHost::resumeGraphics() {
     }
     m_suspended = false;
     return true;
+}
+
+bool SceneLayerHost::setSceneLayerPolicy(bool visible, bool frozen) {
+    if (m_sceneLayerVisible == visible && m_sceneLayerFrozen == frozen) {
+        return false;
+    }
+    m_sceneLayerVisible = visible;
+    m_sceneLayerFrozen = frozen;
+    if (sceneLayerActive()) {
+        m_scene.dirty = true;
+    }
+    return true;
+}
+
+bool SceneLayerHost::sceneNeedsRender() const {
+    if (!m_sceneLayerVisible) {
+        return false;
+    }
+    if (m_sceneLayerFrozen) {
+        // Qt 信号和兜底置脏不能反复录制同一张静态场景。
+        return !m_sceneTargetReady || m_renderedSceneRevision != m_resourceRevision;
+    }
+    return m_scene.dirty;
 }
 
 bool SceneLayerHost::renderFrame() {
@@ -492,15 +532,18 @@ bool SceneLayerHost::renderFrame() {
     }
 #ifdef Q_OS_LINUX
     // 挂起释放后 control 可能为空，与 dirty 一起判断，避免对空控制对象录制。
-    if (m_scene.dirty && m_scene.control) {
+    if (sceneNeedsRender() && m_scene.control) {
         QElapsedTimer layerTimer;
         layerTimer.start();
 #else
-    if (m_scene.dirty) {
+    if (sceneNeedsRender()) {
 #endif
+        const quint64 sceneRevision = m_resourceRevision;
         if (!renderLayer(m_scene, "3D")) {
             return false;
         }
+        m_renderedSceneRevision = sceneRevision;
+        m_sceneTargetReady = true;
 #ifdef Q_OS_LINUX
         // 分层计时：单帧 17ms 到底花在 3D 层还是 UI 层，是决定优化方向的唯一依据。
         m_sceneLayerMs = m_sceneLayerMs * 0.8 + layerTimer.nsecsElapsed() / 1e6 * 0.2;
@@ -692,5 +735,6 @@ void SceneLayerHost::teardown() {
         layer->depthStencil = nullptr;
     }
     m_rhi = nullptr;
+    m_sceneTargetReady = false;
     m_valid = false;
 }

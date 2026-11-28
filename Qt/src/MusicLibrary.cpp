@@ -169,6 +169,7 @@ MusicApi::Valid MusicLibrary::valid(quint64 token, const quint64 *counter) {
 }
 
 void MusicLibrary::changed() {
+    invalidateSongLikedCache();
     refreshPlaybackLike();
     ++revision;
     emit invalidated();
@@ -829,7 +830,7 @@ void MusicLibrary::refreshPersonal(int lane) {
     reset(lane);
     if (lane == 1) {
         likedCursor = 0;
-        likedIDs.reset();
+        clearLikedIDs();
     } else if (lane == 4) {
         albumCursor = 0;
     } else {
@@ -954,7 +955,7 @@ void MusicLibrary::loadLikedIDs(int lane, quint64 token, QString user) {
                     completePersonal(lane, result.error);
                     return;
                 }
-                likedIDs = ids;
+                replaceLikedIDs(ids);
                 likedCursor += chunk.size();
                 lists[1] = MusicData::unique(lists[1], MusicData::ordered(chunk, result.value.toArray()));
                 totals[1] = int(ids.size());
@@ -1064,7 +1065,7 @@ void MusicLibrary::loadMoreSource(int lane) {
                 for (const auto &value : lists[1]) {
                     ids.append(value.toObject()["id"]);
                 }
-                likedIDs = ids;
+                replaceLikedIDs(ids);
                 totals[1] = page["total"].toInt();
                 hasMore[1] = page["more"].toBool();
             } else if (lane == 4) {
@@ -1256,6 +1257,25 @@ void MusicLibrary::playCollection(QJsonObject value) {
             start(result.at(1).toArray(), result.at(2).toArray());
         },
         alive);
+}
+
+/** 从发现页档案卡片播放全部 */
+void MusicLibrary::playArchive(QJsonObject value) {
+    m_sourcePlayback.reset();
+    m_playLiked = false;
+    if (value["kind"] == "artist") {
+        enterDirectory(value, true);
+        return;
+    }
+    // 新的集合播放入口显式作废仍在分页的旧歌手请求，避免迟到结果覆盖当前队列。
+    if (directoryLoading) {
+        ++m_directoryGeneration;
+        if (directory) {
+            directory->playArtistWhenLoaded = false;
+        }
+        directoryLoading = false;
+    }
+    playCollection(value);
 }
 
 /** 当前单曲所在的歌曲列表；目录外优先使用选中上下文。 */

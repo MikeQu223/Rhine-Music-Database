@@ -14,10 +14,17 @@
 class ResponsiveHudLayout {
   public:
     static constexpr double BottomGestureInset = 34;
+    static constexpr double TopSafeInset = 60;
+    static constexpr double NavigationHitHeight = 48;
+    static constexpr double SongInfoGap = 8;
+    static constexpr double SongInfoHeight = 48;
     static constexpr double SourceWidth = 1920;
     void resize(double stageWidth);
     bool compact() const {
         return m_compact;
+    }
+    bool showsSongPage() const {
+        return m_fields.value("songPanelTop").isDouble();
     }
     double sourceWidth(double actual) const {
         return m_compact ? SourceWidth : actual;
@@ -41,7 +48,8 @@ class ResponsiveHudLayout {
         m_settings = v;
     }
     QPair<int, int> resultWindow(int count, bool search, bool gallery, bool liked) const;
-    QVector<int> discoverVisibleIndices(const DiscoverMusicCard::Model &model) const;
+    QVector<QPair<int, int>> discoverVisibleEntries(const DiscoverMusicCard::Model &model) const;
+    void focusDiscoverSection(const QString &id);
     void setAuxiliary(QVector<ResponsiveHudContent::Item> items) {
         m_auxiliary = std::move(items);
     }
@@ -58,7 +66,7 @@ class ResponsiveHudLayout {
     double tabIndicator(const QString &group, double target);
     // 主界面滚动结束后把固定在第二行的选中项交给音乐层应用。
     int takeArchiveSelection() {
-        const int value = m_archiveSelection;
+        const int value = m_archiveSourceIndices.value(m_archiveSelection, m_archiveSelection);
         m_archiveSelection = -1;
         return value;
     }
@@ -79,6 +87,7 @@ class ResponsiveHudLayout {
     static constexpr double ArchiveRowHeight = 48.;
     bool m_archiveActive = false;
     int m_archiveCount = 0;
+    QVector<int> m_archiveSourceIndices;
     double m_archiveOffset = 0;
     bool m_archiveDragging = false;
     bool m_archiveReleaseRequested = false;
@@ -102,6 +111,15 @@ class ResponsiveHudLayout {
     QString m_scope;
     bool m_scopeChanged = false;
     QJsonObject m_fields;
+    // 竖屏发现页的横向轨道状态只存在于移动布局；桌面共享卡片不读取这些字段。
+    static constexpr double DiscoverFeatureWidth = 236.;
+    static constexpr double DiscoverFeatureGap = 12.;
+    static constexpr double DiscoverCardWidth = 146.;
+    static constexpr double DiscoverCardGap = 12.;
+    QHash<QString, double> m_discoverHorizontal;
+    QHash<QString, double> m_discoverHorizontalMaximum;
+    QJsonArray m_discoverSwipeZones;
+    QString m_discoverTabKey;
     // 歌词排版缓存：文档或可用宽度变化时才重新换行。
     struct LyricRow {
         double top = 0;
@@ -109,6 +127,8 @@ class ResponsiveHudLayout {
         QStringList translation;
     };
     QJsonObject m_lyricDocument;
+    int m_lyricLastIndex = -1;
+    int m_lyricLineUpdates = 0;
     QVector<LyricRow> m_lyricRows;
     double m_lyricContentHeight = 0;
     // 复用的歌词滚动：与桌面歌词面板相同的曲线，不逐帧重排。
@@ -125,12 +145,19 @@ class ResponsiveHudLayout {
     std::optional<SettingsCard::Model> m_settings;
     QVector<ResponsiveHudContent::Item> m_auxiliary;
     QHash<QString, QVector<ResponsiveHudContent::Item>> m_settingsCustom;
+    struct SongLayout {
+        double panelTop = 260;
+        double panelTransition = 32;
+        double infoTop = 116;
+        double lyricsTop = 172;
+        double progressTop = 382;
+        double transportTop = 458;
+        double utilityTop = 570;
+        double bodyOffset = 0;
+    };
+    SongLayout songLayout(Glyphs &glyphs) const;
+    SongLayout m_songLayout;
     void player(ResponsiveHudCanvas &c, bool immersive, const QString &active);
-    void progressRow(ResponsiveHudCanvas &c, double y, bool current, const QJsonObject &source,
-                     QString idleDuration);
-    void transportRow(ResponsiveHudCanvas &c, double y, bool current);
-    void volumeRow(ResponsiveHudCanvas &c, double y);
-    void utilityRow(ResponsiveHudCanvas &c, double y, bool current);
     void optionsSheet(ResponsiveHudCanvas &c, const QJsonObject &source);
     double archive(ResponsiveHudCanvas &c, const QJsonObject &source);
     double archiveListTop() const;
@@ -142,8 +169,8 @@ class ResponsiveHudLayout {
     double providerPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginsPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginDetailPage(ResponsiveHudCanvas &c, const QJsonObject &source);
+    double pluginInstallPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double library(ResponsiveHudCanvas &c, const QJsonObject &source);
-    void lyricsPlayer(ResponsiveHudCanvas &c, const QJsonObject &source);
-    double lyrics(ResponsiveHudCanvas &c, const QJsonObject &source);
+    double lyrics(ResponsiveHudCanvas &c, const QJsonObject &source, double viewTop, double viewBottom);
     double commentsPage(ResponsiveHudCanvas &c, const QJsonObject &source);
 };
