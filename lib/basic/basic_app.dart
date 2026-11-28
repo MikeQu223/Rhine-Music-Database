@@ -700,6 +700,13 @@ class _BasicShellState extends State<_BasicShell>
   /// 登录控制器（Qt `MusicAccount` 的登录状态机）。
   LoginController? _loginController;
 
+  /// 已经为哪个账号 id 做「登录成功 → 关登录页」的收尾。
+  ///
+  /// 登录状态机在整个会话里只发一次 `loggedIn` 变真，但 listener 会被后续
+  /// 每次状态更新反复触发；没有这个哨兵，每次 setState 都会再进一次关页、
+  /// 再拉一遍服务端收藏。退出登录把 accountId 清空，下次登录自然再次触发。
+  String _loginSettledAccountId = '';
+
   /// 原生滚动手势的分流：弹层打开时归弹层，否则给资料库。
   /// 3D 场景铺满整窗、Z 序在弹层之下，不拦会让「在队列上滑动」去滑资料库。
   void _onShellSceneScroll(QtSceneScrollEvent event) {
@@ -1132,7 +1139,11 @@ class _BasicShellState extends State<_BasicShell>
       preferences: widget.playerPreferences,
     );
     login.addListener(() {
-      if (mounted) setState(() {});
+      if (!mounted) {
+        return;
+      }
+      setState(() {});
+      _settleLogin(login);
     });
     _loginController = login;
     final MvController mv = MvController(
@@ -1261,6 +1272,40 @@ class _BasicShellState extends State<_BasicShell>
     } on Object catch (error) {
       debugPrint('[plugin] liked refresh failed: $error');
     }
+  }
+
+  /// 登录成功后的收尾：关掉登录页、收键盘、把服务端收藏拉一遍。
+  ///
+  /// Qt 侧没有「登录成功自动关弹层」的实现（`grep -rn loginPhase Qt/` 只命中
+  /// `MusicAccount.cpp` 自己；短信成功分支 `captcha == true` 连 complete 都不写），
+  /// 关面板在 Qt 一直是用户动作。竖屏不能照抄：短信登录成功后手机号还留在输入层里、
+  /// 光标停在验证码框、键盘一直弹着。Qt `confirmLogin` 末尾的
+  /// `refreshAccountFeatures()` + `loadMoreSource(2)` 对应下面这次 [_refreshServerLiked]。
+  ///
+  /// 判定用 `loggedIn`（= accountId 非空），不能用 `phase == complete`：短信路径在
+  /// Qt 里不写 complete（`MusicAccount.cpp:549` 只在 `!captcha` 分支），Flutter 的
+  /// `_confirmLogin` 两条路径都写，两边不一致，靠 phase 会在 QR/SMS 之间来回摇摆。
+  ///
+  /// 关页走 [_setModal]：`modal != 'search'` 会 `unfocusAll()` 收键盘；`_modal` 已空
+  /// 时它首行就 return，不会与「表单变隐藏不清焦点」的 QML 语义打架，也不会重入。
+  void _settleLogin(LoginController login) {
+    final String accountId = login.state.accountId;
+    if (!login.state.loggedIn || accountId.isEmpty) {
+      // 退出登录：把哨兵清空，下次登录同一个账号也要再收一次尾。
+      _loginSettledAccountId = '';
+      return;
+    }
+    if (accountId == _loginSettledAccountId) {
+      return;
+    }
+    _loginSettledAccountId = accountId;
+    // 会话恢复（[_restoreAccount]）也会让 accountId 变真，但那条路径末尾自己拉过收藏，
+    // 而且当时没有登录页要关；只有登录弹层还开着才是本函数要处理的场景。
+    if (_modal != 'login') {
+      return;
+    }
+    _setModal('');
+    unawaited(_refreshServerLiked());
   }
 
   /// 评论页的竖屏视图模型（没有控制器时 null ⇒ HUD 不画评论页）。
@@ -1781,6 +1826,9 @@ class _BasicShellState extends State<_BasicShell>
       return;
     }
     _setModal('login');
+    // 打开面板这一刻已经有的账号不算「刚登录成功」：已登录时登录页展示的是已登录
+    // 卡片（`portrait_pages_login.dart` 的 `_paintLoggedIn`），不该被立刻关掉。
+    _loginSettledAccountId = login.state.accountId;
     await login.open(descriptor, service.gateway);
     if (!mounted) {
       return;
@@ -3344,6 +3392,9 @@ class _BasicShellState extends State<_BasicShell>
       // 上一个平台的评论/登录态不能跟着新平台走。
       _loginController = null;
       _mvController = null;
+      // 登录收尾的哨兵按平台重置：换平台后新建的控制器从空账号开始，
+      // 不能沿用上一个平台的账号 id。
+      _loginSettledAccountId = '';
       _commentsScroll = 0;
     });
     // 提示必须走单写口，否则「已切换至 …」会永久挂在底部（同 _notice 的契约）。
@@ -4668,6 +4719,11 @@ class _BasicShellState extends State<_BasicShell>
         // `c.fill`/`c.border` 与琥珀「登录 →」）。输入层若照 QML 常量再画一份，
         // 会得到压在标题上的整宽色带 + 叠在琥珀按钮上的灰绿小按钮（真机 e3）。
         formButtonsExternal: portrait && _modal == 'login',
+        // 竖屏的短信两框由 HUD 画成整框矩形，文字必须再靠 14 网格的内边距离开左边线，
+        // 与检索框（18/14）取同一套常量；横屏的 14 已由矩形起点表达，这里不传。
+        formFieldInset: portrait && _modal == 'login'
+            ? TextInputMetrics.formInset * compactUnit
+            : null,
         // `loginMethod` 是表单的开关：`formVisible` 只在选中的方式 id 是 `phone`
         // 时为真（text_input_overlay.dart:231-233，对应 Overlay.qml:357 的
         // `loginMethod === "phone"`）。不传这一项，手机号与验证码两栏永远不画，
