@@ -114,7 +114,7 @@ void main() {
     expect(commands[1], isA<HudScale>());
     // 网格版式的第一个 fill 是遮罩：铺满网格宽 × 网格高，而不是 1080 × 1080。
     expect(commands[2], isA<HudFill>());
-    expect((commands[2]! as HudFill).width, isNot(1080.0));
+    expect((commands[2] as HudFill).width, isNot(1080.0));
     expect(commands.last, isA<HudRestore>());
 
     final List<HudHit> hits = _portraitHits(ports);
@@ -194,10 +194,10 @@ void main() {
     final List<HudCommand> commands = _commands(paint);
     expect(commands[0], isA<HudSave>());
     expect(commands[1], isA<HudAlpha>());
-    expect((commands[1]! as HudAlpha).value, 1.0);
+    expect((commands[1] as HudAlpha).value, 1.0);
     expect(commands[2], isA<HudFill>());
-    expect((commands[2]! as HudFill).width, 1920);
-    expect((commands[2]! as HudFill).height, 1080);
+    expect((commands[2] as HudFill).width, 1920);
+    expect((commands[2] as HudFill).height, 1080);
 
     // 与 DiscWarningModal 单独构建的结果逐值一致（同一个 Qt 1:1 端口）。
     final BasicSettingsSink sink = BasicSettingsSink();
