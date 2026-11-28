@@ -2663,6 +2663,7 @@ class BasicHudSurface extends StatefulWidget {
     this.trackListMode = true,
     this.onTrackListModeChanged,
     this.sceneSettings,
+    this.onSceneCreated,
     this.modal = '',
     this.queueOffset = 0,
     this.queueScroll,
@@ -2835,6 +2836,10 @@ class BasicHudSurface extends StatefulWidget {
   /// 原生渲染参数（设置面板的真实值，见 [BasicSceneSettings]）：随快照下发，
   /// 只影响 Qt 渲染，不构成第二份真值。null = 不下发，Qt 用自己的默认。
   final BasicSceneSettings? sceneSettings;
+
+  /// 场景平台视图建成（Qt `main()` 已跑完、首个快照已下发）。宿主用来自证
+  /// 「这一轮带着当前渲染设置跑起来了」，不参与绘制与命中。
+  final ValueChanged<int>? onSceneCreated;
 
   /// 宿主当前的弹层（'' / 'search' / 'settings' / 'plugins' / 'plugin-detail' / 'queue'）：
   /// 竖屏用它决定画哪一页；横屏只有 'queue' 会额外叠一层播放队列面板。
@@ -4457,6 +4462,7 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         state: state,
         settings: widget.sceneSettings,
         onAction: widget.onAction,
+        onCreated: widget.onSceneCreated,
       ),
     );
   }
