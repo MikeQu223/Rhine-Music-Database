@@ -2,9 +2,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 
 import '../hud/modals/disc_warning_modal.dart';
-import '../hud/modals/modal_shell.dart';
 import '../hud/modals/settings_modal.dart';
 import '../hud/pages/chrome.dart';
+import '../hud/portrait/portrait_canvas.dart' show PortraitCanvas;
+import '../hud/portrait/portrait_disc_warning.dart';
 import '../hud/protocol/hud_frame.dart';
 import '../hud/render/hud_painter.dart';
 import '../hud/widgets/settings_row.dart';
@@ -351,6 +352,13 @@ List<String> basicSettingsOverlayHitActions(
 ///
 /// 为什么要单独一层：设置卡片里的“唱片旋转”开关**不直接写偏好**——开启必须先过这张
 /// 风险说明（原 Qt 行为），确认后才由 [BasicSettingsRuntime] 写 `on`。
+///
+/// 版式两条路径：
+/// * [portrait] = false：横屏，舞台宽 1920/1080 的 1260 面板，绝对坐标（Qt
+///   `NativeHudModal.cpp:203-209` 的 1:1 端口，[DiscWarningModal.build]）——像素级不变；
+/// * [portrait] = true：竖屏，DPI 相对化之后页宽是 `stageWidth / unit`（本机 586.1），
+///   整张弹层按 393 网格重排（[paintPortraitDiscWarning]），正文自动换行、
+///   按钮由段落实际高度累加、底边钉在播放条+底栏+手势区之上。
 class BasicDiscWarningOverlay extends StatefulWidget {
   const BasicDiscWarningOverlay({
     super.key,
@@ -358,12 +366,24 @@ class BasicDiscWarningOverlay extends StatefulWidget {
     required this.ports,
     required this.dark,
     required this.onAction,
+    this.portrait = false,
+    this.stageScale = 0,
+    this.safeBottomLogical = 0,
   });
 
   final HudStage stage;
   final BasicGlyphPorts ports;
   final bool dark;
   final ValueChanged<String> onAction;
+
+  /// true = 竖屏（393 网格版式）；false = 横屏（1080 舞台绝对坐标）。
+  final bool portrait;
+
+  /// 竖屏 DPI 口径：逻辑宽 / 1080（与 [PortraitBands.stageScale] 同源）。
+  final double stageScale;
+
+  /// 竖屏手势区内缩用的底部安全区（逻辑像素）；0 = 拿不到，退回设计稿 34 网格。
+  final double safeBottomLogical;
 
   @override
   State<BasicDiscWarningOverlay> createState() => _BasicDiscWarningOverlayState();
@@ -388,14 +408,33 @@ class _BasicDiscWarningOverlayState extends State<BasicDiscWarningOverlay> {
     return null;
   }
 
+  /// 横屏：通用弹层壳 + 1080 舞台绝对坐标（Qt 1:1）。
+  List<HudHit> _paintLandscape(BasicSettingsSink sink) =>
+      DiscWarningModal(width: widget.stage.width, dark: widget.dark)
+          .build(sink, widget.ports)
+          .hits;
+
+  /// 竖屏：393 网格版式，命令流与命中都走 [PortraitCanvas]（命中已乘 unit）。
+  List<HudHit> _paintPortrait(BasicSettingsSink sink) {
+    final PortraitCanvas canvas = basicPortraitCanvas(
+      ports: widget.ports,
+      stageWidth: widget.stage.width,
+      stageHeight: widget.stage.height,
+      stageScale: widget.stageScale,
+      safeBottomLogical: widget.safeBottomLogical,
+      dark: widget.dark,
+    );
+    final List<HudHit> hits = paintPortraitDiscWarning(canvas);
+    for (final List<Object?> command in canvas.commands) {
+      sink.op(command);
+    }
+    return hits;
+  }
+
   @override
   Widget build(BuildContext context) {
     final BasicSettingsSink sink = BasicSettingsSink();
-    final ModalShellResult result = DiscWarningModal(
-      width: widget.stage.width,
-      dark: widget.dark,
-    ).build(sink, widget.ports);
-    _hits = result.hits;
+    _hits = widget.portrait ? _paintPortrait(sink) : _paintLandscape(sink);
     final HudFrameEnvelope envelope = HudFrameEnvelope.decode(<String, Object?>{
       'generation': 0,
       'frame': <String, Object?>{},

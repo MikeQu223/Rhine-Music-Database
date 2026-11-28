@@ -2673,6 +2673,14 @@ class _BasicShellState extends State<_BasicShell>
                       stage: resolved,
                       ports: widget.resources.ports,
                       dark: state.dark,
+                      // 竖屏：DPI 相对化之后页宽不是 393 而是 stageWidth/unit（本机 586.1），
+                      // 弹层按 393 网格重排（正文自动换行、按钮由段落高度累加、
+                      // 底边让开播放条+底栏+手势区）。横屏保持 1080 舞台绝对坐标。
+                      portrait: geometry == null,
+                      stageScale: MediaQuery.sizeOf(inner).width /
+                          HudScale.designStageHeight,
+                      safeBottomLogical:
+                          MediaQuery.paddingOf(inner).bottom,
                       onAction: (String action) =>
                           unawaited(_onSettingsAction(action)),
                     ),
