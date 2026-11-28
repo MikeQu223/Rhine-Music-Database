@@ -40,7 +40,8 @@ QString settingRoute(const SettingsCard::RowModel &row) {
 }
 /** 主界面列表顶部；上方留给页头与真实场景，下方到迷你栏。 */
 double ResponsiveHudLayout::archiveListTop() const {
-    return std::max(m_height * .5, m_height - BottomGestureInset - 110. - ArchiveRowHeight * 4);
+    // 宽而矮的竖屏不能再把列表压到半屏以下，否则四行会越过遮罩并挤掉底部导航命中区。
+    return std::max(196., m_height - BottomGestureInset - 110. - ArchiveRowHeight * 4);
 }
 /** 竖屏主界面：tab 列表取代资料卡与上下切换，收藏集导航移到页头右侧。 */
 double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s) {

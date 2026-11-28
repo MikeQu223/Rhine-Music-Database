@@ -27,7 +27,9 @@ assert any(
 assert "audio" in info["UIBackgroundModes"]
 landscape_orientations = {"UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"}
 phone_orientations = info["UISupportedInterfaceOrientations"]
-assert set(phone_orientations) == {"UIInterfaceOrientationPortrait"}, "iPhone must be portrait only"
+assert set(phone_orientations) == {"UIInterfaceOrientationPortrait"} | landscape_orientations, (
+    "iPhone must declare portrait and Duo landscape fallback"
+)
 ipad_orientations = info["UISupportedInterfaceOrientations~ipad"]
 assert set(ipad_orientations) == landscape_orientations, "iPad must be landscape only"
 assert info.get("UIRequiresFullScreen") is True

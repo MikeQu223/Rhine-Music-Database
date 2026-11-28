@@ -1284,11 +1284,36 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     const auto selectedHit = getHit(hud.hits, "open");
     const double unit = width / 393.;
     const double playerTop = hud.state()["playerBounds"].toObject()["y"].toDouble();
-    if (std::abs(selectedHit["y"].toDouble() - (listTop + 48 * unit)) > .01 || listTop < 540 ||
-        listTop + 4 * 48 * unit > playerTop + .01) {
+    if (std::abs(selectedHit["y"].toDouble() - (listTop + 48 * unit)) > .01 ||
+        std::abs(listTop - 516 * unit) > .01 ||
+        listTop + 4 * 48 * unit > playerTop + .01 ||
+        std::abs(playerTop - (1080 - 144 * unit)) > .01) {
         qCritical() << "Archive slots overlap the scene or player";
         return false;
     }
+    // iPhone Duo 适配
+    constexpr double shortWidth = 669. * 1080 / 951.;
+    hud.draw(frame, shortWidth, 50.25);
+    const double shortUnit = shortWidth / 393.;
+    const double shortListTop = hud.state()["archiveListY"].toDouble();
+    const double shortPlayerTop = hud.state()["playerBounds"].toObject()["y"].toDouble();
+    const auto shortTab = getHit(hud.hits, "home");
+    double shortMaskBottom = 0;
+    for (const auto &value : hud.commands) {
+        const auto command = value.toArray();
+        if (command.size() == 6 && command[0] == "fill" && command[2] == 0 && command[4] == 393 &&
+            command[5] == 8) {
+            shortMaskBottom = std::max(shortMaskBottom, command[3].toDouble() + 8);
+        }
+    }
+    if (std::abs(shortListTop + 4 * 48 * shortUnit - shortPlayerTop) > .01 ||
+        std::abs(shortPlayerTop - (1080 - 144 * shortUnit)) > .01 ||
+        shortMaskBottom * shortUnit + .01 < shortListTop + 4 * 48 * shortUnit ||
+        std::abs(shortTab["height"].toDouble() - 43 * shortUnit) > .01) {
+        qCritical() << "Short portrait archive compressed the player or bottom navigation";
+        return false;
+    }
+    hud.draw(frame, width, 50.5);
     capture("archive");
     bool brand = false;
     for (const auto &value : hud.commands) {

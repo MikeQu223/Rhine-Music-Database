@@ -5,11 +5,139 @@
 #include <QQuickWindow>
 #include <QString>
 #include <QWindow>
+#include <atomic>
 #import <UIKit/UIKit.h>
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+#import <UIKit/UIHingeInteraction.h>
+#endif
 
-/** iPhone 固定竖屏，iPad 固定横屏；与 InfoIOS.plist 声明的支持方向保持一致。 */
+namespace {
+std::atomic<NSInteger> ioScreenHingeStatus{0};
+
+bool isIOSPad() {
+    return [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
+
+/** 只在铰链闭合前保持 iPhone 竖屏。 */
+bool isIOSHingeExpandedStatus(NSInteger status) {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if (@available(iOS 27.1, *)) {
+        return status == UIHingeStatusPartiallyOpen || status == UIHingeStatusFullyOpen;
+    }
+#endif
+    return false;
+}
+
+bool isIOSHingeExpanded() {
+    return isIOSHingeExpandedStatus(ioScreenHingeStatus.load());
+}
+
+UIInterfaceOrientationMask supportedIOSInterfaceOrientations() {
+    if (isIOSPad() || isIOSHingeExpanded()) {
+        return UIInterfaceOrientationMaskLandscape;
+    }
+    return UIInterfaceOrientationMaskPortrait;
+}
+
+/** 应用铰链方向 */
+void applyIOSHingeOrientation(QWindow *window) {
+    if (!window || !window->handle()) {
+        return;
+    }
+    UIView *nativeView = (__bridge UIView *)reinterpret_cast<void *>(window->winId());
+    UIWindow *nativeWindow = nativeView.window;
+    UIViewController *controller = nativeWindow.rootViewController;
+    [UIView performWithoutAnimation:^{
+      [controller setNeedsUpdateOfSupportedInterfaceOrientations];
+    }];
+}
+
+/** 铰链变化后重新求值方向掩码 */
+void installIOSHingeObserver(QWindow *window) {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if (@available(iOS 27.1, *)) {
+        if (!window || !window->handle()) {
+            return;
+        }
+        UIView *nativeView = (__bridge UIView *)reinterpret_cast<void *>(window->winId());
+        for (id<UIInteraction> interaction in nativeView.interactions) {
+            if ([interaction isKindOfClass:UIHingeInteraction.class]) {
+                return;
+            }
+        }
+
+        QPointer<QWindow> guardedWindow(window);
+        UIHingeInteraction *interaction = [[UIHingeInteraction alloc] initWithUpdateHandler:^(
+            UIHingeInteraction *, UIHingeInteractionUpdate *update) {
+          // nil 表示显示面正在切换，不能据此触发旋转。
+          if (!update.hinge) {
+              return;
+          }
+          if (update.hinge.status == UIHingeStatusUnknown) {
+              return;
+          }
+          const NSInteger nextStatus = update.hinge.status;
+          const NSInteger previousStatus = ioScreenHingeStatus.exchange(nextStatus);
+          if (previousStatus == nextStatus) {
+              return;
+          }
+          const bool wasExpanded = isIOSHingeExpandedStatus(previousStatus);
+          const bool isExpanded = isIOSHingeExpandedStatus(nextStatus);
+          if (wasExpanded == isExpanded) {
+              return;
+          }
+          QWindow *target = guardedWindow.data();
+          if (!target || !target->handle()) {
+              return;
+          }
+          target->reportContentOrientationChange(iosContentOrientation());
+          applyIOSHingeOrientation(target);
+        }];
+        [nativeView addInteraction:interaction];
+    }
+#else
+    Q_UNUSED(window);
+#endif
+}
+} // namespace
+
+@interface QIOSApplicationDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@interface QIOSApplicationDelegate (RhineIOSOrientation)
+@end
+
+@implementation QIOSApplicationDelegate (RhineIOSOrientation)
+
+- (UIInterfaceOrientationMask)application:(UIApplication *)application
+        supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    (void)application;
+    (void)window;
+    return supportedIOSInterfaceOrientations();
+}
+
+@end
+
+@interface QIOSWindowSceneDelegate : NSObject <UIWindowSceneDelegate>
+@end
+
+@interface QIOSWindowSceneDelegate (RhineIOSOrientation)
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:(UIWindowScene *)windowScene
+    API_AVAILABLE(ios(27.0));
+@end
+
+@implementation QIOSWindowSceneDelegate (RhineIOSOrientation)
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:(UIWindowScene *)windowScene {
+    (void)windowScene;
+    return supportedIOSInterfaceOrientations();
+}
+
+@end
+
+/** 普通 iPhone 固定竖屏，Duo 半展开及完全展开时横屏，iPad 固定横屏。 */
 Qt::ScreenOrientation iosContentOrientation() {
-    if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+    if (isIOSPad() || isIOSHingeExpanded()) {
         return Qt::LandscapeOrientation;
     }
     return Qt::PortraitOrientation;
@@ -19,6 +147,7 @@ Qt::ScreenOrientation iosContentOrientation() {
 void configureIOSWindow(QWindow *window, Engine *backend) {
     window->reportContentOrientationChange(iosContentOrientation());
     window->showFullScreen();
+    installIOSHingeObserver(window);
     if (auto *quick = qobject_cast<QQuickWindow *>(window)) {
         QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, quick,
                          [engine = QPointer(backend)](Qt::ApplicationState state) {
