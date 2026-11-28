@@ -1366,22 +1366,10 @@ class BasicHudFrame {
   }
 
   /// 竖屏页面用的字形度量端口（同一份 `ports`，竖屏与横屏重采样共用）。
-  static PortraitMetrics _portraitMetrics(BasicGlyphPorts ports) {
-    return PortraitMetrics(
-      width: (String value, double size, String weight) => ports.width(value, size, weight),
-      wrap: (String value, double limit, double size, String weight) =>
-          ports.wrap(value, limit, size, weight),
-      bounds: (String value, double size, String weight) {
-        final player.GlyphBounds bounds = ports.bounds(value, size, weight);
-        return PortraitGlyphBounds(
-          x: bounds.x,
-          y: bounds.y,
-          width: bounds.width,
-          height: bounds.height,
-        );
-      },
-    );
-  }
+  ///
+  /// 与宿主 widget 层（竖屏弹层）共用同一份端口，见 [basicPortraitMetrics]。
+  static PortraitMetrics _portraitMetrics(BasicGlyphPorts ports) =>
+      basicPortraitMetrics(ports);
 
   /// 把竖屏专属页面（我的音乐 / 发现 / 加入歌单）重采样后叠进横屏帧。
   ///
