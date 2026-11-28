@@ -63,6 +63,13 @@
       "updated_at": "2026-11-27T17:34:01.122Z",
       "target": "memory",
       "importance": "critical"
+    },
+    {
+      "content": "Rhine-Music-Database 真机验证铁律：禁止在设备上执行会破坏用户账号状态的操作（退出登录、清 cookie、清缓存、改凭据）来验证功能；必须先把 shared_prefs/FlutterSharedPreferences.xml 里的 plugin-cookies-* 备份，或改用单测/mock，或先取得用户明确许可。用户明确说过不希望退账号。",
+      "created_at": "2026-11-28T16:48:52.837Z",
+      "updated_at": "2026-11-28T16:48:52.837Z",
+      "target": "memory",
+      "importance": "critical"
     }
   ]
 }

@@ -15,3 +15,5 @@ Rhine-Music-Database 竖屏/横屏 UI 硬性规则（用户 2026-11-26 明确）
 Rhine-Music-Database 真机与设备约束（2026-11-26）：设备串号 `526f6b6d`（OPD2511 / 1800×2880 / density 378 / 逻辑 762×1219dp / `user_rotation=0` / `accelerometer_rotation=0` / 默认输入法微信键盘）、包 `rhine.music.database/.MainActivity`。横屏只能用 `adb shell wm size 2880x1800` 覆盖验证，验完必须 `wm size reset` 并复位 `accelerometer_rotation 0` + `user_rotation 0`。禁止 uninstall/pmclear/logcat -c/改 density 或 rotation。竖屏截图缩到 600×960 即 3 倍换算，横屏缩到 960×600 即 3 倍；坐标换算禁止靠肉眼看图，用帧内命中表或 PIL 扫描行带定位。`input keyevent 4` 会把 app 退回桌面，不能用来关弹层。
 §
 Rhine 竖屏滚动三条铁律：①滚动上界只认页面回存的真值（Qt `ResponsiveHudLayout.cpp:224` 的 `m_maximum = max(0, end - c.contentBottom)`），禁止用 `max(contentH, viewport+20)` 或按行数估算——那会造成「装得下仍可滑」与「大屏无限滑」。②`beginContent()` 的裁剪线必须传**未滚动**坐标（Qt 在调 painter 前就 `beginContent(158)`），传含 offset 的 y 会让裁剪线跟滚上移、文字压标题。③竖屏弹层/歌词/歌手页铺满舞台时 `regions` 要整屏归 HUD（`wholeStagePage`），否则上半屏指针判给 Qt、整页拖不动；资料库页上半屏是 3D 场景不能这么干。
+§
+Rhine-Music-Database 真机验证铁律：禁止在设备上执行会破坏用户账号状态的操作（退出登录、清 cookie、清缓存、改凭据）来验证功能；必须先把 shared_prefs/FlutterSharedPreferences.xml 里的 plugin-cookies-* 备份，或改用单测/mock，或先取得用户明确许可。用户明确说过不希望退账号。
