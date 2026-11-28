@@ -23,7 +23,11 @@
 /// 这里把 169 换成 `(gridWidth - 40 - 15) / 2`（页宽变宽时两列仍铺满），
 /// 标题/艺人/命中/行距的**相对偏移**（+10 / +32 / +48 / +55）原样保留。
 ///
-/// 与 Qt 的差异只有一处：Qt 的 chip 行写死 `(index-2)*120`、宽 113，页宽变宽后
+/// 列数与发现页同口径：都走 [portraitTileColumnsForWidth]（单卡上限
+/// [portraitTileMaxWidth] = 150，2..6 列）。Qt 稿的卡宽 169 就是「393 页宽两列」的
+/// 结果；页宽涨到 586 网格后仍钉死两列会把卡片拉到 265 宽，一格比 393 稿两格还宽。
+///
+/// 与 Qt 的另一处差异：chip 行写死 `(index-2)*120`、宽 113，页宽变宽后
 /// 四个 chip 挤在左半屏；这里按页宽均分（`(gridWidth-40)/n`），同
 /// `lib/hud/portrait/portrait_pages_search_kinds.dart` 的 indexTab 做法。
 library;
@@ -32,6 +36,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Rect;
 
 import 'portrait_canvas.dart';
+import 'portrait_layout.dart';
 
 /// 网格里的一格：标题、副标题（艺人或歌单说明）、封面 key、命中动作、是否歌单。
 class PortraitGalleryTile {
@@ -97,9 +102,10 @@ void paintPortraitGalleryPage(
   final double top = math.min(158.0, math.max(0.0, c.height * .22));
   final double bottom = math.max(top + 60, math.min(c.contentBottom, c.height) - 6);
 
-  // 两列卡片：169 = (353 - 15) / 2，列距 = 卡宽 + 15。
+  // 卡片：Qt 稿 169 = (353 - 15) / 2（393 两列），这里按同一间距换成动态列数。
   const double gap = 15;
-  final double cardWidth = math.max(80.0, (w - 40 - gap) / 2);
+  final int columns = portraitTileColumnsForWidth(w);
+  final double cardWidth = math.max(80.0, (w - 40 - gap * (columns - 1)) / columns);
   final double columnStep = cardWidth + gap;
   const double titleDy = 10;
   const double artistDy = 32;
@@ -107,7 +113,6 @@ void paintPortraitGalleryPage(
   final double stride = cardWidth + 55;
   final double chipRow = chips.isEmpty ? 0 : 53;
 
-  final int columns = 2;
   final int rows = (tiles.length + columns - 1) ~/ columns;
   final double contentHeight =
       top + chipRow + (tiles.isEmpty ? 60 : rows * stride) + 20;

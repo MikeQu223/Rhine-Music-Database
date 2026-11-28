@@ -38,6 +38,22 @@ double portraitGridWidth(double stageWidth, {double stageScale = 0}) =>
 /// 393 网格里的可视高度（Qt `m_height = 1080 / m_unit`）。
 double portraitGridHeight(double stageHeight, double unit) => stageHeight / unit;
 
+/// 竖屏封面/瓦片卡的最大宽度（网格单位）。
+///
+/// 发现页与「收藏歌单 / 收藏专辑」封面网格共用同一个上限：列数都按
+/// `(页宽 - 40) / 上限` 取整后夹在 2..6，所以两处永远同列数、同卡宽口径。
+/// 393 稿两列、586 网格三列；页越宽列越多，不会退化成一排两张大卡。
+const double portraitTileMaxWidth = 150;
+
+/// 竖屏网格列数：按页宽动态，2..6 列。
+///
+/// 取整而不是四舍五入：宁可卡片比上限略宽一点，也不让可达的上限之外凭空多一列
+/// （多一列会把封面压到 `max(72,…)` 的下限，反而更小）。
+int portraitTileColumnsForWidth(double gridWidth) {
+  final double usable = math.max(1, gridWidth - 40);
+  return (usable / portraitTileMaxWidth).floor().clamp(2, 6);
+}
+
 /// 行高、手势内缩、播放条高度（Qt ResponsiveHudLayout 的常量）。
 const double portraitRowHeight = 48;
 const double portraitGestureInset = 34;

@@ -9,6 +9,8 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/hud/portrait/portrait_canvas.dart';
+import 'package:rhine_music_database/hud/portrait/portrait_layout.dart'
+    show portraitTileColumnsForWidth, portraitTileMaxWidth;
 import 'package:rhine_music_database/hud/portrait/portrait_pages_gallery.dart';
 import 'package:rhine_music_database/hud/protocol/hud_hit.dart';
 
@@ -140,6 +142,57 @@ void main() {
       notice: '暂无收藏专辑',
     );
     expect(_texts(idle).contains('暂无收藏专辑'), isTrue);
+  });
+
+  test('列数按页宽动态（不再恒两列），步距不低于单卡上限 150', () {
+    // 393 稿两列是 Qt 的原始口径；页宽涨上来必须跟着加列。
+    expect(portraitTileColumnsForWidth(393), 2, reason: '393 稿与 Qt 一致两列');
+    expect(portraitTileColumnsForWidth(586), 3, reason: '本机 586 网格必须三列');
+    expect(portraitTileColumnsForWidth(900), 5);
+    expect(portraitTileColumnsForWidth(2000), 6, reason: '上限 6 列');
+    for (final double width in <double>[393, 520, 586, 760, 900, 2000]) {
+      final int columns = portraitTileColumnsForWidth(width);
+      final double step = (width - 40) / columns;
+      final bool clamped = columns <= 2 || columns >= 6;
+      if (!clamped) {
+        expect(
+          step,
+          greaterThanOrEqualTo(portraitTileMaxWidth - 1),
+          reason: '$width 宽 / $columns 列步距 $step 小于 150：会多塞一列、卡片变小',
+        );
+      }
+    }
+  });
+
+  test('586 网格三列：第 1..3 张同一行，第 4 张换行且命中不重叠', () {
+    final PortraitCanvas c = _canvas(gridWidth: 586, height: 900);
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[
+        for (int i = 0; i < 6; i += 1) _tile('专辑 $i'),
+      ],
+      loading: false,
+      notice: '',
+    );
+    final List<HudHit> hits = <HudHit>[
+      for (final HudHit hit in c.hits)
+        if (hit.action.startsWith('music:result:4:')) hit,
+    ];
+    expect(hits, hasLength(6));
+    final double cardWidth = (586 - 40 - 15 * 2) / 3;
+    final double step = cardWidth + 15;
+    expect(hits[0].x, 20);
+    expect(hits[1].x, closeTo(20 + step, .01));
+    expect(hits[2].x, closeTo(20 + step * 2, .01));
+    expect(hits[2].y, hits[0].y, reason: '前三张必须同一行');
+    expect(hits[3].x, hits[0].x, reason: '第四张回到第一列');
+    expect(hits[3].y, greaterThan(hits[0].y), reason: '第四张必须换行');
+    // 同一行相邻卡片的命中矩形不能互相压住（否则点右边选到左边）。
+    expect(hits[0].x + hits[0].width, lessThanOrEqualTo(hits[1].x + .01));
+    expect(hits[1].x + hits[1].width, lessThanOrEqualTo(hits[2].x + .01));
   });
 
   test('滚动上界：内容装得下为 0，超出一页随格数增长且被夹取', () {

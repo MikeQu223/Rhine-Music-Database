@@ -26,15 +26,14 @@ const String portraitDiscoverMoreAction = 'discover:more';
 const String portraitDiscoverTabPrefix = 'discover:tab:';
 const String portraitPlayDiscoverPrefix = 'mobile:play-discover:';
 
-/// 单卡最大宽度（网格），竖屏上限 120：586 网格 ⇒ 4 列，393 稿 2 列，上限 6 列。
+/// 单卡最大宽度（网格），与「收藏歌单 / 收藏专辑」封面网格共用
+/// [portraitTileMaxWidth]（150）：586 网格 ⇒ 3 列，393 稿 2 列，上限 6 列。
 /// 横屏不受影响：走 Qt 桌面弹层的 `DiscoverCard`（固定五列）。
-const double portraitDiscoverTileMaxWidth = 120;
+const double portraitDiscoverTileMaxWidth = portraitTileMaxWidth;
 
-/// 发现页瓦片列数：按页宽动态，2..6 列。
-int portraitDiscoverColumnsForWidth(double gridWidth) {
-  final double usable = math.max(1, gridWidth - 40);
-  return (usable / portraitDiscoverTileMaxWidth).floor().clamp(2, 6);
-}
+/// 发现页瓦片列数：按页宽动态，2..6 列（口径见 [portraitTileColumnsForWidth]）。
+int portraitDiscoverColumnsForWidth(double gridWidth) =>
+    portraitTileColumnsForWidth(gridWidth);
 
 /// 一行发现条目（Qt `DiscoverEntry` 的竖屏投影）。
 class PortraitDiscoverEntry {
