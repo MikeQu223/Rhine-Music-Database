@@ -81,6 +81,7 @@ import 'basic_models.dart';
 import 'basic_mv_mapper.dart';
 import 'basic_mv_player.dart';
 import 'basic_player_preferences.dart';
+import 'basic_render_guard.dart';
 import 'basic_settings.dart';
 import 'basic_settings_runtime.dart';
 import 'basic_settings_store.dart';
@@ -827,6 +828,12 @@ class _BasicShellState extends State<_BasicShell>
 
   /// 面板偏好的唯一运行时（读/写/展开态/重启口径）。外壳持有一份，跨旋转不重建。
   late final BasicSettingsRuntime _settings;
+
+  /// 图形后端 / 抗锯齿的启动护栏：启动时读跨进程标记，首帧落 clean。
+  late final BasicRenderGuard _renderGuard = BasicRenderGuard(store: widget.settingsStore);
+
+  /// 场景层已报过「建好了」：只清一次标记，平台视图重建不再重复写盘。
+  bool _renderGuardCleared = false;
 
   /// 初始化动画（Qt 的启动动效）。只在“初始化动画”偏好为 on 时跑，
   /// 或由“手动显示初始化动画”动作行显式重放（NativeHud 的 'replay'）。
@@ -1894,6 +1901,13 @@ class _BasicShellState extends State<_BasicShell>
   /// 这条链是"持久化 -> 效果"的唯一入口，因此重启 App 后配色、自动播放、
   /// 单曲播放语义、画面遮罩都从这里恢复，不是只记住开关样子。
   Future<void> _loadSettings() async {
+    // 启动护栏先于偏好加载：上一次带着某套抗锯齿 / 图形后端没走完的话，这里已经
+    // 把它们静默改回默认，[_settings.load] 读到的就是改过的值（不改任何用户可见文案）。
+    try {
+      await _renderGuard.resolveFallbackOnStartup();
+    } on Object {
+      // 护栏失败只意味着没有回退，不阻断偏好链。
+    }
     try {
       await _settings.load();
     } on Object {
@@ -1911,6 +1925,16 @@ class _BasicShellState extends State<_BasicShell>
     // 之后开屏不再强制显示，直到用户自己在设置里打开。
     unawaited(_settings.settleFirstLaunchStartupPreference());
     setState(() {});
+  }
+
+  /// 场景平台视图建成（Qt 的 `main()` 已跑完、首个快照已下发）：这一轮带着当前
+  /// 后端 / 抗锯齿跑起来了 ⇒ 落 clean 并清掉启动标记。失败只吞掉，不阻断渲染链。
+  void _onSceneCreated(int viewId) {
+    if (_renderGuardCleared) {
+      return;
+    }
+    _renderGuardCleared = true;
+    unawaited(_renderGuard.commitLaunchClean());
   }
 
   void _applySettingsEffects({bool replayStartup = false}) {
@@ -2364,6 +2388,7 @@ class _BasicShellState extends State<_BasicShell>
       // 下一帧就重建目标（Qt/src/EmbeddedSceneHost.cpp 设置块）；只有图形后端与
       // 垂直同步仍要下次进程启动（main.cpp 里在 main() 决定）。
       sceneSettings: _sceneSettings(),
+      onSceneCreated: _onSceneCreated,
       // 曲目列手指拖动的落点（条目单位）：只**选中**落到的那一项，
       // 不播放、不换队列（Qt/src/MusicLibrary.cpp:616-643 open=false 的选中语义）。
       // 拖动过程的插值在 surface 内部完成，这里只接结束时的那一次提交。
@@ -2947,6 +2972,7 @@ class _BasicShellState extends State<_BasicShell>
             state: state,
             settings: _sceneSettings(),
             onAction: _onAction,
+            onCreated: _onSceneCreated,
           ),
         ),
       ],
@@ -2997,6 +3023,7 @@ class _BasicShellState extends State<_BasicShell>
                   state: state,
                   settings: _sceneSettings(),
                   onAction: _onAction,
+                  onCreated: _onSceneCreated,
                 ),
               ),
             // 查看器 HUD 盖在场景上；指针同时照旧搬给 Qt（旋转/平移/双指缩放都在
@@ -3367,6 +3394,18 @@ class _BasicShellState extends State<_BasicShell>
       _hudFocusNode.requestFocus();
       _replayStartup();
       return;
+    }
+    // 抗锯齿 / 图形后端换成了非默认值 ⇒ 给下一次启动记一条标记：这一轮如果没跑到
+    // 首帧（TAA / 新后端在建场景时起不来），下轮启动由 [_renderGuard] 静默改回默认。
+    // 标记只在本地持久化，不产生任何可见反馈。
+    final BasicSettingsCommand command = result.command;
+    if (command is BasicSettingsWriteCommand &&
+        (command.setting == BasicSettingId.antiAliasing ||
+            command.setting == BasicSettingId.graphicsBackend)) {
+      unawaited(_renderGuard.markLaunchPending(
+        graphicsBackend: _settings.requestedGraphicsBackend,
+        aaMode: _settings.aaMode,
+      ));
     }
     _applySettingsEffects();
     setState(() {});

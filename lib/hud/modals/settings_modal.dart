@@ -2392,10 +2392,13 @@ List<SettingsChoice> settingsGraphicsChoices(SettingsPreferenceContext context) 
       SettingsChoice(value: 'metal', label: 'Metal'),
     ];
   }
+  // vulkan/opengl 是**优先级**而不是硬指定：Qt 侧 applyNamedBackend() 对 vulkan 先过
+  // vulkanUsable()、失败就让 selectGraphicsBackend() 继续往下落到默认链（Qt/src/main.cpp），
+  // 所以「优先 Vulkan」在 Vulkan 不可用时实际跑 OpenGL，反过来同理。
   return <SettingsChoice>[
     const SettingsChoice(value: '', label: '默认 / 自动探测'),
-    const SettingsChoice(value: 'vulkan', label: 'Vulkan'),
-    const SettingsChoice(value: 'opengl', label: 'OpenGL'),
+    const SettingsChoice(value: 'vulkan', label: '优先 Vulkan'),
+    const SettingsChoice(value: 'opengl', label: '优先 OpenGL'),
     if (context.direct3d12Available) const SettingsChoice(value: 'd3d12', label: 'Direct3D 12'),
   ];
 }
@@ -2454,18 +2457,25 @@ String settingsGraphicsBackendLabel(SettingsPreferenceContext context, SettingsP
   if (context.isDarwin) {
     return 'Metal';
   }
-  final Map<String, String> names = <String, String>{
+  // 两个方向要分开写：**待生效**的一侧是优先级（用户选的是「优先 Vulkan」），
+  // **已生效**的一侧是实际跑着的后端名（Qt 侧回退到另一项时只改这里，不回显「回退」）。
+  final Map<String, String> priorityNames = <String, String>{
+    'vulkan': '优先 Vulkan',
+    'opengl': '优先 OpenGL',
+    'd3d12': 'Direct3D 12',
+  };
+  final Map<String, String> backendNames = <String, String>{
     'vulkan': 'Vulkan',
     'opengl': 'OpenGL',
     'd3d12': 'Direct3D 12',
   };
   final String saved = value.raw;
-  final String pending = saved.isEmpty ? '默认 / 自动探测' : (names[saved] ?? saved);
+  final String pending = saved.isEmpty ? '默认 / 自动探测' : (priorityNames[saved] ?? saved);
   final String applied = context.appliedGraphicsBackend;
   if (applied.isEmpty) {
     return pending;
   }
-  final String appliedName = names[applied] ?? applied;
+  final String appliedName = backendNames[applied] ?? applied;
   if (saved.isEmpty) {
     return '$appliedName（自动）';
   }
