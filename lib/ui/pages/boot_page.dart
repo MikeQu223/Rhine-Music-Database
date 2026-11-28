@@ -77,6 +77,19 @@ const double kQtTextBaselineFactor = 1.044;
 const double kEnterSystemTextBaseline =
     kEnterSystemTextTop + kEnterSystemTextSize * kQtTextBaselineFactor;
 
+/// ENTER SYSTEM 文本的字体栈：`↗`（U+2197）必须由共享字形提供，不能落到系统 emoji 字体
+/// （Noto Color Emoji 会画成带底色方块）。
+///
+/// - `RhineMiSans`：四个 OTF 字重的 cmap 与 misans-glyphs.json 均含 U+2197（字形 `uni2197`，
+///   advance 1 em），且 ascent/descent = 1044/-282，与 [kQtTextBaselineFactor] 同源；
+/// - `NotoSansSymbols2`：作为符号面兜底（本字体不含 U+2197，只兜其它符号）。
+///
+/// 两个 family 名与 lib/basic/basic_hud_resources.dart:29-30 的运行期注册名逐一相同
+/// （pubspec.yaml 无 `fonts:` 段，family 由 FontLoader 注册）；测试
+/// test/ui/t42/boot_page_test.dart 校验两处同名，改名时同步。
+const String kEnterSystemFontFamily = 'RhineMiSans';
+const List<String> kEnterSystemFontFallback = <String>['NotoSansSymbols2'];
+
 /// step 阈值（秒）：Qt/src/BootTimeline.cpp:129-138（`< 9.12` access，`< 11.12` logo，`< 19.48` auth，
 /// `< 22.76` scan，否则 welcome）。
 const double kBootStepLogoSeconds = 9.12;
@@ -235,6 +248,39 @@ const Color kBootInkLight = Color(0xFF141613);
 /// 说明：Qt 无竖屏像素，此处不假造 Qt 竖屏几何，只给全语义降级布局。
 const double kPortraitButtonMargin = 24;
 const double kPortraitTouchMinHeight = 48;
+
+/// 竖屏 ENTER SYSTEM 字号语义：Qt 的 14 是 1920 设计宽下的像素字号，竖屏按钮被改写成
+/// 贴底全宽 48 高之后，14 / 48 = 0.292，字号相对按钮明显偏小。
+///
+/// 竖屏字号按**按钮高**等比取（按钮高本身就是触控与版面的唯一量纲）：
+/// `enterSystemTextSize = clamp(buttonHeight * 0.55, 18, 32)`。
+/// - 系数 0.55：RhineMiSans 的 em 盒高 = (1044 + 282) / 1000 = 1.326 em，
+///   0.55 em ⇒ 盒高 0.729 × 按钮高；字号 26.4 时盒高 35.0、desc 7.4，文本盒
+///   [6.8, 41.8] 仍落在 48 高的按钮内（不裁剪、不溢出）。
+/// - 下限 18：14 相对 48 高按钮只有 0.292，18 是最小的可用台阶（0.375）。
+/// - 上限 32：超过后 em 盒高 42.4，按钮内只剩不到 3 px 上下留白。
+/// 横屏不参与这条换算：保持 Qt 的 [kEnterSystemTextSize] 1:1。
+const double kPortraitTextSizeRatio = 0.55;
+const double kPortraitTextSizeMin = 18;
+const double kPortraitTextSizeMax = 32;
+
+/// 竖屏 ENTER SYSTEM 字号：`clamp(buttonHeight * 0.55, 18, 32)`。
+double portraitEnterSystemTextSize(double buttonHeight) {
+  return (buttonHeight * kPortraitTextSizeRatio).clamp(
+    kPortraitTextSizeMin,
+    kPortraitTextSizeMax,
+  );
+}
+
+/// ENTER SYSTEM 文本的 alphabetic baseline，相对按钮顶的偏移（像素）。
+///
+/// Qt `text(x, y, size)` 的基线恒为 `y + size * 1.044`（[kQtTextBaselineFactor]），而
+/// `y = buttonTop + (buttonHeight - size) / 2 - 4`；两式相减后按钮顶抵消，只剩字号项：
+/// `(height - size) / 2 - 4 + size * 1.044`。字号变化时基线必须一起重算，否则 [Baseline]
+/// 仍按 14 的偏移绘制，字形会相对按钮错位。
+double enterSystemBaselineFromTop(double textSize, double buttonHeight) {
+  return (buttonHeight - textSize) / 2 - 4 + textSize * kQtTextBaselineFactor;
+}
 
 /// track 曲线键名（Qt/src/BootTimeline.cpp 的 `value(...)` 调用），仅本页用到的两条在此声明为常量。
 const String kTrackRingOpacity = 'ringOpacity';
@@ -754,6 +800,7 @@ class BootLayout {
     required this.buttonRect,
     required this.offsetX,
     required this.designWidthUsed,
+    required this.enterSystemTextSize,
   });
 
   /// 是否竖屏（height > width）。
@@ -767,6 +814,15 @@ class BootLayout {
 
   /// 设计区宽度（横屏 1920；竖屏无 Qt 依据，取可用宽）。
   final double designWidthUsed;
+
+  /// ENTER SYSTEM 字号：横屏 = Qt 的 [kEnterSystemTextSize]（1:1）；
+  /// 竖屏 = [portraitEnterSystemTextSize]（按按钮高等比放大，见该函数）。
+  final double enterSystemTextSize;
+
+  /// ENTER SYSTEM 的 alphabetic baseline 相对按钮顶的偏移（随 [enterSystemTextSize] 与
+  /// [buttonRect] 高度重算，不得再用固定 23.616 —— 竖屏字号放大后基线也会跟着下移）。
+  double get enterSystemBaseline =>
+      enterSystemBaselineFromTop(enterSystemTextSize, buttonRect.height);
 }
 
 /// 解析 boot 页布局。
@@ -788,6 +844,9 @@ BootLayout resolveBootLayout(Size size, {EdgeInsets safeArea = EdgeInsets.zero})
       buttonRect: Rect.fromLTWH(left, top, width, height),
       offsetX: 0,
       designWidthUsed: size.width,
+      // 竖屏字号随按钮高等比放大：14 是 1920 设计宽下的值，直接沿用到 48 高按钮上
+      // 只占 0.29em，视觉上过小（见 [portraitEnterSystemTextSize]）。
+      enterSystemTextSize: portraitEnterSystemTextSize(height),
     );
   }
   return BootLayout(
@@ -800,6 +859,8 @@ BootLayout resolveBootLayout(Size size, {EdgeInsets safeArea = EdgeInsets.zero})
     ),
     offsetX: (size.width - kQtDesignWidth) / 2, // NativeHudBoot.cpp:161
     designWidthUsed: kQtDesignWidth,
+    // 横屏保持 Qt 1:1（NativeHudBoot.cpp:310 的 size 参数）。
+    enterSystemTextSize: kEnterSystemTextSize,
   );
 }
 
@@ -1179,12 +1240,16 @@ class _BootPageState extends State<BootPage> with SingleTickerProviderStateMixin
 
   /// ENTER SYSTEM / skip：几何在 [resolveBootLayout]，这里只做命中与语义（无涟漪 —— Qt 无涟漪）。
   ///
-  /// 纵向用 [Baseline] 把 alphabetic baseline 钉在 [kEnterSystemTextBaseline]（相对按钮顶
-  /// 为 1017.616 - 994 = 23.616），而不是钉盒顶：Qt 的 `translate(x, y + size * 1.044)`
+  /// 纵向用 [Baseline] 把 alphabetic baseline 钉在 `layout.enterSystemBaseline`（相对按钮顶；
+  /// 横屏即 1017.616 - 994 = 23.616），而不是钉盒顶：Qt 的 `translate(x, y + size * 1.044)`
   /// 定义的是基线（Glyphs.cpp:530-540），Flutter `Text` 的盒顶由字体 ascent/descent 决定，
-  /// 钉盒顶会让基线随字体度量漂移（原审 NOTE-1）。
+  /// 钉盒顶会让基线随字体度量漂移（原审 NOTE-1）。字号与基线都取自 [BootLayout]，
+  /// 竖屏放大字号时基线一起换算，不会按横屏的 14 算而错位。
   /// 横向仍是 Qt/src/NativeHud.cpp:118-119 的 inset=0：从按钮左边界起排，不居中。
-  Widget _buildEnterSystemButton() {
+  ///
+  /// 字体：显式给 [kEnterSystemFontFamily] + [kEnterSystemFontFallback]，让 `↗`（U+2197）
+  /// 由共享字形（RhineMiSans 的 `uni2197`）提供，不落到系统 emoji 字体（后者会画成带底色的方块）。
+  Widget _buildEnterSystemButton(BootLayout layout) {
     final bool finished = _controller.finished;
     return Semantics(
       button: true,
@@ -1193,14 +1258,16 @@ class _BootPageState extends State<BootPage> with SingleTickerProviderStateMixin
         behavior: HitTestBehavior.opaque,
         onTap: finished ? null : _controller.skip,
         child: Baseline(
-          baseline: kEnterSystemTextBaseline - kEnterSystemTop,
+          baseline: layout.enterSystemBaseline,
           baselineType: TextBaseline.alphabetic,
           child: Text(
             kEnterSystemLabel,
             // 系统字体缩放不得改变 Qt 设计稿里的字形位置（Qt 端亦不随系统字体缩放）。
             textScaler: TextScaler.noScaling,
             style: TextStyle(
-              fontSize: kEnterSystemTextSize,
+              fontSize: layout.enterSystemTextSize,
+              fontFamily: kEnterSystemFontFamily,
+              fontFamilyFallback: kEnterSystemFontFallback,
               color: widget.themeDark ? kBootInkDark : kBootInkLight,
             ),
           ),
@@ -1255,7 +1322,10 @@ class _BootPageState extends State<BootPage> with SingleTickerProviderStateMixin
             // 会被弧线覆盖 —— 跨 seam 的层间 z 序无法用一条命令流表达（RESIDUAL_RISK，见报告）。
             ?hud,
             // 按钮：NativeHudBoot.cpp:310 在所有 opacity 之外无条件绘制 ⇒ 淡出后仍在、仍可点。
-            Positioned.fromRect(rect: layout.buttonRect, child: _buildEnterSystemButton()),
+            Positioned.fromRect(
+              rect: layout.buttonRect,
+              child: _buildEnterSystemButton(layout),
+            ),
           ],
         );
       },
