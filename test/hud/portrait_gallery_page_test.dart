@@ -1,0 +1,191 @@
+/// 竖屏收藏列封面网格页（`lib/hud/portrait/portrait_pages_gallery.dart`）验收测试。
+///
+/// 真值：`Qt/src/ResponsiveHudPages.cpp:916-941` 的 `library()` gallery 分支
+/// （lane≥2 的 chip 行 + 两列封面网格 + 歌单格的 `▶ 全部` + 返回总高）。
+///
+/// 断言口径：chip 只在 lane≥2 出现、选中项高亮、卡片命中串逐字、
+/// 歌单格才有 `▶ 全部`、空态给状态串、滚动上界由页面自报且内容装得下时为 0。
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rhine_music_database/hud/portrait/portrait_canvas.dart';
+import 'package:rhine_music_database/hud/portrait/portrait_pages_gallery.dart';
+import 'package:rhine_music_database/hud/protocol/hud_hit.dart';
+
+PortraitCanvas _canvas({
+  double gridWidth = 393,
+  double height = 700,
+}) => PortraitCanvas(
+  metrics: PortraitMetrics(
+    width: (String value, double size, String weight) => value.length * size * .6,
+    wrap: (String value, double limit, double size, String weight) => <String>[value],
+    bounds: (String value, double size, String weight) =>
+        PortraitGlyphBounds(width: value.length * size * .6, height: size),
+  ),
+  unit: 1,
+  gridWidth: gridWidth,
+  height: height,
+  dark: true,
+)..contentBottom = height - 110;
+
+Set<String> _actions(PortraitCanvas c) =>
+    c.hits.map((HudHit hit) => hit.action).toSet();
+
+List<String> _texts(PortraitCanvas c) => <String>[
+  for (final List<Object?> command in c.commands)
+    if (command.length >= 2 && command[0] == 'text') command[1]! as String,
+];
+
+PortraitGalleryTile _tile(
+  String title, {
+  String subtitle = '艺人',
+  String cover = 'k',
+  bool isPlaylist = false,
+}) => PortraitGalleryTile(
+  title: title,
+  subtitle: subtitle,
+  cover: cover,
+  action: 'music:result:4:0',
+  isPlaylist: isPlaylist,
+  playAction: isPlaylist ? 'mobile:play-collection:4:0' : '',
+);
+
+void main() {
+  test('lane≥3 的 chip 行只列 lane 2 起的列，选中项高亮', () {
+    final PortraitCanvas c = _canvas();
+    double? maximum;
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[
+        ('我的歌单', 'music:collection:2', 2),
+        ('收藏歌单', 'music:collection:3', 3),
+        ('收藏专辑', 'music:collection:4', 4),
+      ],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[_tile('专辑 A')],
+      loading: false,
+      notice: '',
+      onLayout: (double value) => maximum = value,
+    );
+    final Set<String> actions = _actions(c);
+    expect(actions.contains('music:collection:2'), isTrue);
+    expect(actions.contains('music:collection:3'), isTrue);
+    expect(actions.contains('music:collection:4'), isTrue);
+    expect(_texts(c).contains('收藏专辑'), isTrue);
+    // 页头返回走 saved 页被改写后的动作（Qt ResponsiveHudLayout.cpp:181-189）。
+    expect(actions.contains(portraitGalleryBackAction), isTrue);
+    expect(maximum, isNotNull);
+  });
+
+  test('歌单格才有「▶ 全部」，专辑格没有', () {
+    final PortraitCanvas c = _canvas();
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏歌单',
+      chips: const <(String, String, int)>[
+        ('收藏歌单', 'music:collection:3', 3),
+        ('收藏专辑', 'music:collection:4', 4),
+      ],
+      selectedLane: 3,
+      tiles: <PortraitGalleryTile>[
+        _tile('歌单一', isPlaylist: true),
+        _tile('歌单二', isPlaylist: true),
+      ],
+      loading: false,
+      notice: '',
+    );
+    final Set<String> actions = _actions(c);
+    expect(actions.contains('mobile:play-collection:4:0'), isTrue);
+    expect(_texts(c).where((String t) => t == '▶ 全部').length, 2);
+  });
+
+  test('专辑格不画「▶ 全部」', () {
+    final PortraitCanvas c = _canvas();
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[
+        ('收藏专辑', 'music:collection:4', 4),
+      ],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[_tile('专辑 A'), _tile('专辑 B')],
+      loading: false,
+      notice: '',
+    );
+    expect(_texts(c).where((String t) => t == '▶ 全部'), isEmpty);
+  });
+
+  test('空态：加载中显示读取文案，否则显示状态串', () {
+    final PortraitCanvas loading = _canvas();
+    paintPortraitGalleryPage(
+      loading,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: const <PortraitGalleryTile>[],
+      loading: true,
+      notice: '暂无收藏专辑',
+    );
+    expect(_texts(loading).contains('正在读取…'), isTrue);
+
+    final PortraitCanvas idle = _canvas();
+    paintPortraitGalleryPage(
+      idle,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: const <PortraitGalleryTile>[],
+      loading: false,
+      notice: '暂无收藏专辑',
+    );
+    expect(_texts(idle).contains('暂无收藏专辑'), isTrue);
+  });
+
+  test('滚动上界：内容装得下为 0，超出一页随格数增长且被夹取', () {
+    double? small;
+    paintPortraitGalleryPage(
+      _canvas(height: 1400),
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[_tile('专辑 A')],
+      loading: false,
+      notice: '',
+      onLayout: (double value) => small = value,
+    );
+    expect(small, 0);
+
+    double? large;
+    paintPortraitGalleryPage(
+      _canvas(height: 700),
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[
+        for (int i = 0; i < 30; i += 1) _tile('专辑 $i'),
+      ],
+      loading: false,
+      notice: '',
+      onLayout: (double value) => large = value,
+    );
+    expect(large, greaterThan(0));
+
+    // 传入超大滚动量时按上界夹取，不能画出内容之外的空白。
+    final PortraitCanvas c = _canvas(height: 700);
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: <PortraitGalleryTile>[
+        for (int i = 0; i < 30; i += 1) _tile('专辑 $i'),
+      ],
+      loading: false,
+      notice: '',
+      scroll: 99999,
+    );
+    expect(_texts(c).contains('专辑 29'), isTrue);
+    expect(_texts(c).contains('专辑 0'), isFalse);
+  });
+}

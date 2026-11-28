@@ -45,6 +45,7 @@ import '../domain/account/login_controller.dart'
     show LoginState;
 import '../hud/portrait/portrait_pages_collection_likes.dart';
 import '../hud/portrait/portrait_pages_collection_playlists.dart';
+import '../hud/portrait/portrait_pages_gallery.dart';
 import '../hud/portrait/portrait_pages_comments.dart';
 import '../hud/portrait/portrait_pages_mv.dart';
 import '../hud/portrait/portrait_pages_login.dart';
@@ -308,6 +309,12 @@ class BasicHudFrame {
     List<PortraitSavedOverviewRow> savedOverviewRows = const <PortraitSavedOverviewRow>[],
     bool savedShowArtists = false,
     double savedScroll = 0,
+    /// 竖屏收藏列的页头标题（= 当前列名，Qt `NativeHud.cpp:487` 的 `collectionTitle`）。
+    String savedTitle = '',
+    /// 竖屏封面网格页的卡片（lane 3 = 收藏歌单、lane 4 = 收藏专辑）。
+    List<PortraitGalleryTile> savedGalleryTiles = const <PortraitGalleryTile>[],
+    /// 竖屏收藏列封面网格页（lane≥2 的「收藏歌单 / 收藏专辑」）的滚动量（网格单位）。
+    double galleryScroll = 0,
     /// 竖屏歌词页的手动滚动量（画布网格）。null = 跟随播放行。
     ///
     /// Qt 的真值是 `m_followLyrics`（`Qt/src/ResponsiveLyrics.cpp:180-201`）：
@@ -399,6 +406,9 @@ class BasicHudFrame {
         savedShowArtists: savedShowArtists,
         discover: discover,
         savedScroll: savedScroll,
+        savedTitle: savedTitle,
+        savedGalleryTiles: savedGalleryTiles,
+        galleryScroll: galleryScroll,
         lyricsScroll: lyricsScroll,
       );
     }
@@ -571,6 +581,9 @@ class BasicHudFrame {
         savedOverviewRows: savedOverviewRows,
         savedShowArtists: savedShowArtists,
         savedScroll: savedScroll,
+        savedTitle: savedTitle,
+        savedGalleryTiles: savedGalleryTiles,
+        galleryScroll: galleryScroll,
         discover: discover,
         pickerPlaylists: pickerPlaylists,
         pickerNotice: pickerNotice,
@@ -805,6 +818,12 @@ class BasicHudFrame {
     List<PortraitSavedOverviewRow> savedOverviewRows = const <PortraitSavedOverviewRow>[],
     bool savedShowArtists = false,
     double savedScroll = 0,
+    /// 竖屏收藏列的页头标题（= 当前列名，Qt `NativeHud.cpp:487` 的 `collectionTitle`）。
+    String savedTitle = '',
+    /// 竖屏封面网格页的卡片（lane 3 = 收藏歌单、lane 4 = 收藏专辑）。
+    List<PortraitGalleryTile> savedGalleryTiles = const <PortraitGalleryTile>[],
+    /// 竖屏收藏列封面网格页（lane≥2 的「收藏歌单 / 收藏专辑」）的滚动量（网格单位）。
+    double galleryScroll = 0,
     /// 竖屏歌词页的手动滚动量（画布网格）。
     ///
     /// **null = 跟随播放行**（Qt `m_followLyrics` 为真时用 `m_lyricScroll` 把当前行
@@ -1162,6 +1181,24 @@ class BasicHudFrame {
             // Qt 收尾夹取：`m_maximum = max(0, end - c.contentBottom)`
             // （ResponsiveHudLayout.cpp:224）。总览页没有列表内视口，直接用它。
             _portraitSavedMaxScroll = math.max(0.0, end - bottom);
+          } else if (savedLane >= 3) {
+            // Qt `library()` 的 gallery 分支（ResponsiveHudPages.cpp:916-941）：
+            // lane≥2 且条目不是曲目时画「chip 行 + 两列封面网格」，不是行式歌单页。
+            // 智能指针式硬折叠（把 3/4 都当 2）是用户报的「点收藏专辑进我的歌单」
+            // 的根因：五列各有各的行投影，不能共用一页。
+            paintPortraitGalleryPage(
+              c,
+              title: savedLane < state.laneColumns.length
+                  ? state.laneColumns[savedLane]
+                  : savedTitle,
+              chips: _savedGalleryChips(state),
+              selectedLane: savedLane,
+              tiles: savedGalleryTiles,
+              loading: state.loading,
+              notice: savedNotice,
+              scroll: galleryScroll,
+              onLayout: (double maximum) => _portraitSavedMaxScroll = maximum,
+            );
           } else if (savedLane == 2) {
             paintPortraitPlaylistsPage(
               c,
@@ -1363,6 +1400,9 @@ class BasicHudFrame {
     required List<PortraitSavedOverviewRow> savedOverviewRows,
     required bool savedShowArtists,
     required double savedScroll,
+    required String savedTitle,
+    required List<PortraitGalleryTile> savedGalleryTiles,
+    required double galleryScroll,
     BasicDiscoverSnapshot? discover,
     List<(String, String, int)> pickerPlaylists = const <(String, String, int)>[],
     String pickerNotice = '',
@@ -1428,6 +1468,22 @@ class BasicHudFrame {
         showArtists: savedShowArtists,
         canCreatePlaylist: canCreatePlaylist,
         scroll: savedScroll,
+      );
+    } else if (savedLane >= 3) {
+      // 横屏同源：lane≥3 也是封面网格（Qt gallery 分支与方向无关）。
+      paintPortraitGalleryPage(
+        canvas,
+        title: savedTitle.isNotEmpty
+            ? savedTitle
+            : (savedLane < state.laneColumns.length
+                ? state.laneColumns[savedLane]
+                : ''),
+        chips: _savedGalleryChips(state),
+        selectedLane: savedLane,
+        tiles: savedGalleryTiles,
+        loading: state.loading,
+        notice: savedNotice,
+        scroll: galleryScroll,
       );
     } else if (savedLane == 2) {
       paintPortraitPlaylistsPage(
@@ -1996,6 +2052,18 @@ class BasicHudFrame {
     }
     return state.lyrics.isEmpty ? '' : state.lyrics.first.text;
   }
+
+  /// 封面网格页顶部的切换 chip（Qt `library()` gallery 分支的
+  /// `for (index = 2; index < columns.size(); ++index) c.chip(..., "music:collection:" + index, ...)`
+  /// —— 只列 lane≥2 的列，lane 0/1 不在网格页里切换）。
+  static List<(String label, String action, int lane)> _savedGalleryChips(
+    BasicViewState state,
+  ) => <(String label, String action, int lane)>[
+    for (int lane = 2; lane < state.laneColumns.length; lane += 1)
+      // 字面量与本文件之外的 `basicCollectionActionPrefix`（basic_app.dart:229）同源；
+      // HUD 不 import 应用层，避免反向依赖。
+      (state.laneColumns[lane], 'music:collection:$lane', lane),
+  ];
 
   /// 目录内页副标：真实曲目数 + 类型（Qt `collection()` 的 eyebrow 行语义）。
   static String _portraitCollectionSubtitle(BasicDirectory directory, int visible) {
@@ -2635,6 +2703,10 @@ class BasicHudSurface extends StatefulWidget {
     this.savedOverviewRows = const <PortraitSavedOverviewRow>[],
     this.savedShowArtists = false,
     this.savedScroll = 0,
+    this.savedTitle = '',
+    this.savedGalleryTiles = const <PortraitGalleryTile>[],
+    this.galleryScroll = 0,
+    this.onGalleryScrollChanged,
     this.discover,
     this.savedNotice = '',
     this.mv,
@@ -2856,6 +2928,18 @@ class BasicHudSurface extends StatefulWidget {
 
   /// 总览页的滚动偏移（Qt `m_scroll`）。
   final double savedScroll;
+
+  /// 收藏列的页头标题（= 当前列名，Qt `NativeHud.cpp:487` 的 `collectionTitle`）。
+  final String savedTitle;
+
+  /// 收藏列封面网格的卡片（lane 3 = 收藏歌单、lane 4 = 收藏专辑）。
+  final List<PortraitGalleryTile> savedGalleryTiles;
+
+  /// 封面网格页的滚动偏移（网格单位）。
+  final double galleryScroll;
+
+  /// 封面网格页拖动后的滚动位置回写（页面自报上界，宿主只夹取）。
+  final ValueChanged<double>? onGalleryScrollChanged;
 
   /// 发现页的一帧快照（`modal == 'discover'` 时由宿主算好）。
   final BasicDiscoverSnapshot? discover;
@@ -3149,6 +3233,9 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       loginCooldownLabel: widget.loginCooldownLabel,
       loginSmsRetrySeconds: widget.loginSmsRetrySeconds,
       savedLane: widget.savedLane,
+      savedTitle: widget.savedTitle,
+      savedGalleryTiles: widget.savedGalleryTiles,
+      galleryScroll: widget.galleryScroll,
       aux: widget.aux,
       savedOverview: widget.savedOverview,
       likedRows: widget.likedRows,
@@ -3316,8 +3403,17 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
           0, stage.height * 0.148, stage.width, stage.height * 0.80);
     } else if (widget.modal == 'saved') {
       // 收藏列（喜欢/歌单）也是长列表，列表区从卡片下沿起。
-      modalListRect = stageOrLogical(
-          0, stage.height * 0.42, stage.width, stage.height * 0.58);
+      if (portrait) {
+        // 竖屏收藏页利益（总览 / 喜欢列 / 封面网格）全是**整页滚动**：Qt 没有
+        // 独立滚动区，内容自 158 网格起（`y = 158 - m_scroll`）。原先按「卡片
+        // 下沿 42%」切可拖区，封面网格的 chip 行与第一排卡片整个落在区外，
+        // 用户从上半屏按住往下划毫无反应（实机复现：只有从 42% 以下起手才动）。
+        modalListRect = Rect.fromLTWH(
+            0, stage.height * 0.16, stage.width, stage.height * 0.84);
+      } else {
+        modalListRect = stageOrLogical(
+            0, stage.height * 0.42, stage.width, stage.height * 0.58);
+      }
     } else if (widget.modal == 'comments') {
       if (portrait) {
         // 竖屏评论页是**整页滚动**（`portrait_pages_comments.dart` 的 y 走
@@ -3600,7 +3696,9 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
               'album-info' => widget.albumInfoScroll,
               'wiki' => widget.wikiScroll,
               'discover' => widget.discoverScroll,
-              'saved' => widget.savedScroll,
+              // saved 页有三套几何（总览 / 喜欢列 / 歌单列 / lane≥2 的封面网格），
+              // 封面网格的滚动量单独记账（`galleryScroll`），不能与行式列共用。
+              'saved' => widget.savedLane >= 3 ? widget.galleryScroll : widget.savedScroll,
               'search' => widget.resultScroll,
               'provider' => widget.providerScroll,
               'mv' => widget.mvScroll,
@@ -3830,7 +3928,13 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
         final double next = (_modalDragStartScroll - _modalDragPixels / perGrid)
             .clamp(0.0, max);
         _trackModal(next, max, details);
-        widget.onSavedScrollChanged?.call(next);
+        // lane≥2 的封面网格有自己的滚动量（`galleryScroll`），写回不同的回调，
+        // 否则切回行式列时会把网格的偏移当成行偏移。
+        if (widget.savedLane >= 3) {
+          widget.onGalleryScrollChanged?.call(next);
+        } else {
+          widget.onSavedScrollChanged?.call(next);
+        }
         return;
       }
       if (portrait && widget.modal == 'playlist-picker') {
@@ -4039,7 +4143,11 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       case 'discover':
         widget.onDiscoverScrollChanged?.call(value);
       case 'saved':
-        widget.onSavedScrollChanged?.call(value);
+        if (widget.savedLane >= 3) {
+          widget.onGalleryScrollChanged?.call(value);
+        } else {
+          widget.onSavedScrollChanged?.call(value);
+        }
       case 'search':
         widget.onResultScrollChanged?.call(value);
       case 'queue':

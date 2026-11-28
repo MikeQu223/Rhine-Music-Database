@@ -934,11 +934,35 @@ class BasicController extends ChangeNotifier
   Set<String> get serverLikedIds => _serverLikedIds;
   Set<String> _serverLikedIds = <String>{};
 
-  /// 服务端「我的歌单」（插件平台的 `userPlaylists(uid)`，Qt `MusicLibrary.cpp:1030-1070`
-  /// 把 `creatorID == uid` 的归属歌单放进 lists[2]）。
+  /// 服务端「我的歌单」（插件平台的 `userPlaylists(uid)`，Qt `MusicLibrary.cpp:1075-1092`
+  /// 把 `creatorID == uid` 的归属歌单放进 lists[2]，其余进 lists[3]）。
+  ///
+  /// 这一份**只装自己创建的**（owned）；收藏来的歌单在 [serverCollectedPlaylists]。
+  /// 拆开是必须的：Qt 的两列（我的歌单 / 收藏歌单）是两份 lists，混成一份会让
+  /// 「我的歌单」列出别人建的歌单，且 lane 3 永远空。
   List<BasicLocalPlaylist> get serverPlaylists => _serverPlaylists;
   List<BasicLocalPlaylist> _serverPlaylists = const <BasicLocalPlaylist>[];
   int _serverPlaylistSeq = 0;
+
+  /// 最近一次拆分用的账号 id（Qt 是从 `MusicLibrary` 的 account 现取的）。
+  ///
+  /// 记账的原因：这个文件里 addToPlaylist/createPlaylist/renamePlaylist/
+  /// deletePlaylist 四处写完都只是 `await refreshServerPlaylists()`，不带 uid；
+  /// 一拆 owned/collected，uid 为空就会把所有歌单判成「别人建的」，用户刚建的
+  /// 歌单会立刻从「我的歌单」掉到「收藏歌单」。所以记住上一次的 uid 兜底。
+  String _serverUid = '';
+
+  /// 服务端「收藏歌单」（Qt lane 3 的 lists[3]）：`userPlaylists` 里
+  /// `creatorID != uid` 的那些。
+  List<BasicLocalPlaylist> get serverCollectedPlaylists =>
+      _serverCollectedPlaylists;
+  List<BasicLocalPlaylist> _serverCollectedPlaylists =
+      const <BasicLocalPlaylist>[];
+
+  /// 服务端「收藏专辑」（Qt lane 4 的 lists[4]，`likedAlbums(albumCursor)`）。
+  List<SirenAlbum> get serverAlbums => _serverAlbums;
+  List<SirenAlbum> _serverAlbums = const <SirenAlbum>[];
+  int _serverAlbumSeq = 0;
 
   /// 打开服务端歌单（插件平台）：Qt 走 `MusicDirectory.cpp:88-150` 的 `detail`，
   /// 返回 `[item, songs, ids]`，Flutter 只取 songs 并把它建成一个目录。
@@ -1728,6 +1752,21 @@ class BasicController extends ChangeNotifier
   }
 
   /// 拉一次服务端歌单（插件平台 + 已登录才有效；塞壬/本地平台直接返回）。
+  ///
+  /// 拆 owned / collected 的依据：Qt `MusicLibrary.cpp:1075-1092` 在一次
+  /// `userPlaylists` 分页里逐项判 `value["creatorID"] == user`，相等进 lists[2]
+  /// （我的歌单），其余进 lists[3]（收藏歌单）。两列共用同一份分页游标与
+  /// `more` 标志，所以 Flutter 侧也必须在**同一次请求**里拆完两份，不能分两次
+  /// 请求（否则两列会取到不同分页、互相错位）。
+  ///
+  /// 空 uid 的语义照抄 Qt：`MusicLibrary.cpp:1020-1024` 在 `uid.isEmpty()` 时直接
+  /// `status = "请登录" + providerName()` 并 return —— 根本不下发请求、也没有
+  /// 「空 uid 全部算 owned」的兜底。Flutter 侧不能照搬「空 uid 就不加载」：这里的
+  /// 空 uid 只出现在写操作之后的刷新（见 [_serverUid]），不是未登录；所以缺省沿用
+  /// 上一次拆分用的账号，若从没登录过（`_serverUid` 也是空）才退化为 Qt 的字符串
+  /// 比较语义 `creatorID == ""`（插件对没有 creator 的条目返回空 creatorID）。
+  /// 之所以不"全部算 owned"：那会把别人的歌单塞进「我的歌单」（可改名/可删除的
+  /// 列表），Qt 侧从没这么干过。
   Future<void> refreshServerPlaylists({String uid = ''}) async {
     final ProviderGateway? gateway = _remoteSearch;
     if (gateway == null ||
@@ -1735,26 +1774,111 @@ class BasicController extends ChangeNotifier
         !gateway.operation('userPlaylists', fallback: false)) {
       return;
     }
+    // 写操作后的刷新不带 uid（见 [_serverUid]）；显式传了 uid 就以调用方为准，
+    // 没传则沿用上一次拆分过的账号，避免把 owned 全判成 collected。
+    final String accountId = uid.isEmpty ? _serverUid : uid;
+    if (uid.isNotEmpty) {
+      _serverUid = uid;
+    }
     final int seq = ++_serverPlaylistSeq;
     try {
       final List<Map<String, Object?>> rows = await gateway.userPlaylists(
-        uid: uid,
+        uid: accountId,
       );
       if (_disposed || seq != _serverPlaylistSeq) {
         return;
       }
-      final List<BasicLocalPlaylist> playlists = <BasicLocalPlaylist>[
+      final List<BasicLocalPlaylist> owned = <BasicLocalPlaylist>[];
+      final List<BasicLocalPlaylist> collected = <BasicLocalPlaylist>[];
+      for (final Map<String, Object?> row in rows) {
+        // Qt 这一层只收 playlist 行（album 行走 lane 4 的 likedAlbums）。
+        if (_text(row['kind']) == 'song') {
+          continue;
+        }
+        final BasicLocalPlaylist playlist = BasicLocalPlaylist(
+          id: _text(row['id']),
+          title: _text(row['title']),
+          trackCount: row['trackCount'] is num
+              ? (row['trackCount'] as num).toInt()
+              : 0,
+          // 收藏列（lane 3）是封面网格，没有封面就是一排空方块（实测如此）。
+          cover: _text(row['cover']),
+        );
+        if (_text(row['creatorID']) == accountId) {
+          owned.add(playlist);
+        } else {
+          collected.add(playlist);
+        }
+      }
+      _serverPlaylists = List<BasicLocalPlaylist>.unmodifiable(owned);
+      _serverCollectedPlaylists = List<BasicLocalPlaylist>.unmodifiable(
+        collected,
+      );
+      // 收藏专辑（lane 4）**不在这里**顺带拉：它是另一条上游操作（`likedAlbums`），
+      // 由 basic_app 的 `_refreshServerLiked`（:1250）显式调用
+      // [refreshServerAlbums]。写操作后调本方法（addToPlaylist 等）不该额外打一次
+      // 专辑请求。
+      _publish();
+    } on Object catch (error) {
+      if (_disposed) {
+        return;
+      }
+      _status = remoteErrorMessage(error);
+      _publish();
+    }
+  }
+
+  /// 从服务端刷新「收藏专辑」（Qt `MusicLibrary.cpp:1068-1074` 的 lane 4 分支）。
+  ///
+  /// 插件签名是 `likedAlbums(offset)`，第一页传 0 就拿全（插件内部 `limit: 100`，
+  /// `plugin.cjs:244328`）。这一版只取第一页：Qt 的续页靠 `albumCursor += rawCount`
+  /// （`MusicLibrary.cpp:1070-1074`），但插件当前没有把 `more` 之外的分页上限暴露
+  /// 给界面，收藏专辑超过 100 张时先接受「只显示前 100 张」，而不是留一个没有
+  /// 消费方的游标字段。
+  ///
+  /// 失败处理与 [refreshServerPlaylists]/[refreshServerLiked] 一致：写
+  /// `_status = remoteErrorMessage(error)`，不抛给调用方（`_refreshServerLiked` 在
+  /// basic_app 里是「点火即忘」的调用，抛异常会变成未捕获异步错误）。
+  Future<void> refreshServerAlbums({String uid = ''}) async {
+    final ProviderGateway? gateway = _remoteSearch;
+    if (gateway == null || _disposed) {
+      return;
+    }
+    // Qt 在这一步先问能力，不支持就直接禁用该栏而不发请求
+    // （`MusicLibrary.cpp:997-1002`）；照抄能把「平台没有收藏专辑」
+    // 和「请求失败」分开，前者不该在状态条上冒错误串。
+    if (!gateway.operation('likedAlbums', fallback: false)) {
+      _serverAlbums = const <SirenAlbum>[];
+      // 不支持该操作时也要 _publish 一次：否则切到这类来源后上一家的收藏专辑
+      // 还留在 `_state` 里（`resetForProviderSwitch` 之外的调用点不会替它画空）。
+      _publish();
+      return;
+    }
+    final int seq = ++_serverAlbumSeq;
+    try {
+      final List<Map<String, Object?>> rows = await gateway.likedAlbums(
+        uid: uid,
+        offset: 0,
+      );
+      if (_disposed || seq != _serverAlbumSeq) {
+        return;
+      }
+      final List<SirenAlbum> albums = <SirenAlbum>[
         for (final Map<String, Object?> row in rows)
-          if (_text(row['kind']) != 'song')
-            BasicLocalPlaylist(
-              id: _text(row['id']),
-              title: _text(row['title']),
-              trackCount: row['trackCount'] is num
-                  ? (row['trackCount'] as num).toInt()
-                  : 0,
-            ),
+          SirenAlbum(
+            id: _text(row['id']),
+            name: _text(row['title']),
+            artist: basicCleanArtist(_text(row['artist'])),
+            cover: _text(row['cover']),
+            songCount: row['trackCount'] is num
+                ? (row['trackCount'] as num).toInt()
+                : (row['songCount'] is num ? (row['songCount'] as num).toInt() : 0),
+            // 收藏专辑列只需要行（点开时再按 id 拉曲目），不带曲目上屏，
+            // 与塞壬曲库的 albums 不同：那份是本地已解析好的。
+            songs: const <SirenSong>[],
+          ),
       ];
-      _serverPlaylists = List<BasicLocalPlaylist>.unmodifiable(playlists);
+      _serverAlbums = List<SirenAlbum>.unmodifiable(albums);
       _publish();
     } on Object catch (error) {
       if (_disposed) {
@@ -2641,6 +2765,14 @@ class BasicController extends ChangeNotifier
     }
     _serverLikedSongs = const <SirenSong>[];
     _serverPlaylists = const <BasicLocalPlaylist>[];
+    // 新加的两份服务端列表必须一起清：换平台后上一家的收藏歌单/收藏专辑留在
+    // 这里，会被 lane 3/4 当成「当前来源的收藏」画出来（Qt 换来源是整份
+    // MusicLibrary 重建，lists 全空）。
+    _serverCollectedPlaylists = const <BasicLocalPlaylist>[];
+    _serverAlbums = const <SirenAlbum>[];
+    // 账号身份也要忘掉：换平台后新账号的 uid 与旧的不同，留着重拆会把
+    // 新账号自己建的歌单判成「收藏」。
+    _serverUid = '';
     _serverLikedCursor = 0;
     _orderedServerLikedIds = const <String>[];
     _publish();
@@ -3699,8 +3831,10 @@ class BasicController extends ChangeNotifier
       return filterSirenAlbums(_catalogAlbums, _query);
     }
     if (_remoteSearch != null) {
-      // 同 `_visibleSongs`：插件平台不投影塞壬曲库的专辑。
-      return const <SirenAlbum>[];
+      // 插件平台不投影塞壬曲库的专辑；lane 4 改由服务端收藏专辑供给
+      // （Qt `MusicLibrary.cpp:1068-1074` 的 lists[4] 来自 `likedAlbums`，
+      // 那不是本机曲库）。其它列（含搜索结果列）都不该冒出专辑行。
+      return selected == 4 ? _serverAlbums : const <SirenAlbum>[];
     }
     return _catalogAlbums;
   }
@@ -3756,6 +3890,10 @@ class BasicController extends ChangeNotifier
       // 插件平台的服务端歌单/喜欢来自网络：它们不参与 `_collectionsDigest()`，
       // 必须单独进签名，否则 lane 2 会一直命中上一份空表缓存。
       _serverPlaylists.length,
+      // 收藏歌单/收藏专辑同理：它们由 lane 3/4 直接投影，不进 `_collectionsDigest()`，
+      // 不单独进签名的话切列会命中上一份（通常是空的）列表缓存。
+      _serverCollectedPlaylists.length,
+      _serverAlbums.length,
       _serverLikedSongs.length,
     ].join('|');
     if (signature == _laneItemsSignature && _laneItemsCache != null) {
@@ -3787,6 +3925,10 @@ class BasicController extends ChangeNotifier
       localUnresolvedLikedIds: _localUnresolvedLikedIds,
       localPlaylists: _localPlaylists,
       serverPlaylists: _serverPlaylists,
+      // lane 3「收藏歌单」与 lane 4「收藏专辑」的数据源；HUD 画的是 `_state`，
+      // 只填 `_probeState` 同样会变成「有计数没行」。
+      serverCollectedPlaylists: _serverCollectedPlaylists,
+      serverAlbums: _serverAlbums,
       laneColumns: _laneColumns,
       // 插件平台：`basicLibraryItems` 的 lane 1/2 与空态文案都按这一位选数据源。
       searchRemote: _remoteSearch != null,
@@ -4122,6 +4264,10 @@ class BasicController extends ChangeNotifier
       searchGroupKey: _searchGroupKey,
       // 服务端歌单/喜欢也进真实快照：HUD 画的是 `_state`，只填 `_probeState` 会有计数没有行。
       serverPlaylists: _serverPlaylists,
+      // lane 3「收藏歌单」与 lane 4「收藏专辑」的数据源；HUD 画的是 `_state`，
+      // 只填 `_probeState` 同样会变成「有计数没行」。
+      serverCollectedPlaylists: _serverCollectedPlaylists,
+      serverAlbums: _serverAlbums,
       laneColumns: _laneColumns,
       searchRemote: _remoteSearch != null,
       searchRows: _remoteSearch != null

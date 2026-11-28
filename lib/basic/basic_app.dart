@@ -109,6 +109,8 @@ import '../hud/portrait/portrait_pages_collection_likes.dart'
     show PortraitLikesRow;
 import '../hud/portrait/portrait_pages_collection_playlists.dart'
     show PortraitPlaylistRow;
+import '../hud/portrait/portrait_pages_gallery.dart'
+    show PortraitGalleryTile;
 import '../hud/portrait/portrait_pages_comments.dart'
     show PortraitCommentsModel;
 import '../hud/portrait/portrait_pages_login.dart'
@@ -227,6 +229,10 @@ const String basicProviderSwitchPrefix = 'provider:';
 
 /// 收藏列切换前缀（Qt `music:collection:<lane>`，lane 1..4）。
 const String basicCollectionActionPrefix = 'music:collection:';
+
+/// 收藏列卡片的「▶ 全部」（Qt `collectionPlayRoute` 的 `mobile:play-collection:`，
+/// 竖屏网格把载荷压成 `<lane>:<index>` 两段）。
+const String basicPlayCollectionPrefix = 'mobile:play-collection:';
 
 /// 远端（插件平台）检索结果的行点击前缀（见 `BasicController.openRemoteSong`）。
 const String basicSearchOpenPrefix = 'music:search-open:';
@@ -1243,6 +1249,12 @@ class _BasicShellState extends State<_BasicShell>
       debugPrint(
         '[plugin] playlists refreshed: ${controller.serverPlaylists.length}',
       );
+      // 收藏专辑（lane 4）是另一条上游操作（`likedAlbums`），Qt 的 `loadPersonal`
+      // 一次把 lane 1..4 拉齐；这里显式补一跳，否则收藏专辑列永远是空列。
+      await controller.refreshServerAlbums(uid: login.state.accountId);
+      debugPrint(
+        '[plugin] albums refreshed: ${controller.serverAlbums.length}',
+      );
     } on Object catch (error) {
       debugPrint('[plugin] liked refresh failed: $error');
     }
@@ -1290,6 +1302,12 @@ class _BasicShellState extends State<_BasicShell>
 
   /// 「我的音乐」总览页的滚动偏移（Qt `m_scroll`）。
   double _savedScroll = 0;
+
+  /// 收藏列封面网格页（lane≥3 的「收藏歌单 / 收藏专辑」）的滚动量（网格单位）。
+  ///
+  /// 与 [_savedScroll] 分开记账：两者是两套几何（行窗口 68 一行 vs 卡片网格
+  /// 169+55 一格），共用一份会在切换列时互相污染。
+  double _galleryScroll = 0;
 
   /// 竖屏歌词页的滚动偏移（Qt `m_scroll` / `m_lyricScroll`）。
   ///
@@ -1538,15 +1556,85 @@ class _BasicShellState extends State<_BasicShell>
       ),
   ];
 
+  /// 收藏列（lane≥3）的封面网格卡片。
+  ///
+  /// Qt `library()` 的 gallery 分支按 `entries[0].value.kind != "song"` 走网格：
+  /// lane 3 是「收藏歌单」（服务端 `userPlaylists` 里不是自己的那些，`kind ==
+  /// "playlist"`），lane 4 是「收藏专辑」（`likedAlbums`，`kind == "album"`）。
+  /// 卡片动作写成 `music:result:<lane>:<index>`，与 Qt `MusicData::item` 的
+  /// `entry["action"]` 同形，`_openResult` 按 lane 分派。
+  List<PortraitGalleryTile> _savedGalleryTiles() {
+    final BasicViewState state = controller.state;
+    if (_savedLane == 3) {
+      final List<BasicLocalPlaylist> rows = controller.remoteSearchActive
+          ? controller.serverCollectedPlaylists
+          : controller.localPlaylists;
+      return <PortraitGalleryTile>[
+        for (int index = 0; index < rows.length; index += 1)
+          PortraitGalleryTile(
+            title: rows[index].title.isEmpty ? '未命名歌单' : rows[index].title,
+            subtitle: rows[index].trackCount > 0
+                ? '${rows[index].trackCount} 首'
+                : '歌单',
+            cover: rows[index].cover,
+            action: 'music:result:3:$index',
+            isPlaylist: true,
+            playAction: 'mobile:play-collection:3:$index',
+          ),
+      ];
+    }
+    if (_savedLane == 4) {
+      final List<SirenAlbum> rows = controller.remoteSearchActive
+          ? controller.serverAlbums
+          : state.albums;
+      return <PortraitGalleryTile>[
+        for (int index = 0; index < rows.length; index += 1)
+          PortraitGalleryTile(
+            title: rows[index].name.isEmpty ? '未命名专辑' : rows[index].name,
+            subtitle: rows[index].artist,
+            cover: rows[index].cover,
+            action: 'music:result:4:$index',
+          ),
+      ];
+    }
+    return const <PortraitGalleryTile>[];
+  }
+
   /// 收藏列的状态/空态文案（Qt `library()` 空分支的 `s["status"]`）。
   String _savedNotice() {
     if (controller.state.loading) {
       return '正在读取…';
     }
+    // 空态文案按列走（Qt `library()` 的 `s["status"]`）：服务端两列（收藏歌单 /
+    // 收藏专辑）与本地两列（我的歌单 / 全部歌曲 / 全部专辑）不是同一句话。
     if (_savedLane == 2) {
-      return controller.localPlaylists.isEmpty ? '暂无本地歌单' : '';
+      final bool empty = controller.remoteSearchActive
+          ? controller.serverPlaylists.isEmpty
+          : controller.localPlaylists.isEmpty;
+      return empty
+          ? (controller.remoteSearchActive ? '暂无歌单' : '暂无本地歌单')
+          : '';
     }
-    return controller.likedSongs.isEmpty ? '暂无喜欢的歌曲' : '';
+    if (_savedLane == 3) {
+      final bool empty = controller.remoteSearchActive
+          ? controller.serverCollectedPlaylists.isEmpty
+          : controller.localPlaylists.isEmpty;
+      return empty
+          ? basicLaneEmptyNotice(3, remote: controller.remoteSearchActive)
+          : '';
+    }
+    if (_savedLane == 4) {
+      final bool empty = controller.remoteSearchActive
+          ? controller.serverAlbums.isEmpty
+          : controller.state.albums.isEmpty;
+      return empty
+          ? basicLaneEmptyNotice(4, remote: controller.remoteSearchActive)
+          : '';
+    }
+    final List<SirenSong> likes = controller.remoteSearchActive
+        ? controller.serverLikedSongs
+        : controller.likedSongs;
+    return likes.isEmpty ? '暂无喜欢的歌曲' : '';
   }
 
   /// 选择器里可选的歌单（Qt `music.lists[2]`，与「我的歌单」列同一份真值）。
@@ -2148,6 +2236,10 @@ class _BasicShellState extends State<_BasicShell>
     // 竖屏窗口底部安全区（状态栏/手势条/三键栏）。画布高度已经扣过它，HUD 的
     // 播放条与底栏不能再按设计稿 34 网格留一遍，否则整块被顶高一个导航栏
     final double safeBottomLogical = MediaQuery.paddingOf(context).bottom;
+    // 列的显示名沉着在「当前平台 manifest 的 library.columns」上（Qt
+    // `registry.columns(provider)`）：收藏列页头与封面网格 chip 都读它。
+    final List<String> columns =
+        _currentDescriptor?.columns ?? basicSirenColumns;
     // 封面查看器开着：Qt 侧只画 viewer 页（NativeHud.cpp:267-268），详情页的 HUD
     // 不能再画一份，所以整屏换成查看器那一支。3D 场景层仍是同一个 PlatformView
     // （_sceneKey 不变 → element 被移动而非重建，QQuickView 不重启）。
@@ -2355,6 +2447,19 @@ class _BasicShellState extends State<_BasicShell>
       savedOverviewRows: _savedOverviewRows(),
       savedShowArtists: false,
       savedScroll: _savedScroll,
+      // 收藏列（lane≥3）走封面网格：页头标题 = 当前列名（Qt `NativeHud.cpp:487`
+      // 的 `collectionTitle`），卡片从服务端收藏歌单/收藏专辑投影。
+      savedTitle: _savedLane >= 0 && _savedLane < columns.length
+          ? columns[_savedLane]
+          : '我的音乐',
+      savedGalleryTiles: _savedGalleryTiles(),
+      galleryScroll: _galleryScroll,
+      onGalleryScrollChanged: (double value) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _galleryScroll = value);
+      },
       discover: _discoverSnapshot(),
       savedNotice: _savedNotice(),
     );
@@ -4024,6 +4129,21 @@ class _BasicShellState extends State<_BasicShell>
       unawaited(_playLiked());
       return;
     }
+    // 收藏列卡片上的「▶ 全部」（Qt `ResponsiveHudPages.cpp:32-35` 的
+    // `collectionPlayRoute(value)` = `mobile:play-collection:<json>` →
+    // `MusicLibrary::playCollection`：只有 playlist/album 才动作，先取 detail 再
+    // `loadQueue` + `start`）。竖屏网格把条目压成 `lane:index`，按 lane 取数据源。
+    if (action.startsWith(basicPlayCollectionPrefix)) {
+      final List<String> parts = action.split(':');
+      final int? lane = parts.length >= 4 ? int.tryParse(parts[2]) : null;
+      final int? index = parts.length >= 4 ? int.tryParse(parts[3]) : null;
+      if (lane == null || index == null) {
+        _notice(basicUnimplementedPrefix + action);
+        return;
+      }
+      unawaited(_playCollection(lane, index));
+      return;
+    }
     if (action == 'music:enqueue' || action == 'music:play-next') {
       final bool next = action == 'music:play-next';
       unawaited(
@@ -4056,9 +4176,16 @@ class _BasicShellState extends State<_BasicShell>
         action.substring(basicCollectionActionPrefix.length),
       );
       if (lane != null && lane >= 1 && lane <= 4) {
+        // 保留真实 lane：Qt 的 `music:collection:<lane>` 只把 `m_savedOverview`
+        // 置假、清滚动，**不改列**（ResponsiveHudLayout.cpp:483-486）。旧实现
+        // 写成 `_savedLane = lane >= 2 ? 2 : 1` 把 lane 3/4 折叠成 2，于是点
+        // 「收藏专辑」永远画成「我的歌单」。
         setState(() {
-          _savedLane = lane >= 2 ? 2 : 1;
+          _savedLane = lane;
           _savedOverview = false;
+          // 换列即复位两套滚动量（Qt 同一个 `m_scroll = 0`）。
+          _savedScroll = 0;
+          _galleryScroll = 0;
         });
         _setModal('saved');
         unawaited(controller.selectLane(lane));
@@ -4187,6 +4314,62 @@ class _BasicShellState extends State<_BasicShell>
     }
     await active.openSong(rows.first, play: true);
     _notice('开始播放喜欢的歌曲');
+  }
+
+  /// 收藏列卡片「▶ 全部」：整张歌单/专辑从第一首开播。
+  ///
+  /// Qt `MusicLibrary::playCollection`（`Qt/src/MusicLibrary.cpp:1209-1260`）
+  /// 只接受 `kind == "playlist" || kind == "album"`，取 detail 后
+  /// `loadQueue(ids, songs)` + `start(0)`；本地集合直接用 `local->tracks(value)`。
+  /// 这里复用同一条 `enterRemotePlaylist`（它已经建目录并落到首曲），差别只在
+  /// 打开后要**顺带开播**。
+  Future<void> _playCollection(int lane, int index) async {
+    final BasicController active = controller;
+    if (lane == 3) {
+      final List<BasicLocalPlaylist> rows = active.remoteSearchActive
+          ? active.serverCollectedPlaylists
+          : active.localPlaylists;
+      if (index < 0 || index >= rows.length) {
+        _notice('歌单已不在收藏列表里');
+        return;
+      }
+      final String notice = active.remoteSearchActive
+          ? await active.enterRemotePlaylist(rows[index])
+          : await active.enterLocalPlaylist(rows[index]);
+      if (!mounted) {
+        return;
+      }
+      if (notice.isNotEmpty) {
+        _setNotice(notice);
+      }
+      final List<SirenSong> songs = active.state.directory?.songs ?? const <SirenSong>[];
+      if (songs.isEmpty) {
+        return;
+      }
+      // 「▶ 全部」= 从第一首开始出声：只切列不播等于点了没反应。
+      await active.openSong(songs.first, play: true);
+      if (!mounted) {
+        return;
+      }
+      _notice('开始播放：${rows[index].title}');
+      return;
+    }
+    if (lane == 4) {
+      final List<SirenAlbum> rows = active.remoteSearchActive
+          ? active.serverAlbums
+          : active.state.albums;
+      if (index < 0 || index >= rows.length) {
+        _notice('专辑已不在收藏列表里');
+        return;
+      }
+      await active.enterAlbumColumn(rows[index], play: true);
+      if (!mounted) {
+        return;
+      }
+      _notice('开始播放：${rows[index].name}');
+      return;
+    }
+    _notice('$basicUnimplementedPrefix mobile:play-collection:$lane:$index');
   }
 
   /// 动作反馈单写口（见 [_actionNotice] 的两槽说明）。
@@ -4981,7 +5164,7 @@ class _BasicShellState extends State<_BasicShell>
     }
     final int? lane = int.tryParse(parts[2]);
     final int? index = int.tryParse(parts[3]);
-    if (lane == null || index == null || lane < 1 || index < 0) {
+    if (lane == null || index == null || lane < 1 || lane > 4 || index < 0) {
       return basicUnimplementedPrefix + action;
     }
     // Qt 先 closeModal 再开目录/详情：面板不能留在已经换了列的资料库上面。
@@ -4998,9 +5181,14 @@ class _BasicShellState extends State<_BasicShell>
       unawaited(controller.autoplayDetailIfEnabled(song));
       return null;
     }
-    if (lane == 2) {
+    if (lane == 2 || lane == 3) {
+      // lane 2 = 我的歌单（服务端 owned），lane 3 = 收藏歌单（服务端 collected）。
+      // Qt 两列的条目都是 `kind == "playlist"`，打开都走 `MusicDirectory` 的 detail
+      // （MusicDirectory.cpp:88-150），所以这里共用一条路径，只换数据源。
       final List<BasicLocalPlaylist> playlists = controller.remoteSearchActive
-          ? controller.serverPlaylists
+          ? (lane == 3
+              ? controller.serverCollectedPlaylists
+              : controller.serverPlaylists)
           : controller.localPlaylists;
       if (index >= playlists.length) {
         return '歌单已不在当前列表里';
@@ -5017,6 +5205,18 @@ class _BasicShellState extends State<_BasicShell>
           _setNotice(notice);
         }),
       );
+      return null;
+    }
+    if (lane == 4) {
+      // 收藏专辑：点开是「进专辑目录」（Qt `selectResult(open=true)` 对非 song 行
+      // 走 enterDirectory），不是停在收藏列表里。
+      final List<SirenAlbum> albums = controller.remoteSearchActive
+          ? controller.serverAlbums
+          : state.albums;
+      if (index >= albums.length) {
+        return '专辑已不在收藏列表里';
+      }
+      unawaited(controller.enterAlbumColumn(albums[index]));
       return null;
     }
     return basicUnimplementedPrefix + action;
@@ -5064,7 +5264,12 @@ class _BasicShellState extends State<_BasicShell>
       // 如实标记未接入而不是编造内容。
       if (controller.remoteSearchActive) {
         final String playlistId = item.id.isEmpty ? '' : item.id;
-        for (final BasicLocalPlaylist playlist in controller.serverPlaylists) {
+        // owned 与 collected 两份都要找：拆开之后「收藏歌单」列的行不在
+        // `serverPlaylists` 里，只查 owned 会回「歌单已不在当前列表里」。
+        for (final BasicLocalPlaylist playlist in <BasicLocalPlaylist>[
+          ...controller.serverPlaylists,
+          ...controller.serverCollectedPlaylists,
+        ]) {
           if (playlist.id == playlistId) {
             unawaited(
               controller.enterRemotePlaylist(playlist).then((String notice) {

@@ -9,6 +9,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'basic_art_cache.dart';
 
 /// 内存里同时保留的封面上限（一张 512px 方图约 1 MiB，24 张留出安全余量）。
@@ -89,8 +91,9 @@ class BasicCoverImages {
       if (path != null) {
         image = await _decode(path);
       }
-    } on Object {
+    } on Object catch (error) {
       // 没有目录 / 没有网络 / 404 / 不是图片：一律当成「这张没有封面」。
+      debugPrint('[cover] load failed $url -> $error');
       image = null;
     }
     _loading.remove(url);
@@ -99,6 +102,7 @@ class BasicCoverImages {
       return;
     }
     if (image == null) {
+      debugPrint('[cover] decode failed $url');
       _failed.add(url);
       return;
     }

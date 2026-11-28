@@ -569,7 +569,9 @@ String basicLaneEmptyNotice(
       case 2:
         return '暂无歌单';
       case 3:
-        return '来源曲库为空';
+        // 插件平台的 lane 3 是「收藏歌单」（manifest `library.columns`），不是曲库：
+        // 旧文案「来源曲库为空」在插件平台下是错的（这一列根本没有曲库这层概念）。
+        return '暂无收藏歌单';
       case 4:
         return '暂无收藏专辑';
     }
@@ -677,6 +679,7 @@ class BasicLocalPlaylist {
     required this.id,
     required this.title,
     this.trackCount = 0,
+    this.cover = '',
   });
 
   /// 本机歌单 id（Qt `playlists()` 的 id）。
@@ -688,15 +691,20 @@ class BasicLocalPlaylist {
   /// 曲目数（Qt `playlists()` 的 trackCount）。
   final int trackCount;
 
+  /// 封面 key（Qt `values["image"]`）。本机歌单没有封面，只留空串；
+  /// 服务端歌单走 `MusicApi` 的 `coverImgUrl`，收藏列封面网格要真图。
+  final String cover;
+
   @override
   bool operator ==(Object other) =>
       other is BasicLocalPlaylist &&
       other.id == id &&
       other.title == title &&
-      other.trackCount == trackCount;
+      other.trackCount == trackCount &&
+      other.cover == cover;
 
   @override
-  int get hashCode => Object.hash(id, title, trackCount);
+  int get hashCode => Object.hash(id, title, trackCount, cover);
 
   @override
   String toString() => 'BasicLocalPlaylist($id:$title/$trackCount)';
@@ -755,6 +763,8 @@ class BasicViewState {
     this.localUnresolvedLikedIds = 0,
     this.localPlaylists = const <BasicLocalPlaylist>[],
     this.serverPlaylists = const <BasicLocalPlaylist>[],
+    this.serverCollectedPlaylists = const <BasicLocalPlaylist>[],
+    this.serverAlbums = const <SirenAlbum>[],
     this.laneColumns = basicSirenColumns,
     this.laneItems = const <List<BasicListItem>>[],
     this.laneOffsets = const <int>[],
@@ -923,6 +933,20 @@ class BasicViewState {
   /// 插件平台的服务端歌单（Qt lane 2 的 lists[2] 在插件平台下来自 `userPlaylists(uid)`）。
   final List<BasicLocalPlaylist> serverPlaylists;
 
+  /// 插件平台的「收藏歌单」（Qt lane 3 的 lists[3]）。
+  ///
+  /// Qt `MusicLibrary.cpp:1075-1092` 把 `userPlaylists(uid)` 的 items 按
+  /// `creatorID == uid` 拆成两份：owned 进 lists[2]（我的歌单），其余进 lists[3]
+  /// （收藏歌单）。Flutter 侧同一份拆分的另一半就落在这里。
+  final List<BasicLocalPlaylist> serverCollectedPlaylists;
+
+  /// 插件平台的「收藏专辑」（Qt lane 4 的 lists[4]）。
+  ///
+  /// Qt 的 lane 4 走 `likedAlbums(albumCursor)`（`MusicLibrary.cpp:1036-1074`），
+  /// 与塞壬/本地的 `albums`（本机曲库的专辑）不是一份数据：[albums] 在插件平台
+  /// 恒为空，所以 lane 4 必须按 [searchRemote] 分岔到这份列表。
+  final List<SirenAlbum> serverAlbums;
+
   /// 当前平台的列名（Qt `ProviderRegistry::columns(provider)`；塞壬/本地是
   /// [basicSirenColumns]，插件平台来自 manifest 的 `library.columns`）。
   ///
@@ -1010,6 +1034,8 @@ class BasicViewState {
     int? localUnresolvedLikedIds,
     List<BasicLocalPlaylist>? localPlaylists,
     List<BasicLocalPlaylist>? serverPlaylists,
+    List<BasicLocalPlaylist>? serverCollectedPlaylists,
+    List<SirenAlbum>? serverAlbums,
     List<String>? laneColumns,
     List<List<BasicListItem>>? laneItems,
     List<int>? laneOffsets,
@@ -1070,6 +1096,9 @@ class BasicViewState {
           localUnresolvedLikedIds ?? this.localUnresolvedLikedIds,
       localPlaylists: localPlaylists ?? this.localPlaylists,
       serverPlaylists: serverPlaylists ?? this.serverPlaylists,
+      serverCollectedPlaylists:
+          serverCollectedPlaylists ?? this.serverCollectedPlaylists,
+      serverAlbums: serverAlbums ?? this.serverAlbums,
       laneColumns: laneColumns ?? this.laneColumns,
       laneItems: laneItems ?? this.laneItems,
       laneOffsets: laneOffsets ?? this.laneOffsets,
@@ -1217,19 +1246,26 @@ List<BasicListItem> basicLibraryItems(BasicViewState state) {
     ];
   }
   if (state.selectedLane == 4) {
-    // 「全部专辑」列（Qt lane 4 的 lists[4]）。
+    // 「收藏专辑」列（Qt lane 4 的 lists[4]）。两套数据源不能混：
+    // - 插件平台：`likedAlbums` 回来的服务端收藏（[BasicViewState.serverAlbums]）；
+    // - 塞壬/本地：本机曲库专辑（[BasicViewState.albums]）。
+    // 插件平台的 [albums] 恒为空（controller 的 `_visibleAlbums` 在远端不投影塞壬
+    // 曲库），不分岔这一列就永远是空的。
+    final List<SirenAlbum> albums = state.searchRemote
+        ? state.serverAlbums
+        : state.albums;
     return <BasicListItem>[
-      for (var index = 0; index < state.albums.length; index++)
+      for (var index = 0; index < albums.length; index++)
         BasicListItem(
-          title: state.albums[index].name.isEmpty
+          title: albums[index].name.isEmpty
               ? '未命名专辑'
-              : state.albums[index].name,
+              : albums[index].name,
           kind: 'album',
           index: index,
-          id: state.albums[index].id,
-          cover: state.albums[index].cover,
-          artist: state.albums[index].artist,
-          album: state.albums[index].name,
+          id: albums[index].id,
+          cover: albums[index].cover,
+          artist: albums[index].artist,
+          album: albums[index].name,
         ),
     ];
   }
@@ -1270,6 +1306,26 @@ List<BasicListItem> basicLibraryItems(BasicViewState state) {
     ];
   }
   if (state.selectedLane == 3) {
+    // 插件平台的 lane 3 是「收藏歌单」（Qt lane 3 的 lists[3]），与塞壬的 lane 3
+    // （全部歌曲）**不是同一列**：列名跟着 manifest 的 `library.columns` 走，
+    // netease 是「收藏歌单」，塞壬是「全部歌曲」。所以按 [searchRemote] 分岔，
+    // 塞壬路径保持原来的 songs 投影不动。
+    //
+    // 只在根页投影歌单行：打开目录/专辑详情时列表是那层的曲目（上面两个分支），
+    // 不会走到这里。
+    if (state.searchRemote) {
+      return <BasicListItem>[
+        for (var index = 0; index < state.serverCollectedPlaylists.length; index++)
+          BasicListItem(
+            title: state.serverCollectedPlaylists[index].title.isEmpty
+                ? '未命名歌单'
+                : state.serverCollectedPlaylists[index].title,
+            kind: 'playlist',
+            index: index,
+            id: state.serverCollectedPlaylists[index].id,
+          ),
+      ];
+    }
     // 「全部歌曲」列（Qt lane 3 的 lists[3]）。
     return <BasicListItem>[
       for (var index = 0; index < state.songs.length; index++)

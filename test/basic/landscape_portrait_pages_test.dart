@@ -92,7 +92,9 @@ void main() {
     // 歌单行与「新建歌单」在平移后的坐标上仍然可点。
     final Iterable<String> hits = frame.hits.map((HudHit hit) => hit.action);
     expect(hits, contains('music:result:2:0'));
-    expect(hits, contains('music:create-playlist'));
+    // 「＋ 创建歌单」入口暂时关闭（见 `portrait_playlist_picker.dart` 的注释），
+    // 横屏同一套 painter 也不该再画它。
+    expect(hits, isNot(contains('music:create-playlist')));
   });
 
   test('横屏 modal=discover：tab 命中与空态都能画', () {
@@ -128,6 +130,7 @@ void main() {
     );
     final Iterable<String> hits = frame.hits.map((HudHit hit) => hit.action);
     expect(hits, contains('music:playlist-pick:p1'));
-    expect(hits, contains('music:create-playlist'));
+    // 创建入口暂时关闭（同上）。
+    expect(hits, isNot(contains('music:create-playlist')));
   });
 }

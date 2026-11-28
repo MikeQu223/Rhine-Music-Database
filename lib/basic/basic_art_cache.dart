@@ -23,10 +23,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+
 /// 封面缓存的默认上限：16 条 / 16 MiB / 单条 4 MiB。
 const int kBasicArtMaxEntries = 16;
 const int kBasicArtMaxTotalBytes = 16 * 1024 * 1024;
 const int kBasicArtMaxEntryBytes = 4 * 1024 * 1024;
+
+/// 封面抓取的 UA。不能留空让 HttpClient 用默认的 `Dart/x.y (dart:io)`：
+/// 网易云 `p1/p3.music.126.net` 对那个 UA 一律 403（同 URL 换成任意自定义 UA 即 200）。
+const String kBasicArtUserAgent = 'RhineMusicDatabase/1.0 (Android)';
 
 /// 把远端封面 URL 落成本地可解码文件的最小缓存。
 class BasicArtCache {
@@ -160,6 +165,10 @@ class BasicArtCache {
       final HttpClientRequest request =
           await client.getUrl(Uri.parse(url)).timeout(timeout);
       request.headers.set(HttpHeaders.acceptHeader, 'image/*');
+      // 网易云 CDN 对 `Dart/x.y (dart:io)` 这个默认 UA 直接回 403
+      // （实测同一张图带默认 UA 是 403/146 字节，换成任意自定义 UA 就是 200），
+      // 而 Dart 的 HttpClient 默认就带它 ⇒ 必须显式覆盖，否则封面全被拒。
+      request.headers.set(HttpHeaders.userAgentHeader, kBasicArtUserAgent);
       final HttpClientResponse response =
           await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {

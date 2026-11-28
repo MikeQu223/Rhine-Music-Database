@@ -326,6 +326,28 @@ class PluginGateway implements ProviderGateway {
   }
 
   @override
+  Future<List<Map<String, Object?>>> likedAlbums({
+    String uid = '',
+    int offset = 0,
+    int limit = 60,
+  }) async {
+    // 插件签名是 `likedAlbums(offset = 0, valid = () => true)`
+    // （设备上 `/sdcard/Android/data/rhine.music.database/file/plugin/netease/plugin.cjs:244325`），
+    // **第一个位置参数是专辑游标、不是 uid**：网关的方法签名保持 `uid` 只是为了和
+    // `userPlaylists(uid)` 同形（Qt `MusicLibrary.cpp:1036-1047` 对 lane 4 也只传
+    // `albumCursor`，uid 由会话 cookie 决定）。所以这里只传 `[offset]`——传 `[uid]`
+    // 会被插件当游标用，拼出 `offset=<uid字符串>` 的上游请求。
+    // `limit` 也不传：插件把上限写死成 `limit: 100`（plugin.cjs:244328），塞一个
+    // 不同的数会静默失效。
+    final Map<String, Object?> value = await _call('likedAlbums', <Object?>[offset]);
+    final List<Object?> raw = value['items'] is List ? value['items'] as List<Object?> : const <Object?>[];
+    return <Map<String, Object?>>[
+      for (final Object? item in raw)
+        if (item is Map) item.map((Object? key, Object? value) => MapEntry<String, Object?>('$key', value)),
+    ];
+  }
+
+  @override
   Future<List<String>> likedState(List<String> trackIds) async {
     // 插件签名 `likedState(ids, uid)`：返回已喜欢的 id 列表（Qt 把它当集合用）。
     final List<Object?> raw = await _callList('likedState', <Object?>[trackIds, '']);

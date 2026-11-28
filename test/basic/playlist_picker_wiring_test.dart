@@ -47,8 +47,9 @@ void main() {
     ];
     expect(actions, contains('music:playlist-pick:pl-1'));
     expect(actions, contains('music:playlist-pick:pl-2'));
-    // Qt 选择器在 `canCreatePlaylist` 时才给新建入口（ResponsiveHudPages.cpp:889）。
-    expect(actions, contains('music:create-playlist'));
+    // 「＋ 创建歌单」入口按用户要求暂时关闭（`portrait_playlist_picker.dart`
+    // 里整段注释掉，保留代码以便恢复），所以这里断言它**不再出现**。
+    expect(actions, isNot(contains('music:create-playlist')));
     // 页头有关闭。
     expect(actions, contains('close-modal'));
     final List<String> texts = <String>[
@@ -75,6 +76,7 @@ void main() {
       for (final HudHit hit in frame.hits) hit.action,
     ];
     expect(actions.where((String a) => a.startsWith(portraitPlaylistPickPrefix)), isEmpty);
-    expect(actions, contains('music:create-playlist'));
+    // 创建入口暂时关闭（见上一条用例的说明）。
+    expect(actions, isNot(contains('music:create-playlist')));
   });
 }

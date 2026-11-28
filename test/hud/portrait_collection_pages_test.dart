@@ -118,7 +118,9 @@ void main() {
       expect(actions, contains('mobile:mine'));
       expect(actions, contains('music:result:2:0'));
       expect(actions, contains('music:result:2:1'));
-      expect(actions, contains('music:create-playlist'));
+      // 「＋ 创建歌单」入口按用户指令暂时关闭（`portrait_pages_collection_playlists.dart`
+      // 的 `createFits`/按钮两段已注释），列表态也不该再出现该命中。
+      expect(actions, isNot(contains('music:create-playlist')));
 
       final List<String> texts = _texts(c);
       expect(texts, contains('我的歌单'));
@@ -129,7 +131,6 @@ void main() {
       expect(texts, contains('12 首'));
       // Qt LocalCollections::playlistItem 的 description 原文。
       expect(texts, contains('本地歌单 · 仅保存在本机'));
-      expect(texts, contains('+ 创建歌单'));
     });
 
     test('空态：默认不给创建入口，空歌单文案来自 MusicSiren 的空集提示', () {

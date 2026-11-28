@@ -60,4 +60,12 @@ mixin ProviderGatewayStub implements ProviderGateway {
   @override
   Future<List<Map<String, Object?>>> userPlaylists({String uid = ''}) =>
       throw UnimplementedError('userPlaylists');
+
+  @override
+  Future<List<Map<String, Object?>>> likedAlbums({
+    String uid = '',
+    int offset = 0,
+    int limit = 60,
+  }) =>
+      throw UnimplementedError('likedAlbums');
 }

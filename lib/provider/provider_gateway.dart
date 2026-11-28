@@ -403,6 +403,25 @@ abstract class ProviderGateway {
     throw const ProviderUnavailableError('当前来源不支持账号歌单');
   }
 
+  /// 服务端收藏专辑（Qt `MusicLibrary.cpp:1036-1047` 的 `likedAlbums` 操作，
+  /// 参数是**专辑游标**而不是 uid；插件 `plugin.cjs:244325` 的签名同样是
+  /// `likedAlbums(offset = 0)`）。
+  ///
+  /// 默认实现返回空表而不是抛异常：塞壬/本地这类没有服务端账号的来源本来就
+  /// 没有「收藏专辑」这一列（Qt 用 `capability("likedAlbums", false)` 直接禁用该栏，
+  /// `MusicLibrary.cpp:997-1002`），控制器不该为它上屏错误串。
+  ///
+  /// [offset] 是条目游标（Qt 累加 `page.rawCount`）；[limit] 留给将来有分页上限的
+  /// 平台，当前插件把上限写死成 100（`plugin.cjs:244328` 的 `limit: 100`），
+  /// 所以插件实现忽略它而不是假装生效。
+  Future<List<Map<String, Object?>>> likedAlbums({
+    String uid = '',
+    int offset = 0,
+    int limit = 60,
+  }) async {
+    return const <Map<String, Object?>>[];
+  }
+
   /// 服务端收藏状态（Qt `likedState(ids)`，返回哪些 id 已喜欢）。
   Future<List<String>> likedState(List<String> trackIds) async {
     throw const ProviderUnavailableError('当前来源不支持账号收藏');
@@ -597,6 +616,17 @@ class UnavailableProviderGateway implements ProviderGateway {
 
   @override
   Future<List<Map<String, Object?>>> userPlaylists({String uid = ''}) async {
+    throw ProviderUnavailableError(reason);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> likedAlbums({
+    String uid = '',
+    int offset = 0,
+    int limit = 60,
+  }) async {
+    // 占位网关不算成功（见类注释）：真平台通道接通前「收藏专辑」必须报告不支持，
+    // 返回空表会被界面读成「你确实没有收藏专辑」。
     throw ProviderUnavailableError(reason);
   }
 

@@ -96,10 +96,10 @@ void paintPortraitPlaylistsPage(
   // 又让内容装得下时也能拖出一条空白。
   const double sectionRow = 29;
   double unscrolled = top + sectionRow;
-  final bool createFits = canCreate && unscrolled + 44 <= bottom;
-  if (createFits) {
-    unscrolled += 56;
-  }
+  // 「＋ 创建歌单」入口按用户指令**暂时关闭**（Qt `library()` 的
+  // `if s["canCreatePlaylist"]` 分支，ResponsiveHudPages.cpp:889-891）。
+  // 恢复时在下面还原这两处：`createFits = canCreate && unscrolled + 44 <= bottom`、
+  // `if (createFits) { unscrolled += 56; }`（内容总高与列表起点都要算上按钮）。
   final double contentHeight = rows.isEmpty
       ? unscrolled + 60
       : unscrolled + rows.length * portraitPlaylistsRowStride;
@@ -112,15 +112,7 @@ void paintPortraitPlaylistsPage(
   _terminalSection(c, y, '01', '音乐档案', 'INDEX / ${_pad(rows.length)}', width);
   y += sectionRow;
 
-  if (createFits) {
-    c.button(
-      Rect.fromLTWH(_gutter, y, width, 44),
-      '+ 创建歌单',
-      portraitCreatePlaylistAction,
-      primary: true,
-    );
-    y += 56;
-  }
+  // 「＋ 创建歌单」：暂时关闭（见上面对内容总高的说明）。
 
   final double listTop = y;
   if (bottom - listTop < 24) {

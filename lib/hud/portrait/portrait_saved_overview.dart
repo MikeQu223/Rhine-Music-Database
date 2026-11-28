@@ -95,9 +95,13 @@ double paintPortraitSavedOverview(
   }
   // 播放历史 + 设置两行常驻。
   unscrolled += stride * 2;
-  if (canCreatePlaylist) {
-    unscrolled += 60;
-  }
+  // 「＋ 创建歌单」入口按用户指令**暂时关闭**（Qt `library()` 的
+  // `if s["canCreatePlaylist"]` 分支，ResponsiveHudPages.cpp:889-891）：
+  // 入口连同上屏按钮一起注释，恢复时把这两处与 `basic_app.dart` 的
+  // `canCreatePlaylist` 传值一起打开。
+  // if (canCreatePlaylist) {
+  //   unscrolled += 60;
+  // }
   final double contentHeight = unscrolled + 20;
   final double maximum = math.max(0.0, contentHeight - pageBottom);
   final double resolved = scroll.clamp(0.0, maximum);
@@ -130,10 +134,11 @@ double paintPortraitSavedOverview(
   y += stride;
   c.indexRow(y, '设置', 'TERMINAL PREFERENCES', 'settings', 'settings');
   y += stride;
-  if (canCreatePlaylist) {
-    c.button(Rect.fromLTWH(20, y, w - 40, 44), '+ 创建歌单', portraitSavedCreatePlaylistAction);
-    y += 60;
-  }
+  // 「＋ 创建歌单」：暂时关闭（见上面对 `unscrolled` 的说明）。
+  // if (canCreatePlaylist) {
+  //   c.button(Rect.fromLTWH(20, y, w - 40, 44), '+ 创建歌单', portraitSavedCreatePlaylistAction);
+  //   y += 60;
+  // }
 
   c.endContent();
   c.finish();

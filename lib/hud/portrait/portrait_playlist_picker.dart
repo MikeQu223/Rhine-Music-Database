@@ -68,7 +68,7 @@ void paintPortraitPlaylistPicker(
     // 「＋ 创建歌单」是贴在内容底的操作条：列表视口要把它让出来，否则最后一
     // 行永远压在按钮底下、既看不见也点不到。
     final double listBottom =
-        math.max(y + portraitPlaylistPickerRowStride, c.contentBottom - (canCreate ? 56 : 8));
+        math.max(y + portraitPlaylistPickerRowStride, c.contentBottom - 8);
     final double maximum =
         math.max(0, playlists.length * portraitPlaylistPickerRowStride - (listBottom - y));
     onLayout?.call(maximum);
@@ -97,10 +97,13 @@ void paintPortraitPlaylistPicker(
     }
     c.endContent();
   }
-  if (canCreate) {
-    // 按钮钉在内容底（不再用 `y + 60`：那会压在第一行上，且列表一滚就错位）。
-    final double buttonY = math.max(y, c.contentBottom - 52);
-    c.button(Rect.fromLTWH(20, buttonY, w - 40, 44), '＋ 创建歌单', 'music:create-playlist');
-  }
+  // 「＋ 创建歌单」入口按用户指令**暂时关闭**（Qt `NativeHudMusic.cpp:483-486`
+  // 的通用列表弹层在 `canCreatePlaylist` 时才给这个按钮）。恢复时打开这里与
+  // 上面 `listBottom` 的 `canCreate ? 56 : 8` 收窄。
+  // if (canCreate) {
+  //   // 按钮钉在内容底（不再用 `y + 60`：那会压在第一行上，且列表一滚就错位）。
+  //   final double buttonY = math.max(y, c.contentBottom - 52);
+  //   c.button(Rect.fromLTWH(20, buttonY, w - 40, 44), '＋ 创建歌单', 'music:create-playlist');
+  // }
   c.finish();
 }
