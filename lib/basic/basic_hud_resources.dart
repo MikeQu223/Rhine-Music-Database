@@ -7,6 +7,10 @@ import '../hud/modals/lyrics_panel.dart' as lyrics;
 import '../hud/pages/chrome.dart' show HudSurfaceSink, HudTextPort;
 import '../hud/pages/song_detail.dart' as detail;
 import '../hud/player/player_bar.dart' as player;
+import '../hud/portrait/portrait_canvas.dart'
+    show PortraitCanvas, PortraitGlyphBounds, PortraitMetrics;
+import '../hud/portrait/portrait_layout.dart'
+    show portraitGestureInsetOf, portraitGridHeight, portraitGridWidth, portraitUnit;
 import '../hud/text/glyph_font.dart';
 import '../hud/text/glyph_run.dart';
 import '../hud/text/rolling_text.dart';
@@ -127,6 +131,57 @@ class BasicHudResources {
       return false;
     }
   }
+}
+
+/// 竖屏画布的字形度量端口：与 [BasicGlyphPorts] 同一份字形源。
+///
+/// 竖屏页面（lib/hud/portrait/）全部按 393 网格量宽折行，宽度/折行/墨迹包围盒
+/// 必须和横屏同一份端口，否则同一段文字在两种版式下行数不一样。
+PortraitMetrics basicPortraitMetrics(BasicGlyphPorts ports) {
+  return PortraitMetrics(
+    width: (String value, double size, String weight) =>
+        ports.width(value, size, weight),
+    wrap: (String value, double limit, double size, String weight) =>
+        ports.wrap(value, limit, size, weight),
+    bounds: (String value, double size, String weight) {
+      final Rect bounds = ports._bounds(value, size, weight);
+      return PortraitGlyphBounds(
+        x: bounds.left,
+        y: bounds.top,
+        width: bounds.width,
+        height: bounds.height,
+      );
+    },
+  );
+}
+
+/// 竖屏画布：DPI 相对化后的单位 / 页宽 / 网格高 / 手势内缩一次算齐。
+///
+/// 舞台宽恒 1080（PortraitBands.stageWidth），所以竖屏页宽不是 393 而是
+/// `stageWidth / unit`（本机 586.1）；所有竖屏绘制都必须从这里取数。
+/// 直接发命令流（不走 [paintPortraitShell]）的竖屏页面（例如唱片旋转风险弹层）
+/// 用本函数构造 [PortraitCanvas]，与 HUD 主帧同一口径。
+PortraitCanvas basicPortraitCanvas({
+  required BasicGlyphPorts ports,
+  required double stageWidth,
+  required double stageHeight,
+  required double stageScale,
+  required double safeBottomLogical,
+  required bool dark,
+}) {
+  final double unit = portraitUnit(stageWidth, stageScale: stageScale);
+  return PortraitCanvas(
+    metrics: basicPortraitMetrics(ports),
+    unit: unit,
+    gridWidth: portraitGridWidth(stageWidth, stageScale: stageScale),
+    height: stageHeight > 0 ? portraitGridHeight(stageHeight, unit) : portraitGridHeight(852, unit),
+    gestureInset: portraitGestureInsetOf(
+      unit: unit,
+      stageScale: stageScale,
+      safeBottomLogical: safeBottomLogical,
+    ),
+    dark: dark,
+  );
 }
 
 /// [GlyphText] 的端口实现：HudTextPort（chrome/archive）、HudGlyphBoundsPort
