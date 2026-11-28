@@ -28,6 +28,7 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  sentry_flutter: ^10.7.0
   clarity_flutter: ^1.10.1
   flutter:
     sdk: flutter
@@ -36,6 +37,7 @@ dependencies:
   video_player: ^2.14.1
 
 dev_dependencies:
+  sentry_dart_plugin: ^3.6.0
   flutter_test:
     sdk: flutter
 
@@ -113,3 +115,9 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+sentry:
+  upload_debug_symbols: true
+  upload_source_maps: true
+  project: rmd-flutter
+  org: rhinemusicdatabase

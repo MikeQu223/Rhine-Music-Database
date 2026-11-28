@@ -13,8 +13,9 @@ import 'package:flutter/services.dart';
 import 'basic/basic_app.dart';
 
 import 'package:clarity_flutter/clarity_flutter.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
-void main() {
+Future<void> main() async {
   final config = ClarityConfig(
     projectId: "z8vbz4b078",
     logLevel: LogLevel.Info, // Note: Use "LogLevel.Verbose" value while testing to debug initialization issues.
@@ -34,8 +35,18 @@ void main() {
     systemNavigationBarIconBrightness: Brightness.dark,
     systemNavigationBarContrastEnforced: false,
   ));
-  runApp(ClarityWidget(
+  await SentryFlutter.init(
+    (options) {
+      options.dsn = 'https://074bb658e7e30c96a433f6fe3f7fd3aa@o4512468751089664.ingest.us.sentry.io/4512510084644864';
+      // Set tracesSampleRate to 1.0 to capture 100% of transactions for tracing.
+      // We recommend adjusting this value in production.
+      options.tracesSampleRate = 1.0;
+    },
+    appRunner: () => runApp(SentryWidget(child: ClarityWidget(
     app: const BasicApp(),
     clarityConfig: config,
-  ));
+  ))),
+  );
+  // // TODO: Remove this line after sending the first sample event to sentry.
+  // await Sentry.captureException(Exception('This is a sample exception.'));
 }
