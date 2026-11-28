@@ -40,6 +40,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/hud/protocol/hud_command.dart';
 import 'package:rhine_music_database/hud/render/gradient_mask.dart';
+import 'package:rhine_music_database/basic/basic_hud_resources.dart';
 import 'package:rhine_music_database/ui/pages/boot_page.dart';
 
 /// 可注入假时钟：测试禁止真实计时（不依赖真实秒表，也不用 pumpAndSettle）。
@@ -86,7 +87,7 @@ class RecordingBootTrackSource implements BootTrackSource {
 BootFrame atTimelineSeconds(double seconds) => sampleBootTimeline(seconds);
 
 /// 以帧号采样（frame / 25 后内部 floor(frame + 1e-5) == frame）。
-BootFrame atFrame(int frame) => sampleBootTimeline(frame / kTimelineFrameRate);
+BootFrame atFrame(num frame) => sampleBootTimeline(frame / kTimelineFrameRate);
 
 /// 以 elapsed 秒采样（控制器语义：时间轴 = elapsed + 5，NativeSceneFrame.cpp:117）。
 BootFrame atElapsed(double seconds) => sampleBootFrame(seconds);
@@ -155,6 +156,19 @@ void main() {
       // Qt text(x, y, size) 的 alphabetic baseline = y + size * 1.044（Glyphs.cpp:530-540）
       expect(kQtTextBaselineFactor, 1.044);
       expect(kEnterSystemTextBaseline, closeTo(1017.616, 1e-9));
+      // 横屏基线可从「按钮高 + 字号」重算，结果必须与 Qt 常量逐位相等：
+      // (40 - 14) / 2 - 4 + 14 * 1.044 = 23.616 = 1017.616 - 994。
+      expect(
+        enterSystemBaselineFromTop(kEnterSystemTextSize, kEnterSystemHeight),
+        closeTo(kEnterSystemTextBaseline - kEnterSystemTop, 1e-9),
+      );
+    });
+
+    test('ENTER SYSTEM 字体栈：RhineMiSans 主 + NotoSansSymbols2 兜底（↗ 由共享字形提供）', () {
+      // 两个 family 名必须与运行期 FontLoader 注册名一致（pubspec.yaml 无 `fonts:` 段）：
+      // lib/basic/basic_hud_resources.dart:29-30 `basicRhineMiSansFamily` / `basicSymbolFamily`。
+      expect(kEnterSystemFontFamily, basicRhineMiSansFamily);
+      expect(kEnterSystemFontFallback, <String>[basicSymbolFamily]);
     });
 
     test('时间轴表数据（BootTimeline.cpp:162-164, :174, :153, :195）', () {
@@ -423,7 +437,7 @@ void main() {
   // -------------------------------------------------------------------------
   group('glitch 与 track 兜底（BootTimeline.cpp:159, :191-197）', () {
     test('glitch 帧 {525,526,528,529}：ringScale 1.94 / ringOpacity 0.32 / ringBlur 2.2', () {
-      for (final int frame in kGlitchFrames) {
+      for (final double frame in kGlitchFrames) {
         final BootFrame f = atFrame(frame);
         expect(f.ringScale, 1.94, reason: 'frame $frame');
         expect(f.ringOpacity, 0.32, reason: 'frame $frame');
@@ -716,6 +730,54 @@ void main() {
       final BootLayout layout = resolveBootLayout(const Size(1080, 1080));
       expect(layout.portrait, isFalse);
       expect(layout.buttonRect.left, 819); // 1080 - 261
+    });
+
+    test('横屏字号保持 Qt 的 14，基线仍是 23.616（1:1，不参与竖屏等比换算）', () {
+      for (final Size size in const <Size>[
+        Size(1920, 1080),
+        Size(2400, 1080),
+        Size(800, 480),
+        Size(1080, 1080),
+      ]) {
+        final BootLayout layout = resolveBootLayout(size);
+        expect(layout.portrait, isFalse, reason: '$size');
+        expect(layout.enterSystemTextSize, kEnterSystemTextSize, reason: '$size');
+        expect(
+          layout.enterSystemBaseline,
+          closeTo(kEnterSystemTextBaseline - kEnterSystemTop, 1e-9),
+          reason: '$size',
+        );
+      }
+    });
+
+    test('竖屏字号随按钮高等比放大：clamp(h * 0.55, 18, 32)，基线同步重算', () {
+      const double expectedSize = 26.4; // 48 * 0.55
+      const double expectedBaseline = 34.3616; // (48 - 26.4) / 2 - 4 + 26.4 * 1.044
+
+      final BootLayout layout = resolveBootLayout(const Size(1080, 2400));
+      expect(layout.enterSystemTextSize, closeTo(expectedSize, 1e-9));
+      expect(layout.enterSystemBaseline, closeTo(expectedBaseline, 1e-9));
+      // 旧实现把这个偏移固定为横屏的 23.616：字号放大后必须跟着下移，否则文字贴顶。
+      expect(
+        layout.enterSystemBaseline,
+        isNot(closeTo(kEnterSystemTextBaseline - kEnterSystemTop, 1e-9)),
+      );
+      // 放大后的 em 盒（ascent 1.044 / descent 0.282 em）仍落在按钮内，不裁剪也不溢出。
+      final double baseline = layout.enterSystemBaseline;
+      final double boxTop = baseline - layout.enterSystemTextSize * kQtTextBaselineFactor;
+      final double boxBottom = baseline + layout.enterSystemTextSize * 0.282;
+      expect(boxTop, greaterThanOrEqualTo(0));
+      expect(boxBottom, lessThanOrEqualTo(layout.buttonRect.height));
+      // 横向仍左锚：文本推进 8.66 em（misans-glyphs.json regular 实测）远小于按钮宽。
+      expect(8.66 * layout.enterSystemTextSize, lessThan(layout.buttonRect.width));
+    });
+
+    test('竖屏字号窗口：下限 18 / 上限 32，随按钮高单调', () {
+      expect(portraitEnterSystemTextSize(kPortraitTouchMinHeight), closeTo(26.4, 1e-9));
+      // 触控高恒 48 时字号也恒定；直接钉住窗口函数本身（按钮高将来变大时才有区间意义）。
+      expect(portraitEnterSystemTextSize(20), kPortraitTextSizeMin); // 11 => 夹到 18
+      expect(portraitEnterSystemTextSize(80), kPortraitTextSizeMax); // 44 => 夹到 32
+      expect(portraitEnterSystemTextSize(48), closeTo(26.4, 1e-9));
     });
   });
 
@@ -1366,6 +1428,35 @@ void main() {
       expect(rect.height, greaterThanOrEqualTo(48));
       expect(rect.bottom, 2376);
       expect(find.text(kEnterSystemLabel), findsOneWidget);
+
+      await unmountBoot(tester);
+    });
+
+    testWidgets('竖屏 1080x2400：字号放大到 26.4、基线 34.36 相对按钮顶（无 emoji 回退字体）',
+        (WidgetTester tester) async {
+      useScreen(tester, const Size(1080, 2400));
+      final BootController controller = BootController(clock: FakeBootClock());
+      await pumpBoot(tester, BootPage(controller: controller));
+
+      final Text label = tester.widget<Text>(find.text(kEnterSystemLabel));
+      expect(label.style!.fontSize, closeTo(26.4, 1e-9));
+      // 字体栈：↗（U+2197）必须由共享字形提供，不得落到系统 emoji 字体。
+      expect(label.style!.fontFamily, kEnterSystemFontFamily);
+      expect(label.style!.fontFamilyFallback, kEnterSystemFontFallback);
+
+      // 基线相对按钮顶 = (48 - 26.4) / 2 - 4 + 26.4 * 1.044 = 34.3616（不是横屏的 23.616）。
+      final Baseline anchor = tester.widget<Baseline>(
+        find.ancestor(
+          of: find.text(kEnterSystemLabel),
+          matching: find.byType(Baseline),
+        ),
+      );
+      expect(anchor.baseline, closeTo(34.3616, 1e-9));
+      expect(anchor.baselineType, TextBaseline.alphabetic);
+      // 文本全局基线 = 按钮顶 2328 + 34.3616。
+      expect(enterSystemBaselineY(tester), closeTo(2328 + 34.3616, 1e-9));
+      // 横向仍左锚（NativeHud.cpp:118-119 的 inset=0）。
+      expect(tester.getTopLeft(find.text(kEnterSystemLabel)).dx, 24);
 
       await unmountBoot(tester);
     });
