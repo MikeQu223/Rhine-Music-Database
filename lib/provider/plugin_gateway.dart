@@ -167,6 +167,15 @@ class PluginGateway implements ProviderGateway {
   Future<void> logout() async {
     // 插件没有独立的 logout 路由（Qt 侧退出登录是 host->logout() 清凭据 + 清列表）。
     await cancelLogin();
+    // 但**本地会话必须真的断**：插件的登录态就是 cookie 罐（`MUSIC_U` 等），
+    // 只 cancelLogin 不动它的话，`_cookies` 还在内存里，下一次 `account()`
+    // 立刻又认出已登录（Qt 的 `Host::logout()` 会清 `credentials["providers"][provider]`
+    // 并 `++epoch`，见 Qt/src/Host.cpp:2103-2154）。清空后回调给宿主落盘，
+    // 冷启动读到的就是空罐。
+    if (_cookies.isNotEmpty) {
+      _cookies.clear();
+      onCookies?.call(const <String, String>{});
+    }
   }
 
   @override

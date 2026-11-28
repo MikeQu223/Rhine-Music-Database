@@ -982,4 +982,60 @@ void main() {
       expect(audio.calls, contains('play:1'));
     });
   });
+
+  group('歌手页返回（Qt/src/NativeHudController.cpp:967-982 back）', () {
+    test('歌手页 back：目录一并退出，不留 phase=library + directory=artist 的错位态', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.openArtistDirectory('A');
+      await _settle();
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.state.directory?.kind, 'artist');
+      expect(controller.artistPageActive, isTrue);
+
+      await controller.back();
+
+      // Qt 里歌手页是一个目录，`back` 走 `leaveDirectory()`：目录置空、回曲库。
+      // 若只把 phase 改回 library 而留下歌手目录，HUD 会继续按 `directory != null`
+      // 画目录内页——这就是用户看到的「返回没回到上一页」。
+      expect(controller.state.directory, isNull, reason: '歌手目录必须一起退出');
+      expect(controller.state.phase, BasicPhase.library);
+      expect(controller.artistPageActive, isFalse);
+      expect(controller.state.status, '已返回：塞壬唱片');
+    });
+
+    test('歌手页 → 专辑 → back：先回歌手页，再 back 才回曲库', () async {
+      final _Server server = _Server();
+      final _FakeAudio audio = _FakeAudio();
+      final BasicController controller = _controller(server, audio);
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+
+      await controller.openArtistDirectory('A');
+      await _settle();
+      expect(controller.state.directory?.kind, 'artist');
+
+      await controller.openArtistAlbum(0);
+      await _settle();
+      expect(controller.state.directory?.kind, 'album', reason: '专辑替换了歌手目录');
+      expect(controller.state.directory?.parent?.kind, 'artist', reason: '父目录是歌手页');
+
+      await controller.back();
+      // 恢复出来的父目录还是歌手：phase 必须跟着回到 detail，否则歌手页的
+      // 封面卡与「热门曲目 / 专辑」两个 tab 会整个消失（只剩一条目录内页）。
+      expect(controller.state.directory?.kind, 'artist');
+      expect(controller.state.phase, BasicPhase.detail);
+      expect(controller.artistPageActive, isTrue);
+
+      await controller.back();
+      expect(controller.state.directory, isNull);
+      expect(controller.state.phase, BasicPhase.library);
+    });
+  });
 }

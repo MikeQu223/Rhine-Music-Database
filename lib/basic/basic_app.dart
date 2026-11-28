@@ -114,7 +114,10 @@ import '../hud/portrait/portrait_pages_gallery.dart'
 import '../hud/portrait/portrait_pages_comments.dart'
     show PortraitCommentsModel;
 import '../hud/portrait/portrait_pages_login.dart'
-    show kPortraitLoginMethodPrefix;
+    show
+        kPortraitLoginMethodPrefix,
+        kPortraitLoginSendCodeAction,
+        kPortraitLoginSubmitAction;
 import '../domain/comments/comment_actions.dart' show commentSortActionPrefix;
 import 'basic_comment_mapper.dart';
 import 'basic_aux_pages.dart';
@@ -1786,6 +1789,47 @@ class _BasicShellState extends State<_BasicShell>
     if (login.state.methodId.isNotEmpty && !login.state.loggedIn) {
       await login.start();
     }
+  }
+
+  /// 退出登录（Qt `MusicAccount::logout`，Qt/src/MusicAccount.cpp:670-717）。
+  ///
+  /// 三层都要断，缺一层就会出现「设置页说已退出、下个页面还是登录态」：
+  /// 1. 会话层：`LoginController.logout()` 清账号串 + status「已退出登录」；
+  /// 2. 凭据层：插件网关把 cookie 罐清空并回调宿主落盘（否则冷启又认得出已登录）；
+  /// 3. 数据层：曲库的收藏列/历史/目录/详情全部归零（Qt 的 `clearLanes`/`clearMusic`）。
+  /// 播放不在这里停：Qt 的 `stopPlayback` 是 UI 侧动作，退出账号不打断正在听的歌。
+  Future<void> _logoutAccount() async {
+    final LoginController? login = _loginController;
+    if (login == null) {
+      _setNotice('当前平台没有登录会话');
+      return;
+    }
+    if (!login.state.loggedIn && login.state.accountId.isEmpty) {
+      _setNotice('当前平台尚未登录');
+      return;
+    }
+    _setModal('');
+    // 本地凭据先断：插件网关自己会清内存罐并通过 onCookies 回写偏好，
+    // 这里再显式写一次空串，保证偏好文件里不会留上一轮的会话。
+    widget.playerPreferences.write('plugin-cookies-$_providerId', '');
+    await login.logout();
+    if (!mounted) {
+      return;
+    }
+    controller.logoutAccount();
+    setState(() {
+      // 收藏列回总览第一列（Qt `clearLanes` 后 `musicCollection` 退回 1）。
+      _savedLane = 1;
+      _savedOverview = true;
+      _savedScroll = 0;
+      _galleryScroll = 0;
+      _commentsScroll = 0;
+      _resultScroll = 0;
+      _discoverScroll = 0;
+      _mvScroll = 0;
+      _playlistPickerNotice = '';
+    });
+    _setNotice('已退出登录');
   }
 
   void _onStartupStatus(AnimationStatus status) {
@@ -4160,15 +4204,22 @@ class _BasicShellState extends State<_BasicShell>
     // 切列并清空滚动（`ResponsiveHudLayout.cpp:455-464`）。
     if (action == 'mobile:mine' || action == 'saved') {
       // Qt 两个动作都只把 `m_savedOverview` 置真（`mobile:mine` 顺带清滚动）。
+      // 关键：**清所有滚动量**。两套几何（总览行 / 封面网格）各自记账，
+      // 只清 `_savedScroll` 会让 `_galleryScroll` 留在上一列的偏移上。
       setState(() {
         _savedOverview = true;
         _savedScroll = 0;
+        _galleryScroll = 0;
       });
       _setModal('saved');
-      // 横屏没有 393 竖屏稿：那一层直接复用横屏资料库骨架画当前收藏列。
-      // 不把列切过去的话，横屏点「我的音乐」看到的还是上一列（Qt 桌面端
-      // `openModal("saved")` 会同步 `musicCollection = selectedLane`）。
-      unawaited(controller.selectLane(_savedLane >= 2 ? 2 : 1));
+      // 进总览必须回到第一列：Qt 的 `saved` 由上层的 `musicCollection =
+      // max(1, selectedLane)` 决定，而 Flutter 侧 `_savedLane` 是上个页面的
+      // 陈旧值（刚从「收藏专辑」返回时是 4）。不复位就会「回到我的音乐，
+      // 但里面还是收藏专辑的列、还是那一列的提示串」。
+      if (_savedLane != 1) {
+        setState(() => _savedLane = 1);
+      }
+      unawaited(controller.selectLane(1));
       return;
     }
     if (action.startsWith(basicCollectionActionPrefix)) {
@@ -4567,6 +4618,15 @@ class _BasicShellState extends State<_BasicShell>
         formCaptchaRect: portrait && _modal == 'login'
             ? _frameFields['captcha']
             : null,
+        // `loginMethod` 是表单的开关：`formVisible` 只在选中的方式 id 是 `phone`
+        // 时为真（text_input_overlay.dart:231-233，对应 Overlay.qml:357 的
+        // `loginMethod === "phone"`）。不传这一项，手机号与验证码两栏永远不画，
+        // 竖屏点「手机号登录」看到的是一张只有二维码的空面板。
+        loginMethod: _modal == 'login'
+            ? (_loginController?.state.methodId ?? '')
+            : '',
+        loginBusy: _loginController?.state.loading ?? false,
+        smsRetrySeconds: _loginController?.smsRetrySeconds ?? 0,
         // 本预览不播 Qt 的 0.3s 淡入 / 0.2s 淡出（Qt/src/UiMotion.cpp:101-120，
         // SurfaceMotion::set：shown duration 0.3 :112、hidden 0.2 :114，reduced 时
         // duration 0 瞬变）：打开即全不透明，关闭即不可见，属明示的未实现动画。
@@ -5002,12 +5062,7 @@ class _BasicShellState extends State<_BasicShell>
       return null;
     }
     if (action == 'music:logout') {
-      final LoginController? login = _loginController;
-      if (login == null) {
-        return '当前平台没有登录会话';
-      }
-      unawaited(login.logout());
-      _setModal('');
+      unawaited(_logoutAccount());
       return null;
     }
     if (action == 'music:qr') {
@@ -5026,6 +5081,19 @@ class _BasicShellState extends State<_BasicShell>
       unawaited(
         login.chooseMethod(action.substring(kPortraitLoginMethodPrefix.length)),
       );
+      return null;
+    }
+    // 竖屏登录页的两个表单按钮（`portrait_pages_login.dart` 的
+    // `kPortraitLoginSendCodeAction` / `kPortraitLoginSubmitAction`）只是 HUD 画出来的
+    // 命中区，手机号与验证码文本只存在输入层（`TextEditingController`）。宿主拿不到
+    // 这两串文本，所以这里把按下转发回输入层，由它读真实文本后调
+    // `sendLoginCode` / `submitForm` 端口（与 QML MouseArea 的点击同一入口）。
+    if (action == kPortraitLoginSendCodeAction) {
+      _textInputKey.currentState?.activateFormButton(FormButtonKind.sendCode);
+      return null;
+    }
+    if (action == kPortraitLoginSubmitAction) {
+      _textInputKey.currentState?.activateFormButton(FormButtonKind.submit);
       return null;
     }
     // 评论页（Qt/src/NativeHudController.cpp:483-499 的 music:comments 与

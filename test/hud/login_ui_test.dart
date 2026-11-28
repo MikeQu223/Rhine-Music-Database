@@ -470,13 +470,24 @@ void main() {
       expect(second.hits, first.hits);
     });
 
-    test('qrText 在无图片时按 11 号逐行画出（不画假二维码）', () {
+    test('qrText 在无图片时由本地编码成二维码模块（与竖屏同一口径）', () {
+      // Qt `prepareQR` 是「有图用图、没图用文本让宿主自己编」（MusicAccount.cpp:606-607），
+      // 插件平台只回 qrText（qrImage 恒空），所以横屏这一支必须真的编码；旧行为
+      // 是把 URL 当 11 号文字铺在方框里——那是可见的缺陷（扫码器读不出网址）。
       final LoginModalFrame frame =
           modal(state: _state(qrText: 'rhine://login/alpha-1')).build();
       expect(_hitActions(frame.hits), isNot(contains('image')));
       final List<String> texts = _texts(frame.commands);
-      expect(texts.where((String t) => t.contains('rhine://')).length,
-          greaterThan(0));
+      expect(texts.where((String t) => t.contains('rhine://')), isEmpty,
+          reason: '二维码串不能当文字画出来');
+      // 240 方框内逐模块填色：模块边长不超过 20，且成片出现。
+      final List<List<Object?>> fills = _ofType(frame.commands, 'fill');
+      final int modules = fills.where((List<Object?> fill) {
+        final num w = fill[4] as num;
+        final num h = fill[5] as num;
+        return w <= 20 && h <= 20;
+      }).length;
+      expect(modules, greaterThan(40), reason: '二维码模块应由 _paintQrModules 铺出');
     });
 
     test('深色主题用 dark 的 control tint', () {

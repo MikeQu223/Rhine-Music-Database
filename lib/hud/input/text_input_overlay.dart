@@ -1056,6 +1056,15 @@ class TextInputOverlay extends StatefulWidget {
 }
 
 class TextInputOverlayState extends State<TextInputOverlay> {
+  /// 宿主点中 HUD 画出来的表单按钮时，把这一下交给输入层自己执行。
+  ///
+  /// 为什么必须走这里：验证码登录的两个按钮在**竖屏 HUD 命令流**里只是命中区
+  /// （`portrait_pages_login.dart` 的 `c.hit(...)` / `c.button(...)`），而手机号与
+  /// 验证码文本只存在本层的 `TextEditingController` 里。宿主拿不到账号串，
+  /// 所以动作处理器只能把「按下」转发回来，由本层读真实文本再调端口
+  /// （与 `_activateButton` 的 QML MouseArea.onClicked 同一入口）。
+  void activateFormButton(FormButtonKind kind) => _activateButton(kind);
+
   /// 宿主点中 HUD 画出来的输入框时把焦点交给对应文本域：HUD 的矩形与输入层的命中面
   /// 各有来源，点在框里可能落在空白上。
   void focusKind(TextFieldKind kind) {
