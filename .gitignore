@@ -1,0 +1,92 @@
+# 依赖、生成应用和本地运行时
+node_modules/
+.venv/
+/output/
+/build/
+/build-*/
+/vendor/node-*/
+account.dpapi
+/data/
+*.app/
+*.dSYM/
+node-*
+*/__pycache__/
+/.gradle/
+
+# 本地 Filament 研究克隆，不参与构建
+/third_party/filament-src/
+
+# 本地会话和临时工作文件
+/.codex/
+/.dsh-progress/
+
+# 本地凭据和机器配置
+.env
+.env.*
+!.env.example
+/.sentry-dsn
+.npmrc
+credentials.json
+cookies.json
+*.key
+*.pem
+
+# 编辑器、系统、预览和诊断产物
+.DS_Store
+Thumbs.db
+._*
+/.idea/
+/.vscode/
+/.qmlls.ini
+/screenshots/
+/captures/
+*.log
+*.tmp
+*.swp
+*~
+/.Trash-0/
+
+# 本地开发笔记和发布暂存
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+[Rr][Ee][Aa][Dd][Aa][Bb][Ii][Ll][Ii][Tt][Yy]-[Pp][Ll][Aa][Nn].[Mm][Dd]
+# 本地插件包：先在工作树验证，后续拆到独立仓库
+/MusicBridge/local-plugins/
+# /docs/
+/verification/
+/prototypes/
+# /design/
+# /notes/
+/sessions/
+# /memories/
+/.claude/
+/.workbuddy/
+
+# FSR 着色器预编译产物：只保留 .h 头文件（供无 dxc/glslang 的环境直接构建），
+# 依赖文件 .d 与临时编译脚本 .cmake 每次构建都会重写，不入库。
+/generated/**/*.d
+/generated/**/*.cmake
+# 从源码构建的 dxc 产物（Windows 首次构建会写到这里）。
+/generated/dxc/
+# 本地临时补丁快照
+.uncommitted.diff
+
+# Flutter / Dart（工程在仓库根，python 与 Qt 的忽略规则见上）
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+/android/.gradle/
+/android/local.properties
+/android/.kotlin/
+/android/app/debug/
+/android/app/profile/
+/android/app/release/
+
+
+# 本地设备截图与临时控制面
+/.agents/
+
+# sentry
+sentry-wizard
+.sentry-dsn
+sentry.properties

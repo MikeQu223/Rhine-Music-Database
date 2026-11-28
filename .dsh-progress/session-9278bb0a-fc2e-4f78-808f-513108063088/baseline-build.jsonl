@@ -1,3 +1,0 @@
-{"v":1,"task":"baseline-build","state":"running","msg":"started: cmake --build output/qt-build -j 20","at":1793313925302}
-{"v":1,"task":"baseline-build","msg":"ninja: no work to do.","at":1793313926017}
-{"v":1,"task":"baseline-build","state":"done","pct":100,"msg":"finished","at":1793313926019}

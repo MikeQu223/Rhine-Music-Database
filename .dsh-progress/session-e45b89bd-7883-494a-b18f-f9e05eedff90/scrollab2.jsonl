@@ -1,8 +1,0 @@
-{"v":1,"task":"scrollab2","state":"running","msg":"started: bash /tmp/rhine-ab/both2.sh","at":1793379519906}
-{"v":1,"task":"scrollab2","pct":10,"msg":"第二轮 delay=0","at":1793379519972}
-{"v":1,"task":"scrollab2","pct":55,"msg":"第二轮 delay=0 完成","at":1793379567575}
-{"v":1,"task":"scrollab2","pct":10,"msg":"第二轮 delay=100","at":1793379567620}
-{"v":1,"task":"scrollab2","msg":"DONE delay0-r2 lines=207","at":1793379568146}
-{"v":1,"task":"scrollab2","pct":55,"msg":"第二轮 delay=100 完成","at":1793379613712}
-{"v":1,"task":"scrollab2","msg":"R2DONE","at":1793379613722}
-{"v":1,"task":"scrollab2","state":"done","pct":100,"msg":"finished","at":1793379613723}

@@ -1,9 +1,0 @@
-{"v":1,"task":"ci-npm-test","state":"running","msg":"started: env CI=true npm test","at":1793432501102}
-{"v":1,"task":"ci-npm-test","msg":"Start  1: qt_platform_regression","at":1793432502110}
-{"v":1,"task":"ci-npm-test","msg":"Start  2: qt_input_method_regression","at":1793432504118}
-{"v":1,"task":"ci-npm-test","msg":"Start 11: qt_audio_stream_regression","at":1793432505123}
-{"v":1,"task":"ci-npm-test","msg":"Start 12: qt_offline","at":1793432531236}
-{"v":1,"task":"ci-npm-test","msg":"Start 14: qt_native_hud_regression","at":1793432537265}
-{"v":1,"task":"ci-npm-test","msg":"Start 16: qt_local_music_regression","at":1793432538270}
-{"v":1,"task":"ci-npm-test","pct":100,"msg":"Node.js v26.12.1","at":1793432538761}
-{"v":1,"task":"ci-npm-test","state":"failed","pct":100,"msg":"exit code 1","at":1793432538762}
