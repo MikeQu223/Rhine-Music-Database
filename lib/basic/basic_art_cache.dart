@@ -77,7 +77,11 @@ class BasicArtCache {
       return Future<String?>.value(null);
     }
     final Uri? uri = Uri.tryParse(normalized);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    // `data:` URL（插件把二维码这类小图内联在响应里时就是这种）没有主机可抓，
+    // 但字节就在串里：解码落盘后走同一套缓存与淘汰，之后与 http 封面无差别。
+    final bool dataUrl = uri?.scheme == 'data';
+    if (uri == null ||
+        (!dataUrl && uri.scheme != 'http' && uri.scheme != 'https')) {
       return Future<String?>.value(null);
     }
     final String key = _keyOf(normalized);
@@ -98,7 +102,8 @@ class BasicArtCache {
     if (pending != null) {
       return pending;
     }
-    final Future<String?> started = _fetch(normalized, key);
+    final Future<String?> started =
+        dataUrl ? _importData(normalized, key) : _fetch(normalized, key);
     _inflight[key] = started;
     return started.whenComplete(() {
       _inflight.remove(key);
@@ -195,6 +200,55 @@ class BasicArtCache {
         }
       } on FileSystemException {
         // 清临时文件失败不该改变"这次没有封面"的结论。
+      }
+      return null;
+    }
+  }
+
+  /// `data:` URL 落盘：内容就在串里，不需要网络。
+  ///
+  /// 语义与 [_fetch] 对齐：失败返回 null；成功先写 `.part` 再 rename；
+  /// 超过 [maxEntryBytes] 的内联图直接放弃，免得把缓存撑爆。
+  Future<String?> _importData(String url, String key) async {
+    final int comma = url.indexOf(',');
+    if (comma <= 0 ||
+        !url.substring(0, comma).toLowerCase().contains(';base64')) {
+      return null;
+    }
+    final Uint8List bytes;
+    try {
+      bytes = base64Decode(url.substring(comma + 1));
+    } on FormatException {
+      return null;
+    }
+    if (bytes.isEmpty || bytes.length > maxEntryBytes) {
+      return null;
+    }
+    final String? dir = await _resolveDirectory();
+    if (dir == null) {
+      return null;
+    }
+    final String path = _pathOf(dir, key);
+    final String tempPath = '$path.part';
+    try {
+      final File temp = File(tempPath);
+      await temp.writeAsBytes(bytes, flush: true);
+      await temp.rename(path);
+      _lastUse[key] = ++_useCounter;
+      try {
+        await _prune(keep: path);
+      } catch (_) {
+        // 同 [_fetch]：淘汰失败不影响这次已经落好的结论。
+      }
+      return path;
+    } catch (_) {
+      try {
+        final File temp = File(tempPath);
+        if (temp.existsSync()) {
+          temp.deleteSync();
+        }
+      } on FileSystemException {
+        // 清临时文件失败同样不改变"这张没有图"的结论。
       }
       return null;
     }
