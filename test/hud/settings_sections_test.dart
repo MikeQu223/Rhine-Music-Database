@@ -790,7 +790,8 @@ void main() {
       const SettingsPreferenceContext context = SettingsPreferenceContext();
       // SettingsSchema.cpp:252-274：saved 来自 host->preference("graphics-backend")，未知值原样回显。
       expect(settingsGraphicsBackendLabel(context, value('', raw: 'foo')), 'foo');
-      expect(settingsGraphicsBackendLabel(context, value('vulkan', raw: 'vulkan')), 'Vulkan');
+      expect(settingsGraphicsBackendLabel(context, value('vulkan', raw: 'vulkan')), '优先 Vulkan');
+      expect(settingsGraphicsBackendLabel(context, value('opengl', raw: 'opengl')), '优先 OpenGL');
       expect(
           settingsGraphicsBackendLabel(
               const SettingsPreferenceContext(appliedGraphicsBackend: 'vulkan'),
