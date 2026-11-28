@@ -1,0 +1,15 @@
+{"v":1,"task":"c03-build","state":"running","msg":"started: cmake --build output/qt-build -j20 --target RhineMusicDatabase RhineRenderPolicyRegression","at":1793385166238}
+{"v":1,"task":"c03-build","msg":"[12/30] Generating .rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp, .rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp.aotstats","at":1793385167250}
+{"v":1,"task":"c03-build","msg":"[13/30] Building CXX object CMakeFiles/RhineRenderPolicyRegression.dir/Qt/tests/RenderChecks.cpp.o","at":1793385168250}
+{"v":1,"task":"c03-build","msg":"[14/30] Linking CXX executable RhineRenderPolicyRegression","at":1793385169256}
+{"v":1,"task":"c03-build","msg":"[17/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_IOSInput_qml.cpp.o","at":1793385177304}
+{"v":1,"task":"c03-build","msg":"[20/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_WindowChrome_qml.cpp.o","at":1793385179313}
+{"v":1,"task":"c03-build","msg":"[21/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_PerformancePanel_qml.cpp.o","at":1793385180318}
+{"v":1,"task":"c03-build","msg":"[22/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/.rcc/qmlcache/RhineMusicDatabase_qml_Overlay_qml.cpp.o","at":1793385181323}
+{"v":1,"task":"c03-build","msg":"[23/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/Hud.cpp.o","at":1793385182328}
+{"v":1,"task":"c03-build","msg":"[24/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/RhineMusicDatabase_autogen/mocs_compilation.cpp.o","at":1793385184338}
+{"v":1,"task":"c03-build","msg":"[27/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/render/PresentationShell.cpp.o","at":1793385185343}
+{"v":1,"task":"c03-build","msg":"[28/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/FrameProfiler.cpp.o","at":1793385186348}
+{"v":1,"task":"c03-build","msg":"[29/30] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/RhiScene.cpp.o","at":1793385188358}
+{"v":1,"task":"c03-build","msg":"[30/30] Linking CXX executable RhineMusicDatabase","at":1793385219461}
+{"v":1,"task":"c03-build","state":"done","pct":100,"msg":"finished","at":1793385219462}

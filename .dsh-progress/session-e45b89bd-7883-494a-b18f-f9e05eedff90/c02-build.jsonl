@@ -1,0 +1,12 @@
+{"v":1,"task":"c02-build","state":"running","msg":"started: cmake --build output/qt-build -j20 --target RhineMusicDatabase RhineRenderPolicyRegression","at":1793385103196}
+{"v":1,"task":"c02-build","msg":"[1/31] Automatic MOC for target RhineRenderPolicyRegression","at":1793385104206}
+{"v":1,"task":"c02-build","msg":"[4/30] Running moc --collect-json for target RhineMusicDatabase","at":1793385105208}
+{"v":1,"task":"c02-build","msg":"[5/14] Building CXX object CMakeFiles/RhineRenderPolicyRegression.dir/Qt/tests/RenderChecks.cpp.o","at":1793385108223}
+{"v":1,"task":"c02-build","msg":"[6/14] Linking CXX executable RhineRenderPolicyRegression","at":1793385109228}
+{"v":1,"task":"c02-build","msg":"[7/14] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/Hud.cpp.o","at":1793385118282}
+{"v":1,"task":"c02-build","msg":"[9/14] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/RhineMusicDatabase_autogen/mocs_compilation.cpp.o","at":1793385119291}
+{"v":1,"task":"c02-build","msg":"[10/14] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/render/PresentationShell.cpp.o","at":1793385121291}
+{"v":1,"task":"c02-build","msg":"[12/14] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/main.cpp.o","at":1793385122293}
+{"v":1,"task":"c02-build","msg":"[13/14] Building CXX object Qt/CMakeFiles/RhineMusicDatabase.dir/src/RhiScene.cpp.o","at":1793385125308}
+{"v":1,"task":"c02-build","msg":"[14/14] Linking CXX executable RhineMusicDatabase","at":1793385152863}
+{"v":1,"task":"c02-build","state":"done","pct":100,"msg":"finished","at":1793385152863}

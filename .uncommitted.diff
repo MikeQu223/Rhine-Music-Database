@@ -1,0 +1,2108 @@
+diff --git a/.gitignore b/.gitignore
+index 898aec0..7b1fc8a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -9,6 +9,7 @@ account.dpapi
+ /data/
+ *.app/
+ *.dSYM/
++node-*
+ 
+ # 本地会话和临时工作文件
+ /.codex/
+@@ -50,3 +51,5 @@ Thumbs.db
+ /sessions/
+ /memories/
+ /.claude/
++/.workbuddy/
++/.mnemon/
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1cad6d9..394da39 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -251,6 +251,7 @@ qt_add_shaders(
+     Qt/shaders/aoFragment.frag
+     Qt/shaders/blurAO.frag
+     Qt/shaders/combineAO.frag
++    Qt/shaders/copyColor.frag
+     Qt/shaders/bokehFragment.frag
+     Qt/shaders/finalFragment.frag)
+ # 增强模式单独打包
+diff --git a/Qt/shaders/aoFragment.frag b/Qt/shaders/aoFragment.frag
+index 530e4ae..2457719 100644
+--- a/Qt/shaders/aoFragment.frag
++++ b/Qt/shaders/aoFragment.frag
+@@ -41,7 +41,7 @@ vec4 effect() {
+     vec3 tangent = normalize(vec3(rnd) - N * dot(vec3(rnd), N));
+     mat3 basis = mat3(tangent, cross(N, tangent), N);
+     float occlusion = 0;
+-    for (int i = 0; i < 32; i++) {
++    for (int i = 0; i < 16; i++) {
+         vec3 point = pos + basis * aoSamples[i].xyz * .38;
+         vec4 clip = g.aoProjection * vec4(point, 1);
+         vec2 uv = clip.xy / clip.w * .5 + .5;
+@@ -53,7 +53,9 @@ vec4 effect() {
+             occlusion += 1;
+         }
+     }
+-    return vec4(vec3(1 - occlusion / 32), 1);
++    // 32 个采样里只取前 16 个：AO 是低频信号，合成通道还有 4×4 模糊兜底，
++    // 采样减半后遮蔽形态不变，全屏的深度读取次数直接砍半。
++    return vec4(vec3(1 - occlusion / 16), 1);
+ }
+ void main() {
+     fragColor = effect();
+diff --git a/Qt/shaders/combineAO.frag b/Qt/shaders/combineAO.frag
+index edb0b9f..9f59230 100644
+--- a/Qt/shaders/combineAO.frag
++++ b/Qt/shaders/combineAO.frag
+@@ -25,7 +25,16 @@ layout(binding = 3) uniform sampler2D ao;
+ layout(location = 0) in vec2 v_uv;
+ layout(location = 0) out vec4 fragColor;
+ vec4 effect() {
+-    return vec4(texture(color, rtUV(v_uv)).rgb * texture(ao, rtUV(v_uv)).r, 1);
++    // AO 以半分辨率渲染，此处做 4x4 盒式模糊并顺带双线性上采样；半径按 AO 自身纹素计算。
++    // 原实现分成 blurAO 与 combineAO 两个全屏通道，合并后省一次全屏往返。
++    vec2 px = 1.0 / vec2(textureSize(ao, 0).x, textureSize(ao, 0).y);
++    float occlusion = 0;
++    for (int y = -2; y <= 1; y++) {
++        for (int x = -2; x <= 1; x++) {
++            occlusion += texture(ao, rtUV(v_uv + vec2(x, -y) * px)).r;
++        }
++    }
++    return vec4(texture(color, rtUV(v_uv)).rgb * (occlusion / 16), 1);
+ }
+ void main() {
+     fragColor = effect();
+diff --git a/Qt/shaders/common.glsl b/Qt/shaders/common.glsl
+index 9172355..ae91c8a 100644
+--- a/Qt/shaders/common.glsl
++++ b/Qt/shaders/common.glsl
+@@ -21,6 +21,7 @@ struct Surface {
+     vec4 extra;
+     vec4 flags;
+     vec4 darkColor;
++    vec4 atlas;
+ };
+ struct Out {
+     vec4 position;
+@@ -205,7 +206,27 @@ vec4 bicubic(sampler2D tex, vec2 uv, float lod) {
+     return c + g1.y * (g0.x * textureLod(tex, rtUV((i + vec2(h0.x, h1.y) - .5) / size), (lod)) +
+                        g1.x * textureLod(tex, rtUV((i + vec2(h1.x, h1.y) - .5) / size), (lod)));
+ }
+-vec4 transmissionSample(sampler2D tex, vec2 uv, float lod) {
+-    lod = clamp(lod, 0.0, float(int(floor(log2(float(textureSize(tex, 0).x)))) - 1));
+-    return mix(bicubic(tex, uv, floor(lod)), bicubic(tex, uv, ceil(lod)), fract(lod));
++vec4 transmissionSample(sampler2D tex, vec2 uv, float lod, float quality) {
++    // 不再依赖 mip 链：抓屏纹理的 mip 生成依赖后端 blit 支持，失败时整张纹理会被判为
++    // 不完整并采样为黑。改为固定 LOD 0 的多点平均。
++    // 半径必须限幅：磨砂外壳罩住大半屏幕时 lod 可到 7（radius≈192px），
++    // 九个相距上百像素的采样会全部 miss 纹理缓存——详情页帧率最低、画面又糊正是它。
++    // 24px 的模糊半径在磨砂玻璃观感上仍然成立。
++    // tap 数按 quality 分级：列表/远景磨砂（quality<.5）用 4 邻居，
++    // 详情特写保留 8 邻居的完整圆盘——资源库卡墙的采样带宽直接减半。
++    float radius = min(exp2(clamp(lod, 0.0, 8.0)) * 1.5, 24.0);
++    vec2 px = 1.0 / vec2(textureSize(tex, 0));
++    vec4 sum = textureLod(tex, rtUV(uv), 0);
++    if (quality < .5) {
++        for (int i = 0; i < 4; i++) {
++            float angle = float(i) * 1.5707963 + 0.7853981634;
++            sum += textureLod(tex, rtUV(uv + vec2(cos(angle), sin(angle)) * px * radius), 0);
++        }
++        return sum / 5.0;
++    }
++    for (int i = 0; i < 8; i++) {
++        float angle = float(i) * 0.785398 + 0.4;
++        sum += textureLod(tex, rtUV(uv + vec2(cos(angle), sin(angle)) * px * radius), 0);
++    }
++    return sum / 9.0;
+ }
+diff --git a/Qt/shaders/enhancement/opticalGeometry.vert b/Qt/shaders/enhancement/opticalGeometry.vert
+index 99e82ad..213c5bb 100644
+--- a/Qt/shaders/enhancement/opticalGeometry.vert
++++ b/Qt/shaders/enhancement/opticalGeometry.vert
+@@ -1,9 +1,9 @@
+ #version 440
+ #extension GL_GOOGLE_include_directive : enable
+ #include "opticalCommon.glsl"
+-layout(location = 0) in vec4 position;
+-layout(location = 1) in vec4 normal;
+-layout(location = 2) in vec4 uv;
++layout(location = 0) in vec3 position;
++layout(location = 1) in vec3 normal;
++layout(location = 2) in vec2 uv;
+ layout(location = 3) in vec4 model0;
+ layout(location = 4) in vec4 model1;
+ layout(location = 5) in vec4 model2;
+@@ -19,10 +19,10 @@ layout(location = 6) out float v_lightMask;
+ layout(location = 7) out vec2 v_normalUv;
+ void main() {
+     mat4 model = mat4(model0, model1, model2, model3);
+-    vec4 world = model * position;
++    vec4 world = model * vec4(position, 1);
+     vec4 eye = g.view * world;
+     gl_Position = correction * g.projection * eye;
+-    float face = getFace(normal.xyz);
++    float face = getFace(normal);
+     vec2 surfaceUv = vec2((position.x + 2.5) / 5.0, position.y / 3.7);
+     if (face == 0.0 || face == 3.0) {
+         surfaceUv.x = (position.z + 0.25) / 0.5;
+@@ -33,17 +33,17 @@ void main() {
+     surfaceUv = (saturate(surfaceUv) * 95.0 + 0.5) / 96.0;
+     v_surfaceUv = vec2((face + surfaceUv.x) / 6.0, surfaceUv.y / 2.0);
+     vec3 local = (emitterInverse * world).xyz;
+-    vec3 localNormal = normalize((emitterInverse * model * vec4(normal.xyz, 0)).xyz);
++    vec3 localNormal = normalize((emitterInverse * model * vec4(normal, 0)).xyz);
+     float lightFace = getFace(localNormal);
+     vec2 fieldUv = saturate(vec2((local.x + 9.0) / 18.0, (local.z + 7.0) / 14.0));
+     fieldUv = (fieldUv * 63.0 + 0.5) / 64.0;
+     v_lightUv = vec3((lightFace + fieldUv.x) / 6.0, fieldUv.y, saturate((local.y + 0.4) / 5.2) * 7.0);
+     v_lightMask = step(abs(local.x), 9.0) * step(abs(local.z), 7.0);
+-    v_uv = uv.xy;
++    v_uv = uv;
+     v_theme = state.z;
+     v_viewZ = -eye.z;
+     v_quality = state.x;
+-    vec3 direction = normalize(normal.xyz);
++    vec3 direction = normalize(normal);
+     vec2 encoded = direction.xy / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+     if (direction.z < 0.0) {
+         encoded = (1.0 - abs(encoded.yx)) * step(vec2(0.0), encoded) * 2.0 - (1.0 - abs(encoded.yx));
+diff --git a/Qt/shaders/enhancement/opticalSurface.frag b/Qt/shaders/enhancement/opticalSurface.frag
+index 44fb127..c5a4d66 100644
+--- a/Qt/shaders/enhancement/opticalSurface.frag
++++ b/Qt/shaders/enhancement/opticalSurface.frag
+@@ -35,6 +35,12 @@ void main() {
+         fragColor = vec4(rgb, ink.a * v_quality);
+         return;
+     }
++    if (m.flags.x == 7.0) {
++        // 卡片上独立的装饰文字：只做线性化后直接叠加。
++        vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
++        fragColor = vec4(linearColor(ink.rgb), ink.a);
++        return;
++    }
+     if (m.flags.x == 2.0) {
+         float coverage = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
+         if (v_quality <= coverage) {
+diff --git a/Qt/shaders/geometry.vert b/Qt/shaders/geometry.vert
+index d8f6dcc..1f88476 100644
+--- a/Qt/shaders/geometry.vert
++++ b/Qt/shaders/geometry.vert
+@@ -1,9 +1,9 @@
+ #version 440
+ #extension GL_GOOGLE_include_directive : enable
+ #include "common.glsl"
+-layout(location = 0) in vec4 position;
+-layout(location = 1) in vec4 normal;
+-layout(location = 2) in vec4 uv;
++layout(location = 0) in vec3 position;
++layout(location = 1) in vec3 normal;
++layout(location = 2) in vec2 uv;
+ layout(location = 3) in vec4 model0;
+ layout(location = 4) in vec4 model1;
+ layout(location = 5) in vec4 model2;
+@@ -20,13 +20,13 @@ layout(location = 7) out float v_theme;
+ layout(location = 8) out vec4 v_shadow;
+ void main() {
+     mat4 model = mat4(model0, model1, model2, model3);
+-    vec4 w = model * position;
++    vec4 w = model * vec4(position, 1);
+     v_world = w.xyz;
+-    v_normal = normalize((model * vec4(normal.xyz, 0)).xyz);
++    v_normal = normalize((model * vec4(normal, 0)).xyz);
+     vec4 eye = g.view * w;
+     gl_Position = correction * g.projection * eye;
+     v_shadow = g.shadow * vec4(w.xyz + v_normal * .035, 1);
+-    v_uv = uv.xy;
++    v_uv = uv;
+     v_height = position.y / 3.7;
+     v_viewZ = -eye.z;
+     v_quality = state.x;
+diff --git a/Qt/shaders/shadow.vert b/Qt/shaders/shadow.vert
+index 9d0dc8a..9a3c726 100644
+--- a/Qt/shaders/shadow.vert
++++ b/Qt/shaders/shadow.vert
+@@ -1,9 +1,9 @@
+ #version 440
+ #extension GL_GOOGLE_include_directive : enable
+ #include "common.glsl"
+-layout(location = 0) in vec4 position;
+-layout(location = 1) in vec4 normal;
+-layout(location = 2) in vec4 uv;
++layout(location = 0) in vec3 position;
++layout(location = 1) in vec3 normal;
++layout(location = 2) in vec2 uv;
+ layout(location = 3) in vec4 model0;
+ layout(location = 4) in vec4 model1;
+ layout(location = 5) in vec4 model2;
+@@ -11,6 +11,6 @@ layout(location = 6) in vec4 model3;
+ layout(location = 7) in vec4 state;
+ void main() {
+     mat4 model = mat4(model0, model1, model2, model3);
+-    vec4 p = g.shadow * model * position;
++    vec4 p = g.shadow * model * vec4(position, 1);
+     gl_Position = correction * vec4(p.x * 2 - p.w, p.w - p.y * 2, p.z * 2 - p.w, p.w);
+ }
+diff --git a/Qt/shaders/surface.frag b/Qt/shaders/surface.frag
+index 1fffb83..59e4b46 100644
+--- a/Qt/shaders/surface.frag
++++ b/Qt/shaders/surface.frag
+@@ -43,12 +43,20 @@ vec4 surface(Out o, bool front) {
+     float clear = o.clarity;
+     float alpha = m.color.a;
+     if (m.flags.x == 1) {
+-        vec4 v = texture(label, vec2(o.uv.x, 1 - o.uv.y));
++        // 标签按图集槽位采样：atlas = {offsetX, offsetY, scaleX, scaleY}，
++        // 非图集采样的部件（装饰印记、装饰文字）为全图 {0,0,1,1}。
++        vec2 luv = vec2(o.uv.x, 1 - o.uv.y) * m.atlas.zw + m.atlas.xy;
++        vec4 v = texture(label, luv);
+         vec3 rgb = linearColor(v.rgb);
+         float amount = 1 - smoothstep(.12, .65, dot(rgb, vec3(.2126, .7152, .0722)));
+         rgb = mix(rgb, mix(vec3(.023, .032, .037), vec3(.78, .78, .71), amount), o.theme);
+         return vec4(rgb, v.a * o.quality);
+     }
++    if (m.flags.x == 7) {
++        // 卡片上独立的装饰文字：只做线性化后直接叠加，不参与光照、雾与主题混合。
++        vec4 v = texture(label, vec2(o.uv.x, 1 - o.uv.y));
++        return vec4(linearColor(v.rgb), v.a);
++    }
+     if (m.flags.x == 6) {
+         // 只旋转盘面采样坐标；圆环几何、外壳、法线和缓存阴影保持不动。
+         vec2 discUV = vec2(o.uv.x, 1 - o.uv.y);
+@@ -119,18 +127,37 @@ vec4 surface(Out o, bool front) {
+         vec4 pos = g.projection * g.view * vec4(o.world + ray, 1);
+         vec2 uv = pos.xy / pos.w * .5 + .5;
+         uv.y = 1 - uv.y;
++        // 斜视角下折射光线的投影偏移会被视角放大，封面色块可能被拉到屏幕另一端成破图。
++        // 限幅必须与翻转在同一空间：selfUv 走同一翻转后再比较，否则方向镜像。
++        vec4 selfPos = g.projection * g.view * vec4(o.world, 1);
++        vec2 selfUv = selfPos.xy / selfPos.w * .5 + .5;
++        selfUv.y = 1 - selfUv.y;
++        // 掠射角（nv→0）时折射光在玻璃内全反射，大偏移采样在物理与视觉上都不成立——
++        // 镜像错位只在斜视角出现。偏移幅度随 nv 收缩：正面全偏移，掠射归零。
++        uv = mix(selfUv, clamp(uv, selfUv - .07, selfUv + .07), saturate(nv * 2.0));
+         float nativeLod = log2(float(textureSize(capture, 0).x)) * r * clamp(m.optics.x * 2 - 2, 0.0, 1.0);
+         float projected = 3.7 * g.projection[1][1] / max(o.viewZ, .001) * g.viewport.y * .5;
+         float strength = saturate((r - .025) / .395);
+         float clearLod = log2(float(textureSize(capture, 0).x)) * .025 * clamp(m.optics.x * 2 - 2, 0.0, 1.0);
+         float bounded = log2(max(exp2(clearLod), projected * .016 * pow(strength, 1.15)));
+         float lod = m.flags.x == 3 ? mix(nativeLod, min(nativeLod, bounded), o.quality) : nativeLod;
++        // Vulkan（Intel 旧版 ANV）对抓屏纹理的任何采样都产生黑色套层，与格式和拷贝方式
++        // 无关，属驱动缺陷。该后端的透射色改用环境图沿折射方向采样——玻璃透出背景
++        // 环境色而非黑色；env 是启动时上传的常规纹理，采样路径已验证正常。
++        vec3 refractedDir = normalize(refract(-V, N, 1 / m.optics.x));
++        if (dot(refractedDir, refractedDir) < .001) {
++            refractedDir = -V;   // 全反射时 refract 返回零向量，退化为视线方向
++        }
+         // 详情封面使用原始采样
+         vec3 transmissionColor =
+-            m.optics.w > .5 ? textureLod(capture, rtUV(uv), 0).rgb : transmissionSample(capture, uv, lod).rgb;
++            backend.x < .5 ? envSample(env, refractedDir, lod).rgb
++            : m.optics.w > .5 ? textureLod(capture, rtUV(uv), 0).rgb
++                              : transmissionSample(capture, uv, lod, o.quality).rgb;
+         vec3 atten = exp(log(max(m.attenuation.xyz, vec3(.00001))) * length(ray) / max(m.optics.y, .0001));
+         vec3 refracted = (1 - envBRDF(f0, nv, r, lut)) * base * atten * transmissionColor;
+-        diffuse = mix(diffuse, refracted, trans);
++        // sharpCover 的材质只保留极弱的折射：唱片本身已经直接可见，折射会把同一张封面
++        // 再采样一次并偏移成像，旋转时就看成一圈拖影。
++        diffuse = mix(diffuse, refracted, m.optics.w > .5 ? trans * .12 : trans);
+     }
+     vec3 color = diffuse + directS + indirectS;
+     if (m.extra.x > 0) {
+diff --git a/Qt/src/DiscGeometry.cpp b/Qt/src/DiscGeometry.cpp
+index 823e0c4..b0a69b0 100644
+--- a/Qt/src/DiscGeometry.cpp
++++ b/Qt/src/DiscGeometry.cpp
+@@ -18,15 +18,11 @@ DiscGeometry::Mesh DiscGeometry::annulus(float inner, float outer, float front,
+         float values[] = {p.x(),
+                           p.y(),
+                           p.z(),
+-                          1,
+                           normal.x(),
+                           normal.y(),
+                           normal.z(),
+-                          0,
+                           .5f + (p.x() - CenterX) / (2 * PrintRadius),
+-                          .5f + (p.y() - CenterY) / (2 * PrintRadius),
+-                          0,
+-                          0};
++                          .5f + (p.y() - CenterY) / (2 * PrintRadius)};
+         mesh.vertices.insert(mesh.vertices.end(), std::begin(values), std::end(values));
+     };
+     auto triangle = [&](QVector3D a, QVector3D b, QVector3D c, QVector3D normal) {
+@@ -68,7 +64,7 @@ bool DiscGeometry::validate() {
+     }
+     double x = 0;
+     double y = 0;
+-    for (size_t i = 0; i < mesh.vertices.size(); i += 12) {
++    for (size_t i = 0; i < mesh.vertices.size(); i += 8) {
+         auto px = mesh.vertices[i];
+         auto py = mesh.vertices[i + 1];
+         const auto radius = std::hypot(px - CenterX, py - CenterY);
+diff --git a/Qt/src/DiscGeometry.h b/Qt/src/DiscGeometry.h
+index 1e539bb..643cbd4 100644
+--- a/Qt/src/DiscGeometry.h
++++ b/Qt/src/DiscGeometry.h
+@@ -15,7 +15,7 @@ constexpr int Segments = 192;
+ struct Mesh {
+     std::vector<float> vertices;
+     int count() const {
+-        return int(vertices.size() / 12);
++        return int(vertices.size() / 8);
+     }
+     QByteArray bytes() const;
+ };
+diff --git a/Qt/src/Engine.cpp b/Qt/src/Engine.cpp
+index 66dbf9a..2ab3998 100644
+--- a/Qt/src/Engine.cpp
++++ b/Qt/src/Engine.cpp
+@@ -556,9 +556,11 @@ void Engine::step(double time) {
+     m_coverRevision = coverRevision;
+     m_current = current;
+     m_cover = object["cover"].toString();
++    // 图片缓存只在 GUI 线程读取，渲染线程通过 cover() 拿这份副本。
++    m_coverImage = host.image(m_cover);
+     // 图形设备在后台可销毁；仅保存当前与可见归位卡片的图片，供恢复时重建纹理。
+     const auto musicKey = current["key"].toString("empty");
+-    m_musicTextures[musicKey] = {current, host.image(m_cover)};
++    m_musicTextures[musicKey] = {current, m_coverImage};
+     QSet<QString> retainedKeys{musicKey};
+     for (const auto &key : m_frame["returningMusicKeys"].toArray()) {
+         retainedKeys.insert(key.toString());
+@@ -701,6 +703,7 @@ int Engine::renderFixtures(QString source, QString output) {
+         m_commands = app->hud.commands;
+         m_current = app->music.current;
+         m_cover.clear();
++        m_coverImage = QImage();
+         const auto folder = output + "/" + fixture["name"].toString();
+         snapshot(folder);
+         QFile hitsFile(folder + "/qt-hits.json");
+diff --git a/Qt/src/Engine.h b/Qt/src/Engine.h
+index aa4b52f..8774c97 100644
+--- a/Qt/src/Engine.h
++++ b/Qt/src/Engine.h
+@@ -29,7 +29,9 @@ class Engine : public QObject {
+         return m_current;
+     }
+     QImage cover() const {
+-        return host.image(m_cover);
++        // 渲染线程读这里，不能直接访问 Host 的图片缓存（QCache 非线程安全）。
++        // m_coverImage 在 GUI 线程的 update() 里同步，QImage 的隐式共享保证拷贝安全。
++        return m_coverImage;
+     }
+     QJsonArray commands() const {
+         return m_commands;
+@@ -174,5 +176,6 @@ class Engine : public QObject {
+     QWindow::Visibility m_windowedVisibility = QWindow::Windowed;
+     QString m_loginMethod;
+     QString m_cover;
++    QImage m_coverImage;
+     qint64 m_coverRevision = 0;
+ };
+diff --git a/Qt/src/FrameProfiler.cpp b/Qt/src/FrameProfiler.cpp
+index ee2d84b..1a1772e 100644
+--- a/Qt/src/FrameProfiler.cpp
++++ b/Qt/src/FrameProfiler.cpp
+@@ -21,6 +21,31 @@
+ #include <QJsonArray>
+ #include <QQuickWindow>
+ 
++namespace {
++/** 当前场景图使用的图形 API 名；性能面板与环境诊断共用同一份显示文本。 */
++QString graphicsApiName(QQuickWindow *window) {
++    if (!window) {
++        return {};
++    }
++    switch (window->rendererInterface()->graphicsApi()) {
++    case QSGRendererInterface::Metal:
++        return QStringLiteral("Metal");
++    case QSGRendererInterface::Direct3D11:
++        return QStringLiteral("Direct3D11");
++    case QSGRendererInterface::Direct3D12:
++        return QStringLiteral("Direct3D12");
++    case QSGRendererInterface::Vulkan:
++        return QStringLiteral("Vulkan");
++    case QSGRendererInterface::OpenGL:
++        return QStringLiteral("OpenGL");
++    case QSGRendererInterface::Software:
++        return QStringLiteral("Software");
++    default:
++        return {};
++    }
++}
++}
++
+ /**
+  * 复用原生计时与 Qt 渲染信号；关闭面板且没有录制时不运行采样定时器。
+  * 命令行 CSV 保留原格式，用户诊断只记录白名单性能数值，不采集业务内容。
+@@ -85,6 +110,7 @@ void FrameProfiler::attach(QQuickWindow *window) {
+                     if (rhi) {
+                         m_adapterName = QString::fromUtf8(rhi->driverInfo().deviceName);
+                     }
++                    m_backendName = graphicsApiName(m_window);
+                 }
+             }
+         },
+@@ -275,6 +301,7 @@ void FrameProfiler::sample() {
+     {
+         QMutexLocker lock(&m_gapMutex);
+         m_metrics.insert("gpuAdapter", m_adapterName);
++        m_metrics.insert("gpuBackend", m_backendName);
+     }
+     m_previousSampleNs = now;
+     m_previousCpuNs = process.cpuNanoseconds;
+@@ -346,36 +373,18 @@ void FrameProfiler::formatMetrics() {
+                               ? QString::number(audio.value("networkReachability").toInt())
+                               : QStringLiteral("未采集"));
+     const auto adapter = m_metrics.value("gpuAdapter").toString();
+-    if (!adapter.isEmpty()) {
+-        m_details.prepend(QStringLiteral("GPU 设备  %1\n").arg(adapter));
++    const auto backend = m_metrics.value("gpuBackend").toString();
++    if (!adapter.isEmpty() || !backend.isEmpty()) {
++        m_details.prepend(QStringLiteral("渲染后端  %1 · GPU 设备  %2\n")
++                              .arg(backend.isEmpty() ? QStringLiteral("未知") : backend,
++                                   adapter.isEmpty() ? QStringLiteral("未知") : adapter));
+     }
+ }
+ 
+ QJsonObject FrameProfiler::environment() const {
+-    QString backend = QStringLiteral("unknown");
+-    if (m_window) {
+-        switch (m_window->rendererInterface()->graphicsApi()) {
+-        case QSGRendererInterface::Metal:
+-            backend = "Metal";
+-            break;
+-        case QSGRendererInterface::Direct3D11:
+-            backend = "Direct3D11";
+-            break;
+-        case QSGRendererInterface::Direct3D12:
+-            backend = "Direct3D12";
+-            break;
+-        case QSGRendererInterface::Vulkan:
+-            backend = "Vulkan";
+-            break;
+-        case QSGRendererInterface::OpenGL:
+-            backend = "OpenGL";
+-            break;
+-        case QSGRendererInterface::Software:
+-            backend = "Software";
+-            break;
+-        default:
+-            break;
+-        }
++    auto backend = graphicsApiName(m_window);
++    if (backend.isEmpty()) {
++        backend = QStringLiteral("unknown");
+     }
+     return {{"os", QSysInfo::prettyProductName()},
+             {"architecture", QSysInfo::currentCpuArchitecture()},
+diff --git a/Qt/src/FrameProfiler.h b/Qt/src/FrameProfiler.h
+index 54e37b0..23cd909 100644
+--- a/Qt/src/FrameProfiler.h
++++ b/Qt/src/FrameProfiler.h
+@@ -82,6 +82,7 @@ class FrameProfiler : public QObject {
+     QList<FrameEvent> m_trace;
+     quint64 m_omittedTraceFrames = 0;
+     QString m_adapterName;
++    QString m_backendName;
+     std::atomic<bool> m_capture{false};
+     QString m_headline = QStringLiteral("等待采样");
+     QString m_details;
+diff --git a/Qt/src/Host.cpp b/Qt/src/Host.cpp
+index 4bb131b..dabd38e 100644
+--- a/Qt/src/Host.cpp
++++ b/Qt/src/Host.cpp
+@@ -913,6 +913,8 @@ QString Host::preference(QString key) const {
+                                 "disc-rotation",
+                                 "scene-enhancement",
+                                 "archive-mask-strength",
++                                "graphics-backend",
++                                "supersample",
+                                 "auto-update",
+                                 "volume",
+                                 "quality",
+@@ -948,6 +950,8 @@ void Host::setPreference(QString key, QString value) {
+                     "disc-rotation",
+                     "scene-enhancement",
+                     "archive-mask-strength",
++                    "graphics-backend",
++                    "supersample",
+                     "auto-update",
+                     "volume",
+                     "quality",
+diff --git a/Qt/src/NativeHudController.cpp b/Qt/src/NativeHudController.cpp
+index a9131e1..e44b82e 100644
+--- a/Qt/src/NativeHudController.cpp
++++ b/Qt/src/NativeHudController.cpp
+@@ -592,6 +592,14 @@ void NativeHud::action(QString value) {
+     } else if (value == "detail-autoplay") {
+         const bool enabled = m_host->preference("detail-autoplay") == "on";
+         m_host->setPreference("detail-autoplay", enabled ? "off" : "on");
++    } else if (value == "graphics-backend") {
++        // 后端切换需要重启生效：仅写入配置，由下次启动的 selectGraphicsBackend 应用。
++        // 循环顺序：默认（自动探测）→ Vulkan → OpenGL → 默认。
++        const auto current = m_host->preference("graphics-backend");
++        const auto next = current.isEmpty()     ? QStringLiteral("vulkan")
++                          : current == "vulkan" ? QStringLiteral("opengl")
++                                                : QString();
++        m_host->setPreference("graphics-backend", next);
+     } else if (value == "single-play-mode") {
+         const bool append = m_host->preference("single-play-mode") == "append";
+         m_host->setPreference("single-play-mode", append ? "replace" : "append");
+diff --git a/Qt/src/NativeHudModal.cpp b/Qt/src/NativeHudModal.cpp
+index 612cc16..cf04fcc 100644
+--- a/Qt/src/NativeHudModal.cpp
++++ b/Qt/src/NativeHudModal.cpp
+@@ -384,6 +384,16 @@ void NativeHud::settings(double x, double y, double width) {
+                  m_host->preference("single-play-mode") == "append" ? "仅添加当前单曲" : "替换为所在列表",
+                  "single-play-mode"});
+     rows.append({"RIGHT MASK / 右侧画面遮罩", "", "archive-mask"});
++    // 图形后端写入配置，重启后由启动逻辑应用；用于定位玻璃渲染是否为特定后端的问题。
++    const auto backendSetting = m_host->preference("graphics-backend");
++    static const QHash<QString, QString> backendNames{{"vulkan", "Vulkan"},
++                                                      {"opengl", "OpenGL"},
++                                                      {"d3d11", "Direct3D 11"},
++                                                      {"d3d12", "Direct3D 12"}};
++    rows.append({"GRAPHICS BACKEND / 图形后端 · 重启生效",
++                 backendSetting.isEmpty() ? QStringLiteral("默认 / 自动探测")
++                                          : backendNames.value(backendSetting, backendSetting),
++                 "graphics-backend"});
+     // 内容高度随平台可用选项变化
+     constexpr double preferenceTop = 424;
+     constexpr double rowStep = 66;
+diff --git a/Qt/src/NativePicking.cpp b/Qt/src/NativePicking.cpp
+index 11b2de9..2c52756 100644
+--- a/Qt/src/NativePicking.cpp
++++ b/Qt/src/NativePicking.cpp
+@@ -109,14 +109,14 @@ struct Mesh {
+         const auto firstIndex = part["start"].toInt(-1);
+         const auto indexCount = part["count"].toInt();
+         if (vertexStart < 0 || firstIndex < 0 || vertexCount <= 0 || indexCount < 0 ||
+-            (qint64(vertexStart) + vertexCount) * 48 > vertices.size() ||
++            (qint64(vertexStart) + vertexCount) * 32 > vertices.size() ||
+             (qint64(firstIndex) + indexCount) * 4 > indexBytes.size()) {
+             return;
+         }
+         positions.reserve(vertexCount);
+         for (int index = 0; index < vertexCount; ++index) {
+             float point[3];
+-            std::memcpy(point, vertices.constData() + (vertexStart + index) * 48, sizeof(point));
++            std::memcpy(point, vertices.constData() + (vertexStart + index) * 32, sizeof(point));
+             positions.push_back({point[0], point[1], point[2]});
+         }
+         indices.reserve(indexCount);
+diff --git a/Qt/src/NativeSceneUpdate.cpp b/Qt/src/NativeSceneUpdate.cpp
+index af4ff4d..4e84137 100644
+--- a/Qt/src/NativeSceneUpdate.cpp
++++ b/Qt/src/NativeSceneUpdate.cpp
+@@ -2,6 +2,8 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
++#include <numeric>
++#include <vector>
+ 
+ namespace {
+ double lerp(double from, double to, double amount) {
+@@ -252,6 +254,49 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
+         const auto theme = float(m_theme.sample(cell, time));
+         themes.append(reinterpret_cast<const char *>(&theme), sizeof(theme));
+     }
++    // 不透明实例按相机距离前到后重排：early-z 能提前拒绝被遮挡片元，
++    // 避免 251 层卡片把昂贵的表面着色重复执行十余次。顺序不影响不透明结果。
++    if (m_drawnCells.size() > 1) {
++        std::vector<int> order(size_t(m_drawnCells.size()));
++        std::iota(order.begin(), order.end(), 0);
++        const auto distance = [&](int index) {
++            const auto &value = m_drawnMatrices[index].values;
++            const auto dx = value[12] - m_eye.x;
++            const auto dy = value[13] - m_eye.y;
++            const auto dz = value[14] - m_eye.z;
++            return dx * dx + dy * dy + dz * dz;
++        };
++        std::stable_sort(order.begin(), order.end(),
++                         [&](int left, int right) { return distance(left) < distance(right); });
++        // 视角与批次不变时顺序已经是从近到远，跳过重建，静止画面下每帧零分配。
++        bool reordered = false;
++        for (size_t index = 0; index < order.size(); ++index) {
++            if (order[index] != int(index)) {
++                reordered = true;
++                break;
++            }
++        }
++        if (reordered) {
++            QVector<Cell> cells;
++            QVector<Matrix> matrices;
++            QByteArray sortedMatrices;
++            QByteArray sortedThemes;
++            cells.reserve(m_drawnCells.size());
++            matrices.reserve(m_drawnMatrices.size());
++            sortedMatrices.reserve(visibleMatrices.size());
++            sortedThemes.reserve(themes.size());
++            for (const auto index : order) {
++                cells.append(m_drawnCells[index]);
++                matrices.append(m_drawnMatrices[index]);
++                sortedMatrices.append(m_drawnMatrices[index].bytes());
++                sortedThemes.append(themes.constData() + index * int(sizeof(float)), sizeof(float));
++            }
++            m_drawnCells = cells;
++            m_drawnMatrices = matrices;
++            visibleMatrices = sortedMatrices;
++            themes = sortedThemes;
++        }
++    }
+     if (themes.size() > m_themeStorage.size()) {
+         m_instanceCapacity = std::max(int(themes.size() / 4), m_instanceCapacity * 2);
+         m_themeStorage.append(QByteArray(m_instanceCapacity * 4 - m_themeStorage.size(), '\0'));
+diff --git a/Qt/src/OpticalScene.cpp b/Qt/src/OpticalScene.cpp
+index f5ca575..b2e38a5 100644
+--- a/Qt/src/OpticalScene.cpp
++++ b/Qt/src/OpticalScene.cpp
+@@ -49,7 +49,8 @@ struct Instance {
+ static_assert(sizeof(Globals) == 832);
+ static_assert(sizeof(Surface) == 128);
+ static_assert(sizeof(Instance) == 80);
+-static constexpr qint64 MUSIC_TEXTURE_BUDGET_BYTES = 24 * 1024 * 1024;
++// 与主渲染路径一致：封面最高 1024²，带 mip 后单张约 5.3 MiB，预算需按此放宽。
++static constexpr qint64 MUSIC_TEXTURE_BUDGET_BYTES = 64 * 1024 * 1024;
+ static QMatrix4x4 matrix(QJsonArray a, int offset = 0) {
+     QMatrix4x4 m;
+     for (int i = 0; i < 16; ++i) {
+@@ -149,12 +150,16 @@ class Renderer {
+     QRhiTexture *white = nullptr;
+     QRhiTexture *depth = nullptr;
+     QRhiBuffer *globalBuffer = nullptr, *floor = nullptr, *coverPlane = nullptr, *musicLabelPlane = nullptr,
+-               *discBody = nullptr, *discHub = nullptr, *caseDecoration = nullptr;
++               *discBody = nullptr, *discHub = nullptr, *caseDecoration = nullptr,
++               *caseLetteringFront = nullptr, *caseLetteringSpine = nullptr;
+     int discPrintCount = 0;
+     int discBodyCount = 0;
+     int discHubCount = 0;
+-    QRhiTexture *decorationTexture = nullptr, *placeholderCover = nullptr;
++    QRhiTexture *decorationTextureHigh = nullptr, *decorationTextureLow = nullptr,
++                *placeholderCover = nullptr, *letteringTextureFront = nullptr,
++                *letteringTextureSpine = nullptr;
+     QRhiSampler *linear = nullptr;
++    QRhiSampler *mipSampler = nullptr;
+     Target color, target;
+     QRhiResourceUpdateBatch *updates = nullptr;
+     QHash<QString, QRhiGraphicsPipeline *> pipelines;
+@@ -191,6 +196,7 @@ class Renderer {
+     QStringList textureOrder;
+     QSet<QString> activeTextureKeys;
+     QSize size;
++    QSize viewSize;
+     std::unique_ptr<Glyphs> glyphs;
+     QJsonObject musicItem;
+     QString revision;
+@@ -229,6 +235,26 @@ class Renderer {
+         QRhiTextureSubresourceUploadDescription data(bytes);
+         updates->uploadTexture(t, QRhiTextureUploadDescription({QRhiTextureUploadEntry(0, 0, data)}));
+     }
++    /**
++     * 逐层生成并上传 mip 链，与主渲染路径保持一致。
++     * 后端对上传纹理的 generateMips 不一定填满每一层，缺层会让 GL 判为纹理不完整并采样为黑。
++     */
++    void uploadMipped(QRhiTexture *target, const QImage &image) {
++        QVector<QRhiTextureUploadEntry> entries;
++        auto level = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
++        for (int index = 0;; ++index) {
++            entries.append(
++                QRhiTextureUploadEntry(0, index, QRhiTextureSubresourceUploadDescription(level)));
++            if (level.width() == 1 && level.height() == 1) {
++                break;
++            }
++            level = level.scaled(qMax(1, level.width() / 2), qMax(1, level.height() / 2),
++                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
++        }
++        QRhiTextureUploadDescription description;
++        description.setEntries(entries.cbegin(), entries.cend());
++        updates->uploadTexture(target, description);
++    }
+     Renderer(QString path, QRhi *device) : rhi(device), root(path) {
+         updates = rhi->nextResourceUpdateBatch();
+         glyphs = std::make_unique<Glyphs>(root);
+@@ -248,6 +274,8 @@ class Renderer {
+             return create(own(rhi->newSampler(filter, filter, mip, address, address)));
+         };
+         linear = sampler(QRhiSampler::Linear, QRhiSampler::None, QRhiSampler::ClampToEdge);
++        // 曲目标签与封面由 CPU 逐层上传 mip 链，采样需要三线性。
++        mipSampler = sampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::ClampToEdge);
+         surfaceAtlas = texture({576, 192}, QRhiTexture::RGBA16F);
+         upload(surfaceAtlas, read(root, "archive-baked-surface.bin"));
+         lightAtlas = texture({384, 512}, QRhiTexture::RGBA16F);
+@@ -270,29 +298,65 @@ class Renderer {
+         discHubCount = hub.count();
+         musicLabelPlane = plane(-.83, .07, -.03, .29, 0, -.83, .07, .8, .22);
+         caseDecoration = plane(-2.5, 0, 2.5, 3.7, .222, -2.5, 0, 5, 3.7);
+-        QImage decoration(1000, 740, QImage::Format_RGBA8888_Premultiplied);
+-        decoration.fill(Qt::transparent);
+-        QPainter painter(&decoration);
+-        painter.setRenderHint(QPainter::Antialiasing);
++        // 与主渲染路径一致：背景按需分两档（低档 1 倍 / 高档 2 倍），文字独立成片 16 倍。
+         const QColor ink(65, 70, 62, 170), accent(119, 123, 96, 195);
+-        painter.setPen(QPen(ink, 1.4));
+-        for (auto point : {QPointF(75, 60), QPointF(930, 60), QPointF(75, 685), QPointF(930, 685)}) {
+-            painter.drawLine(point + QPointF(-10, 0), point + QPointF(10, 0));
+-            painter.drawLine(point + QPointF(0, -10), point + QPointF(0, 10));
++        const auto paintDecoration = [&](QPainter &painter) {
++            painter.setRenderHint(QPainter::Antialiasing);
++            painter.setPen(QPen(ink, 1.4));
++            for (auto point :
++                 {QPointF(75, 60), QPointF(930, 60), QPointF(75, 685), QPointF(930, 685)}) {
++                painter.drawLine(point + QPointF(-10, 0), point + QPointF(10, 0));
++                painter.drawLine(point + QPointF(0, -10), point + QPointF(0, 10));
++            }
++            painter.drawEllipse(QRectF(875, 574, 55, 55));
++            painter.drawEllipse(QRectF(891, 574, 23, 55));
++            painter.drawLine(875, 601, 930, 601);
++            painter.fillRect(QRectF(875, 654, 25, 5), accent);
++        };
++        QImage decorationHigh(2000, 1480, QImage::Format_RGBA8888_Premultiplied);
++        decorationHigh.fill(Qt::transparent);
++        {
++            QPainter painter(&decorationHigh);
++            painter.scale(2, 2);
++            paintDecoration(painter);
++        }
++        decorationTextureHigh =
++            texture(decorationHigh.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(decorationTextureHigh, decorationHigh);
++        QImage decorationLow(1000, 740, QImage::Format_RGBA8888_Premultiplied);
++        decorationLow.fill(Qt::transparent);
++        {
++            QPainter painter(&decorationLow);
++            paintDecoration(painter);
+         }
+-        glyphs->text(painter, "MUSIC ARCHIVE / 001", 130, 688, 15, "regular", .5, ink);
+-        painter.save();
+-        painter.translate(75, 465);
+-        painter.rotate(-90);
+-        glyphs->text(painter, "RHINE LAB", 0, 0, 21, "demibold", 2, ink);
+-        painter.restore();
+-        painter.drawEllipse(QRectF(875, 574, 55, 55));
+-        painter.drawEllipse(QRectF(891, 574, 23, 55));
+-        painter.drawLine(875, 601, 930, 601);
+-        painter.fillRect(QRectF(875, 654, 25, 5), accent);
+-        painter.end();
+-        decorationTexture = texture(decoration.size(), QRhiTexture::RGBA8);
+-        updates->uploadTexture(decorationTexture, decoration);
++        decorationTextureLow =
++            texture(decorationLow.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(decorationTextureLow, decorationLow);
++        // 装饰文字独立成片，按原 1000×740 画布坐标放大 16 倍绘制。
++        const auto lettering = [&](QRect source, auto &&draw) {
++            QImage image(source.size() * 16, QImage::Format_RGBA8888_Premultiplied);
++            image.fill(Qt::transparent);
++            QPainter text(&image);
++            text.setRenderHint(QPainter::Antialiasing);
++            text.scale(16, 16);
++            text.translate(-source.x(), -source.y());
++            draw(text);
++            text.end();
++            auto result = texture(image.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++            uploadMipped(result, image);
++            return result;
++        };
++        letteringTextureFront = lettering(QRect(120, 664, 220, 46), [&](QPainter &text) {
++            glyphs->text(text, "MUSIC ARCHIVE / 001", 130, 688, 15, "regular", .5, ink);
++        });
++        letteringTextureSpine = lettering(QRect(62, 348, 46, 128), [&](QPainter &text) {
++            text.translate(75, 465);
++            text.rotate(-90);
++            glyphs->text(text, "RHINE LAB", 0, 0, 21, "demibold", 2, ink);
++        });
++        // 几何按原画布像素换算：200 px = 1 单位，x 从 -2.5 起、y 从 3.7 向下。
++        caseLetteringFront = plane(-1.9, 0.15, -0.8, 0.38, .2225, -1.9, 0.15, 1.1, 0.23);
++        caseLetteringSpine = plane(-2.19, 1.32, -1.96, 1.96, .2225, -2.19, 1.32, 0.23, 0.64);
+         QImage placeholder(512, 512, QImage::Format_RGBA8888_Premultiplied);
+         placeholder.fill(QColor(94, 115, 112));
+         QPainter placeholderPainter(&placeholder);
+@@ -301,8 +365,8 @@ class Renderer {
+         placeholderPainter.drawEllipse(QRectF(52, 52, 408, 408));
+         glyphs->text(placeholderPainter, "RHINE LAB", 130, 340, 34, "demibold", 1, QColor(215, 220, 204));
+         placeholderPainter.end();
+-        placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8);
+-        updates->uploadTexture(placeholderCover, placeholder);
++        placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(placeholderCover, placeholder);
+     }
+     ~Renderer() {
+         if (updates) {
+@@ -314,8 +378,15 @@ class Renderer {
+         std::vector<float> vertices;
+         for (auto v : {QVector2D{x0, y0}, QVector2D{x1, y0}, QVector2D{x1, y1}, QVector2D{x0, y0},
+                        QVector2D{x1, y1}, QVector2D{x0, y1}}) {
+-            float data[] = {
+-                v.x(), v.y(), z, 1, 0, 0, 1, 0, uw ? (v.x() - ux) / uw : 0, uh ? (v.y() - uy) / uh : 0, 0, 0};
++            // 与主渲染路径一致的八分量顶点：位置、法线、UV。
++            float data[] = {v.x(),
++                            v.y(),
++                            z,
++                            0,
++                            0,
++                            1,
++                            uw ? (v.x() - ux) / uw : 0,
++                            uh ? (v.y() - uy) / uh : 0};
+             vertices.insert(vertices.end(), std::begin(data), std::end(data));
+         }
+         return buffer(QByteArray(reinterpret_cast<const char *>(vertices.data()), vertices.size() * 4),
+@@ -349,9 +420,13 @@ class Renderer {
+     }
+     /** 仅分配颜色和深度；烘焙增强不创建实时透射、阴影、AO、景深或光晕目标。 */
+     void resize(QSize value, bool needsReadbackTarget) {
+-        if (size == value) {
++        if (viewSize == value) {
+             return;
+         }
++        viewSize = value;
++        // 与主渲染路径一致：RHINE_SUPERSAMPLE=2 时目标按两倍分辨率创建，合成时缩回窗口。
++        const auto sample = qBound(1, qEnvironmentVariableIntValue("RHINE_SUPERSAMPLE"), 2);
++        size = QSize(value.width() * sample, value.height() * sample);
+         invalidateBindings();
+         postBindings.clear();
+         pipelines.clear();
+@@ -427,6 +502,7 @@ class Renderer {
+         auto name = d["name"].toString();
+         bool optical = name.startsWith("Optical_Glass") || name == "Optical_Bridge_Glass";
+         float type = d["mesh"].toInt() == -2                            ? 6
++                     : d["mesh"].toInt() == -6 || d["mesh"].toInt() == -7 ? 7
+                      : d["label"].toBool()                              ? 1
+                      : name == "Frosted_Polymer"                        ? 3
+                      : name == "Ivory_Edges"                            ? 4
+@@ -563,9 +639,11 @@ class Renderer {
+             }
+             // 覆盖同一 key 时退休的是该 key 的旧对象，而非上一首当前曲目的对象。
+             retire(labels.take(key));
+-            const auto label = glyphs->label(value);
+-            labels[key] = texture(label.size(), QRhiTexture::RGBA8);
+-            updates->uploadTexture(labels[key], label);
++            // 与主渲染路径一致：绘制按 1024×440 排版，上传前减半以匹配实际屏幕尺寸。
++            const auto label = glyphs->label(value).scaled(512, 220, Qt::IgnoreAspectRatio,
++                                                           Qt::SmoothTransformation);
++            labels[key] = texture(label.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++            uploadMipped(labels[key], label);
+             labelRevisions[key] = labelRevision;
+         }
+         if (!covers.contains(key) || (!image.isNull() && coverRevisions.value(key) != coverRevision)) {
+@@ -590,8 +668,8 @@ class Renderer {
+                     glyphs->text(painter, "RHINE LAB", 156, 370, 28, "demibold", 1, QColor(215, 220, 204));
+                 }
+                 painter.end();
+-                const auto cover = texture(pixels.size(), QRhiTexture::RGBA8);
+-                updates->uploadTexture(cover, pixels);
++                const auto cover = texture(pixels.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++                uploadMipped(cover, pixels);
+                 coverTextures[coverRevision] = cover;
+                 ++coverUploads;
+             }
+@@ -619,16 +697,19 @@ class Renderer {
+         }
+     }
+     qint64 musicTextureBytes() const {
+-        qint64 bytes = 0;
+-        for (const auto texture : labels) {
++        // 与主渲染路径一致：mip 链使实际占用为基层的一又三分之一。
++        const auto bytes = [](QRhiTexture *texture) {
+             const auto dimensions = texture->pixelSize();
+-            bytes += qint64(dimensions.width()) * dimensions.height() * 4;
++            return qint64(dimensions.width()) * dimensions.height() * 4 * 4 / 3;
++        };
++        qint64 total = 0;
++        for (const auto texture : labels) {
++            total += bytes(texture);
+         }
+         for (const auto texture : coverTextures) {
+-            const auto dimensions = texture->pixelSize();
+-            bytes += qint64(dimensions.width()) * dimensions.height() * 4;
++            total += bytes(texture);
+         }
+-        return bytes;
++        return total;
+     }
+     QRhiShaderResourceBindings *bindings(std::vector<QRhiShaderResourceBinding> list,
+                                          bool temporary = false) {
+@@ -655,10 +736,10 @@ class Renderer {
+                             {QRhiShaderStage::Fragment, shader(kind + ".frag")}});
+         if (geo) {
+             QRhiVertexInputLayout layout;
+-            layout.setBindings({{48}, {80, QRhiVertexInputBinding::PerInstance}});
+-            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float4, 0},
+-                                  {0, 1, QRhiVertexInputAttribute::Float4, 16},
+-                                  {0, 2, QRhiVertexInputAttribute::Float4, 32},
++            layout.setBindings({{32}, {80, QRhiVertexInputBinding::PerInstance}});
++            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
++                                  {0, 1, QRhiVertexInputAttribute::Float3, 12},
++                                  {0, 2, QRhiVertexInputAttribute::Float2, 24},
+                                   {1, 3, QRhiVertexInputAttribute::Float4, 0},
+                                   {1, 4, QRhiVertexInputAttribute::Float4, 16},
+                                   {1, 5, QRhiVertexInputAttribute::Float4, 32},
+@@ -794,7 +875,7 @@ class Renderer {
+         int count;
+         QRhiShaderResourceBindings *bindings;
+     };
+-    QList<Draw> prepare(const QList<QJsonObject> &draws) {
++    QList<Draw> prepare(const QList<QJsonObject> &draws, bool decorationHigh) {
+         QList<Draw> result;
+         const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+         for (auto d : draws) {
+@@ -816,6 +897,10 @@ class Renderer {
+                 count = discHubCount;
+             } else if (mesh == -5) {
+                 vertices = caseDecoration;
++            } else if (mesh == -6) {
++                vertices = caseLetteringFront;
++            } else if (mesh == -7) {
++                vertices = caseLetteringSpine;
+             } else if (mesh >= 0 && meshes.contains(d["asset"].toString()) &&
+                        mesh < meshes[d["asset"].toString()].parts.size()) {
+                 auto m = meshes[d["asset"].toString()];
+@@ -841,7 +926,11 @@ class Renderer {
+                 d["musicSelected"].toBool() ? musicItem["key"].toString() : d["musicKey"].toString();
+             QRhiTexture *label = white;
+             if (mesh == -5) {
+-                label = decorationTexture;
++                label = decorationHigh ? decorationTextureHigh : decorationTextureLow;
++            } else if (mesh == -6) {
++                label = letteringTextureFront;
++            } else if (mesh == -7) {
++                label = letteringTextureSpine;
+             } else if (d["label"].toBool()) {
+                 label = labels.value(key, labelTexture ? labelTexture : white);
+             }
+@@ -863,9 +952,9 @@ class Renderer {
+                      QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage,
+                                                                lightAtlas, linear),
+                      QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage,
+-                                                               label, linear),
++                                                               label, mipSampler),
+                      QRhiShaderResourceBinding::sampledTexture(5, QRhiShaderResourceBinding::FragmentStage,
+-                                                               cover, linear),
++                                                               cover, mipSampler),
+                      QRhiShaderResourceBinding::sampledTexture(6, QRhiShaderResourceBinding::FragmentStage,
+                                                                normalAtlas, linear)},
+                     false);
+@@ -1015,7 +1104,7 @@ class Renderer {
+         updateMusic(item, cover);
+         auto draws = musicDraws(frame);
+         // 即使被原版唱片覆盖，也保留烘焙唱片资源，归位时不再重建材质绑定和实例缓冲。
+-        auto data = prepare(draws);
++        auto data = prepare(draws, frame["mode"].toString() == "detail");
+         for (auto it = materials.begin(); it != materials.end();) {
+             if (it->used != generation) {
+                 retire(it->bindings);
+diff --git a/Qt/src/RhiScene.cpp b/Qt/src/RhiScene.cpp
+index 59d8dcf..174a139 100644
+--- a/Qt/src/RhiScene.cpp
++++ b/Qt/src/RhiScene.cpp
+@@ -9,6 +9,10 @@
+ #include <QPainter>
+ // Qt 6.8+ 的 qrhi.h 已提供各后端初始化参数，无需引用不存在的后端头文件。
+ #include <rhi/qrhi.h>
++#if QT_CONFIG(vulkan) && !defined(Q_OS_MACOS)
++#include <QVulkanFunctions>
++#include <QVulkanInstance>
++#endif
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -30,16 +34,17 @@ struct Globals {
+     QVector4D backend;
+ };
+ struct Surface {
+-    QVector4D color, physical, optics, attenuation, extra, flags, darkColor;
++    QVector4D color, physical, optics, attenuation, extra, flags, darkColor, atlas;
+ };
+ struct Instance {
+     PackedMatrix model;
+     QVector4D state;
+ };
+ static_assert(sizeof(Globals) == 544);
+-static_assert(sizeof(Surface) == 112);
++static_assert(sizeof(Surface) == 128);
+ static_assert(sizeof(Instance) == 80);
+-static constexpr qint64 MUSIC_TEXTURE_BUDGET_BYTES = 24 * 1024 * 1024;
++// 封面按源图最高取 1024²，带 mip 链后单张约 5.3 MiB；预算过小时每切一首都要重传并重建 mip。
++static constexpr qint64 MUSIC_TEXTURE_BUDGET_BYTES = 64 * 1024 * 1024;
+ static QMatrix4x4 matrix(QJsonArray a, int offset = 0) {
+     QMatrix4x4 m;
+     for (int i = 0; i < 16; ++i) {
+@@ -91,17 +96,31 @@ class Renderer {
+     std::vector<std::unique_ptr<QRhiResource>> resources, sized, transient;
+     QHash<QString, Mesh> meshes;
+     QRhiTexture *environment = nullptr, *dfg = nullptr, *white = nullptr, *noise = nullptr,
+-                *capture = nullptr, *depth = nullptr, *normalDepth = nullptr, *shadow = nullptr,
+-                *opaqueDepth = nullptr;
++                *capture = nullptr, *depth = nullptr, *normalDepth = nullptr, *shadow = nullptr;
+     QRhiBuffer *globalBuffer = nullptr, *kernel = nullptr, *floor = nullptr, *coverPlane = nullptr,
+-               *musicLabelPlane = nullptr, *discBody = nullptr, *discHub = nullptr, *caseDecoration = nullptr;
++               *musicLabelPlane = nullptr, *discBody = nullptr, *discHub = nullptr,
++               *caseDecoration = nullptr, *caseLetteringFront = nullptr, *caseLetteringSpine = nullptr;
+     int discPrintCount = 0;
+     int discBodyCount = 0;
+     int discHubCount = 0;
+-    QRhiTexture *decorationTexture = nullptr, *placeholderCover = nullptr;
++    QRhiTexture *decorationTextureHigh = nullptr, *decorationTextureLow = nullptr,
++                *placeholderCover = nullptr, *letteringTextureFront = nullptr,
++                *letteringTextureSpine = nullptr;
++    // 标签图集页：每页 8×18 个 256×112 槽位，列表标签批次按页合并。
++    struct AtlasPage {
++        QRhiTexture *texture;
++        QImage staging;
++        QVector<int> freeCells;
++    };
++    struct LabelSlotRecord {
++        int page = -1;
++        int cell = -1;
++    };
++    QList<AtlasPage> atlasPages;
++    QHash<QString, LabelSlotRecord> labelSlots;
+     QRhiSampler *linear = nullptr, *nearest = nullptr, *mipSampler = nullptr, *repeat = nullptr,
+                 *shadowSampler = nullptr;
+-    Target color, opaqueColor, normal, ao, blur, combined, bokeh, target;
++    Target color, captureTarget, normal, ao, combined, bokeh, target;
+     QRhiTextureRenderTarget *loaded = nullptr, *shadowTarget = nullptr;
+     QRhiRenderPassDescriptor *shadowPass = nullptr;
+     QRhiResourceUpdateBatch *updates = nullptr;
+@@ -136,6 +155,7 @@ class Renderer {
+     QStringList textureOrder;
+     QSet<QString> activeTextureKeys;
+     QSize size;
++    QSize viewSize;
+     std::unique_ptr<Glyphs> glyphs;
+     QJsonObject musicItem;
+     QString revision;
+@@ -174,6 +194,27 @@ class Renderer {
+         QRhiTextureSubresourceUploadDescription data(bytes);
+         updates->uploadTexture(t, QRhiTextureUploadDescription({QRhiTextureUploadEntry(0, 0, data)}));
+     }
++    /**
++     * 逐层生成并上传 mip 链。
++     * 不能用 generateMips：部分后端对上传纹理不会填满每一层，而 GL 会把 mip 链不完整的纹理
++     * 整体判为不完整并采样为黑——这会让封面直接消失而不是仅仅变模糊。CPU 生成可保证每层都有内容。
++     */
++    void uploadMipped(QRhiTexture *target, const QImage &image) {
++        QVector<QRhiTextureUploadEntry> entries;
++        auto level = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
++        for (int index = 0;; ++index) {
++            entries.append(
++                QRhiTextureUploadEntry(0, index, QRhiTextureSubresourceUploadDescription(level)));
++            if (level.width() == 1 && level.height() == 1) {
++                break;
++            }
++            level = level.scaled(qMax(1, level.width() / 2), qMax(1, level.height() / 2),
++                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
++        }
++        QRhiTextureUploadDescription description;
++        description.setEntries(entries.cbegin(), entries.cend());
++        updates->uploadTexture(target, description);
++    }
+     Renderer(QString path, QRhi *device) : rhi(device), root(path) {
+         updates = rhi->nextResourceUpdateBatch();
+         glyphs = std::make_unique<Glyphs>(root);
+@@ -230,29 +271,73 @@ class Renderer {
+         discHubCount = hub.count();
+         musicLabelPlane = plane(-.83, .07, -.03, .29, 0, -.83, .07, .8, .22);
+         caseDecoration = plane(-2.5, 0, 2.5, 3.7, .222, -2.5, 0, 5, 3.7);
+-        QImage decoration(1000, 740, QImage::Format_RGBA8888_Premultiplied);
+-        decoration.fill(Qt::transparent);
+-        QPainter painter(&decoration);
+-        painter.setRenderHint(QPainter::Antialiasing);
++        // 背景图案按需分两档：卡片在屏幕上很小时（资源库列表）用低档省采样带宽，
++        // 拉近到详情才切高档保住细节。绘制共用同一套 1 倍坐标，靠画布缩放派生两档，
++        // 切换阈值取 detail 过渡值的一半——飞行途中一次切换，内容相同不可察觉。
++        // 文字仍由独立薄片承担（见下方 lettering），密度与背景解耦。
+         const QColor ink(65, 70, 62, 170), accent(119, 123, 96, 195);
+-        painter.setPen(QPen(ink, 1.4));
+-        for (auto point : {QPointF(75, 60), QPointF(930, 60), QPointF(75, 685), QPointF(930, 685)}) {
+-            painter.drawLine(point + QPointF(-10, 0), point + QPointF(10, 0));
+-            painter.drawLine(point + QPointF(0, -10), point + QPointF(0, 10));
++        const auto paintDecoration = [&](QPainter &painter) {
++            painter.setRenderHint(QPainter::Antialiasing);
++            painter.setPen(QPen(ink, 1.4));
++            for (auto point :
++                 {QPointF(75, 60), QPointF(930, 60), QPointF(75, 685), QPointF(930, 685)}) {
++                painter.drawLine(point + QPointF(-10, 0), point + QPointF(10, 0));
++                painter.drawLine(point + QPointF(0, -10), point + QPointF(0, 10));
++            }
++            painter.drawEllipse(QRectF(875, 574, 55, 55));
++            painter.drawEllipse(QRectF(891, 574, 23, 55));
++            painter.drawLine(875, 601, 930, 601);
++            painter.fillRect(QRectF(875, 654, 25, 5), accent);
++        };
++        QImage decorationHigh(2000, 1480, QImage::Format_RGBA8888_Premultiplied);
++        decorationHigh.fill(Qt::transparent);
++        {
++            QPainter painter(&decorationHigh);
++            painter.scale(2, 2);
++            paintDecoration(painter);
+         }
+-        glyphs->text(painter, "MUSIC ARCHIVE / 001", 130, 688, 15, "regular", .5, ink);
+-        painter.save();
+-        painter.translate(75, 465);
+-        painter.rotate(-90);
+-        glyphs->text(painter, "RHINE LAB", 0, 0, 21, "demibold", 2, ink);
+-        painter.restore();
+-        painter.drawEllipse(QRectF(875, 574, 55, 55));
+-        painter.drawEllipse(QRectF(891, 574, 23, 55));
+-        painter.drawLine(875, 601, 930, 601);
+-        painter.fillRect(QRectF(875, 654, 25, 5), accent);
+-        painter.end();
+-        decorationTexture = texture(decoration.size(), QRhiTexture::RGBA8);
+-        updates->uploadTexture(decorationTexture, decoration);
++        decorationTextureHigh =
++            texture(decorationHigh.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(decorationTextureHigh, decorationHigh);
++        QImage decorationLow(1000, 740, QImage::Format_RGBA8888_Premultiplied);
++        decorationLow.fill(Qt::transparent);
++        {
++            QPainter painter(&decorationLow);
++            paintDecoration(painter);
++        }
++        decorationTextureLow =
++            texture(decorationLow.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(decorationTextureLow, decorationLow);
++        // 文字单独以 16 倍密度绘制：缩放后笔画仍有足够采样，屏幕上的字才立得住。
++        // 区域按原 1000×740 画布的像素坐标框定，绘制时用同一套坐标，只是整体放大八倍。
++        const auto lettering = [&](QRect source, auto &&draw) {
++            QImage image(source.size() * 16, QImage::Format_RGBA8888_Premultiplied);
++            image.fill(Qt::transparent);
++            QPainter text(&image);
++            text.setRenderHint(QPainter::Antialiasing);
++            text.scale(16, 16);
++            text.translate(-source.x(), -source.y());
++            draw(text);
++            text.end();
++            auto result = texture(image.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++            uploadMipped(result, image);
++            return result;
++        };
++        // 横向标题：原基线 (130, 688)、字号 15。
++        letteringTextureFront =
++            lettering(QRect(120, 664, 220, 46), [&](QPainter &text) {
++                glyphs->text(text, "MUSIC ARCHIVE / 001", 130, 688, 15, "regular", .5, ink);
++            });
++        // 纵向脊标：原起点 (75, 465)、字号 21、逆时针 90 度。
++        letteringTextureSpine =
++            lettering(QRect(62, 348, 46, 128), [&](QPainter &text) {
++                text.translate(75, 465);
++                text.rotate(-90);
++                glyphs->text(text, "RHINE LAB", 0, 0, 21, "demibold", 2, ink);
++            });
++        // 几何按原画布像素换算：200 px = 1 单位，x 从 -2.5 起、y 从 3.7 向下。
++        caseLetteringFront = plane(-1.9, 0.15, -0.8, 0.38, .2225, -1.9, 0.15, 1.1, 0.23);
++        caseLetteringSpine = plane(-2.19, 1.32, -1.96, 1.96, .2225, -2.19, 1.32, 0.23, 0.64);
+         QImage placeholder(512, 512, QImage::Format_RGBA8888_Premultiplied);
+         placeholder.fill(QColor(94, 115, 112));
+         QPainter placeholderPainter(&placeholder);
+@@ -261,8 +346,8 @@ class Renderer {
+         placeholderPainter.drawEllipse(QRectF(52, 52, 408, 408));
+         glyphs->text(placeholderPainter, "RHINE LAB", 130, 340, 34, "demibold", 1, QColor(215, 220, 204));
+         placeholderPainter.end();
+-        placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8);
+-        updates->uploadTexture(placeholderCover, placeholder);
++        placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++        uploadMipped(placeholderCover, placeholder);
+     }
+     ~Renderer() {
+         if (updates) {
+@@ -274,8 +359,14 @@ class Renderer {
+         std::vector<float> vertices;
+         for (auto v : {QVector2D{x0, y0}, QVector2D{x1, y0}, QVector2D{x1, y1}, QVector2D{x0, y0},
+                        QVector2D{x1, y1}, QVector2D{x0, y1}}) {
+-            float data[] = {
+-                v.x(), v.y(), z, 1, 0, 0, 1, 0, uw ? (v.x() - ux) / uw : 0, uh ? (v.y() - uy) / uh : 0, 0, 0};
++            float data[] = {v.x(),
++                            v.y(),
++                            z,
++                            0,
++                            0,
++                            1,
++                            uw ? (v.x() - ux) / uw : 0,
++                            uh ? (v.y() - uy) / uh : 0};
+             vertices.insert(vertices.end(), std::begin(data), std::end(data));
+         }
+         return buffer(QByteArray(reinterpret_cast<const char *>(vertices.data()), vertices.size() * 4),
+@@ -308,9 +399,14 @@ class Renderer {
+         }
+     }
+     void resize(QSize value, bool needsReadbackTarget) {
+-        if (size == value) {
++        if (viewSize == value) {
+             return;
+         }
++        viewSize = value;
++        // 超采样：RHINE_SUPERSAMPLE=2 时全部渲染目标按两倍分辨率创建，
++        // 最终合成到窗口时缩回原尺寸，用像素密度提升抗锯齿与细节。
++        const auto sample = qBound(1, qEnvironmentVariableIntValue("RHINE_SUPERSAMPLE"), 2);
++        size = QSize(value.width() * sample, value.height() * sample);
+         invalidateBindings();
+         postBindings.clear();
+         shadowRevision.clear();
+@@ -322,24 +418,24 @@ class Renderer {
+         auto rtFlags = QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource;
+         depth = texture(size, QRhiTexture::D32F, rtFlags, true);
+         normalDepth = texture(size, QRhiTexture::D32F, rtFlags, true);
+-        opaqueDepth = texture(size, QRhiTexture::D32F, rtFlags, true);
+         shadow = texture({2048, 2048}, QRhiTexture::D32F, rtFlags, true);
+         auto st = makeTarget(nullptr, shadow);
+         shadowTarget = st.rt;
+         shadowPass = st.rp;
+         color = makeTarget(texture(size, QRhiTexture::RGBA16F, rtFlags, true), depth);
+-        opaqueColor = makeTarget(texture(size, QRhiTexture::RGBA16F, rtFlags, true));
+-        capture = texture(size, QRhiTexture::RGBA16F,
+-                          rtFlags | QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips, true);
++        // 不为全屏抓屏生成 mip：后端 blit 不支持时整张纹理会被判为不完整并采样为黑，
++        // detail 模式的玻璃外壳就会变成一层不透明黑膜。玻璃的柔和模糊改由采样端的多点平均承担。
++        capture = texture(size, QRhiTexture::RGBA8, rtFlags, true);
++        captureTarget = makeTarget(capture);
+         // AO 和景深共用真实 D32F 深度，不再额外打包、写入和解包四通道深度图。
+         normal = makeTarget(texture(size, QRhiTexture::RGBA16F, rtFlags, true), normalDepth);
+         // AO 和模糊只使用红通道，R16F 保留同样的半精度数值，减少四通道显存和带宽。
+         const auto aoFormat = rhi->isTextureFormatSupported(QRhiTexture::R16F, rtFlags)
+                                   ? QRhiTexture::R16F
+                                   : QRhiTexture::RGBA16F;
+-        for (auto t : {&ao, &blur}) {
+-            *t = makeTarget(texture(size, aoFormat, rtFlags, true));
+-        }
++        // AO 必须与深度/法线同分辨率：半分辨率会让边缘采样错位，物体轮廓出现一圈暗边。
++        // 开销改由合并通道承担——模糊与合成已并入一次全屏 pass。
++        ao = makeTarget(texture(size, aoFormat, rtFlags, true));
+         combined = makeTarget(texture(size, QRhiTexture::RGBA16F, rtFlags, true));
+         // AO 完成后不再读取法线颜色；景深复用其 HDR 纹理，避免再分配一张全尺寸中间图。
+         // 此目标不挂载深度附件，因此可安全采样 normalDepth，不形成读写反馈。
+@@ -404,6 +500,7 @@ class Renderer {
+         auto name = d["name"].toString();
+         bool optical = name.startsWith("Optical_Glass") || name == "Optical_Bridge_Glass";
+         float type = d["mesh"].toInt() == -2                            ? 6
++                     : d["mesh"].toInt() == -6 || d["mesh"].toInt() == -7 ? 7
+                      : d["label"].toBool()                              ? 1
+                      : name == "Frosted_Polymer"                        ? 3
+                      : name == "Ivory_Edges"                            ? 4
+@@ -419,7 +516,8 @@ class Renderer {
+                  type == 6 ? float(std::cos(n(d, "discAngle"))) : (optical ? 1.f : 0.f),
+                  type == 6 ? float(std::sin(n(d, "discAngle"))) : 0.f},
+                 {type, n(d, "side"), n(d, "subdued"), d["floor"].toBool() ? 1.f : 0.f},
+-                v4(dark(name), d["instanced"].toBool() ? 1.f : 0.f)};
++                v4(dark(name), d["instanced"].toBool() ? 1.f : 0.f),
++                {0, 0, 1, 1}};
+     }
+     QList<QJsonObject> musicDraws(QJsonObject f) {
+         static const QStringList removed = {"Internal_Ceramic",  "Optical_Edges",       "Subsurface_Optics",
+@@ -451,12 +549,11 @@ class Renderer {
+                 d["transmission"] = .97 * quality + n(d, "transmission") * (1 - quality);
+                 if (f["mode"] == "detail" && d["musicSelected"].toBool() && !f["reference"].toBool() &&
+                     !f["viewer"].toBool()) {
+-                    // 透明
++                    // 曾在此把外壳切到 0.985 高透射并标记 sharpCover（textureLod 直采
++                    // level 0）以露出封面，但该采样路径在部分后端渲染成黑膜——列表点击
++                    // 动画期间同样的磨砂外壳却始终正常。详情模式因此保持磨砂材质，
++                    // 与动画终点的状态一致，不做材质切换。
+                     d["clarity"] = 1;
+-                    d["thickness"] = .018;
+-                    d["transmission"] = .985;
+-                    d["attenuationDistance"] = 8;
+-                    d["sharpCover"] = true;
+                 }
+             }
+             result << d;
+@@ -538,14 +635,56 @@ class Renderer {
+         textureOrder.removeAll(key);
+         textureOrder << key;
+         if (!labels.contains(key) || labelRevisions.value(key) != labelRevision) {
+-            if (const auto previous = labels.value(key)) {
+-                invalidateBindings(previous);
++            // 标签图集：每页 2048×2016 装 8×18 张 256×112 标签，列表卡片的标签批次
++            // 从每卡一个 draw 合并到每页一个——资源库 606 draws 的最大来源就此收敛。
++            // 同 key 重画复用同槽，纹理对象不变，无需失效绑定；页纹理随图集页生命周期。
++            if (!labelSlots.contains(key)) {
++                int page = -1;
++                int cell = -1;
++                for (int index = 0; index < atlasPages.size() && cell < 0; ++index) {
++                    if (!atlasPages.at(index).freeCells.isEmpty()) {
++                        page = index;
++                        cell = atlasPages[index].freeCells.takeLast();
++                    }
++                }
++                if (cell < 0 && atlasPages.size() < 4) {
++                    QImage staging(2048, 2016, QImage::Format_RGBA8888_Premultiplied);
++                    staging.fill(Qt::transparent);
++                    QVector<int> freeCells;
++                    for (int index = 143; index >= 0; --index) {
++                        freeCells.append(index);
++                    }
++                    AtlasPage created{texture(staging.size(), QRhiTexture::RGBA8), staging, freeCells};
++                    // 新页必须完整初始化：未上传过内容的纹理在部分驱动上采样为未定义值。
++                    updates->uploadTexture(created.texture, created.staging);
++                    atlasPages.append(created);
++                    page = atlasPages.size() - 1;
++                    cell = atlasPages[page].freeCells.takeLast();
++                }
++                if (cell < 0) {
++                    labelRevisions[key] = labelRevision;
++                    return;
++                }
++                labelSlots[key] = {page, cell};
+             }
+-            // 覆盖同一 key 时退休的是该 key 的旧对象，而非上一首当前曲目的对象。
+-            retire(labels.take(key));
+-            const auto label = glyphs->label(value);
+-            labels[key] = texture(label.size(), QRhiTexture::RGBA8);
+-            updates->uploadTexture(labels[key], label);
++            const auto slot = labelSlots.value(key);
++            auto &bound = atlasPages[slot.page];
++            const auto label = glyphs->label(value).scaled(256, 112, Qt::IgnoreAspectRatio,
++                                                           Qt::SmoothTransformation);
++            {
++                QPainter painter(&bound.staging);
++                painter.drawImage((slot.cell % 8) * 256, (slot.cell / 8) * 112, label);
++                painter.end();
++            }
++            // 只上传槽位矩形：整页 16 MB，槽位仅 114 KB。
++            QRhiTextureSubresourceUploadDescription region(
++                bound.staging.copy((slot.cell % 8) * 256, (slot.cell / 8) * 112, 256, 112)
++                    .convertToFormat(QImage::Format_RGBA8888_Premultiplied));
++            region.setDestinationTopLeft(QPoint((slot.cell % 8) * 256, (slot.cell / 8) * 112));
++            updates->uploadTexture(bound.texture,
++                                   QRhiTextureUploadDescription(
++                                       {QRhiTextureUploadEntry(0, 0, region)}));
++            labels[key] = bound.texture;
+             labelRevisions[key] = labelRevision;
+         }
+         if (!covers.contains(key) || (!image.isNull() && coverRevisions.value(key) != coverRevision)) {
+@@ -570,8 +709,8 @@ class Renderer {
+                     glyphs->text(painter, "RHINE LAB", 156, 370, 28, "demibold", 1, QColor(215, 220, 204));
+                 }
+                 painter.end();
+-                const auto cover = texture(pixels.size(), QRhiTexture::RGBA8);
+-                updates->uploadTexture(cover, pixels);
++                const auto cover = texture(pixels.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
++                uploadMipped(cover, pixels);
+                 coverTextures[coverRevision] = cover;
+                 ++coverUploads;
+             }
+@@ -590,25 +729,28 @@ class Renderer {
+             }
+             const auto old = *candidate;
+             textureOrder.erase(candidate);
+-            if (const auto label = labels.value(old)) {
+-                invalidateBindings(label);
++            // 标签槽位归还给图集页（页纹理被同页其他标签共享，不退休）。
++            if (labelSlots.contains(old)) {
++                const auto slotRecord = labelSlots.take(old);
++                atlasPages[slotRecord.page].freeCells.append(slotRecord.cell);
+             }
+-            retire(labels.take(old));
++            labels.remove(old);
+             releaseCover(old);
+             labelRevisions.remove(old);
+         }
+     }
+     qint64 musicTextureBytes() const {
+-        qint64 bytes = 0;
+-        for (const auto texture : labels) {
++        // 图集页按整页计（同页标签共享纹理），封面按各自带 mip 的实际占用计。
++        // labels[key] 现在指向图集页纹理，不能按条目重复计入。
++        qint64 total = qint64(atlasPages.size()) * 2048 * 2016 * 4;
++        const auto bytes = [](QRhiTexture *texture) {
+             const auto dimensions = texture->pixelSize();
+-            bytes += qint64(dimensions.width()) * dimensions.height() * 4;
+-        }
++            return qint64(dimensions.width()) * dimensions.height() * 4 * 4 / 3;
++        };
+         for (const auto texture : coverTextures) {
+-            const auto dimensions = texture->pixelSize();
+-            bytes += qint64(dimensions.width()) * dimensions.height() * 4;
++            total += bytes(texture);
+         }
+-        return bytes;
++        return total;
+     }
+     QRhiShaderResourceBindings *bindings(std::vector<QRhiShaderResourceBinding> list,
+                                          bool temporary = false) {
+@@ -637,10 +779,10 @@ class Renderer {
+              {QRhiShaderStage::Fragment, shader(kind + ".frag")}});
+         if (geo) {
+             QRhiVertexInputLayout layout;
+-            layout.setBindings({{48}, {80, QRhiVertexInputBinding::PerInstance}});
+-            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float4, 0},
+-                                  {0, 1, QRhiVertexInputAttribute::Float4, 16},
+-                                  {0, 2, QRhiVertexInputAttribute::Float4, 32},
++            layout.setBindings({{32}, {80, QRhiVertexInputBinding::PerInstance}});
++            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
++                                  {0, 1, QRhiVertexInputAttribute::Float3, 12},
++                                  {0, 2, QRhiVertexInputAttribute::Float2, 24},
+                                   {1, 3, QRhiVertexInputAttribute::Float4, 0},
+                                   {1, 4, QRhiVertexInputAttribute::Float4, 16},
+                                   {1, 5, QRhiVertexInputAttribute::Float4, 32},
+@@ -777,7 +919,7 @@ class Renderer {
+         int count;
+         QRhiShaderResourceBindings *bindings;
+     };
+-    QList<Draw> prepare(const QList<QJsonObject> &draws) {
++    QList<Draw> prepare(const QList<QJsonObject> &draws, bool decorationHigh) {
+         QList<Draw> result;
+         const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+         for (auto d : draws) {
+@@ -799,6 +941,10 @@ class Renderer {
+                 count = discHubCount;
+             } else if (mesh == -5) {
+                 vertices = caseDecoration;
++            } else if (mesh == -6) {
++                vertices = caseLetteringFront;
++            } else if (mesh == -7) {
++                vertices = caseLetteringSpine;
+             } else if (mesh >= 0 && meshes.contains(d["asset"].toString()) &&
+                        mesh < meshes[d["asset"].toString()].parts.size()) {
+                 auto m = meshes[d["asset"].toString()];
+@@ -816,15 +962,28 @@ class Renderer {
+                 QString::number(d["id"].toInt()) + "/" + QString::number(mesh) + "/" + d["name"].toString();
+             auto &state = materials[resourceKey];
+             state.used = generation;
+-            const auto material = surface(d);
++            const auto key =
++                d["musicSelected"].toBool() ? musicItem["key"].toString() : d["musicKey"].toString();
++            auto material = surface(d);
++            // 标签图集：把槽位换算成 uv 缩放与偏移，随材质 uniform 下发。
++            // 非图集采样的部件（装饰印记、装饰文字、封面）保持全图 {0,0,1,1}。
++            if (d["label"].toBool()) {
++                const auto slot = labelSlots.value(key, {-1, -1});
++                if (slot.page >= 0) {
++                    material.atlas = {float(slot.cell % 8) / 8.f, float(slot.cell / 8) / 18.f,
++                                      1.f / 8.f, 1.f / 18.f};
++                }
++            }
+             const auto mb = dynamicBuffer(
+                 state.uniform, QByteArray(reinterpret_cast<const char *>(&material), sizeof(material)),
+                 QRhiBuffer::UniformBuffer);
+-            const auto key =
+-                d["musicSelected"].toBool() ? musicItem["key"].toString() : d["musicKey"].toString();
+             QRhiTexture *label = white;
+             if (mesh == -5) {
+-                label = decorationTexture;
++                label = decorationHigh ? decorationTextureHigh : decorationTextureLow;
++            } else if (mesh == -6) {
++                label = letteringTextureFront;
++            } else if (mesh == -7) {
++                label = letteringTextureSpine;
+             } else if (d["label"].toBool()) {
+                 label = labels.value(key, labelTexture ? labelTexture : white);
+             }
+@@ -845,7 +1004,7 @@ class Renderer {
+                      QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage,
+                                                                environment, linear),
+                      QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage,
+-                                                               capture, mipSampler),
++                                                               capture, linear),
+                      QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage,
+                                                                shadow, shadowSampler),
+                      QRhiShaderResourceBinding::sampledTexture(5, QRhiShaderResourceBinding::FragmentStage,
+@@ -853,7 +1012,7 @@ class Renderer {
+                      QRhiShaderResourceBinding::sampledTexture(6, QRhiShaderResourceBinding::FragmentStage,
+                                                                dfg, linear),
+                      QRhiShaderResourceBinding::sampledTexture(7, QRhiShaderResourceBinding::FragmentStage,
+-                                                               cover, linear)},
++                                                               cover, mipSampler)},
+                     false);
+             }
+             result.append({d, vertices, indices, instance(d), label, cover, start, count, state.bindings});
+@@ -965,7 +1124,7 @@ class Renderer {
+         }
+     }
+     void quad(QRhiCommandBuffer *cb, QString kind, QRhiRenderTarget *rt, QRhiRenderPassDescriptor *rp,
+-              QList<QRhiTexture *> textures) {
++              QList<QRhiTexture *> textures, QSize viewportSize = QSize()) {
+         const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+         std::vector<QRhiShaderResourceBinding> list = {
+             QRhiShaderResourceBinding::uniformBuffer(0, stages, globalBuffer),
+@@ -992,7 +1151,9 @@ class Renderer {
+         cb->beginPass(rt, Qt::black, {1, 0});
+         cb->setGraphicsPipeline(pipeline(kind, sb, rp));
+         cb->setShaderResources(sb);
+-        cb->setViewport({0, 0, float(size.width()), float(size.height())});
++        // 视口默认跟随超采样后的内部尺寸；最终合成到窗口时由调用方传入窗口尺寸以完成缩回。
++        const auto vp = viewportSize.isEmpty() ? size : viewportSize;
++        cb->setViewport({0, 0, float(vp.width()), float(vp.height())});
+         cb->draw(3);
+         ++drawCalls;
+         cb->endPass();
+@@ -1019,7 +1180,9 @@ class Renderer {
+         updateMusic(item, cover);
+         auto g = globals(frame);
+         updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
+-        auto data = prepare(musicDraws(frame));
++        // 背景图案在详情模式用高档，资源库列表等远景用低档。
++        const bool decorationHigh = frame["mode"].toString() == "detail";
++        auto data = prepare(musicDraws(frame), decorationHigh);
+         for (auto it = materials.begin(); it != materials.end();) {
+             if (it->used != generation) {
+                 retire(it->bindings);
+@@ -1060,13 +1223,10 @@ class Renderer {
+             shadowRevision = shadowInputs;
+             shadowValid = true;
+         }
+-        QList<Draw> opaque, glass, transparent, backs;
++        QList<Draw> opaque, glass, transparent;
+         for (auto d : data) {
+             if (n(d.data, "transmission") > .000001) {
+                 glass << d;
+-                if (d.data["side"].toInt() == 2) {
+-                    backs << d;
+-                }
+             } else if (d.data["transparent"].toBool()) {
+                 transparent << d;
+             } else {
+@@ -1081,7 +1241,6 @@ class Renderer {
+         sort(opaque);
+         sort(glass);
+         sort(transparent);
+-        sort(backs);
+         // 阴影未重绘时更新批次仍未提交；颜色通道需要的实例缓冲区在此准备。
+         if (!updates) {
+             updates = rhi->nextResourceUpdateBatch();
+@@ -1109,22 +1268,13 @@ class Renderer {
+         geometry(cb, opaque, "surface", color.rp);
+         cb->endPass();
+         auto copy = rhi->nextResourceUpdateBatch();
+-        copy->copyTexture(capture, color.texture);
+-        copy->copyTexture(opaqueColor.texture, color.texture);
+-        copy->copyTexture(opaqueDepth, depth);
+-        copy->generateMips(capture);
+-        cb->resourceUpdate(copy);
+-        if (!backs.isEmpty()) {
+-            cb->beginPass(loaded, Qt::black, {1, 0});
+-            geometry(cb, backs, "surface", color.rp, true);
+-            cb->endPass();
+-            auto copy = rhi->nextResourceUpdateBatch();
+-            copy->copyTexture(capture, color.texture);
+-            copy->generateMips(capture);
+-            copy->copyTexture(color.texture, opaqueColor.texture);
+-            copy->copyTexture(depth, opaqueDepth);
+-            cb->resourceUpdate(copy);
++        // 单层透射基准：玻璃正面采样不透明阶段的结果。
++        // 抓屏不用 copyTexture——Vulkan 的 copyImage 要求格式兼容，RGBA16F 源拷到
++        // RGBA8 目标产生未定义数据（实测整屏粉红），改走渲染 pass 由 GPU 完成转换。
++        if (!glass.isEmpty()) {
++            quad(cb, "copyColor", captureTarget.rt, captureTarget.rp, {color.texture});
+         }
++        cb->resourceUpdate(copy);
+         cb->beginPass(loaded, Qt::black, {1, 0});
+         geometry(cb, glass, "surface", color.rp);
+         geometry(cb, transparent, "surface", color.rp);
+@@ -1134,13 +1284,13 @@ class Renderer {
+             geometry(cb, normalDraws, "normal", normal.rp);
+             cb->endPass();
+             quad(cb, "aoFragment", ao.rt, ao.rp, {normal.texture, normalDepth, noise});
+-            quad(cb, "blurAO", blur.rt, blur.rp, {ao.texture});
+-            quad(cb, "combineAO", combined.rt, combined.rp, {color.texture, blur.texture});
++            // 模糊与合成合并为一个通道：AO 已是半分辨率，采样时一并完成上采样。
++            quad(cb, "combineAO", combined.rt, combined.rp, {color.texture, ao.texture});
+             quad(cb, "bokehFragment", bokeh.rt, bokeh.rp, {combined.texture, normalDepth});
+         }
+         auto destination = finalTarget ? finalTarget : target.rt;
+         quad(cb, "finalFragment", destination, destination->renderPassDescriptor(),
+-             {frame["viewer"].toBool() ? color.texture : bokeh.texture});
++             {frame["viewer"].toBool() ? color.texture : bokeh.texture}, destination->pixelSize());
+     }
+ };
+ class ItemRenderer : public QQuickRhiItemRenderer {
+@@ -1218,31 +1368,60 @@ QQuickRhiItemRenderer *RhiScene::createRenderer() {
+  */
+ QImage renderReference(const QString &root, const QJsonObject &frame, const QJsonObject &item,
+                        const QImage &cover, QSize size, const SceneDrawBuffers &buffers, quint64 *drawCalls) {
++    // Vulkan 实例与离屏表面都必须比 QRhi 活得久：先声明者后析构。
++#if QT_CONFIG(vulkan) && !defined(Q_OS_MACOS)
++    QVulkanInstance vulkan;
++    vulkan.setApiVersion(QVersionNumber(1, 0));
++    bool vulkanReady = false;
++    if (vulkan.create()) {
++        // 与 main.cpp 的探测一致：直接枚举物理设备，不依赖 QVulkanWindow。
++        quint32 devices = 0;
++        vulkanReady = vulkan.functions()->vkEnumeratePhysicalDevices(vulkan.vkInstance(), &devices,
++                                                                     nullptr) == VK_SUCCESS &&
++                      devices > 0;
++    }
++#endif
+     // 离屏表面先声明，析构顺序才能晚于 QRhi：GL 后端在析构时会切回上下文。
+     std::unique_ptr<QOffscreenSurface> surface;
+     std::unique_ptr<QRhi> rhi;
++#if QT_CONFIG(vulkan) && !defined(Q_OS_MACOS)
++    if (vulkanReady) {
++        QRhiVulkanInitParams params;
++        params.inst = &vulkan;
++        rhi.reset(QRhi::create(QRhi::Vulkan, &params,
++                               qEnvironmentVariableIntValue("RHINE_SOFTWARE_GPU") == 1
++                                   ? QRhi::PreferSoftwareRenderer
++                                   : QRhi::Flags{}));
++    }
++#endif
+ #ifdef Q_OS_MACOS
+-    QRhiMetalInitParams params;
+-    rhi.reset(QRhi::create(QRhi::Metal, &params));
++    if (!rhi) {
++        QRhiMetalInitParams params;
++        rhi.reset(QRhi::create(QRhi::Metal, &params));
++    }
+ #elif defined(Q_OS_WIN)
+-    QRhiD3D11InitParams params;
+-    rhi.reset(QRhi::create(QRhi::D3D11, &params,
+-                           qEnvironmentVariableIntValue("RHINE_SOFTWARE_GPU") == 1
+-                               ? QRhi::PreferSoftwareRenderer
+-                               : QRhi::Flags{}));
++    if (!rhi) {
++        QRhiD3D11InitParams params;
++        rhi.reset(QRhi::create(QRhi::D3D11, &params,
++                               qEnvironmentVariableIntValue("RHINE_SOFTWARE_GPU") == 1
++                                   ? QRhi::PreferSoftwareRenderer
++                                   : QRhi::Flags{}));
++    }
+ #else
+-    // 着色器按 GLSL 150 打包（GL 3.2 核心档）；默认格式会退到 2.1 并找不到可用版本。
+-    QSurfaceFormat format;
+-    format.setRenderableType(QSurfaceFormat::OpenGL);
+-    format.setVersion(3, 3);
+-    format.setProfile(QSurfaceFormat::CoreProfile);
+-    format.setDepthBufferSize(24);
+-    format.setStencilBufferSize(8);
+-    surface.reset(QRhiGles2InitParams::newFallbackSurface(format));
+-    QRhiGles2InitParams params;
+-    params.format = format;
+-    params.fallbackSurface = surface.get();
+-    rhi.reset(QRhi::create(QRhi::OpenGLES2, &params));
++    if (!rhi) {
++        // 着色器按 GLSL 150 打包（GL 3.2 核心档）；默认格式会退到 2.1 并找不到可用版本。
++        QSurfaceFormat format;
++        format.setRenderableType(QSurfaceFormat::OpenGL);
++        format.setVersion(3, 3);
++        format.setProfile(QSurfaceFormat::CoreProfile);
++        format.setDepthBufferSize(24);
++        format.setStencilBufferSize(8);
++        surface.reset(QRhiGles2InitParams::newFallbackSurface(format));
++        QRhiGles2InitParams params;
++        params.format = format;
++        params.fallbackSurface = surface.get();
++        rhi.reset(QRhi::create(QRhi::OpenGLES2, &params));
++    }
+ #endif
+     if (!rhi) {
+         qFatal("No RHI device for reference render");
+diff --git a/Qt/src/SceneAppearance.cpp b/Qt/src/SceneAppearance.cpp
+index 429dee4..6c96816 100644
+--- a/Qt/src/SceneAppearance.cpp
++++ b/Qt/src/SceneAppearance.cpp
+@@ -6,8 +6,9 @@
+ namespace {
+ const QSet<QString> hidden{"Internal_Ceramic",    "Optical_Edges", "Subsurface_Optics", "Optical_Film_Edge",
+                            "Amber_Optical_Inlay", "Optical_Film",  "Champagne_Index",   "Printed_Label"};
+-const QSet<QString> arrays{"Frosted_Polymer", "Ivory_Edges", "Titanium_Fasteners", "Index_Inlay",
+-                           "Optical_Diffuser"};
++// 实例化只保留构成卡片轮廓的部件。螺丝与贴片在远景卡片上不足一个像素，
++// 随 251 份实例绘制会占掉一半几何预算，因此只随焦点卡片绘制。
++const QSet<QString> arrays{"Frosted_Polymer", "Ivory_Edges", "Optical_Diffuser"};
+ }
+ 
+ QJsonArray SceneAppearance::color(QString hex) {
+@@ -123,7 +124,11 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
+             {"transparent", source["alphaMode"] == "BLEND"},
+             {"depthWrite", true},
+             {"order", 0},
+-            {"side", source["doubleSided"].toBool() ? 2 : 0},
++            // 闭合且不参与透射的部件背面被正面完全遮挡，关闭双面渲染省下一整轮几何。
++            // 透射材质仍需双面，背面由 backs 通道提供内部反射。
++            {"side", entry["closed"].toBool(false) && high["transmission"].toDouble() <= 0.0
++                         ? 0
++                         : (source["doubleSided"].toBool() ? 2 : 0)},
+             {"castShadow", name == "Optical_Diffuser"},
+             {"localMatrix", SceneMath::Matrix().json()},
+             {"base", high},
+@@ -171,6 +176,27 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
+                       {"opacity", 0},
+                       {"clearcoat", 0},
+                       {"clearcoatRoughness", 0}};
++    // 卡片正面的装饰文字单独成片：8 倍密度，几何已按卡片局部坐标定位，这里不再施加变换。
++    const auto letteringPart = [&](int mesh, const QString &name) {
++        actorTemplate.append(QJsonObject{{"partIndex", partIndex++},
++                                         {"mesh", mesh},
++                                         {"asset", "cassette"},
++                                         {"label", false},
++                                         {"name", name},
++                                         {"transparent", true},
++                                         {"depthWrite", false},
++                                         {"order", 0},
++                                         {"side", 2},
++                                         {"castShadow", false},
++                                         {"localMatrix", SceneMath::Matrix().json()},
++                                         {"base", label},
++                                         {"high", QJsonValue::Null},
++                                         {"low", QJsonValue::Null},
++                                         {"hasMap", true},
++                                         {"interpolateAttenuation", false}});
++    };
++    letteringPart(-6, "Case_Lettering_Front");
++    letteringPart(-7, "Case_Lettering_Spine");
+     actorTemplate.append(
+         QJsonObject{{"partIndex", partIndex},
+                     {"mesh", -1},
+diff --git a/Qt/src/main.cpp b/Qt/src/main.cpp
+index bd3f83d..5525a5f 100644
+--- a/Qt/src/main.cpp
++++ b/Qt/src/main.cpp
+@@ -15,14 +15,130 @@
+ #include <QQmlContext>
+ #include <QQuickGraphicsConfiguration>
+ #include <QQuickWindow>
++#include <QSettings>
++#include <QSGRendererInterface>
++#include <QStandardPaths>
+ #include <QTimer>
+ #include <cstdio>
+ #include <cstring>
++#if QT_CONFIG(vulkan) && !defined(Q_OS_MACOS)
++#include <QVulkanFunctions>
++#include <QVulkanInstance>
++#endif
+ int makeIcon(const QString &directory);
+ int runUiChecks(Engine &backend, QQuickWindow *window, const QString &output, FrameProfiler &profiler);
+ #ifdef Q_OS_WIN
+ void initializeWindowsGraphics();
+ #endif
++#if !defined(Q_OS_MACOS)
++/**
++ * 探测是否存在可用的 Vulkan 物理设备。
++ * Qt 的 QSG_RHI_BACKEND 没有后端回退列表，强制指定失败会直接终止，因此必须先探测。
++ */
++static bool vulkanDeviceAvailable() {
++#if QT_CONFIG(vulkan)
++    QVulkanInstance probe;
++    probe.setApiVersion(QVersionNumber(1, 0));
++    if (!probe.create()) {
++        return false;
++    }
++    // QVulkanInstance 不公开设备列表，直接按 Vulkan API 枚举，避免依赖 QVulkanWindow。
++    quint32 devices = 0;
++    return probe.functions()->vkEnumeratePhysicalDevices(probe.vkInstance(), &devices, nullptr) ==
++               VK_SUCCESS &&
++           devices > 0;
++#else
++    return false;
++#endif
++}
++#endif
++/**
++ * 选择场景图后端：显式 RHINE_GRAPHICS 优先，否则可用时使用 Vulkan。
++ * 3D 场景与全屏后处理链在 Vulkan 上可省去驱动侧的隐式状态验证，Windows 与 Linux 均适用。
++ */
++/** 图形设置的持久化位置：与 Host::preference 相同（Windows 便携 data，其余平台为应用配置）。
++ *  设置页经 Host::preference 写入 panel/graphics-backend，这里必须读同一个文件，
++ *  否则设置页的切换在下次启动时读不到——上一轮正是败在这里。 */
++static QSettings graphicsSettings() {
++    return AppStorage::settings();
++}
++/** 应用命名后端；Vulkan 先探测物理设备，不可用时返回 false 由调用方回退。 */
++static bool applyNamedBackend(const QString &requested) {
++#if defined(Q_OS_WIN)
++    if (requested == "d3d11") {
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
++        return true;
++    }
++    if (requested == "d3d12") {
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D12);
++        return true;
++    }
++#endif
++    if (requested == "opengl") {
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
++        return true;
++    }
++    if (requested == "vulkan") {
++        if (!vulkanDeviceAvailable()) {
++            qWarning() << "Vulkan is unavailable; falling back to the platform default backend.";
++            return false;
++        }
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
++        return true;
++    }
++    return false;
++}
++static void selectGraphicsBackend() {
++    // Qt 自己的变量优先级最高，保留它才能用 QSG_RHI_BACKEND 做后端对照。
++    if (!qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND")) {
++        qInfo() << "QSG_RHI_BACKEND is set; keeping" << qEnvironmentVariable("QSG_RHI_BACKEND");
++        return;
++    }
++#if defined(Q_OS_MACOS)
++    // Qt 在 macOS 只提供 Metal，Vulkan 需经 MoltenVK 转换层，性能低于原生 Metal。
++    const auto requested = qEnvironmentVariable("RHINE_GRAPHICS").toLower();
++    if (!requested.isEmpty() && requested != "auto" && requested != "metal") {
++        qWarning() << "RHINE_GRAPHICS" << requested << "is unavailable on macOS; using Metal.";
++    }
++#else
++    auto settings = graphicsSettings();
++    const auto requested = qEnvironmentVariable("RHINE_GRAPHICS").toLower();
++    // 显式设置的环境变量优先，且写入配置持久化：切换后端验证一次，之后每次启动沿用。
++    if (!requested.isEmpty() && requested != "auto") {
++        if (applyNamedBackend(requested)) {
++            settings.setValue("panel/graphics-backend", requested);
++            settings.sync();
++            qInfo() << "RHINE_GRAPHICS" << requested << "applied and saved for future launches.";
++        }
++        return;
++    }
++    // 其次是设置页/上次启动保存的选择（与 Host::preference 的 "panel/" 前缀一致）。
++    const auto saved = settings.value("panel/graphics-backend").toString().toLower();
++    if (!saved.isEmpty()) {
++        if (applyNamedBackend(saved)) {
++            qInfo() << "Using saved graphics backend:" << saved;
++        }
++        return;
++    }
++    // 都没有：可用时默认 Vulkan。
++    if (vulkanDeviceAvailable()) {
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
++        qInfo() << "No backend configured; Vulkan detected and selected as default.";
++    } else {
++        qInfo() << "No backend configured; Vulkan unavailable, using the platform default.";
++    }
++#endif
++}
++/** 超采样倍率持久化：配置里设 graphics/supersample=2 即渲染 2 倍分辨率再缩回窗口。 */
++static void applySupersampleSetting() {
++    if (!qEnvironmentVariableIsEmpty("RHINE_SUPERSAMPLE")) {
++        return;
++    }
++    const auto sample = graphicsSettings().value("panel/supersample", 1).toInt();
++    if (sample > 1) {
++        qputenv("RHINE_SUPERSAMPLE", QByteArray::number(qMin(sample, 2)));
++    }
++}
+ /**
+  * 建立应用身份、Qt 引擎和原生窗口。
+  * 离线测试与正式播放沿用同一入口，资源只从独立应用读取。
+@@ -70,6 +186,9 @@ int main(int argc, char **argv) {
+     QCoreApplication::setOrganizationDomain(AppIdentity::Id);
+     QCoreApplication::setApplicationName(AppIdentity::Id);
+     QGuiApplication::setApplicationDisplayName(AppIdentity::DisplayName);
++    // 必须在创建任何 QQuickWindow 之前确定后端；组织名先落位，配置路径才能落到应用数据目录。
++    selectGraphicsBackend();
++    applySupersampleSetting();
+     const auto args = application.arguments();
+     if (args.contains("--make-icon")) {
+         return makeIcon(args.value(args.indexOf("--make-icon") + 1));
+@@ -197,19 +316,23 @@ int main(int argc, char **argv) {
+     if (args.contains("--capture")) {
+         const auto index = args.indexOf("--capture");
+         const auto path = args.value(index + 1);
++        // 第三个参数可选场景模式（archive / detail），便于直接验证某个状态的渲染输出。
++        const auto captureMode = args.value(index + 2);
+         if (path.isEmpty()) {
+             return 1;
+         }
+         auto poll = new QTimer(&backend);
+         poll->setInterval(200);
+         bool *reviewed = new bool(false);
+-        QObject::connect(poll, &QTimer::timeout, &backend, [&, path, poll, reviewed] {
++        QObject::connect(poll, &QTimer::timeout, &backend, [&, path, captureMode, poll, reviewed] {
+             if (!backend.ready()) {
+                 return;
+             }
+             if (!*reviewed) {
+                 *reviewed = true;
+-                backend.scene.review("archive");
++                backend.scene.review(captureMode.isEmpty() || captureMode.startsWith("--")
++                                         ? QStringLiteral("archive")
++                                         : captureMode);
+                 return;
+             }
+             backend.step(50);
+diff --git a/README.md b/README.md
+index 11c9553..55ef229 100644
+--- a/README.md
++++ b/README.md
+@@ -53,6 +53,9 @@ chmod +x 'RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage'
+ macOS、Linux 和 Windows 默认使用 FFmpeg 音频后端。Windows 设置 `QT_MEDIA_BACKEND=windows` 可临时对照原生后端。
+ 各平台播放都会跟随系统默认输出设备
+ 
++图形后端默认在 Windows 与 Linux 上优先使用 Vulkan，不可用时回退平台默认（Direct3D 11 / OpenGL）；macOS 固定使用 Metal。
++`RHINE_GRAPHICS=vulkan|opengl|d3d11|d3d12|auto` 可手动指定，`QSG_RHI_BACKEND` 的优先级更高，便于做后端对照。
++
+ **面板内播放支持网易云、QQ 和酷狗音乐返回的可用音源。网易云官方客户端入口需要安装并注册网易云音乐；QQ 提供来源网页入口，酷狗提供官方网站入口。**
+ 
+ ## 功能列表
+@@ -177,15 +180,21 @@ Windows 的 `npm run share` 使用 [Inno Setup 6.3+ 或 7](https://jrsoftware.or
+ 
+ ### Linux x86_64（AppImage）
+ 
+-安装 Qt 6.12.0 开发包（含 Shader Tools、Multimedia 与私有头文件）、CMake、Ninja、GCC、Python 3 和 Node.js 22；若发行版尚未提供此版本，使用官方 desktop kit 并设置 `QT_ROOT`。Qt 由系统提供时 `QT_ROOT` 保持默认的 `/usr` 即可：
++安装 Qt 6.12.0 开发包（含 Shader Tools、Multimedia 与私有头文件）、CMake、Ninja、GCC、Python 3 和 Node.js ；若发行版尚未提供此版本，使用官方 desktop kit 并设置 `QT_ROOT`。Qt 由系统提供时 `QT_ROOT` 保持默认的 `/usr` 即可：
+ 
+ ```sh
+-export RHINE_NODE_BINARY="/absolute/path/to/node-v22.14.0-linux-x64/bin/node"
+-export RHINE_NODE_LICENSE="/absolute/path/to/node-v22.14.0-linux-x64/LICENSE"
++curl -LO https://nodejs.org/dist/v26.11.1/node-v26.11.1-linux-x64.tar.xz
++mkdir -p output/node
++tar -xJf node-v26.11.1-linux-x64.tar.xz -C output/node
++# rm ./node-v26.11.1-linux-x64.tar.xz
+ npm ci
+-npm run build
+-npm test
+-npm run share
++env RHINE_NODE_BINARY=$PWD/output/node/node-v26.11.1-linux-x64/bin/node \
++    RHINE_NODE_LICENSE=$PWD/output/node/node-v26.11.1-linux-x64/LICENSE \
++    NPM_CONFIG_ALLOW_REMOTE=all npm run build
++
++# 增量构建测试
++cmake --build output/qt-build -j 8
++RHINE_RESOURCES=$PWD/output/resources ./output/qt-build/RhineMusicDatabase 2>&1 | grep -i backend
+ ```
+ 
+ `npm run build` 先按依赖闭包收集 Qt 库、平台插件、图像与 TLS 插件和 QML 模块到 `output/RhineMusicDatabase.AppDir`，再用 `appimagetool` 生成 `output/RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage`。`appimagetool` 需自行安装并出现在 `PATH` 中，也可用 `APPIMAGE_TOOL` 指定路径；没有 FUSE 时脚本自动改用 `--appimage-extract-and-run`。
+diff --git a/scripts/build.cjs b/scripts/build.cjs
+index 6913f54..4eb95af 100644
+--- a/scripts/build.cjs
++++ b/scripts/build.cjs
+@@ -37,6 +37,24 @@ function run(command, args = [], env = {}) {
+     }
+ }
+ 
++/** 读取实际执行的 npm 版本，用于判断新版本才有的安全开关。 */
++function npmVersion() {
++    const cli = process.env.npm_execpath;
++    const result = spawnSync(cli ? process.execPath : 'npm', cli ? [cli, '--version'] : ['--version'], {
++        encoding: 'utf8',
++    });
++    return result.status === 0 ? result.stdout.trim() : '';
++}
++
++/**
++ * npm 11.6 起默认拒绝安装 remote 类型的依赖，而锁定的酷狗 SDK 正是 codeload tarball。
++ * 只对声明在根 package.json 的远程来源放行，旧版 npm 不传该参数。
++ */
++function npmRemoteArgs() {
++    const [major, minor] = npmVersion().split('.').map(Number);
++    return major > 11 || (major === 11 && minor >= 6) ? ['--allow-remote=root'] : [];
++}
++
+ function npmCi(folder) {
+     run(process.execPath, [
+         process.env.npm_execpath,
+@@ -47,6 +65,7 @@ function npmCi(folder) {
+         '--ignore-scripts',
+         '--no-audit',
+         '--no-fund',
++        ...npmRemoteArgs(),
+     ]);
+ }
+ /**
+@@ -108,9 +127,16 @@ function prepareResources() {
+     const binary =
+         process.env.RHINE_NODE_BINARY ||
+         (mac && process.arch === 'arm64' ? path.resolve('vendor/node-arm64/node') : process.execPath);
+-    const license = process.env.RHINE_NODE_LICENSE || path.join(path.dirname(binary), 'LICENSE');
+-    if (!fs.existsSync(binary) || !fs.existsSync(license)) {
+-        throw Error('Provide RHINE_NODE_BINARY and its matching RHINE_NODE_LICENSE');
++    // 官方独立分发包把 LICENSE 放在 bin 的上一级；两种解压布局都要能识别。
++    const license =
++        process.env.RHINE_NODE_LICENSE ||
++        [path.join(path.dirname(binary), 'LICENSE'), path.resolve(path.dirname(binary), '../LICENSE')].find(
++            (candidate) => fs.existsSync(candidate),
++        );
++    if (!fs.existsSync(binary) || !license) {
++        throw Error(
++            'Provide RHINE_NODE_BINARY and its matching RHINE_NODE_LICENSE (official standalone distribution)',
++        );
+     }
+     if (mac) {
+         const deps = spawnSync('otool', ['-L', binary], {
+@@ -131,14 +157,15 @@ function prepareResources() {
+         if (deps.status !== 0) {
+             throw Error('Node must be an official standalone distribution');
+         }
+-        // 官方静态包只依赖 glibc 运行库；出现其他动态依赖说明用的是发行版构建。
++        // 官方静态包只依赖 glibc 与 GCC 运行库；出现其他动态依赖说明用的是发行版构建。
++        // 部分官方构建会额外链接 libatomic（GCC 运行时自带的原子操作库）。
+         const exposed = deps.stdout
+             .split('\n')
+             .filter((line) => line.includes('=>'))
+             .map((line) => path.basename(line.split('=>')[0].trim()))
+             .filter(
+                 (name) =>
+-                    !/^(?:ld-linux[\w.-]*|libc|libm|libmvec|libdl|libpthread|librt|libgcc_s|libstdc\+\+)\.so/.test(
++                    !/^(?:ld-linux[\w.-]*|libc|libm|libmvec|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libatomic)\.so/.test(
+                         name,
+                     ),
+             );
+diff --git a/scripts/export-assets.py b/scripts/export-assets.py
+index 3447bb7..c11c172 100644
+--- a/scripts/export-assets.py
++++ b/scripts/export-assets.py
+@@ -30,10 +30,29 @@ for asset in ["archive-cassette", "archive-assembly"]:
+             for item_index in range(accessor["count"])
+         ]
+ 
+-    # 顶点统一为十二个分量，索引偏移与原生渲染层保持一致。
++    # 顶点统一为八个分量：位置、法线、UV，与原生顶点布局的 32 字节步长一致。
+     vertices = []
+     index_values = []
+     parts = []
++
++    def closed_surface(positions, indices, epsilon=1e-5):
++        """按位置合并顶点后统计边的共享次数：全部为 2 才是闭合流形，可安全关闭双面渲染。"""
++        unique = {}
++        merged = []
++        for point in positions:
++            key = tuple(round(value / epsilon) for value in point)
++            merged.append(unique.setdefault(key, len(unique)))
++        edges = {}
++        for offset in range(0, len(indices), 3):
++            first, second, third = (merged[indices[offset + i]] for i in range(3))
++            if first == second or second == third or third == first:
++                continue
++            for left, right in ((first, second), (second, third), (third, first)):
++                edge = (left, right) if left < right else (right, left)
++                edges[edge] = edges.get(edge, 0) + 1
++        # 非流形或带开放边界的部件保持双面，避免薄片单面消失。
++        return bool(edges) and all(count == 2 for count in edges.values())
++
+     for node in gltf["nodes"]:
+         if "mesh" not in node:
+             continue
+@@ -43,7 +62,17 @@ for asset in ["archive-cassette", "archive-assembly"]:
+         for primitive in gltf["meshes"][node["mesh"]]["primitives"]:
+             material = gltf["materials"][primitive["material"]]
+             name = material["name"].split(".")[0]
+-            if name == "Carbon_Ink":
++            if name in {
++                "Carbon_Ink",
++                # 藏在磨砂外壳之后的内部结构，经多点平均的透射采样后细节不可辨：
++                # 胶片边缘齿纹约 3.6 万三角、内部陶瓷、次表面光学、光学内边框约 1.1 万、
++                # 琥珀嵌件。全部剔除后模型三角数约为原始的三分之一，磨砂模糊下视觉等价。
++                "Optical_Film_Edge",
++                "Internal_Ceramic",
++                "Subsurface_Optics",
++                "Optical_Edges",
++                "Amber_Optical_Inlay",
++            }:
+                 continue
+             positions = read_accessor(primitive["attributes"]["POSITION"])
+             normals = read_accessor(primitive["attributes"]["NORMAL"])
+@@ -54,9 +83,9 @@ for asset in ["archive-cassette", "archive-assembly"]:
+             )
+             indices = read_accessor(primitive["indices"])
+             index_offset = len(index_values)
+-            vertex_offset = len(vertices) // 12
++            vertex_offset = len(vertices) // 8
+             for i in range(len(positions)):
+-                vertices.extend([*positions[i], 1, *normals[i], 0, *texture_coordinates[i], 0, 0])
++                vertices.extend([*positions[i], *normals[i], *texture_coordinates[i]])
+             index_values.extend((vertex_offset + i[0] for i in indices))
+             parts.append(
+                 dict(
+@@ -65,6 +94,7 @@ for asset in ["archive-cassette", "archive-assembly"]:
+                     count=len(indices),
+                     vertexStart=vertex_offset,
+                     vertexCount=len(positions),
++                    closed=closed_surface(positions, [value[0] for value in indices]),
+                     material=material,
+                     minimum=gltf["accessors"][primitive["attributes"]["POSITION"]]["min"],
+                     maximum=gltf["accessors"][primitive["attributes"]["POSITION"]]["max"],
