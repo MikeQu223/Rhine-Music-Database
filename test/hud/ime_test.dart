@@ -417,7 +417,7 @@ void main() {
   });
 
   group('表单字段 rect / 长度 / 输入法提示（Overlay.qml:384-461）', () {
-    test('登录手机号：x 加 14*scale、宽减 208*scale、maximumLength 11、ImhDigitsOnly', () {
+    test('登录手机号：文字靠 14*scale 内边距、宽减 180*scale、maximumLength 11、ImhDigitsOnly', () {
       final TextInputLayout layout = logic.layout(
         TextFieldKind.account,
         const TextInputStageState(
@@ -430,7 +430,9 @@ void main() {
           modalOpacity: 1,
         ),
       );
-      expectRect(layout.rect, const Rect.fromLTWH(57, 218, 296, 27.5));
+      // 矩形就是整条背景（Overlay.qml:380 的 width = parent.width - 180），
+      // 14*scale 由 leftPadding 表达而不是把矩形右移。
+      expectRect(layout.rect, const Rect.fromLTWH(50, 218, 310, 27.5));
       expect(layout.visible, isTrue);
       expect(layout.enabled, isTrue);
       expect(layout.maxLength, 11);
@@ -439,7 +441,7 @@ void main() {
       expect(layout.accessibilityName, '手机号码');
       expect(layout.fontSize, closeTo(9.5, 1e-9));
       expect(layout.fontFamily, isNull);
-      expect(layout.padding, EdgeInsets.zero);
+      expect(layout.padding, const EdgeInsets.symmetric(horizontal: 7));
       expect(layout.textColor, P.s161914);
       expect(layout.hasPlaceholder, isFalse);
       // 背后 Rectangle：登录时右边界让出 180*scale 给「发送验证码」（Overlay.qml:380）。
@@ -461,7 +463,9 @@ void main() {
           modalOpacity: 1,
         ),
       );
-      expectRect(layout.rect, const Rect.fromLTWH(57, 215, 386, 27.5));
+      // 未注入矩形时走 QML 常量：矩形是整条背景，14*scale 由内边距表达。
+      expectRect(layout.rect, const Rect.fromLTWH(50, 215, 400, 27.5));
+      expect(layout.padding, const EdgeInsets.symmetric(horizontal: 7));
       expect(layout.maxLength, 100);
       expect(layout.digitsOnly, isFalse);
       expect(layout.accessibilityName, '歌单名称');
@@ -483,7 +487,7 @@ void main() {
       expect(logic.layout(TextFieldKind.captcha, busy).enabled, isFalse);
     });
 
-    test('验证码：y 541*scale、宽减 28*scale、maximumLength 8、digits+sensitive', () {
+    test('验证码：y 541*scale、整宽、14*scale 内边距、maximumLength 8、digits+sensitive', () {
       final TextInputLayout layout = logic.layout(
         TextFieldKind.captcha,
         const TextInputStageState(
@@ -496,7 +500,8 @@ void main() {
           modalOpacity: 1,
         ),
       );
-      expectRect(layout.rect, const Rect.fromLTWH(57, 273.5, 386, 27.5));
+      expectRect(layout.rect, const Rect.fromLTWH(50, 273.5, 400, 27.5));
+      expect(layout.padding, const EdgeInsets.symmetric(horizontal: 7));
       expect(layout.maxLength, 8);
       expect(layout.digitsOnly, isTrue);
       // Qt.ImhSensitiveData（Overlay.qml:457）：关联想/个性化学习，但**不遮挡**文本。

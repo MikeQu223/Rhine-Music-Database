@@ -49,6 +49,26 @@ enum TextInputContainer {
 /// 表单里的两个按钮（与输入框同属 formFields，Overlay.qml:408-434、462-483）。
 enum FormButtonKind { sendCode, submit }
 
+/// 输入框的横向内边距（舞台单位，绘制时乘 stageScale）——全部字面量的唯一出处。
+///
+/// Qt 只给两个位置声明了 padding：检索框 `Overlay.qml:620-621` 的 18/14，
+/// 手机号与验证码 `Overlay.qml:505-506`、`:561-562` 的 14/14。其余框（设置项编辑、
+/// playlist-form）没有声明，靠矩形本身内缩，这里保持 0。
+///
+/// 竖屏的短信两框原先直译成 `EdgeInsets.zero`：横屏的 14 由矩形起点表达，
+/// 竖屏的矩形是 HUD 画出来的整框，于是文字贴着框左边线。竖屏改由宿主注入
+/// [TextInputStageState.formFieldInset]（= 14 网格折成舞台单位），两类版式共用本表。
+class TextInputMetrics {
+  const TextInputMetrics._();
+
+  /// 检索框（Overlay.qml:620-621）。
+  static const double searchLeft = 18;
+  static const double searchRight = 14;
+
+  /// 手机号 / 验证码（Overlay.qml:505-506、:561-562）。
+  static const double formInset = 14;
+}
+
 /// state 的本地投影：只取本层需要的键。字段名与 Qt/src/NativeHud.cpp:175-221 的 state() 键
 /// 逐字一致，不新增真相，也不解析 wire envelope。
 class TextInputStageState {
@@ -86,6 +106,7 @@ class TextInputStageState {
     this.formCaptchaRect,
     this.formSubmitRect,
     this.formButtonsExternal = false,
+    this.formFieldInset,
     this.formInitialText,
     this.formIdentity,
     this.formInputFormatters,
@@ -125,6 +146,7 @@ class TextInputStageState {
     this.formCaptchaRect,
     this.formSubmitRect,
     this.formButtonsExternal = false,
+    this.formFieldInset,
     this.formInitialText,
     this.formIdentity,
     this.formInputFormatters,
@@ -224,6 +246,12 @@ class TextInputStageState {
   /// `kPortraitLoginSendCodeAction` / `kPortraitLoginSubmitAction` 交回本层执行。
   /// 两边同画的结果是灰色 QML 小按钮叠在琥珀大按钮上（真机 e3 截图底部那条灰带）。
   final bool formButtonsExternal;
+
+  /// 可选：手机号 / 验证码框的横向内边距（舞台单位，绘制时乘 stageScale）。
+  ///
+  /// 横屏的 14 已由矩形起点表达（见 [TextInputMetrics.formInset]），只有竖屏需要：
+  /// HUD 画出的框就是矩形本身，文字必须靠内边距离开左边线。空 = 走横屏口径。
+  final double? formFieldInset;
 
   /// 可选：playlist-form 的初始文本。null 表示不启用 playlist-form 的初值语义，
   /// 仍按既有 onVisibleChanged 清空；非 null（含空串）时变可见/表单身份变化会写入该值。
@@ -585,8 +613,11 @@ class TextInputOverlayLogic {
       sensitive: false,
       // Overlay.qml:539
       accessibilityName: name,
-      // Overlay.qml:523-524
-      padding: EdgeInsets.only(left: 18 * s, right: 14 * s),
+      // Overlay.qml:620-621（值见 [TextInputMetrics]）
+      padding: EdgeInsets.only(
+        left: TextInputMetrics.searchLeft * s,
+        right: TextInputMetrics.searchRight * s,
+      ),
       // Overlay.qml:553-561
       placeholder: name,
       placeholderColor: visible
@@ -605,15 +636,19 @@ class TextInputOverlayLogic {
     final dark = state.dark;
     final login = state.loginMode;
     final formWidth = (state.inputWidth ?? 0) * s;
-    // Overlay.qml:387-390。playlist-form 由宿主注入真实表单矩形；登录路径保持原值。
-    final Rect rect = state.formFieldRect == null
-        ? Rect.fromLTWH(
-            ((state.inputX ?? 0) + 14) * s,
+    // Overlay.qml:387-390：矩形就是整条背景（横屏 x=inputX、宽 login 时让出 180 给
+    // 发送验证码按钮），文字靠 padding 离开左右边线，与 QML 的 anchors.fill + leftPadding
+    // 同构。playlist-form 由宿主注入已内缩 12 的矩形，内边距保持 0，避免二次内缩。
+    final bool injected = state.formFieldRect != null;
+    final Rect rect = injected
+        ? _scaledRect(state.formFieldRect!, s)
+        : Rect.fromLTWH(
+            (state.inputX ?? 0) * s,
             (state.modalOffset + 430) * s,
-            math.max(0.0, formWidth - (login ? 208 : 28) * s),
+            math.max(0.0, formWidth - (login ? 180 : 0) * s),
             55 * s,
-          )
-        : _scaledRect(state.formFieldRect!, s);
+          );
+    final EdgeInsets padding = _formFieldPadding(state, s, injected: injected);
     return TextInputLayout(
       kind: TextFieldKind.account,
       // Overlay.qml:357 的容器可见性
@@ -644,7 +679,7 @@ class TextInputOverlayLogic {
       sensitive: false,
       // Overlay.qml:398
       accessibilityName: state.modal == 'playlist-form' ? '歌单名称' : '手机号码',
-      padding: EdgeInsets.zero,
+      padding: padding,
       // Overlay.qml:377-383：整行背景；登录时右让 180*s 给发送验证码按钮。
       // 竖屏由 HUD 画布画这层（`_paintSmsBranch` 的 c.fill + c.border），再画一次会把
       // HUD 的描边盖掉，且按 QML 常量落位时会错到别行去。
@@ -658,13 +693,30 @@ class TextInputOverlayLogic {
                 : Rect.fromLTWH(
                     (state.inputX ?? 0) * s,
                     (state.modalOffset + 430) * s,
-                    math.max(0.0, login ? formWidth - 180 * s : formWidth),
+                    math.max(0.0, formWidth - (login ? 180 : 0) * s),
                     55 * s,
                   ),
         color: dark ? const Color(0xFF30312B) : const Color(0xFFD9D8CE),
         opacity: _clampOpacity(state.modalOpacity),
       ),
     );
+  }
+
+  /// 手机号 / 验证码的横向内边距：竖屏由宿主给 [TextInputStageState.formFieldInset]，
+  /// 横屏走 QML 声明的 14，实例矩形已内缩的路径（playlist-form）保持 0。
+  EdgeInsets _formFieldPadding(
+    TextInputStageState state,
+    double s, {
+    required bool injected,
+  }) {
+    final double? inset = state.formFieldInset;
+    if (inset != null) {
+      return EdgeInsets.symmetric(horizontal: inset * s);
+    }
+    if (injected) {
+      return EdgeInsets.zero;
+    }
+    return EdgeInsets.symmetric(horizontal: TextInputMetrics.formInset * s);
   }
 
   Rect _scaledRect(Rect rect, double s) => Rect.fromLTWH(
@@ -688,9 +740,9 @@ class TextInputOverlayLogic {
       rect: state.formCaptchaRect != null
           ? _scaledRect(state.formCaptchaRect!, s)
           : Rect.fromLTWH(
-              ((state.inputX ?? 0) + 14) * s,
+              (state.inputX ?? 0) * s,
               (state.modalOffset + 541) * s,
-              math.max(0.0, formWidth - 28 * s),
+              math.max(0.0, formWidth),
               55 * s,
             ),
       // Overlay.qml:453
@@ -710,7 +762,7 @@ class TextInputOverlayLogic {
       sensitive: true,
       // Overlay.qml:458
       accessibilityName: '短信验证码',
-      padding: EdgeInsets.zero,
+      padding: _formFieldPadding(state, s, injected: state.formCaptchaRect != null),
       // Overlay.qml:435-442：整行背景。竖屏同 account：HUD 画布已画底与描边。
       backdrop: state.formButtonsExternal
           ? null
