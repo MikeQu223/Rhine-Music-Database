@@ -85,6 +85,7 @@ class TextInputStageState {
     this.formFieldBackdropRect,
     this.formCaptchaRect,
     this.formSubmitRect,
+    this.formButtonsExternal = false,
     this.formInitialText,
     this.formIdentity,
     this.formInputFormatters,
@@ -123,6 +124,7 @@ class TextInputStageState {
     this.formFieldBackdropRect,
     this.formCaptchaRect,
     this.formSubmitRect,
+    this.formButtonsExternal = false,
     this.formInitialText,
     this.formIdentity,
     this.formInputFormatters,
@@ -213,6 +215,15 @@ class TextInputStageState {
 
   /// 可选：playlist-form 的提交按钮矩形（stage 单位）。null 时保持既有登录按钮几何。
   final Rect? formSubmitRect;
+
+  /// 表单按钮（发送验证码 / 提交）由 HUD 自己画，输入层不得再画一份。
+  ///
+  /// 横屏的 Overlay 是**唯一**绘制者（Overlay.qml:408-434、462-483），Qt 面板不画按钮；
+  /// 竖屏相反：`portrait_pages_login.dart` 的 `_paintSmsBranch` 用 HUD 画布画出
+  /// 「发送验证码」文字命中区与整宽琥珀「登录 →」，再把按下转成
+  /// `kPortraitLoginSendCodeAction` / `kPortraitLoginSubmitAction` 交回本层执行。
+  /// 两边同画的结果是灰色 QML 小按钮叠在琥珀大按钮上（真机 e3 截图底部那条灰带）。
+  final bool formButtonsExternal;
 
   /// 可选：playlist-form 的初始文本。null 表示不启用 playlist-form 的初值语义，
   /// 仍按既有 onVisibleChanged 清空；非 null（含空串）时变可见/表单身份变化会写入该值。
@@ -635,7 +646,11 @@ class TextInputOverlayLogic {
       accessibilityName: state.modal == 'playlist-form' ? '歌单名称' : '手机号码',
       padding: EdgeInsets.zero,
       // Overlay.qml:377-383：整行背景；登录时右让 180*s 给发送验证码按钮。
-      backdrop: TextInputBackdrop(
+      // 竖屏由 HUD 画布画这层（`_paintSmsBranch` 的 c.fill + c.border），再画一次会把
+      // HUD 的描边盖掉，且按 QML 常量落位时会错到别行去。
+      backdrop: state.formButtonsExternal
+          ? null
+          : TextInputBackdrop(
         rect: state.formFieldBackdropRect != null
             ? _scaledRect(state.formFieldBackdropRect!, s)
             : state.formFieldRect != null
@@ -696,17 +711,19 @@ class TextInputOverlayLogic {
       // Overlay.qml:458
       accessibilityName: '短信验证码',
       padding: EdgeInsets.zero,
-      // Overlay.qml:435-442：整行背景。
-      backdrop: TextInputBackdrop(
-        rect: Rect.fromLTWH(
-          (state.inputX ?? 0) * s,
-          (state.modalOffset + 541) * s,
-          math.max(0.0, formWidth),
-          55 * s,
-        ),
-        color: dark ? const Color(0xFF30312B) : const Color(0xFFD9D8CE),
-        opacity: _clampOpacity(state.modalOpacity),
-      ),
+      // Overlay.qml:435-442：整行背景。竖屏同 account：HUD 画布已画底与描边。
+      backdrop: state.formButtonsExternal
+          ? null
+          : TextInputBackdrop(
+              rect: Rect.fromLTWH(
+                (state.inputX ?? 0) * s,
+                (state.modalOffset + 541) * s,
+                math.max(0.0, formWidth),
+                55 * s,
+              ),
+              color: dark ? const Color(0xFF30312B) : const Color(0xFFD9D8CE),
+              opacity: _clampOpacity(state.modalOpacity),
+            ),
     );
   }
 
@@ -777,6 +794,23 @@ class TextInputOverlayLogic {
     final s = state.stageScale;
     final login = state.loginMode;
     final formWidth = (state.inputWidth ?? 0) * s;
+    if (state.formButtonsExternal) {
+      // 竖屏：按钮由 HUD 画布画（琥珀整宽「登录 →」与右侧「发送验证码」），按下经
+      // `kPortraitLoginSendCodeAction` / `kPortraitLoginSubmitAction` 转回 `_activateButton`。
+      // 本层只保留字段与语义，不再叠一份灰绿小按钮。
+      return FormButtonLayout(
+        kind: kind,
+        visible: false,
+        enabled: false,
+        rect: Rect.zero,
+        color: const Color(0xFF777B60),
+        opacity: 0,
+        label: '',
+        labelColor: const Color(0xFFF0EEE5),
+        fontSize: 14 * s,
+        accessibilityName: kind == FormButtonKind.sendCode ? '发送短信验证码' : '提交表单',
+      );
+    }
     switch (kind) {
       case FormButtonKind.sendCode:
         // Overlay.qml:414
@@ -1056,6 +1090,15 @@ class TextInputOverlay extends StatefulWidget {
 }
 
 class TextInputOverlayState extends State<TextInputOverlay> {
+  /// 宿主点中 HUD 画出来的表单按钮时，把这一下交给输入层自己执行。
+  ///
+  /// 为什么必须走这里：验证码登录的两个按钮在**竖屏 HUD 命令流**里只是命中区
+  /// （`portrait_pages_login.dart` 的 `c.hit(...)` / `c.button(...)`），而手机号与
+  /// 验证码文本只存在本层的 `TextEditingController` 里。宿主拿不到账号串，
+  /// 所以动作处理器只能把「按下」转发回来，由本层读真实文本再调端口
+  /// （与 `_activateButton` 的 QML MouseArea.onClicked 同一入口）。
+  void activateFormButton(FormButtonKind kind) => _activateButton(kind);
+
   /// 宿主点中 HUD 画出来的输入框时把焦点交给对应文本域：HUD 的矩形与输入层的命中面
   /// 各有来源，点在框里可能落在空白上。
   void focusKind(TextFieldKind kind) {

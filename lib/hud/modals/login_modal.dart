@@ -35,6 +35,7 @@
 /// [LoginState] snapshot and nothing else.
 library;
 
+import 'package:qr/qr.dart';
 import 'package:rhine_music_database/domain/account/login_controller.dart' show LoginState;
 import 'package:rhine_music_database/hud/modals/modal_shell.dart';
 import 'package:rhine_music_database/hud/pages/chrome.dart';
@@ -270,10 +271,16 @@ final class LoginModal {
     if (state.qrImage.isNotEmpty) {
       hudOp(body.sink, <Object?>['image', state.qrImage, boxLeft + 12, boxTop + 12, box - 24, box - 24]);
     } else if (state.qrText.isNotEmpty) {
-      final List<String> lines = _wrap(state.qrText, box - 24, 11);
-      final int visible = lines.length > 12 ? 12 : lines.length;
-      for (int index = 0; index < visible; index++) {
-        hudText(body.sink, lines[index], boxLeft + 12, boxTop + 12 + index * 16, 11, dark: dark);
+      // Qt 这里是 `host->qr(text)`（Qt/src/MusicAccount.cpp:606-607）——宿主自己把
+      // 登录串编码成二维码再当图像画，不是把 URL 当文字铺在框里。插件平台只回
+      // `qrText`（`qrImage` 恒空），所以这一支必须真的编码，否则横屏永远只看到
+      // 一串网址和空框。编码失败（串过长等）才退回逐行文字，如实降级。
+      if (!_paintQrModules(body, boxLeft + 12, boxTop + 12, box - 24)) {
+        final List<String> lines = _wrap(state.qrText, box - 24, 11);
+        final int visible = lines.length > 12 ? 12 : lines.length;
+        for (int index = 0; index < visible; index++) {
+          hudText(body.sink, lines[index], boxLeft + 12, boxTop + 12 + index * 16, 11, dark: dark);
+        }
       }
     }
 
@@ -291,6 +298,57 @@ final class LoginModal {
       _button(body, '重新生成二维码', left, y + 626, 260, 40, 'music:qr', 15);
     } else {
       hudText(body.sink, cooldownLabel, left, y + 636, 15, dark: dark);
+    }
+  }
+
+  /// 把 [LoginState.qrText] 编码成二维码并逐模块填色，成功返回 true。
+  ///
+  /// Qt 走 `Host::qr(text)` → `platformQR(text)`（Qt/src/Host.cpp:2354-2358），
+  /// 渲染出的是一张真二维码图像；Flutter 侧没有宿主 QR 平台能力，
+  /// 用 `package:qr` 在 Dart 里做同一件事：墨色模块铺在弹层底色上。
+  bool _paintQrModules(ModalShellBody body, double left, double top, double size) {
+    final String data = state.qrText;
+    if (data.isEmpty || size <= 0) {
+      return false;
+    }
+    try {
+      final QrCode code = QrCode(
+        payload: QrPayload.fromString(data),
+        errorCorrectLevel: QrErrorCorrectLevel.medium,
+      );
+      final QrImage image = QrImage(code);
+      final int count = image.moduleCount;
+      if (count <= 0) {
+        return false;
+      }
+      // 静区（quiet zone）留在方框内：Qt 的 platformQR 也留白边，否则扫码器读不到定位角。
+      const double inset = 12;
+      final double usable = size - inset * 2;
+      if (usable <= 0) {
+        return false;
+      }
+      final double cell = usable / count;
+      final double originX = left + inset;
+      final double originY = top + inset;
+      for (int row = 0; row < count; row++) {
+        for (int col = 0; col < count; col++) {
+          if (!image.isDark(row, col)) {
+            continue;
+          }
+          // `+.2` 消除相邻模块之间的浮点缝隙（与竖屏 portrait_pages_login.dart 同口径）。
+          hudFill(
+            body.sink,
+            hudInk(dark),
+            originX + col * cell,
+            originY + row * cell,
+            cell + .2,
+            cell + .2,
+          );
+        }
+      }
+      return true;
+    } on Object {
+      return false;
     }
   }
 

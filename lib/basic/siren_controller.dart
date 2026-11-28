@@ -2421,6 +2421,30 @@ class BasicController extends ChangeNotifier
       return;
     }
     if (_phase == BasicPhase.detail) {
+      // 歌手页在 Qt 里是一个**目录**（`ResponsiveHudPages.cpp:356` 的
+      // `m.kind == "artist" ? "热门曲目"` 就在目录内页 painter 里），打开时
+      // `modeRequested("archive")`，所以 Qt `back` 走的是 `leaveDirectory()`
+      // （`NativeHudController.cpp:967-982` 的 `frame["mode"] != "detail"` 分支），
+      // 目录直接置空、回到曲库列表。Flutter 侧把它建模成 detail 页（`_phase = detail`
+      // ＋ `_directory = artist`），若只清 `_album`、把 phase 设回 library，会留下
+      // 一个 phase 是 library、directory 还是歌手的错位状态：HUD 一边按
+      // `directory != null` 画目录内页（歌手的热门曲目列表），一边用户以为已经回到
+      // 曲库——这正是「返回没回到上一页」的症状。所以歌手目录必须在这条分支就退出。
+      if (_directory?.kind == 'artist') {
+        final BasicDirectory? parent = _leaveDirectory(restore: true);
+        // 目录退到根之后这个页面不再是详情页：不改相位就会停在「phase=detail +
+        // directory=null」，HUD 那条 `detail && directory.kind == 'artist'` 判据
+        // 落空、却又因为 phase 仍是 detail 而按歌曲详情页骨架画——比原来更错位。
+        _phase = BasicPhase.library;
+        _loading = false;
+        _error = '';
+        _listPosition = _rowOfSelection(_selection).toDouble();
+        _status = parent != null
+            ? '$sirenReturnedPrefix${parent.title}'
+            : '$sirenReturnedPrefix$providerName';
+        _publish();
+        return;
+      }
       ++_detailGeneration;
       ++_songGeneration;
       _album = null;
@@ -2440,6 +2464,14 @@ class BasicController extends ChangeNotifier
       final BasicDirectory? parent = _leaveDirectory(restore: true);
       _loading = false;
       _error = '';
+      // 从「歌手页 → 某张专辑」再返回时，父目录还是歌手目录：歌手页在 Flutter 侧
+      // 建模成 `phase == detail && directory.kind == 'artist'`（见 [artistPageActive]），
+      // 所以恢复歌手目录后必须把 phase 一并退回 detail，否则 HUD 只会按
+      // `directory != null` 画成一条目录内页，歌手的两个 tab（热门曲目 / 专辑）
+      // 与封面卡整块消失，看起来就像「返回回到了另一页」。
+      if (parent != null && parent.kind == 'artist') {
+        _phase = BasicPhase.detail;
+      }
       _status = parent != null
           ? '$sirenReturnedPrefix${parent.title}'
           : '$sirenReturnedPrefix$providerName';
@@ -2735,6 +2767,25 @@ class BasicController extends ChangeNotifier
     }
 
     _showSourceLane(lane);
+  }
+
+  /// 退出登录（Qt `MusicAccount::logout`，Qt/src/MusicAccount.cpp:670-717）的曲库侧。
+  ///
+  /// 与 [resetForProviderSwitch] 分开：换平台是「新来源 + 旧来源凭据保留」，退出登录是
+  /// 「同一来源但账号没了」。两者都要清空的恰好是同一批**账号相关内容**——服务端列、
+  /// 历史、目录、详情层——所以这里直接复用那一份清理，不另写一份容易分叉的清单。
+  /// 播放队列不清（Qt logout 的 `stopPlayback` 只是停播，队列由 UI 层按需处理）。
+  void logoutAccount() {
+    if (_disposed) {
+      return;
+    }
+    resetForProviderSwitch(_laneColumns);
+    // 账号令牌之外的「我是谁」也要断：服务端 liking 状态读 [_serverLikedIds]，
+    // 留着会让新登录的账号继承上一个账号的喜欢标记。
+    _serverLikedIds = <String>{};
+    // 播放历史是账号私有（Qt 在同一处 `clearPlayHistory` + `play-history = "[]"`）。
+    _player.clearHistory();
+    _publish();
   }
 
   /// 切平台后把视图状态归零（Qt `MusicAccount::choose`）：selectedLane 回 0、searchKind 回
