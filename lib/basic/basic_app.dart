@@ -3436,6 +3436,21 @@ class _BasicShellState extends State<_BasicShell>
         _setModal('');
         return;
       }
+      // 关登录页要真的把这次会话作废（Qt `NativeHudController.cpp:161-163`：
+      // `modal == "login"` 时 `closeModal()` 直接调 `m_music->cancelLogin()`）。
+      // Qt 的 `cancelLogin()`（`Qt/src/MusicAccount.cpp:374-393`）干三件事：
+      // `++m_loginGeneration` 让在飞的轮询失效、`bumpEpoch()` 让待发请求作废、
+      // 清 `qrKey`/`qr`。控制器里的 [LoginController.cancel] 就是它的镜像；
+      // [LoginController.close] 只把 `_closed` 置真，**不 bump 代数也不清 token**，
+      // 单靠它会让用户按返回后、二维码轮询仍把结果写回状态（下次进登录页
+      // 立刻显示上一轮扫到的账号）。所以先 cancel 再 close。
+      if (_modal == 'login') {
+        final LoginController? login = _loginController;
+        if (login != null) {
+          unawaited(login.cancel());
+          login.close();
+        }
+      }
       _setModal('');
       return;
     }

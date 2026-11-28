@@ -1055,6 +1055,12 @@ class BasicHudFrame {
       final PortraitCommentsLayout commentsLayout = paintPortraitCommentsPage(
         canvas,
         model: comments,
+        // Qt 里评论页的返回不是 close-modal：`ResponsiveHudLayout.cpp:207-218`
+        // 在 `!home && modal.isEmpty()` 时把它改写成 `music:comments-close`
+        // （竖屏 commentsMode 是 m_music 上的开关，不属于 modal 栈）。
+        // 宿主 `basic_app.dart:5142` 两个动作都接，但走 Qt 的动作名才能对上
+        // 真值（close-modal 在评论页还会顺带跑一遍弹层收尾）。
+        backAction: 'music:comments-close',
         scroll: commentsScroll,
       );
       BasicHudFrame._portraitCommentsMaxScroll = commentsLayout.maximumScroll;
