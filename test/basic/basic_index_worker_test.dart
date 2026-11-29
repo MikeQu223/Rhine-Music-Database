@@ -939,6 +939,43 @@ void main() {
       await pool.close();
     });
 
+    test('batch pool propagates a build error when the whole batch throws',
+        () async {
+      // 生产池走的就是 batch 单位，所以这里的错误契约必须和 lane 单位一致：
+      // executor 抛错 = Future error（调用方记 failed），不是可重试的 null。
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.testBatch(
+        maxWorkers: 1,
+        executor: (BasicLaneIndexBatchRequest request) async {
+          throw StateError('batch 挂了');
+        },
+      );
+      await expectLater(
+        pool.build(_input(77, <BasicViewState>[_songLane(), _albumLane()])),
+        throwsA(isA<StateError>()),
+      );
+      expect(pool.activeJobs, 0, reason: '失败后不得继续占 active');
+      expect(pool.queuedJobs, 0);
+      await pool.close();
+    });
+
+    test('batch pool treats a mismatched lane count as an error, not null',
+        () async {
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.testBatch(
+        maxWorkers: 1,
+        // 回执少一条 lane：worker 坏了，不是「没排上」。
+        executor: (BasicLaneIndexBatchRequest request) async =>
+            <BasicLaneIndex>[
+              for (var lane = 0; lane < request.lanes.length - 1; lane += 1)
+                request.lanes[lane].build(),
+            ],
+      );
+      await expectLater(
+        pool.build(_input(78, <BasicViewState>[_songLane(), _albumLane()])),
+        throwsA(isA<StateError>()),
+      );
+      await pool.close();
+    });
+
     test('close resolves pending builds and is idempotent', () async {
       final _GatedExecutor executor = _GatedExecutor();
       final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(

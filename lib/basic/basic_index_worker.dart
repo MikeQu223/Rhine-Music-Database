@@ -531,7 +531,16 @@ final class BasicLibraryIndexPool {
       _active -= 1;
       final _BuildRecord record = job.record;
       if (lanes.length != job.request.lanes.length) {
-        _failBuild(record);
+        // 回执 lane 数与请求不符 = worker 坏了，不是「这次没排上」：
+        // 同样以错误收尾，好让调用方记成 failed 而不是当成可重试的 null。
+        _failBuild(
+          record,
+          StateError(
+            'index worker 回执 lane 数不符：'
+            '${lanes.length} / ${job.request.lanes.length}',
+          ),
+          StackTrace.current,
+        );
       } else {
         for (var ordinal = 0; ordinal < lanes.length; ordinal += 1) {
           record.lanes[ordinal] = lanes[ordinal];
@@ -542,8 +551,9 @@ final class BasicLibraryIndexPool {
       _pump();
     }, onError: (Object error, StackTrace stackTrace) {
       _active -= 1;
-      // 整批失败 = 整份 build 失败：半份索引不可发布。
-      _failBuild(job.record);
+      // 整批失败 = 整份 build 失败：半份索引不可发布。生产路径走这里，
+      // 所以错误契约必须与 lane 单位一致：错误传播，不是 null。
+      _failBuild(job.record, error, stackTrace);
       _pump();
     });
   }
