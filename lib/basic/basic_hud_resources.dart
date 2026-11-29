@@ -504,4 +504,12 @@ class BasicGlyphPorts
   /// HUD image 命令的像素来源：真实专辑封面（[BasicCoverImages] 按 URL 缓存）。
   /// 端口没接上时仍返回 null——页面画空槽，不画假图。
   ui.Image? imageFor(String key) => covers?.imageFor(key);
+
+  /// 预热一批封面 URL（当前屏之外的相邻行），不等待结果。
+  ///
+  /// 与 [imageFor] 的分工：这一帧**要画**的图仍由 [imageFor] 以 visible 优先级
+  /// 取（命中在飞集合时还会提权）；这里只把下一屏的邻居排进 prefetch 队列，
+  /// 真滚到它时 [imageFor] 会把它提成 visible。[BasicCoverImages.prime] 自己
+  /// 会跳过已缓存/已在飞/已拉黑的 URL，所以重复调用不会重复排队。
+  void primeImages(Iterable<String> urls) => covers?.prime(urls, prefetch: true);
 }

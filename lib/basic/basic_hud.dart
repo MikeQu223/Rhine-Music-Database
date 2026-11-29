@@ -157,6 +157,42 @@ final class _MappedReadOnlyList<S, T> extends ListBase<T> {
 
 /// 一帧的扁平命令流 + 命中集合。绘制（HudStagePainter）与命中（HitLayer）
 /// 消费同一份，禁止各自再推导坐标。
+/// 相邻行封面预热的方向追踪器（HUD 一侧，纯状态，不碰几何也不碰网络）。
+///
+/// 方向**只**由同一页自己的滚动量按相邻两次采样的差推导：
+///   * `1` = 向下滚（内容上移），该读**下**一行；
+///   * `-1` = 向上滚，该读**上**一行；
+///   * `0` = 不动 / 没有可比的前值，谁也不抢读。
+///
+/// [identity] 把「同一页同一段内容」绑起来：模态页、tab、lane、网格列数
+/// 任一变化都换 identity，追踪器于是把前值丢掉重新落种。否则「切页后
+/// scroll 归零」会被算成一次向上滚，反手把上一行预取进来（越界噪声）。
+/// 主库的行号（`listPosition`）不参与：它与像素滚动量单位不同，混用会读错行。
+///
+/// 单侧邻居的挑选（`index ± 1` 还是 `index ± columns`）由宿主按自己的网格
+/// 几何决定，本类不猜列数。
+class BasicPrefetchDirection {
+  String? _identity;
+  double? _mark;
+
+  /// 当前方向的符号（-1/0/1）；[scroll] 是这一页自己的像素滚动量。
+  int sample({required String identity, required double scroll}) {
+    final double? previous = _identity == identity ? _mark : null;
+    _identity = identity;
+    _mark = scroll;
+    if (previous == null || scroll == previous) {
+      return 0;
+    }
+    return scroll > previous ? 1 : -1;
+  }
+
+  /// 丢掉全部状态（离开这一页/回到初始态时用）。
+  void reset() {
+    _identity = null;
+    _mark = null;
+  }
+}
+
 class BasicHudFrame {
 
   BasicHudFrame({

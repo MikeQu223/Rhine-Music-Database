@@ -3,10 +3,15 @@
 // 列表拖动期间每次 move 都发连续条目位置；抬手仍只走 onLibraryScroll。
 // 本文件只证明 HUD 这一侧在抬手前多次回调。
 
+import 'dart:async';
+import 'dart:isolate';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/basic_hud.dart';
 import 'package:rhine_music_database/basic/basic_hud_resources.dart';
+import 'package:rhine_music_database/basic/basic_art_cache.dart';
+import 'package:rhine_music_database/basic/basic_cover_images.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
 import 'package:rhine_music_database/hud/input/hit_layer.dart';
 import 'package:rhine_music_database/hud/protocol/hud_command.dart' show HudCommand, HudText, decodeHudCommands;
@@ -312,7 +317,62 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('横屏列表拖动：抬手前连续发 ENTRY 位置，抬手才提交 onLibraryScroll',
+  group('相邻行封面预热', () {
+  test('方向只由同一页相邻两次滚动量决定，换 identity 不算反向滚动', () {
+    final BasicPrefetchDirection direction = BasicPrefetchDirection();
+    expect(direction.sample(identity: 'discover:tab:a', scroll: 0), 0,
+        reason: '第一次采样没有可比的前值，不该猜方向');
+    expect(direction.sample(identity: 'discover:tab:a', scroll: 240), 1,
+        reason: '向下滚 → 读下一行');
+    expect(direction.sample(identity: 'discover:tab:a', scroll: 240), 0,
+        reason: '同一滚动量不是方向');
+    expect(direction.sample(identity: 'discover:tab:a', scroll: 120), -1,
+        reason: '向上滚 → 读上一行');
+    // 切页/切 tab/切 lane：identity 换了，归零不能算成「向上滚」。
+    expect(direction.sample(identity: 'discover:tab:b', scroll: 0), 0,
+        reason: '换页后首帧必须重新落种，否则会去读上一行');
+    expect(direction.sample(identity: 'discover:tab:b', scroll: 90), 1);
+    direction.reset();
+    expect(direction.sample(identity: 'discover:tab:b', scroll: 0), 0,
+        reason: 'reset 之后同样要重新落种');
+  });
+
+  test('primeImages 用 prefetch 排队，同一批/跨帧重复的 URL 只排一次', () async {
+    final _RecordingArtWorker worker = _RecordingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+
+    ports.primeImages(<String>['https://a/1.jpg', 'https://a/2.jpg', 'https://a/1.jpg']);
+    await _settleArtQueue();
+    expect(worker.requests, <String>['https://a/1.jpg', 'https://a/2.jpg'],
+        reason: '同一批里的重复 URL 只排一次');
+    expect(worker.priorities, everyElement(BasicArtRequestPriority.prefetch),
+        reason: '相邻行是预热，不能抢可见请求的位置');
+
+    // 滚一帧后又算到同一批：还要排队就会被 worker 记成第二次请求。
+    ports.primeImages(<String>['https://a/1.jpg', 'https://a/2.jpg']);
+    await _settleArtQueue();
+    expect(worker.requests, <String>['https://a/1.jpg', 'https://a/2.jpg'],
+        reason: '跨帧重复的相邻行必须去重');
+
+    // 真要画的那张仍走 imageFor，并且把在飞的预热提成 visible。
+    ports.imageFor('https://a/1.jpg');
+    expect(worker.promoted, <String>['https://a/1.jpg'],
+        reason: '可见查询必走 imageFor，不能靠 prime 冒充');
+    covers.dispose();
+    await cache.close();
+  });
+});
+
+testWidgets('横屏列表拖动：抬手前连续发 ENTRY 位置，抬手才提交 onLibraryScroll',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1;
@@ -561,4 +621,52 @@ void main() {
     await gesture.up();
     await tester.pump();
   });
+}
+
+/// 记录请求 URL 与优先级的封面 worker 替身（不触网、不落盘）。
+///
+/// 请求**挂着不完成**：真实场景里相邻行的预热要么还在队列里、要么正在下载，
+/// 这期间重复预热必须合并（真失败了才允许重试，不在本用例的验证范围）。
+class _RecordingArtWorker implements BasicArtCacheWorker {
+  final List<String> requests = <String>[];
+  final List<BasicArtRequestPriority> priorities = <BasicArtRequestPriority>[];
+  final List<String> promoted = <String>[];
+  final Map<String, Completer<String?>> _held = <String, Completer<String?>>{};
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) {
+    requests.add(url);
+    priorities.add(priority);
+    final Completer<String?> held = Completer<String?>();
+    _held[url] = held;
+    return held.future;
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) async => null;
+
+  @override
+  void promote(String url) {
+    promoted.add(url);
+  }
+
+  @override
+  Future<void> close() async {
+    for (final Completer<String?> held in _held.values) {
+      if (!held.isCompleted) {
+        held.complete(null);
+      }
+    }
+    _held.clear();
+  }
+}
+
+Future<void> _settleArtQueue() async {
+  for (int i = 0; i < 16; i += 1) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
