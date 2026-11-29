@@ -3141,6 +3141,27 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (oldWidget.trackListMode != widget.trackListMode) {
       _trackListMode = widget.trackListMode;
     }
+    // 资料库列表换了代次：本地的拖动窗口（[_dragPosition]）属于**旧**的一列，
+    // 继续画它就是拿旧行号冒充新列。两个触发点都要清：
+    //   1. 就绪 → pending（worker 结果在飞，行数未知）；
+    //   2. pending/就绪 → 就绪但 generation 变了（新一批行已到）。
+    // 只清资料库这条动量，弹层（[_modalDragActive]）与检索像素滚动不受影响。
+    final BasicViewState before = oldWidget.state;
+    final BasicViewState now = widget.state;
+    final bool laneGenerationChanged = now.laneIndexReady &&
+        before.laneIndexReady &&
+        now.laneItemsGeneration != before.laneItemsGeneration;
+    final bool laneWentPending = before.laneIndexReady && !now.laneIndexReady;
+    if (!_modalDragActive && (laneWentPending || laneGenerationChanged)) {
+      _dragPosition = null;
+      _scrollSamples.clear();
+      _scrollAnimating = false;
+      _scrollCoasting = false;
+      _scrollVelocity = 0;
+      _scrollTarget = 0;
+      _scrollLastMotionMs = -1e100;
+      _scrollLastDelta = 0;
+    }
   }
 
   /// Tab Mode：翻转右栏形式。Qt 侧等价的守卫是 supportsTrackList()（当前条目
