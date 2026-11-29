@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/basic_app.dart';
+import 'package:rhine_music_database/basic/basic_index_worker.dart';
 import 'package:rhine_music_database/basic/basic_hud_resources.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
 import 'package:rhine_music_database/basic/platform_playback.dart';
@@ -119,6 +120,92 @@ SirenRepository _repository(List<String> songs) {
       }
     },
   );
+}
+
+/// 可变曲库：`songs` 换一份列表 = 换源（换长度、同长度都算）。
+class _MutableCatalogServer {
+  _MutableCatalogServer(this.songs);
+
+  List<String> songs;
+
+  SirenRepository repository() {
+    return SirenRepository(
+      get: (Uri uri) async {
+        switch (uri.path) {
+          case '/api/songs':
+            return _json(<String, Object?>{
+              'code': 0,
+              'data': <Object?>[
+                for (final String id in songs)
+                  <String, Object?>{
+                    'cid': id,
+                    'name': 'Song $id',
+                    'albumCid': 'a1',
+                    'artists': <Object?>['歌手甲'],
+                  },
+              ],
+            });
+          case '/api/albums':
+            return _json(<String, Object?>{
+              'code': 0,
+              'data': <Object?>[
+                <String, Object?>{
+                  'cid': 'a1',
+                  'name': 'Album One',
+                  'coverUrl': 'https://cover.test/a1.jpg',
+                  'artistes': <Object?>['歌手甲'],
+                },
+              ],
+            });
+          default:
+            return _json(<String, Object?>{'code': 0, 'data': const <Object?>[]});
+        }
+      },
+    );
+  }
+}
+
+/// 闸门式测试池：整份 batch 留在测试手里放行，用来稳定停在「pending」态。
+final class _LaneGate {
+  _LaneGate() {
+    pool = BasicLibraryIndexPool.testBatch(maxWorkers: 16, executor: _execute);
+  }
+
+  late final BasicLibraryIndexPool pool;
+
+  final List<int> generations = <int>[];
+  final Map<int, Completer<List<BasicLaneIndex>>> _pending =
+      <int, Completer<List<BasicLaneIndex>>>{};
+  final Map<int, BasicLaneIndexBatchRequest> _requests =
+      <int, BasicLaneIndexBatchRequest>{};
+
+  int get buildCount => generations.length;
+
+  Future<List<BasicLaneIndex>> _execute(BasicLaneIndexBatchRequest request) {
+    if (!generations.contains(request.generation)) {
+      generations.add(request.generation);
+    }
+    _requests[request.generation] = request;
+    final Completer<List<BasicLaneIndex>> completer =
+        Completer<List<BasicLaneIndex>>();
+    _pending[request.generation] = completer;
+    return completer.future;
+  }
+
+  void release(int generation) {
+    final Completer<List<BasicLaneIndex>>? completer = _pending[generation];
+    if (completer == null || completer.isCompleted) {
+      return;
+    }
+    completer.complete(_requests[generation]!.build());
+  }
+}
+
+/// 让池的安装回调/微任务跑完（生产 ticker 不走，这里只用零延迟）。
+Future<void> _flushMicrotasks() async {
+  for (int i = 0; i < 16; i += 1) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
 
 /// 字形表桩：{light:{...}}，字体文件一律缺失（与 runtime_startup_test 同款）。
@@ -511,6 +598,195 @@ void main() {
       expect(controller.state.listPosition, 2.0, reason: '夹到最后一行的条目位置');
       controller.applyNativeArchiveScroll(-99);
       expect(controller.state.listPosition, 0.0);
+    });
+  });
+
+  group('原生拖动只吃可信行（archive-scroll 的性能与换代收尾）', () {
+    test('pending：started 不启动手势、不提交，也不按新源行落选中', () async {
+      final _MutableCatalogServer server =
+          _MutableCatalogServer(<String>['s1', 's2', 's3', 's4', 's5']);
+      final _LaneGate gate = _LaneGate();
+      final BasicController controller = BasicController(
+        audio: _RecordingAudio(),
+        repository: server.repository(),
+        indexPool: gate.pool,
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _flushMicrotasks();
+      expect(gate.buildCount, 1);
+      gate.release(gate.generations.single);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+
+      // 就绪态：原生手势照旧跟手、越过即进入。
+      controller.applyNativeArchiveScroll(0, started: true);
+      expect(controller.nativeScrollActive, isTrue);
+      controller.applyNativeArchiveScroll(1.4);
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9));
+      expect(controller.state.selection?.id, 's2');
+
+      // 同 lane 换一份新源：新 generation 在飞 → pending。
+      server.songs = <String>['x1', 'x2'];
+      await controller.retry();
+      await _flushMicrotasks();
+      expect(gate.buildCount, 2, reason: '换源必须提交新索引');
+      expect(controller.state.laneIndexReady, isFalse);
+
+      // pending 期间 Qt 仍会送 start（用户还在拖）：没有可信行就不许开始手势。
+      controller.applyNativeArchiveScroll(0, started: true);
+      expect(controller.nativeScrollActive, isFalse,
+          reason: 'pending 的 started 不能让 nativeScrollActive 变真，否则点选回执全被挡掉');
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.nativeScrollActive, isFalse);
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9),
+          reason: 'pending 没有可信行，窗口不得被折到新源的下标上');
+      expect(controller.state.selection?.id, 's2',
+          reason: 'pending 不得按新源行提前落选中');
+      controller.applyNativeArchiveScroll(2.6, committed: true);
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9),
+          reason: 'pending 的 commit 也不得落定');
+      expect(controller.state.selection?.id, 's2');
+
+      // 新代次就绪后，手势恢复正常（新列的夹取/落行语义不变）。
+      gate.release(gate.generations.last);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+      expect(controller.state.laneItems[3].map((BasicListItem i) => i.id),
+          <String>['x1', 'x2']);
+      controller.applyNativeArchiveScroll(0, started: true);
+      expect(controller.nativeScrollActive, isTrue);
+      controller.applyNativeArchiveScroll(-99, committed: true);
+      expect(controller.state.listPosition, 0.0);
+      expect(controller.state.selection?.id, 'x1');
+      expect(controller.nativeScrollActive, isFalse);
+    });
+
+    test('跨代序列的所有尾帧都丢掉，直到它的 commit 才解除', () async {
+      final _MutableCatalogServer server =
+          _MutableCatalogServer(<String>['s1', 's2', 's3', 's4', 's5']);
+      final _LaneGate gate = _LaneGate();
+      final BasicController controller = BasicController(
+        audio: _RecordingAudio(),
+        repository: server.repository(),
+        indexPool: gate.pool,
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _flushMicrotasks();
+      gate.release(gate.generations.single);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+
+      // 就绪态开始一次拖动，随后换源：这条序列跨代。
+      controller.applyNativeArchiveScroll(0, started: true);
+      controller.applyNativeArchiveScroll(1.4);
+      expect(controller.nativeScrollActive, isTrue);
+
+      server.songs = <String>['x1', 'x2', 'x3'];
+      await controller.retry();
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isFalse);
+      expect(controller.nativeScrollActive, isFalse, reason: '跨代序列必须当场作废');
+
+      gate.release(gate.generations.last);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+
+      // 跨代序列还在飞：它后面的 move 全部丢掉（旧原点是上一代的条目坐标）。
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9),
+          reason: '第二条旧 move 也不许跳进新库');
+      controller.applyNativeArchiveScroll(0.4);
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9));
+
+      // 它的 commit 到了：丢掉这条 commit、解除作废，然后独立回执照常工作。
+      controller.applyNativeArchiveScroll(0.4, committed: true);
+      expect(controller.state.selection?.id, 's2', reason: '跨代 commit 不得落行');
+      expect(controller.state.listPosition, closeTo(1.4, 1e-9));
+
+      // 解除之后，没有 start 的独立回执（Qt 的单发滚轮）必须照常跟手。
+      controller.applyNativeArchiveScroll(1.0);
+      expect(controller.nativeScrollActive, isTrue,
+          reason: '跨代收尾之后独立回执必须恢复');
+      expect(controller.state.listPosition, closeTo(2.0, 1e-9),
+          reason: '1.4+1.0 按新列（3 行，最大 2.0）夹取');
+      expect(controller.state.selection?.id, 'x3',
+          reason: '无 start 的独立回执按当前窗口为原点折行');
+      controller.applyNativeArchiveScroll(0.6, committed: true);
+      expect(controller.state.listPosition, 2.0, reason: '松手吸附到夹取后的整行');
+      expect(controller.state.selection?.id, 'x3');
+      expect(controller.nativeScrollActive, isFalse);
+    });
+
+    test('ready→新代次就绪：跨代尾帧都不得用旧原点落行/跳位', () async {
+      final _MutableCatalogServer server =
+          _MutableCatalogServer(<String>['s1', 's2', 's3', 's4', 's5']);
+      final _LaneGate gate = _LaneGate();
+      final BasicController controller = BasicController(
+        audio: _RecordingAudio(),
+        repository: server.repository(),
+        indexPool: gate.pool,
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _flushMicrotasks();
+      gate.release(gate.generations.single);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+
+      controller.applyNativeArchiveScroll(0, started: true);
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.state.listPosition, closeTo(2.6, 1e-9));
+      expect(controller.state.selection?.id, 's4', reason: '旧源 2.6 行 = s4');
+
+      // 换一份更短的新源：pending → ready（跨代次）。
+      server.songs = <String>['x1', 'x2'];
+      await controller.retry();
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isFalse);
+      expect(controller.nativeScrollActive, isFalse,
+          reason: 'ready→pending 必须清掉旧原点');
+
+      // 旧手势的尾帧：原点记的是旧代次的条目坐标，绝不能落到新代次的行上。
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.state.selection?.id, 's4', reason: '跨代尾帧不得落行');
+      expect(controller.state.listPosition, closeTo(2.6, 1e-9));
+
+      gate.release(gate.generations.last);
+      await _flushMicrotasks();
+      expect(controller.state.laneIndexReady, isTrue);
+      expect(controller.nativeScrollActive, isFalse,
+          reason: '旧序列的起点属于上一代，就绪后不得复燃');
+
+      // 旧序列在飞的 move：坐标是上一代的，全部丢掉（无论几条）。
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.state.listPosition, closeTo(2.6, 1e-9),
+          reason: '跨代尾帧不得拿旧原点折到新列的行上');
+      expect(controller.state.selection?.id, 's4');
+      expect(controller.nativeScrollActive, isFalse);
+      controller.applyNativeArchiveScroll(-2.6);
+      expect(controller.state.listPosition, closeTo(2.6, 1e-9),
+          reason: '反方向的旧 move 同样丢弃');
+
+      // 旧序列的 commit：丢掉并解除作废，不落行。
+      controller.applyNativeArchiveScroll(2.6, committed: true);
+      expect(controller.state.selection?.id, 's4', reason: '跨代收尾不得落行');
+      expect(controller.state.listPosition, closeTo(2.6, 1e-9));
+
+      // 解除之后，新的 start 立刻恢复：按新列的 2 行夹取、小数跟手、松手吸附。
+      controller.applyNativeArchiveScroll(0, started: true);
+      expect(controller.nativeScrollActive, isTrue,
+          reason: '作废之后新的 start 必须能马上恢复');
+      controller.applyNativeArchiveScroll(2.6);
+      expect(controller.state.listPosition, closeTo(1.0, 1e-9),
+          reason: '新序列按 2 行夹取到 1.0');
+      controller.applyNativeArchiveScroll(0.6);
+      expect(controller.state.listPosition, closeTo(1.0, 1e-9),
+          reason: '夹取之后仍是 1.0');
+      controller.applyNativeArchiveScroll(-99, committed: true);
+      expect(controller.state.listPosition, 0.0);
+      expect(controller.state.selection?.id, 'x1');
     });
   });
 

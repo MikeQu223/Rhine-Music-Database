@@ -366,7 +366,24 @@ class BasicController extends ChangeNotifier
 
   /// Qt 3D 侧一次拖动/滚轮序列的起点窗口（条目）。用来把原生的连续增量折成
   /// 绝对位置，并折断 list→Qt→list 的回声：同一位置再回写时不再产生新状态。
+  ///
+  /// 原点只在**同一份可信行**上成立：它属于哪一份行由 [_nativeScrollOriginToken]
+  /// 记住。跨代次（换源/重装快照）之后的原点只是上一代的条目坐标，不能拿来折新列。
   double? _nativeScrollOrigin;
+
+  /// 原点所属的行身份令牌，见 [_nativeRowsToken]；-1 表示那一代根本没有可信行。
+  int _nativeScrollOriginToken = -1;
+
+  /// 有一条**明确跨代**的活动序列，它的后续回执全部丢弃。
+  ///
+  /// Qt 的手势/滚轮是成对发 start/commit 的（Qt/src/EmbeddedSceneHost.cpp:942、
+  /// 1062-1063），中间可以有多个 move；换源之后这些 in-flight 的 move 记的是上一代
+  /// 条目坐标，展开到新列就是另一个位置。所以一旦确认跨代就丢到**它的 commit**
+  /// （丢掉该 commit 后解除）或**新的 start**，而不是只吞第一条（否则第二条旧 move
+  /// 会带着旧原点跳进新库）。
+  ///
+  /// 没有已知作废序列时，既有的单发语义（无 start 的独立回执以当前窗口为原点）保留。
+  bool _nativeSequenceAbandoned = false;
 
   /// 曲库失败后的有界自动重试次数（冷启动 count=0 的真实 loading/error/retry）。
   int _catalogRetries = 0;
@@ -2789,7 +2806,50 @@ class BasicController extends ChangeNotifier
   }
 
   /// 3D 手势是否正在进行。手势期间的点选回执必须丢掉，否则就是双消费。
-  bool get nativeScrollActive => _nativeScrollOrigin != null;
+  ///
+  /// 「进行中」还要求原点仍属于**当前**这份可信行：pending（快照未就绪）时行不可信，
+  /// 上一代的原点随即失效，手势也就不算进行中——否则点选回执会被一道陈旧的手势
+  /// 状态整段挡掉。
+  bool get nativeScrollActive {
+    final double? origin = _nativeScrollOrigin;
+    return origin != null &&
+        _nativeScrollOriginToken >= 0 &&
+        _nativeScrollOriginToken == _nativeRowsToken();
+  }
+
+  /// 原生回执折算用的行身份令牌（原点只在同一令牌内折绝对位置）。
+  ///
+  /// - 注入池：快照已装且属于当前源 → 快照代次；pending/失败 → -1（**没有**可信行）。
+  /// - 无池（同步兼容路径）：五列随源同步重建，不存在 pending 态 → 0（恒可信）。
+  int _nativeRowsToken() {
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool == null) {
+      return 0;
+    }
+    if (!_laneReadyForCurrentSource()) {
+      return -1;
+    }
+    return _laneSnapshot!.generation;
+  }
+
+  /// 作废当前原生滚动序列（换源/未就绪/跨代）。
+  ///
+  /// 只清原点并立起「跨代序列在飞」的标记：上一条被打断的序列可能还有多个尾帧在
+  /// 路上，全部丢弃，直到它的 commit 或新的 start 才解除（见 [_nativeSequenceAbandoned]）。
+  void _abandonNativeScrollSequence() {
+    _nativeScrollOrigin = null;
+    _nativeScrollOriginToken = -1;
+    _nativeSequenceAbandoned = true;
+  }
+
+  /// 丢掉一条回执后收尾：commit 到就解除「跨代序列在飞」，move 到则继续丢。
+  void _dropAbandonedReceipt({required bool committed}) {
+    _nativeScrollOrigin = null;
+    _nativeScrollOriginToken = -1;
+    if (committed) {
+      _nativeSequenceAbandoned = false;
+    }
+  }
 
   /// 详情页把唱片转到阈值以外：切到当前曲序里的相邻一张（[direction] = ±1）。
   ///
@@ -2835,19 +2895,58 @@ class BasicController extends ChangeNotifier
     if (_disposed || deltaRows.isNaN || !deltaRows.isFinite) {
       return;
     }
-    final List<BasicListItem> items = basicLibraryItems(_state);
-    if (items.isEmpty) {
-      _nativeScrollOrigin = null;
+    // 只吃**可信行**：已装快照属于当前源（注入池），或无池的同步兼容路径。
+    // 这里不再 `basicLibraryItems(_state)`——那是每次 move 一次全量行投影；可信行本来
+    // 就有缓存（[_currentLaneItems]），拖动帧只该重复读缓存。
+    final int token = _nativeRowsToken();
+    if (token < 0) {
+      // pending（新代次在飞/失败）：没有可信行 → 不启动手势、不提交、不改窗口。
+      if (_nativeScrollOrigin != null || started) {
+        // 上一代正在拖，或 Qt 仍在发 start：这是一条明确的跨代活动序列，
+        // 它后面的回执（含 commit）一律丢到收尾为止。
+        _abandonNativeScrollSequence();
+      }
+      if (committed && _nativeSequenceAbandoned) {
+        // 它的 commit 到了：丢掉这条 commit 并解除。
+        _dropAbandonedReceipt(committed: true);
+      }
       return;
     }
-    if (started || _nativeScrollOrigin == null) {
+    final List<BasicListItem> items = _currentLaneItems();
+    if (items.isEmpty) {
+      if (committed) {
+        _nativeSequenceAbandoned = false;
+      }
+      _nativeScrollOrigin = null;
+      _nativeScrollOriginToken = -1;
+      return;
+    }
+    if (started) {
+      // 新序列：立刻按当前可信行重新记原点（作废之后新的 start 必须能马上恢复）。
       _nativeScrollOrigin = _listPosition;
+      _nativeScrollOriginToken = token;
+      _nativeSequenceAbandoned = false;
+    } else if (_nativeSequenceAbandoned) {
+      // 被作废的跨代序列还在飞：丢弃它的所有 move，直到它的 commit 或新的 start。
+      _dropAbandonedReceipt(committed: committed);
+      return;
+    } else if (_nativeScrollOrigin == null) {
+      // 协议允许没有 start 的独立回执：以当前窗口为原点。
+      _nativeScrollOrigin = _listPosition;
+      _nativeScrollOriginToken = token;
+    } else if (_nativeScrollOriginToken != token) {
+      // pending 期间一个回执都没收到，到这一代才发现序列是跨代的：坐标不可比。
+      // 同样丢到它的 commit（这条可能就是）或新的 start。
+      _abandonNativeScrollSequence();
+      _dropAbandonedReceipt(committed: committed);
+      return;
     }
     final double max = (items.length - 1).toDouble();
     final double next = ((_nativeScrollOrigin ?? _listPosition) + deltaRows)
         .clamp(0.0, max);
     if (committed) {
       _nativeScrollOrigin = null;
+      _nativeScrollOriginToken = -1;
       unawaited(commitLibraryScroll(next));
       return;
     }
