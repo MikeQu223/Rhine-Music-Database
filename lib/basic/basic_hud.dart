@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
@@ -121,15 +122,199 @@ bool basicIsSirenPlatform(bool isSirenProvider, String providerName) {
   return name.contains('塞壬');
 }
 
+/// 索引代次 pending（worker 结果还没到）时的列表空态文案。
+///
+/// 这一列**暂时**没有行，既不是空列（[basicLaneEmptyNotice] 的「暂无…」）
+/// 也不是错误：滚动与行点击在这期间被闸住，文案必须如实说「还在更新」。
+const String basicLaneIndexPendingNotice = '正在更新…';
+
+/// 惰性行视图：`[]` 时才把源条目投影成页面行（[ListBase] 的其余成员都走这两条）。
+///
+/// 资料库一列可能有上千行，而一屏只画 4–5 行；先把整列 map 成页面行等于每帧
+/// 重建上千个临时对象。这里只让真正被 `rows[i]` 读到的行付出投影成本，
+/// `length` 仍是完整计数（`PortraitArchive.total` / 「共 N 首」都读它）。
+///
+/// 只读：写操作一律抛错，避免某处「顺手改一行」把源列表与视图分叉。
+final class _MappedReadOnlyList<S, T> extends ListBase<T> {
+  _MappedReadOnlyList(this.source, this.project);
+
+  final List<S> source;
+  final T Function(S item) project;
+
+  @override
+  int get length => source.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only projection');
+
+  @override
+  T operator [](int index) => project(source[index]);
+
+  @override
+  void operator []=(int index, T value) =>
+      throw UnsupportedError('read-only projection');
+}
+
 /// 一帧的扁平命令流 + 命中集合。绘制（HudStagePainter）与命中（HitLayer）
 /// 消费同一份，禁止各自再推导坐标。
+/// 相邻行封面预热的方向追踪器（HUD 一侧，纯状态，不碰几何也不碰网络）。
+///
+/// 方向**只**由同一页自己的滚动量按相邻两次采样的差推导：
+///   * `1` = 向下滚（内容上移），该读**下**一行；
+///   * `-1` = 向上滚，该读**上**一行；
+///   * `0` = 不动 / 没有可比的前值，谁也不抢读。
+///
+/// [identity] 把「同一页同一段内容」绑起来：模态页、tab、lane、网格列数
+/// 任一变化都换 identity，追踪器于是把前值丢掉重新落种。否则「切页后
+/// scroll 归零」会被算成一次向上滚，反手把上一行预取进来（越界噪声）。
+/// 主库的行号（`listPosition`）不参与：它与像素滚动量单位不同，混用会读错行。
+///
+/// 单侧邻居的挑选（`index ± 1` 还是 `index ± columns`）由宿主按自己的网格
+/// 几何决定，本类不猜列数。
+class BasicPrefetchDirection {
+  String? _identity;
+  double? _mark;
+
+  /// 当前方向的符号（-1/0/1）；[scroll] 是这一页自己的像素滚动量。
+  int sample({required String identity, required double scroll}) {
+    final double? previous = _identity == identity ? _mark : null;
+    _identity = identity;
+    _mark = scroll;
+    if (previous == null || scroll == previous) {
+      return 0;
+    }
+    return scroll > previous ? 1 : -1;
+  }
+
+  /// 丢掉全部状态（离开这一页/回到初始态时用）。
+  void reset() {
+    _identity = null;
+    _mark = null;
+  }
+}
+
+/// 一帧内相邻行预热的收集器：painter 算完可见行后把「相邻一行」的封面 key
+/// 交进来，帧合成完成后 [flush] 一次性交给 [BasicGlyphPorts.primeImages]。
+///
+/// 为什么不是 painter 直接 prime：绘制期间 ports 还在被读（`imageFor` 定可见
+/// 优先级），先排预热会让同一 URL 的可见请求与预热请求抢排队位置。收集到帧尾
+/// 再排，可见的那批已经以 visible 下单，预热只补真正的邻居。
+///
+/// 去重做在这一层：同一帧里首图与列表可能给出同一张封面，多列/多面板也可能
+/// 重复；同一 URL 一帧只排一次（`BasicCoverImages.prime` 自己还会再拦一道）。
+class BasicHudPrefetch {
+  final Set<String> _keys = <String>{};
+  final BasicPrefetchDirection _direction = BasicPrefetchDirection();
+  String? _identity;
+  int _current = 0;
+
+  /// 这一帧的相邻行 key（只读，供测试与诊断）。
+  Iterable<String> get keys => _keys;
+
+  /// 本帧的滚动方向（-1/0/1）；[identity] 变化时按新的一页重新落种。
+  int sample({required String identity, required double scroll}) {
+    _identity = identity;
+    _current = _direction.sample(identity: identity, scroll: scroll);
+    return _current;
+  }
+
+  /// 收尾：把这一帧的 identity/方向/keys 固化成 [BasicHudPrefetchRequest]。
+  ///
+  /// 这一帧不动（方向 0）或没有收集到任何 key 时返回 null——宿主据此**不排**
+  /// post-frame 回调，静止的帧不会每帧排一次空任务。
+  BasicHudPrefetchRequest? settle() {
+    final int direction = _current;
+    final String? identity = _identity;
+    _current = 0;
+    if (direction == 0 || identity == null || _keys.isEmpty) {
+      _keys.clear();
+      return null;
+    }
+    return BasicHudPrefetchRequest(
+      identity: identity,
+      direction: direction,
+      keys: take(),
+    );
+  }
+
+  /// 记下一个相邻行封面 key；空串/重复直接忽略。
+  void add(String key) {
+    final String trimmed = key.trim();
+    if (trimmed.isNotEmpty) {
+      _keys.add(trimmed);
+    }
+  }
+
+  /// 取走本帧收集到的 key（快照副本）并清空待发集合。
+  ///
+  /// 宿主在帧尾取走快照、跨到 post-frame 再派发：回调借用的是**这一帧**的列表，
+  /// 之后新帧往 [_keys] 里写的 key 不会混进同一个回调。
+  Set<String> take() {
+    if (_keys.isEmpty) {
+      return const <String>{};
+    }
+    final Set<String> taken = Set<String>.of(_keys);
+    _keys.clear();
+    return taken;
+  }
+
+  /// 把本帧收集到的 key 交给 [ports] 排进 prefetch 队列，并清空待发集合。
+  void flush(BasicGlyphPorts ports) {
+    final Set<String> taken = take();
+    if (taken.isEmpty) {
+      return;
+    }
+    ports.primeImages(taken);
+  }
+
+  /// 丢掉方向与待发集合（离开这一页/回到初始态时用）。
+  void reset() {
+    _keys.clear();
+    _direction.reset();
+  }
+}
+
+/// 竖屏发现页的预热身份：模态页 + tab + 瓦片列数。
+///
+/// tab 变了内容就换了（「推荐歌单」与「新歌速递」是两套列表），列数变了行边界
+/// 也换了；这两种情况都必须重新落种方向，否则切页后的归零会被算成向上滚。
+String basicDiscoverPrefetchIdentity({required String tab, required int columns}) =>
+    'discover:$tab:$columns';
+
+/// 竖屏收藏封面网格页的预热身份：lane + 列数（lane 决定是哪一列收藏）。
+String basicGalleryPrefetchIdentity({required int lane, required int columns}) =>
+    'saved-gallery:$lane:$columns';
+
+/// 一帧里需要结算的「相邻行预热」目标：哪个页面、哪一段内容、朝哪边滚。
+///
+/// 由 [BasicHudFrame] 在合成时按实际画到的页面算出来，宿主据此决定是否要在
+/// 帧尾排一次预热。页面/身份不同就视为不同目标（切页后不派旧任务）。
+class BasicHudPrefetchRequest {
+  const BasicHudPrefetchRequest({
+    required this.identity,
+    required this.direction,
+    required this.keys,
+  });
+
+  /// 「模态页 + tab + lane + 列数」拼成的内容身份。
+  final String identity;
+
+  /// 这一帧的滚动方向（-1/0/1）。0 表示不动，不排预热。
+  final int direction;
+
+  /// 本帧要预热的相邻行封面 key（已去重、已过滤空串）。
+  final Set<String> keys;
+}
+
 class BasicHudFrame {
+
   BasicHudFrame({
     required this.generation,
     required this.commands,
     required this.hits,
     this.fields = const <String, Rect>{},
     this.animating = false,
+    this.prefetch,
   });
 
   final int generation;
@@ -146,11 +331,19 @@ class BasicHudFrame {
   /// （[BasicHudSurface]）据此续帧；静止帧为 false，不空转 ticker。
   final bool animating;
 
+  /// 本帧的相邻行预热请求；null = 这一帧该页不动（或调用点没接预热端口）。
+  ///
+  /// 宿主在帧尾把它交给 [BasicGlyphPorts.primeImages]。值里带 identity 与方向，
+  /// 宿主可以在传到 post-frame 时复核「还是同一页」，避免切页后派旧任务。
+  BasicHudPrefetchRequest? prefetch;
+
   static int _generation = 0;
 
   static BasicHudFrame build({
     required BasicViewState state,
     required BasicGlyphPorts ports,
+    /// 相邻行封面收集器；null = 不预热（离屏/测试调用点保持旧行为）。
+    BasicHudPrefetch? prefetch,
     required double width,
     required double height,
     required bool portrait,
@@ -410,6 +603,7 @@ class BasicHudFrame {
         savedGalleryTiles: savedGalleryTiles,
         galleryScroll: galleryScroll,
         lyricsScroll: lyricsScroll,
+        prefetch: prefetch,
       );
     }
     final _HudSink sink = _HudSink();
@@ -559,7 +753,28 @@ class BasicHudFrame {
     } else if (modal == 'discover') {
       // 横屏发现页走 Qt 的桌面弹层：`discoverModalBounds` 外框里由 `DiscoverCard`
       // 自己画面板、tabs、档案网格与页脚；按竖屏稿整屏拉伸会让页头与标题重叠。
-      _paintDiscoverPanel(sink, ports, width, height, dark, discover, discoverScroll);
+      // 方向只由这一页自己的像素滚动量推（横屏 DiscoverCard 的 scroll 就是舞台
+      // px，与竖屏网格滚动量单位不同，不能混用）。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicDiscoverPrefetchIdentity(
+                tab: (discover ?? BasicDiscoverSnapshot.empty).tab,
+                columns: archiveColumns,
+              ),
+              scroll: discoverScroll,
+            );
+      _paintDiscoverPanel(
+        sink,
+        ports,
+        width,
+        height,
+        dark,
+        discover,
+        discoverScroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
+      );
     } else if (modal == 'playlist-picker' || modal == 'saved') {
       // 我的音乐 / 发现页 / 加入歌单只有 393 网格的竖屏排版；横屏用同一套 painter
       // 按舞台高重采样（unit = 高度 / 852），保证内容与动作都可达。
@@ -589,6 +804,7 @@ class BasicHudFrame {
         pickerNotice: pickerNotice,
         canCreatePlaylist: canCreatePlaylist,
         pickerScroll: pickerScroll,
+        prefetch: prefetch,
       );
     }
 
@@ -632,6 +848,7 @@ class BasicHudFrame {
       hits: sink.hits,
       fields: fields,
       animating: animating,
+      prefetch: prefetch?.settle(),
     );
   }
 
@@ -830,6 +1047,8 @@ class BasicHudFrame {
     /// 移到目标位置）。用户拖动一次后宿主写成具体值，页面按它画，直到重新进入
     /// 歌词页（Qt 在 `newScope` 里把 `m_followLyrics` 复位成真）。
     double? lyricsScroll,
+    /// 相邻行封面收集器；null = 不预热。
+    BasicHudPrefetch? prefetch,
     /// 发现页（`modal == 'discover'`）：tab chip、条目、状态行与「加载更多」。
     /// 发现页（`modal == 'discover'`）的一帧快照；null = 不进发现页。
     BasicDiscoverSnapshot? discover,
@@ -838,6 +1057,30 @@ class BasicHudFrame {
     ports.beginFrame(sink: sink, time: animationTime, ink: hudInk(dark), animate: animateText);
     final PortraitMetrics metrics = _portraitMetrics(ports);
     final double unit = portraitUnit(width, stageScale: stageScale);
+    // 帧前先按这一页自己的滚动量定方向：两人一页一个 identity（模态页 + tab/lane +
+    // 列数），切页/切 tab/换列数时追踪器重新落种，不会把「归零」算成反向滚动。
+    final int discoverDirection = prefetch == null || modal != 'discover'
+        ? 0
+        : prefetch.sample(
+            identity: basicDiscoverPrefetchIdentity(
+              tab: (discover ?? BasicDiscoverSnapshot.empty).tab,
+              columns: portraitDiscoverColumnsForWidth(
+                portraitGridWidth(width, stageScale: stageScale),
+              ),
+            ),
+            scroll: discoverScroll,
+          );
+    final int galleryDirection = prefetch == null || modal != 'saved' || savedLane < 3
+        ? 0
+        : prefetch.sample(
+            identity: basicGalleryPrefetchIdentity(
+              lane: savedLane,
+              columns: portraitTileColumnsForWidth(
+                portraitGridWidth(width, stageScale: stageScale),
+              ),
+            ),
+            scroll: galleryScroll,
+          );
     // 页面铺满舞台：网格宽度 = 舞台宽 / unit（元素按 1.3dp 缩小，页宽跟着变宽），
     // 页面里的右缘常量都读 canvas.gridWidth，不能再写死 393。
     final double gridWidth = portraitGridWidth(width, stageScale: stageScale);
@@ -854,20 +1097,30 @@ class BasicHudFrame {
       ),
       dark: dark,
     );
-    final List<BasicListItem> items = basicLibraryItems(state);
-    final int selected = _selectedRow(state, items);
+    final List<BasicListItem> items = state.currentLaneItems;
+    // 索引还没就绪（worker 结果没到）：整列按下标 0 呈现，行数视为未知——
+    // 行点击在这期间一律不可用（见 `_buildPortraitFrame` 的 rows 构造）。
+    final int selected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex.clamp(0, math.max(0, items.length - 1)).toInt()
+            : _selectedRow(state, items));
     final player.PlayerBarState bar = _playerState(state, musicVideo: mvAvailable);
     // 空列/未接入的诚实文案：端口没接上本地集合时不能说「这里本来是空的」。
+    // 索引 pending 是**暂时**没有行（worker 结果在飞），既不是空列也不是错误：
+    // 说「正在更新…」而不是「暂无曲目」，滚动/行点击同时被闸住。
     final String emptyNotice = state.error.isNotEmpty
         ? state.error
         : (state.status.isNotEmpty
             ? state.status
-            : basicLaneEmptyNotice(
-                state.selectedLane,
-                localCollectionsAvailable: state.localCollectionsAvailable,
-                unresolvedLikedIds: state.localUnresolvedLikedIds,
-                remote: state.searchRemote,
-              ));
+            : (!state.laneIndexReady
+                ? basicLaneIndexPendingNotice
+                : basicLaneEmptyNotice(
+                    state.selectedLane,
+                    localCollectionsAvailable: state.localCollectionsAvailable,
+                    unresolvedLikedIds: state.localUnresolvedLikedIds,
+                    remote: state.searchRemote,
+                  )));
     final SirenSong? song = state.song;
     final BasicDirectory? directory = state.directory;
     // `songPage = m_song && modal.isEmpty() && !lyric && !comments`：
@@ -1155,6 +1408,9 @@ class BasicHudFrame {
           loadingMore: page.loadingMore,
           // 拖动时用宿主传进来的实时滚动量（快照里的 scroll 只是 Reset 初值）。
           scroll: discoverScroll,
+          // 方向只由这一页自己的像素滚动量推（竖屏发现页单位是网格，与主库行号无关）。
+          scrollDirection: discoverDirection,
+          onPrefetchImage: prefetch?.add,
           // 上界由页面自报（页头/chip/瓦片/「加载更多」的真实高度只有页面知道）。
           onLayout: (double maximum) {
             BasicHudFrame._portraitDiscoverMaxScroll = maximum;
@@ -1203,6 +1459,8 @@ class BasicHudFrame {
               loading: state.loading,
               notice: savedNotice,
               scroll: galleryScroll,
+              scrollDirection: galleryDirection,
+              onPrefetchImage: prefetch?.add,
               onLayout: (double maximum) => _portraitSavedMaxScroll = maximum,
             );
           } else if (savedLane == 2) {
@@ -1280,9 +1538,10 @@ class BasicHudFrame {
         // 目录封面是真实 URL（siren.mjs:209），像素由 BasicCoverImages 解码；
         // 拿不到就留空槽，不编假图。
         cover: directory.cover,
-        rows: <(String, String, String, String)>[
-          for (final BasicListItem item in items) (item.title, item.artist, '', item.kind),
-        ],
+        rows: _MappedReadOnlyList<BasicListItem, (String, String, String, String)>(
+          items,
+          (BasicListItem item) => (item.title, item.artist, '', item.kind),
+        ),
         index: selected,
         canPlayAll: items.isNotEmpty,
         emptyNotice: emptyNotice,
@@ -1309,10 +1568,10 @@ class BasicHudFrame {
           tabs: tabs,
           selectedLane: state.selectedLane,
           title: basicLibraryTitle(state, providerName: providerName),
-          rows: <PortraitRow>[
-            for (final BasicListItem item in items)
-              PortraitRow(title: item.title, kind: item.kind),
-          ],
+          rows: _MappedReadOnlyList<BasicListItem, PortraitRow>(
+            items,
+            (BasicListItem item) => PortraitRow(title: item.title, kind: item.kind),
+          ),
           index: selected,
           directory: false,
           canPlayAll: items.isNotEmpty,
@@ -1362,6 +1621,7 @@ class BasicHudFrame {
       hits: sink.hits,
       fields: fields,
       animating: animating,
+      prefetch: prefetch?.settle(),
     );
   }
 
@@ -1402,6 +1662,7 @@ class BasicHudFrame {
     String pickerNotice = '',
     bool canCreatePlaylist = false,
     double pickerScroll = 0,
+    BasicHudPrefetch? prefetch,
   }) {
     // 横屏：这些竖屏稿一律放进 Qt 桌面的模态外框（宽 min(1260, stage-100)、top 122、高 836），
     // 铺全舞台遮罩后整体平移到外框左上角，尺寸按外框高度算。
@@ -1428,6 +1689,17 @@ class BasicHudFrame {
     canvas.contentBottom = referenceHeight - 40;
     if (modal == 'discover') {
       final BasicDiscoverSnapshot page = discover ?? BasicDiscoverSnapshot.empty;
+      // 方向只由这一页自己的像素滚动量推：横屏重采样用的是 `page.scroll`
+      // （竖屏宿主另走 `discoverScroll`），两者单位不同，不能混用。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicDiscoverPrefetchIdentity(
+                tab: page.tab,
+                columns: portraitDiscoverColumnsForWidth(canvas.gridWidth),
+              ),
+              scroll: page.scroll,
+            );
       paintPortraitDiscoverPage(
         canvas,
         tabs: page.tabs,
@@ -1440,6 +1712,8 @@ class BasicHudFrame {
         more: page.more,
         loadingMore: page.loadingMore,
         scroll: page.scroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
       );
     } else if (modal == 'playlist-picker') {
       // 横屏选择器是通用模态里的短列表（Qt `NativeHudModal` 列表分支自己滚），
@@ -1465,6 +1739,16 @@ class BasicHudFrame {
       );
     } else if (savedLane >= 3) {
       // 横屏同源：lane≥3 也是封面网格（Qt gallery 分支与方向无关）。
+      // 方向只由这一页自己的网格滚动量推（`galleryScroll`，与竖屏同源）。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicGalleryPrefetchIdentity(
+                lane: savedLane,
+                columns: portraitTileColumnsForWidth(canvas.gridWidth),
+              ),
+              scroll: galleryScroll,
+            );
       paintPortraitGalleryPage(
         canvas,
         title: savedTitle.isNotEmpty
@@ -1478,6 +1762,8 @@ class BasicHudFrame {
         loading: state.loading,
         notice: savedNotice,
         scroll: galleryScroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
       );
     } else if (savedLane == 2) {
       paintPortraitPlaylistsPage(
@@ -2098,8 +2384,14 @@ class BasicHudFrame {
     bool localPlatform = false,
   }) {
     final bool sirenPlatform = basicIsSirenPlatform(isSirenProvider, providerName);
-    final List<BasicListItem> items = basicLibraryItems(state);
-    final int rawSelected = basicSelectedItemIndex(state, items);
+    // 横屏与竖屏共用同一份列表真值：[BasicViewState.currentLaneItems]。索引未就绪
+    // 时它恒空，于是这一帧画「正在更新…」空态而不是上一代次的行。
+    final List<BasicListItem> items = state.currentLaneItems;
+    final int rawSelected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex
+            : basicSelectedItemIndex(state, items));
     final int selected = items.isEmpty ? 0 : rawSelected.clamp(0, items.length - 1).toInt();
     final String currentId = items.isEmpty ? '' : _currentId(state, items[selected]);
     final String currentTitle = items.isEmpty ? '' : items[selected].title;
@@ -3070,6 +3362,18 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   Ticker? _rollingTicker;
   bool _rollingAnimating = false;
 
+  /// 相邻行封面预热：帧内收集 key、帧尾结算成一次请求，再跨到 post-frame 派发。
+  ///
+  /// 只在真的动了的那一帧才排回调（[BasicHudPrefetch.settle] 静止返回 null），
+  /// 静止画面不会每帧排一次空任务。
+  final BasicHudPrefetch _prefetch = BasicHudPrefetch();
+
+  /// 已派出但还没执行的那次预热：页面身份 + 固化下来的 key。
+  ///
+  /// 回调执行时先复核「还是同一身份、还没被切页替掉」，避免 dispose/切页后把
+  /// 上一页的相邻行任务排进封面队列。
+  _PendingPrefetch? _pendingPrefetch;
+
   @override
   void initState() {
     super.initState();
@@ -3089,16 +3393,45 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (oldWidget.trackListMode != widget.trackListMode) {
       _trackListMode = widget.trackListMode;
     }
+    // 资料库列表换了代次：本地的拖动窗口（[_dragPosition]）属于**旧**的一列，
+    // 继续画它就是拿旧行号冒充新列。两个触发点都要清：
+    //   1. 就绪 → pending（worker 结果在飞，行数未知）；
+    //   2. pending/就绪 → 就绪但 generation 变了（新一批行已到）。
+    // 只清资料库这条动量，弹层（[_modalDragActive]）与检索像素滚动不受影响。
+    final BasicViewState before = oldWidget.state;
+    final BasicViewState now = widget.state;
+    final bool laneGenerationChanged = now.laneIndexReady &&
+        before.laneIndexReady &&
+        now.laneItemsGeneration != before.laneItemsGeneration;
+    final bool laneWentPending = before.laneIndexReady && !now.laneIndexReady;
+    if (!_modalDragActive && (laneWentPending || laneGenerationChanged)) {
+      _dragPosition = null;
+      _scrollSamples.clear();
+      _scrollAnimating = false;
+      _scrollCoasting = false;
+      _scrollVelocity = 0;
+      _scrollTarget = 0;
+      _scrollLastMotionMs = -1e100;
+      _scrollLastDelta = 0;
+    }
   }
 
   /// Tab Mode：翻转右栏形式。Qt 侧等价的守卫是 supportsTrackList()（当前条目
   /// 必须是曲目），命中矩形只在满足它时才画出来，这里再判一次防外来回调穿透。
   void _toggleTrackListMode() {
-    final List<BasicListItem> items = basicLibraryItems(widget.state);
+    // 行命中路径只读语义 lane（pending 时恒空 = 按钮此时也不该有），
+    // 不在这里重建整列投影。
+    final BasicViewState state = widget.state;
+    if (!state.laneIndexReady) {
+      return;
+    }
+    final List<BasicListItem> items = state.currentLaneItems;
     if (items.isEmpty) {
       return;
     }
-    final int index = basicSelectedItemIndex(widget.state, items);
+    final int index = state.selectedLaneIndex >= 0
+        ? state.selectedLaneIndex.clamp(0, items.length - 1).toInt()
+        : basicSelectedItemIndex(state, items);
     if (items[index].kind != 'song') {
       return;
     }
@@ -3171,6 +3504,82 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     });
   }
 
+  /// 把这一帧结算出的相邻行预热排到帧尾。
+  ///
+  /// 只在有请求时排回调：静止画面（settle() == null）什么都不做，避免每次 build
+  /// 都往 post-frame 队列里塞一个空任务。同一次排队的旧请求会被新的替掉——以最新
+  /// 一帧的页面与 key 为准。
+  void _schedulePrefetch(BasicHudPrefetchRequest? request) {
+    if (request == null) {
+      return;
+    }
+    final _PendingPrefetch pending =
+        _PendingPrefetch(identity: request.identity, keys: request.keys);
+    _pendingPrefetch = pending;
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) {
+        return;
+      }
+      // 期间已经排了更新的一帧：这次请求属于上一页，直接丢（不动更新的那次）。
+      if (!identical(_pendingPrefetch, pending)) {
+        return;
+      }
+      _pendingPrefetch = null;
+      final String? current = _currentPrefetchIdentity();
+      if (current == null || current != pending.identity) {
+        return;
+      }
+      widget.ports.primeImages(pending.keys);
+    });
+  }
+
+  /// 当前 widget 还站在哪一页的预热身份上；null = 这一页不需要预热。
+  ///
+  /// 与 [BasicHudFrame] 里合成请求时用的是同一套 identity 规则，所以「切页 /
+  /// 切 tab / 换 lane / 换列数」之后这里算出来的串就不同了，上一页的回调自己
+  /// 失效——不需要额外的取消逻辑。
+  String? _currentPrefetchIdentity() {
+    final StageGeometry geometry =
+        widget.geometry ?? StageGeometryScope.of(context);
+    final HudStage stage = widget.stage ?? HudStageScope.of(context);
+    final bool portrait = widget.geometry == null;
+    if (widget.modal == 'discover') {
+      final BasicDiscoverSnapshot page =
+          widget.discover ?? BasicDiscoverSnapshot.empty;
+      if (!portrait) {
+        return basicDiscoverPrefetchIdentity(
+          tab: page.tab,
+          columns: archiveColumns,
+        );
+      }
+      return basicDiscoverPrefetchIdentity(
+        tab: page.tab,
+        columns: portraitDiscoverColumnsForWidth(
+          portraitGridWidth(stage.width, stageScale: geometry.stageScale),
+        ),
+      );
+    }
+    if (widget.modal == 'saved' && widget.savedLane >= 3) {
+      if (!portrait) {
+        // 横屏重采样：页面宽度由模态外框与 852 参考高决定，列数必须与 painter
+        // 现算的那一套一致，否则切页后身份比对会假阳性。
+        final Rect panel = discoverModalBounds(stage.width);
+        final double unit = panel.height / 852;
+        return basicGalleryPrefetchIdentity(
+          lane: widget.savedLane,
+          columns: portraitTileColumnsForWidth(panel.width / unit),
+        );
+      }
+      return basicGalleryPrefetchIdentity(
+        lane: widget.savedLane,
+        columns: portraitTileColumnsForWidth(
+          portraitGridWidth(stage.width, stageScale: geometry.stageScale),
+        ),
+      );
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final StageGeometry geometry = widget.geometry ?? StageGeometryScope.of(context);
@@ -3180,6 +3589,7 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     final BasicHudFrame frame = BasicHudFrame.build(
       state: state,
       ports: widget.ports,
+      prefetch: _prefetch,
       width: stage.width,
       height: stage.height,
       portrait: portrait,
@@ -3257,6 +3667,8 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       lyricsOffsetOpen: widget.lyricsOffsetOpen,
       safeBottomLogical: widget.safeBottomLogical,
     );
+    // 相邻行预热：这一帧真的动了才排一次 post-frame（静止帧 settle() 返回 null）。
+    _schedulePrefetch(frame.prefetch);
     // 输入框矩形回传宿主：登录页手机号/验证码框要按画出来的位置摆输入层。
     widget.onFields?.call(frame.fields);
     // 共享滚动文字有字符槽还在 kReelDuration 内 -> 续帧；静止后停 ticker。
@@ -3726,6 +4138,15 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       });
       return;
     }
+    // 索引 pending（worker 结果还没到）时整条资料库列表不可交互：起手位置没有
+    // 语义（[BasicViewState.currentLaneItems] 恒空），起点回调会把 3D/原生层按
+    // 旧代次的行号推一下。这里既不建窗口也不发起点位置——只把还在跑的动量停掉，
+    // 手势随后被 `allows`/move/抬手三道闸全部吞掉。
+    if (!state.laneIndexReady) {
+      setState(_abortScrollMomentum);
+      _dragPosition = null;
+      return;
+    }
     // 新手势立即接管：正在跑的滑行/吸行当场停下，并从**当前显示位置**起手（
     // 中途按住不会再跳回 state.listPosition）。
     final double start = _dragPosition ?? _windowOf(state);
@@ -3749,8 +4170,18 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (explicit != null) {
       return explicit;
     }
-    final List<BasicListItem> items = basicLibraryItems(state);
-    return items.isEmpty ? 0 : basicSelectedItemIndex(state, items).toDouble();
+    // 窗口跟随语义 lane 的选中行（`selectedLaneIndex` 是 O(1) 身份索引的结果，
+    // 只有 legacy 状态才回落扫描）。
+    final List<BasicListItem> items = state.currentLaneItems;
+    if (items.isEmpty) {
+      return 0;
+    }
+    final int selected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex.clamp(0, items.length - 1).toInt()
+            : basicSelectedItemIndex(state, items));
+    return selected.toDouble();
   }
 
   /// 竖屏发现页的内容总高（网格单位，估算）：拖动上界与绘制用同一套排法。
@@ -4045,7 +4476,19 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       setState(() => _dragPosition = next < 0 ? 0 : (next > max ? max : next));
       return;
     }
-    final int count = basicLibraryItems(widget.state).length;
+    // 拖动途中索引翻代次（pending）：当场取消这条手势——清窗口、停动量、不发位置。
+    // 之后同一串指针的 move 与抬手都走这道闸，绝不会补交落点。
+    if (!widget.state.laneIndexReady) {
+      if (_dragPosition != null) {
+        setState(() {
+          _abortScrollMomentum();
+          _dragPosition = null;
+        });
+        _scrollSamples.clear();
+      }
+      return;
+    }
+    final int count = widget.state.currentLaneItems.length;
     if (count == 0) {
       return;
     }
@@ -4103,12 +4546,19 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       _scrollSamples.clear();
       return;
     }
-    final int count = basicLibraryItems(widget.state).length;
+    // 计数源是语义 lane（[BasicViewState.currentLaneItems]）：pending 时为 0，
+    // 于是这条收尾路径不会把一个旧代次的行号提交出去。
+    final int count = widget.state.currentLaneItems.length;
     final double velocity =
         details == null ? 0 : _scrollVelocityAtRelease(releaseStamp);
     _scrollSamples.clear();
     _scrollLastMotionMs = -1e100;
     _scrollLastDelta = 0;
+    if (!widget.state.laneIndexReady) {
+      // 索引代次在拖动途中翻掉：当场收尾（清窗口、不发连续位置、不提交）。
+      setState(() => _abortScrollMomentum());
+      return;
+    }
     if (count == 0 || velocity.abs() < _scrollCoastStart) {
       setState(() => _dragPosition = null);
       // 落点只**选中**：不播放、不换队列（Qt 的 archive 选中无播放副作用）。
@@ -4359,7 +4809,13 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   /// 到 0.6 以下就用当时的预测位置定目标并转入吸行；吸行阶段用临界阻尼率为 10 的
   /// 弹簧逼近目标，位置与速度都进容差才停稳。全程只发 fractional 位置，停稳才提交。
   void _stepScroll(double dt) {
-    final int count = basicLibraryItems(widget.state).length;
+    // 惯性途中索引翻代次（pending）：滑行/吸行当场停下，且**不提交**落行——
+    // pending 里的行号属于旧代次，提交出去会让 3D 跳到不存在的行。
+    if (!widget.state.laneIndexReady) {
+      _finishScroll(commit: false);
+      return;
+    }
+    final int count = widget.state.currentLaneItems.length;
     if (count == 0) {
       // 条目被清空/消息窗口退化：直接收尾，不提交一个不存在的行。
       _finishScroll(commit: false);
@@ -4485,7 +4941,9 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (track == null) {
       return -1;
     }
-    final List<BasicListItem> items = basicLibraryItems(state);
+    // 在播行必须在**当前代次**的 lane 里找：pending 时整列不可见，返回 -1
+    // 让调用方走「先选中再发动作」的分支，而不是命中一个旧代次的行号。
+    final List<BasicListItem> items = state.currentLaneItems;
     for (int index = 0; index < items.length; index++) {
       if (items[index].kind == 'song' && items[index].id == track.id) {
         return index;
@@ -4608,6 +5066,20 @@ class _NoImages implements detail.SongDetailImagePort {
   detail.SongDetailImage? image(String key) => null;
 }
 
+/// 已排到 post-frame、还没执行的一次相邻行预热。
+///
+/// 回调借用的是**这一帧**的 key 快照与页面身份；执行时只有「还是同一页」才派发，
+/// 切页/dispose 之后直接丢弃，旧任务不会污染新页面的封面队列。
+class _PendingPrefetch {
+  const _PendingPrefetch({required this.identity, required this.keys});
+
+  /// 发起这一帧的页面身份（页 + tab/lane + 列数）。
+  final String identity;
+
+  /// 这一帧固化下来的相邻行封面 key。
+  final Set<String> keys;
+}
+
 /// 列表行拖动的一次速度采样（Qt `SceneMotion::ArchiveDrag::Sample`）：毫秒时间戳
 /// 与条目单位的滚动位置。只用于抬手速度估计，不参与绘制、命中或选择。
 class _ScrollSample {
@@ -4629,8 +5101,12 @@ void _paintDiscoverPanel(
   double height,
   bool dark,
   BasicDiscoverSnapshot? snapshot,
-  double scroll,
-) {
+  double scroll, {
+  /// 相邻行预热方向（-1/0/1）；0 = 不动，不报任何 key。
+  int scrollDirection = 0,
+  /// 收集相邻行封面 key 的回调；null = 不预热。
+  void Function(String key)? onPrefetchImage,
+}) {
   final BasicDiscoverSnapshot page = snapshot ?? BasicDiscoverSnapshot.empty;
   final Rect bounds = discoverModalBounds(width);
   // 遮罩：Qt 桌面端 0.42 黑，横屏点「发现音乐」后底下的资料库仍在原处。
@@ -4670,6 +5146,21 @@ void _paintDiscoverPanel(
     ),
     _DiscoverCanvas(sink, ports, dark),
   );
+  // 相邻行预热：横屏面板的分页几何（特殊卡 + 五列常规行）由 DiscoverCard 自己算，
+  // 这里只把「可见行之外的那一行」的封面 key 报给宿主，不画、不发命令。
+  if (scrollDirection != 0 && onPrefetchImage != null) {
+    final Set<String> seen = <String>{};
+    for (final int index
+        in DiscoverCard.adjacentIndices(bounds, total, offset, scrollDirection)) {
+      if (index < 0 || index >= total) {
+        continue;
+      }
+      final String key = page.entries[index].image;
+      if (key.isNotEmpty && seen.add(key)) {
+        onPrefetchImage(key);
+      }
+    }
+  }
 }
 
 List<DiscoverChoice> _discoverChoices(List<PortraitDiscoverChip> chips) {
