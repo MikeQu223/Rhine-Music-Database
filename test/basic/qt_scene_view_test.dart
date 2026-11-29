@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -30,7 +31,7 @@ SirenAlbum _album(String id) => SirenAlbum(
     );
 
 /// 只为身份签名服务的目录替身（真实字段全给，避免测试构造半真对象）。
-BasicDirectory _directory(String id) => BasicDirectory(
+BasicDirectory _directory(String id, {int index = 0}) => BasicDirectory(
       provider: 'siren',
       kind: 'playlist',
       id: id,
@@ -43,7 +44,7 @@ BasicDirectory _directory(String id) => BasicDirectory(
       songs: const <SirenSong>[],
       ids: const <String>[],
       cursor: 0,
-      index: 0,
+      index: index,
     );
 
 BasicViewState _state({
@@ -56,6 +57,8 @@ BasicViewState _state({
   bool dark = true,
   bool playing = false,
   List<List<BasicListItem>> laneItems = const <List<BasicListItem>>[],
+  bool laneIndexReady = true,
+  int selectedLaneIndex = -1,
   double? listPosition,
   BasicDirectory? directory,
 }) =>
@@ -69,9 +72,77 @@ BasicViewState _state({
       dark: dark,
       playing: playing,
       laneItems: laneItems,
+      laneIndexReady: laneIndexReady,
+      selectedLaneIndex: selectedLaneIndex,
       listPosition: listPosition,
       directory: directory,
     );
+
+/// 计数列表桩：证明「已装索引 ready」的选中路径不再全量重建/重扫源列表。
+///
+/// 只数 `operator []`（元素读取）；`length` 读取不算扫描，否则任何有界实现都要被它拖死。
+class _CountingList<T> extends ListBase<T> {
+  _CountingList(this.inner);
+
+  final List<T> inner;
+
+  int reads = 0;
+
+  @override
+  int get length => inner.length;
+
+  @override
+  set length(int value) => inner.length = value;
+
+  @override
+  T operator [](int index) {
+    reads += 1;
+    return inner[index];
+  }
+
+  @override
+  void operator []=(int index, T value) => inner[index] = value;
+}
+
+/// 歌曲行（歌曲列/资料库列的行投影形状）。
+BasicListItem _songRow(String id, int index, {String albumId = '', String cover = ''}) =>
+    BasicListItem(
+      title: 'song-$id',
+      kind: 'song',
+      index: index,
+      id: id,
+      cover: cover,
+      albumId: albumId,
+    );
+
+/// 不带封面的歌曲（塞壬 `/api/songs` 的真实形状：专辑封面上才在 `/api/albums` 上）。
+SirenSong _bareSong(String id, {String albumId = ''}) => SirenSong(
+      id: id,
+      title: 'song-$id',
+      artist: 'artist',
+      album: 'album',
+      albumId: albumId,
+      cover: '',
+      sourceUrl: '',
+      lyricUrl: '',
+      durationMs: 0,
+    );
+
+SirenAlbum _albumWith(String id, String cover) => SirenAlbum(
+      id: id,
+      name: 'album-$id',
+      artist: 'artist',
+      cover: cover,
+      songCount: 0,
+      songs: const <SirenSong>[],
+    );
+
+/// 五列里只有 [lane] 有内容（空列就是空槽，不造占位）。
+List<List<BasicListItem>> _lanesWith(int lane, List<BasicListItem> items) =>
+    <List<BasicListItem>>[
+      for (int i = 0; i < qtSceneLaneCount; i++)
+        if (i == lane) items else const <BasicListItem>[],
+    ];
 
 Map<String, Object?> _decode(String snapshot) =>
     jsonDecode(snapshot) as Map<String, Object?>;
@@ -121,6 +192,259 @@ void main() {
       expect(
         qtSceneSelectedIndexOf(_state(song: _song('x'), songs: <SirenSong>[_song('a')])),
         -1,
+      );
+    });
+  });
+
+  group('qtSceneSelectedIndexOf：已装索引 ready 的常数路径', () {
+    test('ready 且 selectedLaneIndex 有效：直接返回该下标，不重建/重扫源列表', () {
+      // 已装列顺序与 state.songs **不同**（收藏列/搜索列的真实形状）：旧实现走
+      // basicLibraryItems 重建、按 state.songs 的顺序找，会给出错误行号。
+      final _CountingList<SirenSong> songs =
+          _CountingList<SirenSong>(<SirenSong>[_song('a'), _song('b')]);
+      final _CountingList<BasicListItem> lane = _CountingList<BasicListItem>(
+        <BasicListItem>[
+          _songRow('b', 1),
+          for (int i = 0; i < 400; i++) _songRow('x$i', 0),
+          _songRow('a', 0),
+        ],
+      );
+      final BasicViewState state = _state(
+        songs: songs,
+        selection: const BasicSelection(kind: 'song', id: 'b'),
+        laneItems: _lanesWith(3, lane),
+        selectedLaneIndex: 0,
+      );
+      expect(qtSceneSelectedIndexOf(state), 0,
+          reason: '已装索引里 b 是第 0 行；不能再用 state.songs 的重建顺序冒充');
+      // 只读被校验的那一行（O(1)）：400 条的长列也不许因此多读一次。旧实现要逐条
+      // 重建 + 扫描，读数与列长成正比（401 条就是 401 次起步）。
+      expect(lane.reads, lessThanOrEqualTo(2),
+          reason: 'ready 快路径只校验一行，读数与列长无关');
+      expect(songs.reads, 0, reason: 'ready 快路径不许回源列表扫身份');
+    });
+
+    test('laneIndexReady=false：pending 不暴露上一代次的行，恒 -1', () {
+      // 控制器在新 generation 在飞时发布 laneIndexReady=false + 上一份五列（旧几何）。
+      // 旧实现照样按旧 selection 在旧行里找到行号 ⇒ Qt 选中已经不存在的行。
+      final _CountingList<BasicListItem> staleLane = _CountingList<BasicListItem>(
+        <BasicListItem>[_songRow('a', 0), _songRow('b', 1)],
+      );
+      final BasicViewState pending = _state(
+        songs: <SirenSong>[_song('a'), _song('b')],
+        selection: const BasicSelection(kind: 'song', id: 'b'),
+        laneItems: _lanesWith(3, staleLane),
+        laneIndexReady: false,
+        selectedLaneIndex: 1,
+      );
+      expect(qtSceneSelectedIndexOf(pending), -1,
+          reason: '行还不可信时不许拿旧 snapshot 的选中行喂给 Qt');
+      expect(staleLane.reads, 0, reason: 'pending 连旧行都不该读');
+    });
+
+    test('已装索引但 selectedLaneIndex 无效：按身份回落到真实行，重复帧不再扫列', () {
+      final _CountingList<BasicListItem> lane = _CountingList<BasicListItem>(
+        <BasicListItem>[_songRow('b', 1), _songRow('a', 0)],
+      );
+      final BasicViewState state = _state(
+        songs: <SirenSong>[_song('a'), _song('b')],
+        selection: const BasicSelection(kind: 'song', id: 'a'),
+        laneItems: _lanesWith(3, lane),
+        // 控制器可能给 0/album fallback 这类"没身份"的下标，或 -1 越界。
+        selectedLaneIndex: 5,
+      );
+      expect(qtSceneSelectedIndexOf(state), 1,
+          reason: '索引不可信时必须按 (kind,id) 找出真实行，而不是相信任意下标');
+      final int firstFrameReads = lane.reads;
+      expect(firstFrameReads, greaterThan(0), reason: '首次回落需要一次有界扫描');
+      // 拖动中同一状态每帧重算：有界缓存命中，不再整列重扫。
+      expect(qtSceneSelectedIndexOf(state), 1);
+      expect(lane.reads, firstFrameReads,
+          reason: '同一状态的重复帧不许逐帧全列扫描（滚动时会退化成 O(n)/帧）');
+    });
+
+    test('安装下标与身份矛盾时以身份为准（目录 index 语义除外）', () {
+      final List<BasicListItem> lane = <BasicListItem>[
+        _songRow('x', 0),
+        _songRow('y', 1),
+      ];
+      final BasicViewState state = _state(
+        songs: <SirenSong>[_song('x'), _song('y')],
+        selection: const BasicSelection(kind: 'song', id: 'y'),
+        laneItems: _lanesWith(3, lane),
+        selectedLaneIndex: 0,
+      );
+      expect(qtSceneSelectedIndexOf(state), 1,
+          reason: '下标指向 x 但身份是 y：行号必须是 y 的真实行，不能选中别人的行');
+    });
+
+    test('legacy 手建状态（laneItems 空）仍按 basicLibraryItems 的身份扫描', () {
+      final _CountingList<SirenSong> songs =
+          _CountingList<SirenSong>(<SirenSong>[_song('a'), _song('b')]);
+      expect(
+        qtSceneSelectedIndexOf(_state(song: _song('b'), songs: songs)),
+        1,
+        reason: '没有语义表时不许改语义：旧扫描给出 state.songs 顺序里的行号',
+      );
+    });
+
+    test('身份缺失（无 selection、无 song）绝不按目录位置虚构选中', () {
+      // 旧实现此时恒 -1（两条身份扫描都不成立）。目录只是「列表被换成了谁」，
+      // 不是「本地已经选中了哪一行」；拿 directory.index 当行号等于凭空选中。
+      final BasicViewState state = _state(
+        songs: <SirenSong>[_song('a'), _song('b'), _song('c')],
+        // 目录位置 2 指向 c：没有本地选中身份时它也不能被当成选中。
+        directory: _directory('dir-1', index: 2),
+        laneItems: _lanesWith(3, <BasicListItem>[
+          _songRow('a', 0),
+          _songRow('b', 1),
+          _songRow('c', 2),
+        ]),
+        selectedLaneIndex: 2,
+      );
+      expect(qtSceneSelectedIndexOf(state), -1,
+          reason: '没有本地选中身份时目录位置不算选中（原生不许拿它 select）');
+    });
+
+    test('显式 selection 在已装列里找不到：仍回退 state.song 的行（不越权改优先级）', () {
+      // 旧顺序：先 selection，找不到再 song。快路径不能因为"有 selection"就
+      // 直接返回 -1 把 song 那条真实选中丢掉。
+      final BasicViewState state = _state(
+        song: _song('c'),
+        songs: <SirenSong>[_song('a'), _song('b'), _song('c')],
+        selection: const BasicSelection(kind: 'song', id: 'gone'),
+        laneItems: _lanesWith(3, <BasicListItem>[
+          _songRow('a', 0),
+          _songRow('b', 1),
+          _songRow('c', 2),
+        ]),
+        selectedLaneIndex: -1,
+      );
+      expect(qtSceneSelectedIndexOf(state), 2,
+          reason: 'selection 不在行里时必须退到 state.song，与旧实现同一条退让链');
+    });
+
+    test('selection 与 song 各指一行：selection 优先（song 不许抢行）', () {
+      // 「收藏专辑」列：选中是专辑行 al2，而 state.song 仍是早先播放的 a（曲目身份
+      // 在这一列根本不存在）。控制器给的下标 0 指向 al1（song 折出来的位置）。
+      final BasicViewState state = _state(
+        song: _song('a'),
+        songs: <SirenSong>[_song('a')],
+        selection: const BasicSelection(kind: 'album', id: 'al2'),
+        selectedLane: 4,
+        albums: <SirenAlbum>[_albumWith('al1', ''), _albumWith('al2', '')],
+        laneItems: _lanesWith(4, <BasicListItem>[
+          const BasicListItem(title: 'al1', kind: 'album', index: 0, id: 'al1'),
+          const BasicListItem(title: 'al2', kind: 'album', index: 1, id: 'al2'),
+        ]),
+        selectedLaneIndex: 0,
+      );
+      expect(qtSceneSelectedIndexOf(state), 1,
+          reason: '专辑行的 selection 是这一列的选中；不能被 state.song 顶掉');
+    });
+  });
+
+  group('封面 fallback：同一专辑列表不再逐格线性扫', () {
+    test('一次快照 + 全格只按专辑数读一次，第二次调用不再读', () {
+      final _CountingList<SirenAlbum> albums = _CountingList<SirenAlbum>(
+        <SirenAlbum>[
+          _albumWith('album-1', 'https://cover/1.jpg'),
+          _albumWith('album-2', 'https://cover/2.jpg'),
+          _albumWith('album-x', 'https://cover/x.jpg'),
+        ],
+      );
+      final List<BasicListItem> lane = <BasicListItem>[
+        for (int i = 0; i < qtScenePhysicalRows; i++)
+          _songRow('s$i', i, albumId: 'album-x'),
+      ];
+      final BasicViewState state = _state(
+        song: _bareSong('s0', albumId: 'album-x'),
+        songs: <SirenSong>[_bareSong('s0', albumId: 'album-x')],
+        albums: albums,
+        laneItems: _lanesWith(3, lane),
+      );
+      final Map<String, Object?> first = _decode(qtSceneStateSnapshot(state));
+      final Map<String, Object?> current =
+          (first['current']! as Map<Object?, Object?>).cast<String, Object?>();
+      expect(current['cover'], 'https://cover/x.jpg');
+      final List<Object?> cells = first['cells']! as List<Object?>;
+      expect(cells, isNotEmpty);
+      expect(
+        (cells.first! as Map<Object?, Object?>)['c'],
+        'https://cover/x.jpg',
+        reason: '每格封面仍必须来自同一张专辑的真实封面',
+      );
+      expect(albums.reads, lessThanOrEqualTo(albums.length),
+          reason: '一次快照 + 8 格最多只该扫一遍专辑列表（旧实现是 9 次线性扫）');
+
+      final int readsAfterFirst = albums.reads;
+      _decode(qtSceneStateSnapshot(state));
+      expect(albums.reads, readsAfterFirst, reason: '同一份专辑列表的下一帧不许再扫');
+    });
+
+    test('重复 id 取第一条（与旧线性扫同义），换列表实例即失效', () {
+      final SirenSong bare = _bareSong('s', albumId: 'dup');
+      final List<BasicListItem> lane = <BasicListItem>[_songRow('s', 0, albumId: 'dup')];
+      final _CountingList<SirenAlbum> first = _CountingList<SirenAlbum>(
+        <SirenAlbum>[
+          _albumWith('dup', 'https://cover/first.jpg'),
+          _albumWith('dup', 'https://cover/second.jpg'),
+        ],
+      );
+      final BasicViewState withFirst = _state(
+        song: bare,
+        songs: <SirenSong>[bare],
+        albums: first,
+        laneItems: _lanesWith(3, lane),
+      );
+      Map<String, Object?> coverOf(BasicViewState state) {
+        final Map<String, Object?> payload = _decode(qtSceneStateSnapshot(state));
+        return (payload['current']! as Map<Object?, Object?>).cast<String, Object?>();
+      }
+
+      expect(coverOf(withFirst)['cover'], 'https://cover/first.jpg',
+          reason: '同 id 时第一条胜出，与旧 indexWhere 首匹配一致');
+
+      // 新的列表实例（曲库换份/刷新）必须让缓存失效，不能把旧封面贴上去。
+      final BasicViewState refreshed = _state(
+        song: bare,
+        songs: <SirenSong>[bare],
+        albums: <SirenAlbum>[
+          _albumWith('dup', 'https://cover/fresh.jpg'),
+        ],
+        laneItems: _lanesWith(3, lane),
+      );
+      expect(coverOf(refreshed)['cover'], 'https://cover/fresh.jpg');
+    });
+  });
+
+  group('qtSceneRowOfCell：pending 不挑行', () {
+    const BasicListItem a = BasicListItem(title: 'a', kind: 'song', index: 0, id: 'a');
+    final List<BasicListItem> stale = <BasicListItem>[a];
+
+    test('ready：身份/几何都折得出行', () {
+      final BasicViewState state = _state(
+        laneItems: _lanesWith(3, stale),
+        listPosition: 0,
+      );
+      expect(qtSceneRowOfCell(state, const QtSceneCellRef(3, 12)), 0);
+      expect(
+        qtSceneRowOfCell(state, const QtSceneCellRef(3, 12, kind: 'song', id: 'a')),
+        0,
+      );
+    });
+
+    test('laneIndexReady=false：行不可信，点选一律折不出行（不选中旧快照的歌）', () {
+      final BasicViewState pending = _state(
+        laneItems: _lanesWith(3, stale),
+        laneIndexReady: false,
+        listPosition: 0,
+      );
+      expect(qtSceneRowOfCell(pending, const QtSceneCellRef(3, 12)), isNull);
+      expect(
+        qtSceneRowOfCell(pending, const QtSceneCellRef(3, 12, kind: 'song', id: 'a')),
+        isNull,
+        reason: '原生带着上一代次的身份回来时，也不能折成那一行去换歌',
       );
     });
   });

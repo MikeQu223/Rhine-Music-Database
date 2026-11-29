@@ -75,8 +75,50 @@ String qtSceneModeOf(BasicViewState state) {
 /// 选中条目在当前可见列表里的行号（-1 = 不在列表里/没有选中）。
 ///
 /// 必须是列表行号而不是 state.songs 的下标：原生拿到它直接 select(index, cell)。
-/// 先在 [basicLibraryItems] 里按 (kind,id) 找行号，专辑行与歌曲行同一套。
+/// 专辑行与歌曲行同一套 (kind,id) 判据。
+///
+/// 已安装的列索引（`laneItems` + `selectedLaneIndex`）是常数路径：控制器发布时已经
+/// 算过行号，这里只**校验**那一行的身份是否真的等于当前选中，不再每帧重建整列、
+/// 也不回源列表扫身份。为什么必须校验：`selectedLaneIndex` 在身份缺失时会退回
+/// `basicSelectedItemIndex` 的 0 / 目录位置，那个值不代表「这一行就是选中项」，
+/// 盲信就会把高亮画到别人的行上（Qt 接着按这个行号 select）。
+///
+/// 只有校验不通过时才做一次**有界**的身份回落（结果按列表实例缓存，拖动中的
+/// 重复帧不再整列重扫）。没有语义表的旧手建状态（`laneItems` 为空 / 列越界）
+/// 保持原语义：`basicLibraryItems` + 身份扫描。
 int qtSceneSelectedIndexOf(BasicViewState state) {
+  // 发布闸门：新代次在飞时控制器仍发布上一份完整五列（3D 几何不能整块变空），
+  // 但行还不可信。此时按旧 selection 折出行号，Qt 会选中已经不存在的行。
+  if (!state.laneIndexReady) {
+    return -1;
+  }
+  final List<List<BasicListItem>> table = state.laneItems;
+  final int lane = state.selectedLane;
+  if (table.isEmpty || lane < 0 || lane >= table.length) {
+    return _qtSceneLegacySelectedIndexOf(state);
+  }
+  final List<BasicListItem> items = table[lane];
+  if (items.isEmpty) {
+    // 该列确实没有条目（例如空关键词的搜索列），不造行。
+    return -1;
+  }
+  final BasicSelection? selection = state.selection;
+  final String songId = state.song?.id ?? '';
+  // 优先级与旧实现逐条对齐，别让任何一路越权：
+  //  1) 显式 selection 在行里找得到 → 就是它；
+  //  2) 显式 selection 找不到 → **仍回退 state.song**（旧实现的退让顺序）；
+  //  3) 什么都没有（连 song 也没有）→ -1，目录位置不构成本地选中。
+  final int installed = state.selectedLaneIndex;
+  if (_qtSceneIndexMatches(state, items, installed, selection, songId)) {
+    return installed;
+  }
+  return _qtSceneIdentityRowIndexOf(state, items, selection, songId);
+}
+
+/// 旧语义：没有语义表（或列越界）时按 [basicLibraryItems] 的投影扫 (kind,id)。
+///
+/// 手建测试状态/HUD 之外的旧调用点走这里；不得改变它们的行号口径。
+int _qtSceneLegacySelectedIndexOf(BasicViewState state) {
   final List<BasicListItem> items = basicLibraryItems(state);
   if (items.isEmpty) {
     return -1;
@@ -106,6 +148,144 @@ int qtSceneSelectedIndexOf(BasicViewState state) {
   return -1;
 }
 
+/// 选中曲目对应的行身份（`item.id` 优先；旧手建行没给 id 时才按 index 读源列表）。
+///
+/// 为什么不能只用 index：搜索结果列的 `item.index` 指回**过滤后的**列表，与
+/// `state.songs` 的下标不是一回事（[BasicListItem] 的文档写明只有 id 可靠）。
+String _qtSceneSongItemId(BasicViewState state, BasicListItem item) {
+  if (item.id.isNotEmpty) {
+    return item.id;
+  }
+  if (item.index < 0 || item.index >= state.songs.length) {
+    return '';
+  }
+  return state.songs[item.index].id;
+}
+
+/// 这一行是否**确实**是当前选中（身份判据，不看下标）。
+bool _qtSceneRowMatches(
+  BasicViewState state,
+  BasicListItem item,
+  BasicSelection? selection,
+  String songId,
+) {
+  if (selection != null && selection.id.isNotEmpty) {
+    // 与旧实现同一条判据：行 id 全等（不给空 id 的行按 index 反查身份，那会
+    // 把「没有身份」的行冒充成显式选中）。
+    return item.kind == selection.kind && item.id == selection.id;
+  }
+  if (songId.isNotEmpty) {
+    return item.kind == 'song' && _qtSceneSongItemId(state, item) == songId;
+  }
+  // 没有任何身份：下标无从校验（-1 才是"没有选中"的诚实答案，目录除外）。
+  return false;
+}
+
+/// 已安装下标是否可信：越界即不可信，行身份必须与选中一致。
+bool _qtSceneIndexMatches(
+  BasicViewState state,
+  List<BasicListItem> items,
+  int index,
+  BasicSelection? selection,
+  String songId,
+) {
+  if (index < 0 || index >= items.length) {
+    return false;
+  }
+  return _qtSceneRowMatches(state, items[index], selection, songId);
+}
+
+/// 有界的「(列实例, 源列表实例, 选中身份) → 行号」缓存：拖动重复帧零扫描。
+///
+/// 键都用弱引用持着：曲库换份后旧列可以正常回收，也不会因为地址复用把新列误认出
+/// 旧列。容量很小（4）：回落本身是罕见路径，缓存只是把"同一帧重算 60 次"消掉。
+final List<_QtSceneRowScanEntry> _qtSceneRowScanCache = <_QtSceneRowScanEntry>[];
+
+class _QtSceneRowScanEntry {
+  _QtSceneRowScanEntry({
+    required this.items,
+    required this.songs,
+    required this.selection,
+    required this.songId,
+    required this.row,
+  });
+
+  final WeakReference<List<BasicListItem>> items;
+  final WeakReference<List<SirenSong>> songs;
+  final BasicSelection? selection;
+  final String songId;
+  final int row;
+
+  bool matches(
+    List<BasicListItem> otherItems,
+    List<SirenSong> otherSongs,
+    BasicSelection? otherSelection,
+    String otherSongId,
+  ) {
+    final List<BasicListItem>? keyed = items.target;
+    final List<SirenSong>? keyedSongs = songs.target;
+    if (!identical(keyed, otherItems) || !identical(keyedSongs, otherSongs)) {
+      return false;
+    }
+    if (songId != otherSongId) {
+      return false;
+    }
+    return selection == otherSelection;
+  }
+}
+
+int _qtSceneIdentityRowIndexOf(
+  BasicViewState state,
+  List<BasicListItem> items,
+  BasicSelection? selection,
+  String songId,
+) {
+  for (int i = 0; i < _qtSceneRowScanCache.length; i += 1) {
+    final _QtSceneRowScanEntry entry = _qtSceneRowScanCache[i];
+    if (entry.matches(items, state.songs, selection, songId)) {
+      return entry.row;
+    }
+  }
+  final int row = _qtSceneScanRow(state, items, selection, songId);
+  if (_qtSceneRowScanCache.length >= 4) {
+    _qtSceneRowScanCache.removeAt(0);
+  }
+  _qtSceneRowScanCache.add(_QtSceneRowScanEntry(
+    items: WeakReference<List<BasicListItem>>(items),
+    songs: WeakReference<List<SirenSong>>(state.songs),
+    selection: selection,
+    songId: songId,
+    row: row,
+  ));
+  return row;
+}
+
+/// 一次身份扫描（与旧实现的判据逐条对齐：先 selection，再选中曲目）。
+int _qtSceneScanRow(
+  BasicViewState state,
+  List<BasicListItem> items,
+  BasicSelection? selection,
+  String songId,
+) {
+  if (selection != null && selection.id.isNotEmpty) {
+    for (int i = 0; i < items.length; i += 1) {
+      final BasicListItem item = items[i];
+      if (item.kind == selection.kind && item.id == selection.id) {
+        return i;
+      }
+    }
+  }
+  if (songId.isNotEmpty) {
+    for (int i = 0; i < items.length; i += 1) {
+      final BasicListItem item = items[i];
+      if (item.kind == 'song' && _qtSceneSongItemId(state, item) == songId) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
 /// 推给 Qt 的状态快照（JSON 字符串）。
 ///
 /// 只放 Qt 真正会用的键；未知键由 Qt 侧忽略。键的语义：
@@ -124,12 +304,7 @@ String qtSceneCoverOf(BasicViewState state, SirenSong song) {
   if (song.cover.isNotEmpty) {
     return song.cover;
   }
-  for (final SirenAlbum album in state.albums) {
-    if (album.id == song.albumId) {
-      return album.cover;
-    }
-  }
-  return '';
+  return qtSceneAlbumCoverOf(state, song.albumId);
 }
 
 /// 单格条目的真实封面：条目自带图优先；歌曲没有自带图时只允许回退到**同一张专辑**
@@ -144,12 +319,64 @@ String qtSceneCellCoverOf(BasicViewState state, BasicListItem item) {
   if (item.kind != 'song' || item.albumId.isEmpty) {
     return '';
   }
-  for (final SirenAlbum album in state.albums) {
-    if (album.id == item.albumId) {
-      return album.cover;
+  return qtSceneAlbumCoverOf(state, item.albumId);
+}
+
+/// `state.albums` 里按 id 取封面（同一张专辑的封面，取不到就空串）。
+///
+/// 一次快照要问最多 8×5 = 40 个格子的封面，同一条目又会在 selected 与 cells 里
+/// 各问一次；逐次线性扫整份专辑列表是每帧 O(格数 × 专辑数)。所以按**列表实例**
+/// 建一次 id→封面映射并复用：controller 换库/刷新时是新列表实例，缓存自然失效。
+/// 语义与逐项线性扫一致：同 id 多条时**第一条**胜出。
+String qtSceneAlbumCoverOf(BasicViewState state, String albumId) {
+  if (albumId.isEmpty) {
+    return '';
+  }
+  return _qtSceneAlbumCoverIndex(state.albums)[albumId] ?? '';
+}
+
+/// 专辑 id → 封面（按列表实例缓存，最多 2 份：曲库 + 服务端收藏列）。
+///
+/// 为什么按实例：这些列表构建后不再就地修改（controller 是替换而不是原地改），
+/// 所以"实例没变"就是"内容没变"。旧实例被换成新实例时旧缓存条目立即不再命中，
+/// 不会把上一份曲库的封面贴到新条目上。
+final List<_QtSceneAlbumCoverEntry> _qtSceneAlbumCoverCache =
+    <_QtSceneAlbumCoverEntry>[];
+
+class _QtSceneAlbumCoverEntry {
+  _QtSceneAlbumCoverEntry(this.reference)
+      : covers =
+            _qtSceneAlbumCoversByFirst(reference.target ?? const <SirenAlbum>[]);
+
+  /// 同 id 多条时**第一条**胜出（旧线性扫遇到第一个相等 id 就返回，同义）。
+  static Map<String, String> _qtSceneAlbumCoversByFirst(
+    List<SirenAlbum> albums,
+  ) {
+    final Map<String, String> covers = <String, String>{};
+    for (final SirenAlbum album in albums) {
+      covers.putIfAbsent(album.id, () => album.cover);
+    }
+    return covers;
+  }
+
+  final WeakReference<List<SirenAlbum>> reference;
+  final Map<String, String> covers;
+}
+
+Map<String, String> _qtSceneAlbumCoverIndex(List<SirenAlbum> albums) {
+  for (int i = 0; i < _qtSceneAlbumCoverCache.length; i += 1) {
+    final _QtSceneAlbumCoverEntry entry = _qtSceneAlbumCoverCache[i];
+    if (identical(entry.reference.target, albums)) {
+      return entry.covers;
     }
   }
-  return '';
+  if (_qtSceneAlbumCoverCache.length >= 2) {
+    _qtSceneAlbumCoverCache.removeAt(0);
+  }
+  final _QtSceneAlbumCoverEntry entry =
+      _QtSceneAlbumCoverEntry(WeakReference<List<SirenAlbum>>(albums));
+  _qtSceneAlbumCoverCache.add(entry);
+  return entry.covers;
 }
 
 /// 一列身份用的稳定散列（FNV-1a 32 位，逐条逐字符）。
@@ -612,6 +839,12 @@ class QtSceneCellRef {
 /// 调用方就知道"这一格不是当前窗口里的条目"，不去猜。
 int? qtSceneRowOfCell(BasicViewState state, QtSceneCellRef cell) {
   if (cell.lane != state.selectedLane) {
+    return null;
+  }
+  // 发布闸门：新代次在飞时列表行还不可信（3D 几何可以继续按旧形状画），但**点选**
+  // 不能折到旧列表的条目上——那等于让用户选中了上一份曲库里的歌，后续
+  // selectCellFromScene 会把它当真。
+  if (!state.laneIndexReady) {
     return null;
   }
   final List<List<BasicListItem>> table = state.laneItems;
