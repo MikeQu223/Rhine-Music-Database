@@ -1,17 +1,25 @@
 /// 封面像素：把 Siren 的专辑封面 URL 变成可绘制的 `ui.Image`。
 ///
 /// HUD 命令流里的 image 只带键，像素由宿主提供；复用 [BasicArtCache] 做下载/落盘/去重，
-/// 本层只读文件、解码、按 URL 记内存 LRU 并在解码后回调重绘。失败留空。
+/// 本层只做两件事：
+///
+///  * **解码留在主 isolate**：worker isolate 只负责 HTTP 与磁盘，字节以
+///    `TransferableTypedData` 零拷贝过线，`ui.ImageDescriptor` 在这里跑；
+///  * **优先级**：`prime` 是相邻行的预热，按 `prefetch` 排队；`imageFor` 是真正
+///    要画的那张，命中在飞集合时调 [BasicArtCache.promote] 把它提成 `visible`，
+///    绝不重复发起抓取。
+///
+/// 按 URL 记内存 LRU 并在解码后回调重绘。失败留空。
 library;
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show debugPrint;
 
 import 'basic_art_cache.dart';
+import 'dart:isolate' show TransferableTypedData;
 
 /// 内存里同时保留的封面上限（一张 512px 方图约 1 MiB，24 张留出安全余量）。
 const int kBasicCoverImageMaxEntries = 24;
@@ -59,6 +67,9 @@ class BasicCoverImages {
 
   /// 命令流查询入口：命中直接返回，未命中就**开始**加载并先返回 null
   /// （这一帧画空槽，加载完成后宿主重绘再补上）。
+  ///
+  /// 正在预热（`prefetch` 排队）的那张，这里顺手提成 `visible`：真正要显示的
+  /// 图不该排在相邻行的预热后面，也不该为此再发一次请求。
   ui.Image? imageFor(String key) {
     final String url = key.trim();
     if (_disposed || url.isEmpty) {
@@ -69,25 +80,52 @@ class BasicCoverImages {
       _touch(url);
       return cached;
     }
-    if (_failed.contains(url) || _loading.contains(url)) {
+    if (_loading.contains(url)) {
+      _cache.promote(url);
+      return null;
+    }
+    if (_failed.contains(url)) {
       return null;
     }
     _loading.add(url);
-    unawaited(_load(url));
+    unawaited(_load(url, prefetch: false));
     return null;
   }
 
   /// 提前预热一批 URL（例如当前曲目与详情页的封面），不等待结果。
-  void prime(Iterable<String> urls) {
+  ///
+  /// 这些是**相邻行的邻居**，不是当前要画的那张，所以按 `prefetch` 排在可见
+  /// 请求之后；真的被画到时 [imageFor] 会把它们提成 `visible`。
+  void prime(Iterable<String> urls, {bool prefetch = true}) {
     for (final String url in urls) {
-      imageFor(url);
+      final String trimmed = url.trim();
+      if (_disposed || trimmed.isEmpty) {
+        continue;
+      }
+      if (_images.containsKey(trimmed) || _failed.contains(trimmed)) {
+        continue;
+      }
+      if (_loading.contains(trimmed)) {
+        // 已经排上了：预取语义下不抢可见请求的位置。
+        if (!prefetch) {
+          _cache.promote(trimmed);
+        }
+        continue;
+      }
+      _loading.add(trimmed);
+      unawaited(_load(trimmed, prefetch: prefetch));
     }
   }
 
-  Future<void> _load(String url) async {
+  Future<void> _load(String url, {required bool prefetch}) async {
     ui.Image? image;
     try {
-      final String? path = await _cache.localPath(url);
+      final String? path = await _cache.localPath(
+        url,
+        priority: prefetch
+            ? BasicArtRequestPriority.prefetch
+            : BasicArtRequestPriority.visible,
+      );
       if (path != null) {
         image = await _decode(path);
       }
@@ -112,8 +150,15 @@ class BasicCoverImages {
     onChanged?.call();
   }
 
+  /// 解码在主 isolate：字节由 worker 以 `TransferableTypedData` 过线，
+  /// `materialize()` 之后不再持有额外副本。
   Future<ui.Image?> _decode(String path) async {
-    final Uint8List bytes = await File(path).readAsBytes();
+    final TransferableTypedData? transferred = await _cache.readBytes(path);
+    if (transferred == null) {
+      return null;
+    }
+    final ByteBuffer data = transferred.materialize();
+    final Uint8List bytes = data.asUint8List();
     if (bytes.isEmpty) {
       return null;
     }

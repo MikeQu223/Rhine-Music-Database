@@ -284,18 +284,21 @@ class _Server {
 /// 真实的 [BasicArtCache] 已经把文件系统异常收敛干净（这也是本文件另一组的断言），
 /// 所以这条迟到异常只能用替身造出来——它模拟的是"任何一处上游最终还是抛了"。
 class _GatedThrowingCache extends BasicArtCache {
-  _GatedThrowingCache({required super.directory, super.client});
+  _GatedThrowingCache({required super.directory, super.worker});
 
   final Map<String, Completer<void>> gates = <String, Completer<void>>{};
 
   @override
-  Future<String?> localPath(String url) async {
+  Future<String?> localPath(
+    String url, {
+    BasicArtRequestPriority priority = BasicArtRequestPriority.visible,
+  }) async {
     final Completer<void>? gate = gates[url];
     if (gate != null) {
       await gate.future;
       throw const FileSystemException('迟到的封面异常（替身造的）');
     }
-    return super.localPath(url);
+    return super.localPath(url, priority: priority);
   }
 }
 
@@ -319,7 +322,7 @@ void main() {
       server = _Server();
       cache = BasicArtCache(
         directory: () async => tempDir.path,
-        client: client,
+        worker: BasicArtCacheWorkerCore(client: client),
       );
       controller = BasicController(
         audio: audio,
@@ -431,7 +434,7 @@ void main() {
       // 换一个"承诺不抛却会抛"的缓存：只对 A 的 URL 迟到抛异常。
       final _GatedThrowingCache throwing = _GatedThrowingCache(
         directory: () async => tempDir.path,
-        client: client,
+        worker: BasicArtCacheWorkerCore(client: client),
       );
       final _FakeMediaPort port2 = _FakeMediaPort(directory: tempDir.path);
       final _FakeAudio audio2 = _FakeAudio();
@@ -489,7 +492,7 @@ void main() {
       final _FakeHttpClient client2 = _FakeHttpClient();
       final BasicArtCache fragile = BasicArtCache(
         directory: () async => dir.path,
-        client: client2,
+        worker: BasicArtCacheWorkerCore(client: client2),
       );
       addTearDown(() async {
         await fragile.close();

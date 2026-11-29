@@ -68,18 +68,18 @@ abstract interface class BasicArtCacheWorker {
 /// 它不含任何 isolate 通信；worker isolate 的入口只是把它包一层收发循环。
 class BasicArtCacheWorkerCore implements BasicArtCacheWorker {
   BasicArtCacheWorkerCore({
-    HttpClient? httpClient,
+    this.client,
     this.maxActiveRequests = kBasicArtMaxActiveRequests,
     this.maxQueuedRequests = kBasicArtMaxQueuedRequests,
     this.maxEntries = kBasicArtMaxEntries,
     this.maxTotalBytes = kBasicArtMaxTotalBytes,
     this.maxEntryBytes = kBasicArtMaxEntryBytes,
-    this._client,
     this.timeout = const Duration(seconds: 12),
   });
 
   /// 注入点：默认自建 HttpClient，测试可注入假实现（不触网）。
-  final HttpClient? _client;
+  /// 注入的实现归调用方所有：内核关闭时不会去关它。
+  final HttpClient? client;
 
   final int maxActiveRequests;
   final int maxQueuedRequests;
@@ -428,12 +428,11 @@ class BasicArtCacheWorkerCore implements BasicArtCacheWorker {
     }
     final String path = _pathOf(dir, key);
     final String tempPath = '$path.part';
-    HttpClient? client;
     try {
-      client = _client ?? (_ownClient ??= HttpClient());
-      client.connectionTimeout = timeout;
+      final HttpClient http = client ?? (_ownClient ??= HttpClient());
+      http.connectionTimeout = timeout;
       final HttpClientRequest request =
-          await client.getUrl(Uri.parse(url)).timeout(timeout);
+          await http.getUrl(Uri.parse(url)).timeout(timeout);
       request.headers.set(HttpHeaders.acceptHeader, 'image/*');
       // 网易云 CDN 对 `Dart/x.y (dart:io)` 这个默认 UA 直接回 403
       // （实测同一张图带默认 UA 是 403/146 字节，换成任意自定义 UA 就是 200），
