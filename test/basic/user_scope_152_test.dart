@@ -796,14 +796,11 @@ void main() {
           reason: '在飞闸门必须在建闭包之前：否则起步阶段多个闭包会重复记额度、把重试机会吃光');
     });
 
-    test('本机集合缓存签名带内容摘要（同长度替换也算变化）', () {
-      final String source = dartController.readAsStringSync();
-      expect(source, contains('String _collectionsDigest()'));
-      expect(source, contains('_collectionsDigest(),'),
-          reason: '摘要必须真的进了 _laneItemTable 的签名数组');
-      expect(source, isNot(contains('_likedSongs.length,')),
-          reason: '只数长度的项已被内容摘要取代');
-    });
+    // 本机收藏/歌单的缓存失效不再由源码字面量守：旧断言要求控制器里存在
+    // `String _collectionsDigest()`（线性摘要时代的实现细节，现已删除）。
+    // 同长度替换的**行为**契约改由
+    // test/basic/library_index_generation_test.dart 的
+    // 「本机歌单：等长替换是新源（行为回归）」守住。
 
     test('控制器把本地封面路径交给身份，且 dispose 关缓存', () {
       final String source = dartController.readAsStringSync();
