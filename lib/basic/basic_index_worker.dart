@@ -231,7 +231,10 @@ final class BasicLibraryIndexPool {
   /// 生产 isolate worker（测试池恒为空）。
   final List<_IsolateWorker> _isolateWorkers = <_IsolateWorker>[];
 
-  /// 当前发布代次：只有 `>=` 它的 build 才有资格发布。
+  /// 当前发布代次。语义严格按 `>=`：
+  /// - `>` 当前代次：新代次，作废旧代次排队中的 lane job；
+  /// - `==` 当前代次：同代次重跑（例如同一批输入重算），照常接受并发布；
+  /// - `<` 当前代次：过期结果，直接以 `null` 结束。
   int _generation = 0;
 
   bool _closed = false;
@@ -271,6 +274,9 @@ final class BasicLibraryIndexPool {
 
   /// 扇出 [input] 的 lane 到 worker 集，按输入顺序合并结果。
   ///
+  /// 代次闸门：`generation` 大于当前代次时作废旧代次排队中的 job；等于当前代次
+  /// 视为同代次重跑，照常接受并发布；小于当前代次是过期输入，直接 `null`。
+  ///
   /// 返回 `null` 表示这次 build 被取代、被关闭或超出队列容量；调用方据此丢弃结果，
   /// 不要把它当成「空索引」。
   Future<BasicLibraryIndexSnapshot?> build(BasicLibraryIndexInput input) {
@@ -294,8 +300,13 @@ final class BasicLibraryIndexPool {
       _generation = input.generation;
       _cancelQueuedBefore(_generation);
     }
-    // 容量检查按「当前排队 + 本次 lane」算：超限直接拒绝，不半途提交。
-    if (_queue.length + input.lanes.length > queueCapacity + maxWorkers) {
+    // 容量检查：本次真正会排队的是「lane 数 - 空闲 worker 位」，与现有排队合计
+    // 不得超过 [queueCapacity]。按可用 slot 算而不是把已有 active job 也算进容量，
+    // 否则 worker 全忙时会被误判为可接受、把排队推到上限之外。
+    final int freeSlots = math.max(0, maxWorkers - _active);
+    final int admittedQueued =
+        math.max(0, input.lanes.length - freeSlots);
+    if (_queue.length + admittedQueued > queueCapacity) {
       return Future<BasicLibraryIndexSnapshot?>.value();
     }
     final _BuildRecord record = _BuildRecord(

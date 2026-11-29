@@ -405,12 +405,14 @@ void main() {
       );
       expect(BasicLibraryIndexPool.maxQueuedLaneJobs, 32);
 
+      // 两个 worker 都空闲：空闲 slot 会把前 2 个 lane 直接开跑，只剩 38 个排队，
+      // 超出 32 → 整个 build 拒绝，且不能污染队列。
       final List<BasicViewState> tooMany = <BasicViewState>[
         for (var ordinal = 0; ordinal < 40; ordinal += 1) _tokenLane(ordinal),
       ];
       final BasicLibraryIndexSnapshot? refused =
           await pool.build(_input(21, tooMany));
-      expect(refused, isNull, reason: '40 个 lane 超出 32 + 2 个在跑位的容量');
+      expect(refused, isNull, reason: '38 个实际排队超出 32 的容量');
       expect(pool.queuedJobs, 0);
       expect(executor.requests, isEmpty);
 
@@ -432,6 +434,73 @@ void main() {
       await pool.close();
     });
 
+    test('rejects oversized build while every worker is busy', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 4,
+        executor: executor.call,
+      );
+      expect(BasicLibraryIndexPool.maxQueuedLaneJobs, 32);
+      // 先用一个 4 lane 请求占满全部 worker（0 排队），gate 不放行。
+      final Future<BasicLibraryIndexSnapshot?> busy =
+          pool.build(_input(61, <BasicViewState>[
+        for (var ordinal = 0; ordinal < 4; ordinal += 1) _tokenLane(ordinal),
+      ]));
+      await _waitUntil(() => executor.requests.length == 4,
+          hint: '4 个 worker 全部占满');
+      expect(pool.activeJobs, 4);
+      expect(pool.queuedJobs, 0);
+
+      // worker 全忙时没有空闲 slot：36 lane 会全部排队，32 容量放不下 → 拒绝。
+      final BasicLibraryIndexSnapshot? refused = await pool.build(_input(62,
+          <BasicViewState>[
+        for (var ordinal = 0; ordinal < 36; ordinal += 1) _tokenLane(ordinal),
+      ]));
+      expect(refused, isNull, reason: '全忙时 36 lane 全排队，超出 32');
+      expect(pool.queuedJobs, 0, reason: '被拒绝的 build 不得留下排队 job');
+      expect(pool.generation, 62);
+
+      // 同一边界下 32 lane 恰好排满队列，应被接受并最终完成。
+      final Future<BasicLibraryIndexSnapshot?> exact = pool.build(_input(63,
+          <BasicViewState>[
+        for (var ordinal = 0; ordinal < 32; ordinal += 1) _tokenLane(ordinal),
+      ]));
+      expect(pool.queuedJobs, BasicLibraryIndexPool.maxQueuedLaneJobs,
+          reason: '全忙时 32 lane 正好排满且不越界');
+      await executor.drain(jobs: 4 + 32);
+      final BasicLibraryIndexSnapshot? both = await exact;
+      expect(both, isNotNull);
+      expect(both!.generation, 63);
+      expect(both.lanes, hasLength(32));
+      expect(_titles(both.lanes[31]), <String>['lane-31']);
+      // 61 代次的旧 build 已被 62/63 取代，只能以 null 收尾。
+      expect(await busy, isNull);
+      await pool.close();
+    });
+
+    test('accepts 34 lanes when 2 workers stay busy', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      final List<BasicViewState> lanes = <BasicViewState>[
+        for (var ordinal = 0; ordinal < 34; ordinal += 1) _tokenLane(ordinal),
+      ];
+      final Future<BasicLibraryIndexSnapshot?> build =
+          pool.build(_input(71, lanes));
+      await _waitUntil(() => executor.requests.length == 2,
+          hint: '2 个 worker 跑起来');
+      expect(pool.activeJobs, 2);
+      expect(pool.queuedJobs, BasicLibraryIndexPool.maxQueuedLaneJobs,
+          reason: '34 - 2 空闲 slot = 32，正好排满');
+      await executor.drain(jobs: 34);
+      final BasicLibraryIndexSnapshot? snapshot = await build;
+      expect(snapshot, isNotNull);
+      expect(snapshot!.lanes, hasLength(34));
+      await pool.close();
+    });
+
     test('resolves a build with null when a lane job throws', () async {
       final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
         maxWorkers: 2,
@@ -449,7 +518,7 @@ void main() {
       await pool.close();
     });
 
-    test('older or equal generation submitted later is superseded', () async {
+    test('older generation submitted later is superseded', () async {
       final _GatedExecutor executor = _GatedExecutor();
       final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
         maxWorkers: 2,
@@ -466,6 +535,34 @@ void main() {
       final BasicLibraryIndexSnapshot? done = await newer;
       expect(done, isNotNull);
       expect(done!.generation, 41);
+      await pool.close();
+    });
+
+    test('equal generation submitted later is accepted and published', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      final Future<BasicLibraryIndexSnapshot?> first =
+          pool.build(_input(41, <BasicViewState>[_tokenLane(0)]));
+      await _waitUntil(() => executor.requests.length == 1,
+          hint: '首个 41 代次 lane 开跑');
+      // 同代次重跑既不是过期结果，也不是更新代次：必须照常接受并发布。
+      final Future<BasicLibraryIndexSnapshot?> same =
+          pool.build(_input(41, <BasicViewState>[_tokenLane(1), _tokenLane(2)]));
+      expect(pool.generation, 41, reason: '同代次不回退也不前进');
+      await executor.drain(jobs: 3);
+      final BasicLibraryIndexSnapshot? firstSnapshot = await first;
+      final BasicLibraryIndexSnapshot? sameSnapshot = await same;
+      expect(firstSnapshot, isNotNull);
+      expect(firstSnapshot!.generation, 41);
+      expect(firstSnapshot.lanes, hasLength(1));
+      expect(sameSnapshot, isNotNull, reason: '同代次不算过期，可照常发布');
+      expect(sameSnapshot!.generation, 41);
+      expect(sameSnapshot.lanes, hasLength(2));
+      expect(_titles(sameSnapshot.lanes[0]), <String>['lane-1']);
+      expect(_titles(sameSnapshot.lanes[1]), <String>['lane-2']);
       await pool.close();
     });
 
