@@ -768,6 +768,9 @@ class BasicViewState {
     this.laneColumns = basicSirenColumns,
     this.laneItems = const <List<BasicListItem>>[],
     this.laneOffsets = const <int>[],
+    this.laneIndexReady = true,
+    this.laneItemsGeneration = 0,
+    this.selectedLaneIndex = -1,
   });
 
   /// 当前页面。
@@ -973,6 +976,40 @@ class BasicViewState {
   /// 负数/超出末尾的位置键为 Qt 的 wrap 语义保留（Qt src/MusicLibrary.cpp:646-667）。
   final List<int> laneOffsets;
 
+  /// 当前列索引是否已安装（异步 generation 快照的发布闸门）。
+  ///
+  /// 默认 `true` 让旧的手建测试状态继续走 legacy fallback（`currentLaneItems`
+  /// 直接读 [laneItems]、选中行用 [basicSelectedItemIndex] 扫描）；控制器的异步
+  /// 快照在新代次建成前发布 `false`，此时不得暴露上一代次的行。
+  final bool laneIndexReady;
+
+  /// 已安装的索引代次（0 = 还没装过任何 worker 结果）。
+  final int laneItemsGeneration;
+
+  /// 当前选中行在 [laneItems] 里的下标（`(kind,id)` 身份索引的 O(1) 结果）。
+  ///
+  /// -1 = 没有安装索引（legacy 状态/目录外找不到身份），调用方回落
+  /// [basicSelectedItemIndex] 的扫描。目录语义仍以 `directory.index` 为准。
+  final int selectedLaneIndex;
+
+  /// 当前列的行投影（HUD/滚动手势的唯一计数源）。
+  ///
+  /// 未就绪时返回空表：上一代次的行即使还留在 [laneItems] 里也不暴露。
+  /// [laneItems] 为空是旧的手建状态（没有语义表），此时按 [basicLibraryItems]
+  /// 现算——那不是 controller 的生产路径。
+  List<BasicListItem> get currentLaneItems {
+    if (!laneIndexReady) {
+      return const <BasicListItem>[];
+    }
+    if (laneItems.isEmpty) {
+      return basicLibraryItems(this);
+    }
+    if (selectedLane < 0 || selectedLane >= laneItems.length) {
+      return const <BasicListItem>[];
+    }
+    return laneItems[selectedLane];
+  }
+
   bool get hasCatalog => catalogLoaded;
 
   bool get canPlay => song != null;
@@ -1039,6 +1076,9 @@ class BasicViewState {
     List<String>? laneColumns,
     List<List<BasicListItem>>? laneItems,
     List<int>? laneOffsets,
+    bool? laneIndexReady,
+    int? laneItemsGeneration,
+    int? selectedLaneIndex,
     bool dropAlbum = false,
     bool dropDirectory = false,
     bool dropSong = false,
@@ -1102,8 +1142,142 @@ class BasicViewState {
       laneColumns: laneColumns ?? this.laneColumns,
       laneItems: laneItems ?? this.laneItems,
       laneOffsets: laneOffsets ?? this.laneOffsets,
+      laneIndexReady: laneIndexReady ?? this.laneIndexReady,
+      laneItemsGeneration: laneItemsGeneration ?? this.laneItemsGeneration,
+      selectedLaneIndex: selectedLaneIndex ?? this.selectedLaneIndex,
     );
   }
+}
+
+/// 资料库列索引的**源身份**（什么变了才需要重建五列行投影）。
+///
+/// 只认「源」不认「视图」：
+///  - 列表按**引用身份**（`identical`）比较。列表都是不可变快照，内容一变就换实例，
+///    所以同长度替换同样算新源——长度相等从来不是判据。
+///  - 目录只认稳定 `id`/`key` 与 `songs` 列表身份；`index`/`anchor` 是滚动与选中状态
+///    （`copyWith` 会造新对象），不得触发重建。
+///  - 专辑详情只认 `id` + `songs` 列表身份，不认专辑对象。
+///  - 其余维度是显式原语（曲库代次、检索词/分类、相位、远端平台身份、本机集合可用性）。
+///
+/// 这份键不摘要列表内容：它只决定「要不要跑 [basicLibraryItems]」，
+/// 行内容真值永远来自被引用的那些列表。
+final class BasicLibrarySourceKey {
+  const BasicLibrarySourceKey({
+    required this.catalogGeneration,
+    required this.catalogSongs,
+    required this.catalogAlbums,
+    required this.query,
+    required this.searchKind,
+    required this.phase,
+    required this.searchRemote,
+    required this.directoryId,
+    required this.directoryKey,
+    required this.directorySongs,
+    required this.albumId,
+    required this.albumSongs,
+    required this.remoteProvider,
+    required this.remoteProviderId,
+    required this.likedSongs,
+    required this.localPlaylists,
+    required this.serverPlaylists,
+    required this.serverCollectedPlaylists,
+    required this.serverAlbums,
+    required this.serverLikedSongs,
+    required this.localCollectionsAvailable,
+  });
+
+  /// 曲库代次（每次成功重读曲库递增）。
+  final int catalogGeneration;
+
+  /// 塞壬曲库曲目列表（引用身份）。
+  final List<SirenSong> catalogSongs;
+
+  /// 塞壬曲库专辑列表（引用身份）。
+  final List<SirenAlbum> catalogAlbums;
+
+  /// 检索词（原语）。
+  final String query;
+
+  /// 检索分类（原语）。
+  final String searchKind;
+
+  /// 当前页面（原语）。
+  final BasicPhase phase;
+
+  /// 是否插件平台（原语）。
+  final bool searchRemote;
+
+  /// 目录稳定 id（无目录为 null）。
+  final String? directoryId;
+
+  /// 目录稳定 key（无目录为 null）。
+  final String? directoryKey;
+
+  /// 目录曲目列表（引用身份）。
+  final List<SirenSong>? directorySongs;
+
+  /// 专辑详情 id（无详情为 null）。
+  final String? albumId;
+
+  /// 专辑详情曲目列表（引用身份）。
+  final List<SirenSong>? albumSongs;
+
+  /// 远端平台通道对象（引用身份；换平台即换实例）。
+  final Object? remoteProvider;
+
+  /// 远端平台 id（原语）。
+  final String remoteProviderId;
+
+  /// 本机喜欢曲目（引用身份）。
+  final List<SirenSong> likedSongs;
+
+  /// 本机歌单（引用身份）。
+  final List<BasicLocalPlaylist> localPlaylists;
+
+  /// 服务端歌单（引用身份）。
+  final List<BasicLocalPlaylist> serverPlaylists;
+
+  /// 服务端收藏歌单（引用身份）。
+  final List<BasicLocalPlaylist> serverCollectedPlaylists;
+
+  /// 服务端收藏专辑（引用身份）。
+  final List<SirenAlbum> serverAlbums;
+
+  /// 服务端喜欢曲目（引用身份）。
+  final List<SirenSong> serverLikedSongs;
+
+  /// 本机集合是否可用（原语）。
+  final bool localCollectionsAvailable;
+
+  /// 源身份相同 = 五列行投影可以复用；false = 必须重新构建。
+  bool sameAs(BasicLibrarySourceKey other) =>
+      catalogGeneration == other.catalogGeneration &&
+      identical(catalogSongs, other.catalogSongs) &&
+      identical(catalogAlbums, other.catalogAlbums) &&
+      query == other.query &&
+      searchKind == other.searchKind &&
+      phase == other.phase &&
+      searchRemote == other.searchRemote &&
+      directoryId == other.directoryId &&
+      directoryKey == other.directoryKey &&
+      identical(directorySongs, other.directorySongs) &&
+      albumId == other.albumId &&
+      identical(albumSongs, other.albumSongs) &&
+      identical(remoteProvider, other.remoteProvider) &&
+      remoteProviderId == other.remoteProviderId &&
+      identical(likedSongs, other.likedSongs) &&
+      identical(localPlaylists, other.localPlaylists) &&
+      identical(serverPlaylists, other.serverPlaylists) &&
+      identical(serverCollectedPlaylists, other.serverCollectedPlaylists) &&
+      identical(serverAlbums, other.serverAlbums) &&
+      identical(serverLikedSongs, other.serverLikedSongs) &&
+      localCollectionsAvailable == other.localCollectionsAvailable;
+
+  @override
+  String toString() =>
+      'BasicLibrarySourceKey(gen=$catalogGeneration, query="$query", '
+      'kind=$searchKind, phase=${phase.name}, laneSource='
+      '${directoryId ?? albumId ?? "catalog"}, remote=$searchRemote)';
 }
 
 /// 一条可点条目：资料库一列里的一个条目（曲目或专辑），专辑页只承载该专辑曲目。
