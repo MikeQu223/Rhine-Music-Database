@@ -200,6 +200,65 @@ class _GatedExecutor {
   }
 }
 
+/// 闸门式 batch 执行器：一个 build 只产生一次调用（= 跨 isolate 一条消息），
+/// 测试可以逐 build 精确放行，验证 batch 单位的并发与容量语义。
+class _GatedBatchExecutor {
+  final List<BasicLaneIndexBatchRequest> requests =
+      <BasicLaneIndexBatchRequest>[];
+  final List<Completer<void>> _gates = <Completer<void>>[];
+  int active = 0;
+  int maxActive = 0;
+  int completed = 0;
+
+  Future<List<BasicLaneIndex>> call(BasicLaneIndexBatchRequest request) {
+    final int index = requests.length;
+    requests.add(request);
+    _gates.add(Completer<void>());
+    active += 1;
+    if (active > maxActive) {
+      maxActive = active;
+    }
+    return _gates[index].future.then((_) {
+      active -= 1;
+      completed += 1;
+      return request.build();
+    });
+  }
+
+  void release(int index) {
+    if (!_gates[index].isCompleted) {
+      _gates[index].complete();
+    }
+  }
+
+  void releaseAll() {
+    for (final Completer<void> gate in _gates) {
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    }
+  }
+
+  /// 放行到 [jobs] 个 batch 全部完成；新派发的 batch 在后续微任务里才出现，
+  /// 所以一边补放一边等，避免漏掉后到的 gate。
+  Future<void> drain({required int jobs}) async {
+    int released = 0;
+    for (int spin = 0; spin < 20000 && completed < jobs; spin += 1) {
+      while (released < _gates.length) {
+        release(released);
+        released += 1;
+      }
+      if (completed >= jobs) {
+        return;
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (completed < jobs) {
+      fail('放行失败：只完成 $completed / $jobs 个 batch job');
+    }
+  }
+}
+
 /// 迟到的真实 spawn：先用 [entered] 通知测试，再等 [release] 放行后真正
 /// `Isolate.spawn`，并用每个 isolate 各自的 `onExit` 探针捕获是否被 kill。
 ///
@@ -538,7 +597,9 @@ void main() {
       ]));
       expect(refused, isNull, reason: '全忙时 36 lane 全排队，超出 32');
       expect(pool.queuedJobs, 0, reason: '被拒绝的 build 不得留下排队 job');
-      expect(pool.generation, 62);
+      // 被容量拒绝的请求不得推进代次，也不得让 61 代次的合法在途 build 失效。
+      expect(pool.generation, 61, reason: '拒绝不得推进代次');
+      expect(pool.activeJobs, 4, reason: '拒绝不得取消在途 job');
 
       // 同一边界下 32 lane 恰好排满队列，应被接受并最终完成。
       final Future<BasicLibraryIndexSnapshot?> exact = pool.build(_input(63,
@@ -553,7 +614,7 @@ void main() {
       expect(both!.generation, 63);
       expect(both.lanes, hasLength(32));
       expect(_titles(both.lanes[31]), <String>['lane-31']);
-      // 61 代次的旧 build 已被 62/63 取代，只能以 null 收尾。
+      // 61 代次的旧 build 只被 63 取代（62 从未被接受），只能以 null 收尾。
       expect(await busy, isNull);
       await pool.close();
     });
@@ -643,6 +704,220 @@ void main() {
       expect(sameSnapshot.lanes, hasLength(2));
       expect(_titles(sameSnapshot.lanes[0]), <String>['lane-1']);
       expect(_titles(sameSnapshot.lanes[1]), <String>['lane-2']);
+      await pool.close();
+    });
+
+    test('capacity refusal keeps the live generation and its build', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      final List<BasicViewState> live = <BasicViewState>[
+        for (var ordinal = 0; ordinal < 5; ordinal += 1) _tokenLane(ordinal),
+      ];
+      final Future<BasicLibraryIndexSnapshot?> liveBuild =
+          pool.build(_input(100, live));
+      await _waitUntil(() => executor.requests.length == 2,
+          hint: '当前合法代次占满两个 worker');
+      expect(pool.generation, 100);
+      expect(pool.queuedJobs, 3);
+
+      // 容量拒绝（38 个排队 lane > 32）不能让当前合法代次失效：
+      // 不得推进 _generation，也不得取消在途 build 的排队 lane。
+      final BasicLibraryIndexSnapshot? refused = await pool.build(_input(101,
+          <BasicViewState>[
+        for (var ordinal = 0; ordinal < 40; ordinal += 1) _tokenLane(ordinal),
+      ]));
+      expect(refused, isNull, reason: '38 个排队 lane 超出 32');
+      expect(pool.generation, 100, reason: '被拒绝的请求不得推进代次');
+      expect(pool.queuedJobs, 3, reason: '被拒绝的请求不得取消合法在途 build');
+      expect(pool.activeJobs, 2);
+
+      await executor.drain(jobs: 5);
+      final BasicLibraryIndexSnapshot? snapshot = await liveBuild;
+      expect(snapshot, isNotNull, reason: '被拒绝的新代次不得让当前合法 build 失效');
+      expect(snapshot!.generation, 100);
+      expect(snapshot.lanes, hasLength(5));
+      expect(_titles(snapshot.lanes[4]), <String>['lane-4']);
+      await pool.close();
+    });
+
+    test('empty lanes obey monotonic generation and never publish late', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      final Future<BasicLibraryIndexSnapshot?> liveBuild = pool.build(
+        _input(120, <BasicViewState>[
+          for (var ordinal = 0; ordinal < 3; ordinal += 1) _tokenLane(ordinal),
+        ]),
+      );
+      await _waitUntil(() => executor.requests.length == 2,
+          hint: '旧代次 lane 先开跑');
+
+      // 旧代次空 lanes：代次闸门必须先于空 lanes 快路径生效。
+      final BasicLibraryIndexSnapshot? staleEmpty =
+          await pool.build(_input(119, const <BasicViewState>[]));
+      expect(staleEmpty, isNull, reason: '旧代次的空 lanes 不得发布');
+      expect(pool.generation, 120);
+
+      // 新代次空 lanes：立即发布同代次空索引，并推进代次（旧在途结果作废）。
+      final BasicLibraryIndexSnapshot? freshEmpty =
+          await pool.build(_input(121, const <BasicViewState>[]));
+      expect(freshEmpty, isNotNull);
+      expect(freshEmpty!.generation, 121);
+      expect(freshEmpty.lanes, isEmpty);
+      expect(pool.generation, 121, reason: '新代次空 lanes 必须推进代次');
+
+      executor.releaseAll();
+      final BasicLibraryIndexSnapshot? staleLive = await liveBuild;
+      expect(staleLive, isNull, reason: '旧代次结果不得在后发的新空代次之后覆盖');
+      await pool.close();
+    });
+
+    test('production build crosses the isolate boundary as one lane batch',
+        () async {
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool();
+      final List<BasicViewState> lanes = <BasicViewState>[
+        _songLane(),
+        _albumLane(),
+        _playlistLane(),
+        _queryLane(),
+        _directoryLane(),
+      ];
+      try {
+        expect(pool.isolateMessages, 0);
+        final BasicLibraryIndexSnapshot? snapshot =
+            await pool.build(_input(131, lanes));
+        expect(snapshot, isNotNull);
+        expect(
+          pool.isolateMessages,
+          1,
+          reason: '5 个 lane 必须合并成一条窄化 batch 消息，而不是每 lane 各发一条',
+        );
+        expect(snapshot!.lanes, hasLength(lanes.length));
+        for (var lane = 0; lane < lanes.length; lane += 1) {
+          expect(_records(snapshot.lanes[lane].items),
+              _records(basicLibraryItems(lanes[lane])),
+              reason: 'batch lane $lane 必须与 basicLibraryItems 逐行等价');
+        }
+      } finally {
+        await pool.close();
+      }
+      expect(pool.activeJobs, 0);
+      expect(pool.queuedJobs, 0);
+    });
+
+    test('batch pool sends one job per build and bounds batch concurrency',
+        () async {
+      final _GatedBatchExecutor executor = _GatedBatchExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.testBatch(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      expect(BasicLibraryIndexPool.maxQueuedBatches, 32);
+      final List<BasicViewState> lanes = <BasicViewState>[
+        _songLane(),
+        _albumLane(),
+        _playlistLane(),
+        _queryLane(),
+        _directoryLane(),
+      ];
+
+      // 三个 build：一个 build = 一个 batch job = 一条消息，而不是五条。
+      final Future<BasicLibraryIndexSnapshot?> first = pool.build(_input(71, lanes));
+      final Future<BasicLibraryIndexSnapshot?> second =
+          pool.build(_input(72, lanes));
+      final Future<BasicLibraryIndexSnapshot?> third =
+          pool.build(_input(73, lanes));
+      await _waitUntil(() => executor.requests.length == 2,
+          hint: '两个 batch 先占满两个 worker');
+      expect(pool.activeJobs, 2);
+      expect(pool.queuedJobs, 1);
+      expect(executor.maxActive, lessThanOrEqualTo(2));
+      expect(
+        executor.requests.every(
+            (BasicLaneIndexBatchRequest request) => request.lanes.length == 5),
+        isTrue,
+        reason: '每一条消息都必须携带整份 5 lane 快照',
+      );
+
+      executor.releaseAll();
+      await _waitUntil(() => executor.requests.length == 3,
+          hint: '释放一个 worker 后调度排队的 batch');
+      executor.releaseAll();
+      final BasicLibraryIndexSnapshot? firstSnapshot = await first;
+      final BasicLibraryIndexSnapshot? secondSnapshot = await second;
+      final BasicLibraryIndexSnapshot? thirdSnapshot = await third;
+      // 71、72 都被 73 取代，只有最后一个代次可以发布。
+      expect(firstSnapshot, isNull);
+      expect(secondSnapshot, isNull);
+      expect(thirdSnapshot, isNotNull);
+      expect(thirdSnapshot!.generation, 73);
+      expect(thirdSnapshot.lanes, hasLength(5));
+      for (var lane = 0; lane < lanes.length; lane += 1) {
+        expect(_records(thirdSnapshot.lanes[lane].items),
+            _records(basicLibraryItems(lanes[lane])),
+            reason: 'batch lane $lane');
+      }
+      expect(executor.requests.length, 3, reason: '3 个 build = 3 条消息');
+      expect(pool.activeJobs, 0);
+      expect(pool.queuedJobs, 0);
+      await pool.close();
+    });
+
+    test('batch capacity counts batches, not lanes, and refuses with no effect',
+        () async {
+      final _GatedBatchExecutor executor = _GatedBatchExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.testBatch(
+        maxWorkers: 1,
+        executor: executor.call,
+      );
+      final List<BasicViewState> lanes = <BasicViewState>[
+        _songLane(),
+        _albumLane(),
+        _playlistLane(),
+      ];
+      // 同代次重跑（例如同一批源重算）：世代不前进，所以不会互相取代，
+      // 一个 worker 在跑 + 32 个排队 = 33 个 batch 恰好填满容量。
+      final List<Future<BasicLibraryIndexSnapshot?>> accepted =
+          <Future<BasicLibraryIndexSnapshot?>>[
+        for (var attempt = 0; attempt < 33; attempt += 1)
+          pool.build(_input(81, lanes)),
+      ];
+      await _waitUntil(() => executor.requests.length == 1,
+          hint: '唯一 worker 先跑起第一份 batch');
+      expect(pool.activeJobs, 1);
+      expect(pool.queuedJobs, BasicLibraryIndexPool.maxQueuedBatches,
+          reason: '33 个 build 里 32 个正好排满 batch 队列');
+
+      // 第 33 个排队 batch 越界 → 拒绝；且拒绝必须零副作用。
+      final BasicLibraryIndexSnapshot? refused = await pool.build(
+        _input(81, <BasicViewState>[
+          for (var ordinal = 0; ordinal < 3; ordinal += 1) _tokenLane(ordinal),
+        ]),
+      );
+      expect(refused, isNull, reason: '第 33 个排队 batch 越界');
+      expect(pool.generation, 81);
+      expect(pool.queuedJobs, BasicLibraryIndexPool.maxQueuedBatches,
+          reason: '拒绝不得取消排队中的合法 batch');
+      expect(pool.activeJobs, 1, reason: '拒绝不得动在途 batch');
+
+      await executor.drain(jobs: 33);
+      final List<BasicLibraryIndexSnapshot?> published = await Future.wait(
+        accepted,
+      );
+      expect(executor.requests.length, 33, reason: '33 个 build = 33 条消息');
+      for (var attempt = 0; attempt < published.length; attempt += 1) {
+        final BasicLibraryIndexSnapshot? snapshot = published[attempt];
+        expect(snapshot, isNotNull, reason: '同代次 build $attempt 必须发布');
+        expect(snapshot!.generation, 81);
+        expect(snapshot.lanes, hasLength(3));
+      }
+      expect(pool.activeJobs, 0);
+      expect(pool.queuedJobs, 0);
       await pool.close();
     });
 
