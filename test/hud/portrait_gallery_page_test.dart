@@ -77,6 +77,62 @@ class _CountingList<E> extends ListBase<E> {
       throw UnsupportedError('fixed test list');
 }
 
+(PortraitCanvas, List<String>) _paintGalleryPrefetch(
+  List<PortraitGalleryTile> tiles, {
+  required int direction,
+  double scroll = 0,
+  double gridWidth = 586,
+  double height = 700,
+}) {
+  final List<String> keys = <String>[];
+  final PortraitCanvas c = _canvas(gridWidth: gridWidth, height: height);
+  paintPortraitGalleryPage(
+    c,
+    title: '收藏专辑',
+    chips: const <(String, String, int)>[],
+    selectedLane: 4,
+    tiles: tiles,
+    loading: false,
+    notice: '',
+    scroll: scroll,
+    scrollDirection: direction,
+    onPrefetchImage: keys.add,
+  );
+  return (c, keys);
+}
+
+/// 收藏列页的滚动上界：由 painter 自报，不按格数硬算。
+double _galleryMaximum(List<PortraitGalleryTile> tiles) {
+  double maximum = 0;
+  paintPortraitGalleryPage(
+    _canvas(gridWidth: 586, height: 700),
+    title: '收藏专辑',
+    chips: const <(String, String, int)>[],
+    selectedLane: 4,
+    tiles: tiles,
+    loading: false,
+    notice: '',
+    onLayout: (double value) => maximum = value,
+  );
+  return maximum;
+}
+
+Set<String> _imageKeys(PortraitCanvas c) => <String>{
+  for (final List<Object?> command in c.commands)
+    if (command[0] == 'image') command[1]! as String,
+};
+
+List<PortraitGalleryTile> _manyTiles(int count) => <PortraitGalleryTile>[
+  for (int i = 0; i < count; i += 1)
+    PortraitGalleryTile(
+      title: '专辑 $i',
+      subtitle: '艺人 $i',
+      cover: 'gcover-$i',
+      action: 'music:result:4:$i',
+      playAction: '',
+    ),
+];
+
 void main() {
   test('lane≥3 的 chip 行只列 lane 2 起的列，选中项高亮', () {
     final PortraitCanvas c = _canvas();
@@ -318,5 +374,78 @@ void main() {
         .where((List<Object?> command) => command[0] == 'image')
         .length;
     expect(images, lessThan(40), reason: '封面命令同样只覆盖可见行');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 相邻一行预热（painter 几何，task-11）：`int scrollDirection = 0` /
+  // `void Function(String)? onPrefetchImage`。正方向取可见区间之后一行。负方向取
+  // 之前一行、零不预热；只对现存格子报 nonempty key，不发图片命令、不加命中。
+  // ---------------------------------------------------------------------------
+  test('相邻一行预热：零不预热，正负各取相邻一行，首屏/到底越界为空', () {
+    final List<PortraitGalleryTile> tiles = _manyTiles(60);
+    final (PortraitCanvas none, List<String> zeroKeys) =
+        _paintGalleryPrefetch(tiles, direction: 0);
+    expect(zeroKeys, isEmpty, reason: '方向 0 不抢读');
+
+    final (PortraitCanvas next, List<String> nextKeys) =
+        _paintGalleryPrefetch(tiles, direction: 1);
+    expect(nextKeys, isNotEmpty, reason: '首屏仍有下一行可预热');
+    expect(nextKeys.length, nextKeys.toSet().length, reason: '同一行内的 key 必须去重');
+    expect(nextKeys.every((String key) => key.startsWith('gcover-')), isTrue,
+        reason: '预热 key 取封面串本身，不伪造');
+    expect(_imageKeys(next).intersection(nextKeys.toSet()), isEmpty,
+        reason: '预热不得发图片命令');
+    expect(next.hits.length, none.hits.length, reason: '预热不得新增命中');
+
+    // 首屏负向：可见区间自第 0 行起，没有上一行。
+    final (PortraitCanvas _, List<String> topKeys) =
+        _paintGalleryPrefetch(tiles, direction: -1);
+    expect(topKeys, isEmpty, reason: '首屏没有上一行');
+
+    // 滚动到底后正向同样没有下一行。
+    final (PortraitCanvas _, List<String> bottomKeys) = _paintGalleryPrefetch(
+      tiles,
+      direction: 1,
+      scroll: _galleryMaximum(tiles),
+    );
+    expect(bottomKeys, isEmpty, reason: '到底后没有下一行');
+
+    // 中部负向只预取可见区间之前的那一行。
+    final double middle = _galleryMaximum(tiles) * .5;
+    final (PortraitCanvas _, List<String> midKeys) = _paintGalleryPrefetch(
+      tiles,
+      direction: -1,
+      scroll: middle,
+    );
+    expect(midKeys, isNotEmpty, reason: '中部仍有上一行可预热');
+    expect(midKeys.length, midKeys.toSet().length);
+  });
+
+  test('相邻一行预热：1,000 格只读相邻行，不整表扫描', () {
+    final _CountingList<PortraitGalleryTile> tiles =
+        _CountingList<PortraitGalleryTile>(_manyTiles(1000));
+    final (PortraitCanvas _, List<String> keys) =
+        _paintGalleryPrefetch(tiles, direction: 1);
+    expect(keys, isNotEmpty, reason: '首屏仍有下一行可预热');
+    expect(tiles.reads, lessThan(80),
+        reason: '1,000 格时预热只能读相邻一行，不能整表 indexed 一遍');
+    expect(keys.length, lessThanOrEqualTo(6),
+        reason: '最多一行的列数（上限 6 列）');
+  });
+
+  test('相邻一行预热：无封面格不报 key，也不发空串', () {
+    final List<PortraitGalleryTile> tiles = <PortraitGalleryTile>[
+      for (int i = 0; i < 20; i += 1)
+        PortraitGalleryTile(
+          title: '专辑 $i',
+          subtitle: '',
+          cover: '',
+          action: 'music:result:4:$i',
+          playAction: '',
+        ),
+    ];
+    final (PortraitCanvas _, List<String> keys) =
+        _paintGalleryPrefetch(tiles, direction: 1);
+    expect(keys, isEmpty, reason: '无封面行不发预热，也不发空串');
   });
 }
