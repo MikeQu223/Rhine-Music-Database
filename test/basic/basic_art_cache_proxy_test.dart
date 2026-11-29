@@ -77,6 +77,90 @@ class _CountingDirectory {
   }
 }
 
+/// 闸门式目录回调：并发首次请求会一起卡在这里，方便数"到底回调了几次"。
+class _GatedDirectory {
+  _GatedDirectory(this._dir);
+
+  final Directory _dir;
+  int calls = 0;
+  final Completer<void> _gate = Completer<void>();
+
+  void release() {
+    if (!_gate.isCompleted) {
+      _gate.complete();
+    }
+  }
+
+  Future<String?> call() async {
+    calls += 1;
+    await _gate.future;
+    return _dir.path;
+  }
+}
+
+/// 立刻返回 null 的 worker：把观察点全部留给目录解析，不掺抓取时序。
+class _ImmediateWorker implements BasicArtCacheWorker {
+  int localPathCalls = 0;
+  bool closed = false;
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) async {
+    localPathCalls += 1;
+    return null;
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) async => null;
+
+  @override
+  void promote(String url) {}
+
+  @override
+  Future<void> close() async {
+    closed = true;
+  }
+}
+
+/// 计数式 worker 工厂：证明并发冷启动只启动一次 worker。
+class _CountingWorkerFactory {
+  _CountingWorkerFactory(this.worker);
+
+  final BasicArtCacheWorker worker;
+  int calls = 0;
+
+  Future<BasicArtCacheWorker?> call() async {
+    calls += 1;
+    // 让出一次事件循环，模拟真实的 `Isolate.spawn` 异步启动窗口。
+    await Future<void>.delayed(Duration.zero);
+    return worker;
+  }
+}
+
+/// 启动被闸门卡住的工厂：用于验证 close 与启动竞争时不泄漏 worker。
+class _GatedWorkerFactory {
+  _GatedWorkerFactory(this.worker);
+
+  final BasicArtCacheWorker worker;
+  int calls = 0;
+  final Completer<void> _gate = Completer<void>();
+
+  void release() {
+    if (!_gate.isCompleted) {
+      _gate.complete();
+    }
+  }
+
+  Future<BasicArtCacheWorker?> call() async {
+    calls += 1;
+    await _gate.future;
+    return worker;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -179,6 +263,9 @@ void main() {
     expect(worker.localPathCalls, 1,
         reason: 'facade 必须合并同一 URL 的并发请求');
 
+    // 先释放 UI 层，再关缓存：顺序反了的话，`_load` 会在缓存已经关闭之后才拿到
+    // null 路径并落进"没有封面"的分支，输出一条其实并不存在的 decode 失败噪声。
+    covers.dispose();
     await cache.close();
     expect(worker.closed, isTrue);
     expect(await again, isNull, reason: 'close 必须释放挂起的等待者');
@@ -215,6 +302,104 @@ void main() {
     expect(await cache.localPath(urlFor('one.jpg')), isNotNull);
     expect(await cache.localPath(urlFor('two.jpg')), isNotNull);
     expect(directory.calls, 1, reason: '目录解析成功后就缓存，不再重复回调平台');
+  });
+
+  test('并发冷启动：不同 URL 首次请求共用一次目录解析', () async {
+    final _GatedDirectory directory = _GatedDirectory(tempDir);
+    final _ImmediateWorker worker = _ImmediateWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: directory.call,
+      worker: worker,
+    );
+    addTearDown(cache.close);
+    // 三个不同 URL 同时发起首次请求；目录回调被闸门卡住，让三个都真正进入
+    // "还没有目录"的那一帧。
+    final List<Future<String?>> pending = <Future<String?>>[
+      cache.localPath('https://cover.test/a.jpg'),
+      cache.localPath('https://cover.test/b.jpg'),
+      cache.localPath('https://cover.test/c.jpg'),
+    ];
+    await _settle();
+    expect(directory.calls, 1,
+        reason: '并发首次请求必须共享同一次平台目录回调');
+    directory.release();
+    expect(await Future.wait(pending), <String?>[null, null, null]);
+    expect(worker.localPathCalls, 3, reason: '目录单飞不合并不同 URL 的抓取');
+    expect(directory.calls, 1);
+  });
+
+  test('worker 启动单飞：并发冷启动只启动一个 worker', () async {
+    final _CountingDirectory directory = _CountingDirectory(tempDir);
+    final _ImmediateWorker worker = _ImmediateWorker();
+    final _CountingWorkerFactory factory = _CountingWorkerFactory(worker);
+    final BasicArtCache cache = BasicArtCache(
+      directory: directory.call,
+      workerFactory: factory.call,
+    );
+    addTearDown(cache.close);
+    final List<Future<String?>> pending = <Future<String?>>[
+      cache.localPath('https://cover.test/a.jpg'),
+      cache.localPath('https://cover.test/b.jpg'),
+      cache.localPath('https://cover.test/c.jpg'),
+    ];
+    expect(await Future.wait(pending), <String?>[null, null, null]);
+    expect(factory.calls, 1,
+        reason: '三个并发首次请求必须共享同一次 worker 启动');
+    expect(worker.localPathCalls, 3, reason: '单飞只合并启动，不合并不同 URL');
+    expect(directory.calls, 1);
+    await cache.close();
+    expect(worker.closed, isTrue, reason: 'close 必须关掉共享启动出来的 worker');
+  });
+
+  test('close 与启动竞争：启动出来的 worker 必须被关掉，不泄漏 isolate', () async {
+    final _CountingDirectory directory = _CountingDirectory(tempDir);
+    final _ImmediateWorker worker = _ImmediateWorker();
+    final _GatedWorkerFactory factory = _GatedWorkerFactory(worker);
+    final BasicArtCache cache = BasicArtCache(
+      directory: directory.call,
+      workerFactory: factory.call,
+    );
+    final Future<String?> pending = cache.localPath(urlFor('race.jpg'));
+    await _settle();
+    expect(factory.calls, 1, reason: '请求已经进入启动阶段');
+    await cache.close();
+    factory.release();
+    expect(await pending, isNull, reason: 'close 之后迟到结果必须是 null');
+    expect(worker.closed, isTrue, reason: 'close 期间启动出来的 worker 也要关掉');
+    expect(directory.calls, 0, reason: 'close 之后不再解析平台目录');
+  });
+
+  test('冷启动竞态：预取在 boot 期间被提权，worker 首次收到的是 visible', () async {
+    final _RecordingWorker worker = _RecordingWorker();
+    final _GatedWorkerFactory factory = _GatedWorkerFactory(worker);
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      workerFactory: factory.call,
+    );
+    addTearDown(cache.close);
+    const String url = 'https://cover.test/cold-start-promote.png';
+
+    final Future<String?> prefetch =
+        cache.localPath(url, priority: BasicArtRequestPriority.prefetch);
+    await _settle();
+    expect(factory.calls, 1,
+        reason: '预取已经进入 worker 启动阶段，但 worker 还没就绪');
+    // 这一帧真的要画它了：此时 `_startedWorker`/`_worker` 都还是 null，
+    // promote 只能记在门面里，跨不过 isolate 边界。
+    final Future<String?> visible = cache.localPath(url);
+    await _settle();
+    expect(worker.priorities, isEmpty, reason: 'worker 还没就绪，一条都没收到');
+
+    factory.release();
+    await _settle();
+    expect(worker.localPathCalls, 1, reason: '合并后只抓一次，不得重复 fetch');
+    expect(worker.priorities, <BasicArtRequestPriority>[
+      BasicArtRequestPriority.visible,
+    ], reason: 'boot 期间发生的提权不能丢：worker 首次接单就必须是 visible');
+
+    await cache.close();
+    expect(await prefetch, isNull);
+    expect(await visible, isNull);
   });
 
   test('worker 不可达（基目录不可写）时 facade 不抛', () async {
