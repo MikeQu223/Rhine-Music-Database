@@ -117,6 +117,22 @@ class _CatalogServer {
   }
 }
 
+/// 可变的本机集合端口：模拟 Qt `reloadSirenCollections()` 中途换一份**等长**歌单。
+///
+/// 长度不变，只有内容与列表实例变了——这正是旧 `_collectionsDigest()` 要覆盖的
+/// 场景，也是「按长度判等」会静默漏掉的场景。
+class _LocalCollections implements BasicLocalCollections {
+  _LocalCollections({this.rows = const <BasicLocalPlaylist>[]});
+
+  List<BasicLocalPlaylist> rows;
+
+  @override
+  List<String> likedIds() => const <String>[];
+
+  @override
+  List<BasicLocalPlaylist> playlists() => rows;
+}
+
 /// 闸门式测试池：每个 (generation, ordinal) 都留一个由测试自己放行的 completer。
 ///
 /// `maxWorkers` 故意大于 lane 数，让两代次的 lane 能同时在飞——乱序完成才有意义。
@@ -862,6 +878,69 @@ bool sameItems(List<BasicListItem> a, List<BasicListItem> b) {
       expect(
           localController.state.laneItems[3].map((BasicListItem i) => i.id),
           <String>['w1', 'w2']);
+    });
+  });
+  group('本机歌单：等长替换是新源（行为回归）', () {
+    // 旧实现靠 `_collectionsDigest()` 逐项摘要识别「同长度替换」；现在源身份按
+    // 列表引用身份比较。这里用真实 controller 路径（同一份曲库、同一份 lane
+    // 输入）验证契约本身没退化：等长换一份歌单必须重新提交索引并换掉行投影。
+    late _CatalogServer server;
+    late _SilentAudio audio;
+    late _IndexGate gate;
+    late _LocalCollections collections;
+    late BasicController controller;
+
+    setUp(() {
+      server = _CatalogServer(<String>['s1', 's2']);
+      audio = _SilentAudio();
+      gate = _IndexGate();
+      collections = _LocalCollections(
+        rows: <BasicLocalPlaylist>[
+          const BasicLocalPlaylist(id: 'p1', title: 'Playlist One'),
+        ],
+      );
+      controller = BasicController(
+        audio: audio,
+        repository: server.repository(),
+        collections: collections,
+        indexPool: gate.pool,
+      );
+    });
+
+    tearDown(() async {
+      controller.dispose();
+      await gate.pool.close();
+    });
+
+    test('同长度本机歌单替换后重新查询：重新提交索引且行投影换源', () async {
+      await controller.boot();
+      await _settle();
+      expect(controller.state.localCollectionsAvailable, isTrue,
+          reason: '端口查得动就该是「可用」，不是空库');
+      gate.release(gate.generations.single);
+      await _settle();
+      expect(controller.state.laneIndexReady, isTrue);
+      expect(controller.state.laneItems[2].map((BasicListItem i) => i.id),
+          <String>['p1'],
+          reason: '首份快照的「我的歌单」列来自本机端口');
+      final int buildsAfterFirst = gate.buildCount;
+
+      // 等长（1 → 1）替换：长度不变，内容与列表实例都变了。
+      collections.rows = <BasicLocalPlaylist>[
+        const BasicLocalPlaylist(id: 'p2', title: 'Playlist Two'),
+      ];
+      controller.refreshLocalCollections();
+      await _settle();
+
+      expect(gate.buildCount, greaterThan(buildsAfterFirst),
+          reason: '等长替换是新源：不得因长度相等而跳过重建');
+      gate.release(gate.generations.last);
+      await _settle();
+      expect(controller.state.laneIndexReady, isTrue);
+      expect(controller.state.laneItems[2].map((BasicListItem i) => i.id),
+          <String>['p2'],
+          reason: '缓存若按长度或旧摘要判等，这里会留着 p1');
+      expect(controller.state.localPlaylists.single.id, 'p2');
     });
   });
 }
