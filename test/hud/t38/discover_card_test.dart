@@ -974,6 +974,39 @@ void main() {
       // -64.8..173.2 never crosses 352..870.
       expect(_itemHits(recorder), isEmpty);
     });
+
+    test('cover images are culled by their真实 artwork 矩形 ∩ 视口', () {
+      final List<DiscoverEntry> entries = <DiscoverEntry>[
+        for (int index = 0; index < 12; index++) _entry(index, image: 'art-$index'),
+      ];
+      // 第一屏：两张特殊卡 + 第二行五格（覆盖 648..958.4，只有 648..870 在视口内）。
+      final _Recorder top = _paint(_model(entries: entries, loadedCount: 12));
+      final Set<String> keys = top.images.map((_ImageRecord record) => record.key).toSet();
+      expect(keys.contains('art-0'), isTrue);
+      expect(keys.contains('art-2'), isTrue);
+      // 第三行（index 7）从 976.4 起，整块在 870 之下：不发 image 命令。
+      expect(keys.contains('art-7'), isFalse,
+          reason: '完全在视口外的封面不该请求像素');
+      expect(top.images.length, lessThan(entries.where((DiscoverEntry e) => e.image.isNotEmpty).length),
+          reason: '只画可见的封面，而不是整表封面');
+
+      // 滚到底：特殊卡整块滚出视口，连 featured 的装裱封面也不该再发 image。
+      final _Recorder end = _paint(_model(
+        entries: entries,
+        loadedCount: 12,
+        scroll: DiscoverCard.layout(_stageBounds(1920), 12).maximumScroll,
+      ));
+      final Set<String> endKeys = end.images.map((_ImageRecord record) => record.key).toSet();
+      expect(endKeys.contains('art-0'), isFalse);
+      expect(endKeys.contains('art-1'), isFalse);
+      for (final _ImageRecord record in end.images) {
+        final Rect rect = Rect.fromLTWH(record.x, record.y, record.width, record.height)
+            .translate(0, -DiscoverCard.layout(_stageBounds(1920), 12).maximumScroll);
+        expect(rect.intersect(DiscoverCard.layout(_stageBounds(1920), 12).viewport).isEmpty,
+            isFalse,
+            reason: '${record.key} 的 artwork 矩形必须与视口相交');
+      }
+    });
   });
 
   group('paint: scroll indicator (Qt/src/DiscoverMusicCard.cpp:312-324)', () {
