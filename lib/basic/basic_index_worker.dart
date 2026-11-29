@@ -513,8 +513,11 @@ final class BasicLibraryIndexPool {
       _pump();
     }, onError: (Object error, StackTrace stackTrace) {
       _active -= 1;
-      // 一个 lane 失败就让整份 build 以 null 收尾：半份索引不可发布。
-      _failBuild(job.record);
+      // 一个 lane 失败就让整份 build 以**错误**收尾：半份索引不可发布。
+      // 失败必须与「容量拒绝 / 被取代 / 池已关闭」那种 `null` 收尾区分开——
+      // 前者是一次真正的失败（调用方要记成 failed 不再逐帧重试），后者只是
+      // 「这次没排上/这份过期了」，绝不能被标成永久失败。
+      _failBuild(job.record, error, stackTrace);
       _pump();
     });
   }
@@ -605,13 +608,17 @@ final class BasicLibraryIndexPool {
     );
   }
 
-  void _failBuild(_BuildRecord record) {
+  void _failBuild(
+    _BuildRecord record,
+    Object error,
+    StackTrace stackTrace,
+  ) {
     if (record.settled) {
       return;
     }
     record.settled = true;
     _detach(record);
-    record.complete(null);
+    record.completeError(error, stackTrace);
   }
 
   void _detach(_BuildRecord record) {
@@ -672,6 +679,12 @@ final class _BuildRecord {
   void complete(BasicLibraryIndexSnapshot? snapshot) {
     if (!completer.isCompleted) {
       completer.complete(snapshot);
+    }
+  }
+
+  void completeError(Object error, StackTrace stackTrace) {
+    if (!completer.isCompleted) {
+      completer.completeError(error, stackTrace);
     }
   }
 }

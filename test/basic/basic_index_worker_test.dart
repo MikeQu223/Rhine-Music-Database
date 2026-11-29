@@ -642,7 +642,7 @@ void main() {
       await pool.close();
     });
 
-    test('resolves a build with null when a lane job throws', () async {
+    test('propagates a build error when a lane job throws', () async {
       final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
         maxWorkers: 2,
         executor: (BasicLaneIndexRequest request) async {
@@ -652,11 +652,29 @@ void main() {
           return request.build();
         },
       );
-      final BasicLibraryIndexSnapshot? snapshot = await pool.build(
-        _input(31, <BasicViewState>[_songLane(), _songLane(), _songLane()]),
+      // 真实 executor 抛错必须与「容量拒绝/被取代/关闭」的 `null` 区分开：
+      // 前者以 Future error 传播（调用方要记 failed，不再逐帧重试），后者仍是 null。
+      await expectLater(
+        pool.build(
+          _input(31, <BasicViewState>[_songLane(), _songLane(), _songLane()]),
+        ),
+        throwsA(isA<StateError>()),
       );
-      expect(snapshot, isNull);
       await pool.close();
+    });
+
+    test('`close()` still resolves an in-flight build with null, not error', () async {
+      final _GatedExecutor executor = _GatedExecutor();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool.test(
+        maxWorkers: 2,
+        executor: executor.call,
+      );
+      final Future<BasicLibraryIndexSnapshot?> build =
+          pool.build(_input(32, <BasicViewState>[_tokenLane(0), _tokenLane(1)]));
+      await _waitUntil(() => executor.requests.isNotEmpty, hint: 'lane 先开跑');
+      await pool.close();
+      // 关闭不是失败：只能以 null 收尾，不能被标成 executor 错误。
+      expect(await build, isNull);
     });
 
     test('older generation submitted later is superseded', () async {
