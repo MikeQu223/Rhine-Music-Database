@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -197,6 +198,85 @@ class _GatedExecutor {
       fail('放行失败：只完成 $completed / $jobs 个 lane job');
     }
   }
+}
+
+/// 迟到的真实 spawn：先用 [entered] 通知测试，再等 [release] 放行后真正
+/// `Isolate.spawn`，并用每个 isolate 各自的 `onExit` 探针捕获是否被 kill。
+///
+/// 用来稳定复现「构造后、spawn/handshake 完成前 close」的启动竞态，不靠
+/// sleep 猜时序；支持 `maxWorkers > 1`（每次 spawn 一个探针）。
+class _GatedSpawner {
+  final Completer<void> entered = Completer<void>();
+  final List<Isolate> spawned = <Isolate>[];
+  final Completer<void> _gate = Completer<void>();
+  final List<ReceivePort> _exitPorts = <ReceivePort>[];
+  final Set<int> _exited = <int>{};
+
+  void release() {
+    if (!_gate.isCompleted) {
+      _gate.complete();
+    }
+  }
+
+  /// 等 [expected] 个 isolate 都已 spawn 并退出（不给 [expected] 时按当前已
+  /// spawn 的数目算）。带期望计数才不会在「spawn 还没回来」时提前通过。
+  Future<void> allExited({int? expected}) async {
+    while (spawned.length < (expected ?? spawned.length)) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    while (_exited.length < spawned.length) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  Future<Isolate> call(SendPort sendPort) async {
+    if (!entered.isCompleted) {
+      entered.complete();
+    }
+    await _gate.future;
+    final int probe = _exitPorts.length;
+    final ReceivePort exitPort = ReceivePort('basic-index-late-exit-$probe');
+    _exitPorts.add(exitPort);
+    exitPort.listen((Object? _) => _exited.add(probe));
+    final Isolate isolate = await Isolate.spawn(
+      _lateIndexWorkerMain,
+      sendPort,
+      debugName: 'basic-index-worker-late',
+      onExit: exitPort.sendPort,
+    );
+    spawned.add(isolate);
+    return isolate;
+  }
+
+  /// 收尾：kill 仍存活的 isolate（RED 的旧实现下没人 kill），等对应 onExit
+  /// 或超时后再关探针端口，保证失败路径也不遗留 isolate / ReceivePort。
+  Future<void> dispose() async {
+    for (var i = 0; i < spawned.length; i += 1) {
+      if (_exited.contains(i)) {
+        continue;
+      }
+      spawned[i].kill(priority: Isolate.immediate);
+    }
+    if (spawned.length > _exited.length) {
+      try {
+        await allExited().timeout(const Duration(seconds: 5));
+      } on Object {
+        // 超时也不阻塞测试收尾：下面统一关闭端口。
+      }
+    }
+    for (final ReceivePort port in _exitPorts) {
+      port.close();
+    }
+    _exitPorts.clear();
+  }
+}
+
+/// 迟到的 worker isolate：只完成 handshake（回传命令端口）并静默挂住，
+/// 直到 close 路径把它 kill。
+void _lateIndexWorkerMain(SendPort results) {
+  final ReceivePort commands = ReceivePort('basic-index-late-commands');
+  results.send(commands.sendPort);
+  commands.listen((Object? _) {});
 }
 
 Future<void> _waitUntil(bool Function() condition, {String hint = ''}) async {
@@ -588,6 +668,91 @@ void main() {
       // 幂等：第二次 close 直接返回。
       await pool.close();
       executor.releaseAll();
+    });
+
+    test('close during gated spawn settles build, waiter and late isolate',
+        () async {
+      final _GatedSpawner spawner = _GatedSpawner();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool(
+        maxWorkers: 1,
+        spawner: spawner.call,
+      );
+      // 构造后安排一个 build：它的 lane job 卡在 worker 的 `_ready` 上，
+      // 于是它既是「等待中的 build」，也是「挂起的 waiter」。
+      final Future<BasicLibraryIndexSnapshot?> build =
+          pool.build(_input(81, <BasicViewState>[_tokenLane(0)]));
+      try {
+        await spawner.entered.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('spawn 缝未被调用：worker 没有进入启动路径'),
+        );
+        expect(spawner.spawned, isEmpty,
+            reason: 'gate 未放行，真实 spawn 不应发生');
+
+        // spawn/handshake 尚未完成就 close，紧接着放行迟到 spawn：
+        // 先 release 再 await，超时路径才不会遗留未放行的 gate。
+        final Future<void> closing = pool.close();
+        spawner.release();
+        final BasicLibraryIndexSnapshot? snapshot = await build.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('build 在 close 后仍挂起'),
+        );
+        expect(snapshot, isNull, reason: '关闭必须让等待中的 build 结算 null');
+        expect(pool.queuedJobs, 0);
+        await closing.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('close 在迟到 spawn 收尾时挂起'),
+        );
+        await spawner.allExited(expected: 1).timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('迟到 spawn 的 isolate 没有被 kill（泄漏）'),
+        );
+        expect(spawner.spawned, hasLength(1));
+        expect(pool.activeJobs, 0,
+            reason: '卡在 _ready 上的 waiter 必须在 close 时被结算，不能继续占 active');
+        expect(pool.queuedJobs, 0);
+        // 幂等：第二次 close 直接返回。
+        await pool.close().timeout(const Duration(seconds: 5));
+        expect(
+          await pool.build(_input(82, <BasicViewState>[_tokenLane(1)])),
+          isNull,
+          reason: '关闭后拒绝新 build',
+        );
+      } finally {
+        await spawner.dispose();
+      }
+    });
+
+    test('close before any build while spawn is gated still kills late isolate',
+        () async {
+      final _GatedSpawner spawner = _GatedSpawner();
+      final BasicLibraryIndexPool pool = BasicLibraryIndexPool(
+        maxWorkers: 2,
+        spawner: spawner.call,
+      );
+      try {
+        await spawner.entered.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('spawn 缝未被调用'),
+        );
+        final Future<void> closing = pool.close();
+        spawner.release();
+        await closing.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('close 在迟到 spawn 收尾时挂起'),
+        );
+        // maxWorkers 2：两个 worker 都在 gate 上，放行后两个 isolate 都必须被 kill。
+        await spawner.allExited(expected: 2).timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('迟到 spawn 的 isolate 没有被 kill（泄漏）'),
+        );
+        expect(spawner.spawned, hasLength(2), reason: '两个 worker 各 spawn 一次');
+        expect(pool.activeJobs, 0);
+        expect(pool.queuedJobs, 0);
+        await pool.close().timeout(const Duration(seconds: 5));
+      } finally {
+        await spawner.dispose();
+      }
     });
 
     test('production pool builds lanes through isolates and closes', () async {

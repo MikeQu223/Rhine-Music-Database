@@ -185,6 +185,13 @@ typedef BasicLaneIndexExecutor = Future<BasicLaneIndex> Function(
   BasicLaneIndexRequest request,
 );
 
+/// 真实 `Isolate.spawn` 的替身缝：测试把 spawn 卡在 gate 上，稳定复现
+/// 「构造后、spawn/handshake 完成前 close」的启动竞态。
+///
+/// 生产默认实现就是 `Isolate.spawn(_indexWorkerMain, sendPort, ...)`；
+/// 测试实现可以先 `complete(entered)`，等到 gate 放行后才真正 spawn。
+typedef IsolateSpawner = Future<Isolate> Function(SendPort sendPort);
+
 /// 有界、代次安全的 lane 索引池。
 ///
 /// 生产构造 [BasicLibraryIndexPool] 会启动固定数量的持久 isolate（一个池一个
@@ -193,10 +200,13 @@ typedef BasicLaneIndexExecutor = Future<BasicLaneIndex> Function(
 /// 经过 `SendPort`。
 final class BasicLibraryIndexPool {
   /// 生产池：worker 数默认 `max(1, min(4, Platform.numberOfProcessors - 1))`。
-  BasicLibraryIndexPool({int? maxWorkers})
+  ///
+  /// [spawner] 仅给测试用的启动缝；生产传 `null` 走真实 `Isolate.spawn`。
+  BasicLibraryIndexPool({int? maxWorkers, IsolateSpawner? spawner})
       : maxWorkers = maxWorkers ?? defaultMaxWorkers(),
         queueCapacity = kBasicLibraryIndexMaxQueuedLaneJobs,
-        testExecutor = null {
+        testExecutor = null,
+        _isolateSpawner = spawner {
     if (this.maxWorkers < 1 || this.maxWorkers > kBasicLibraryIndexMaxWorkers) {
       throw ArgumentError.value(
         this.maxWorkers,
@@ -213,7 +223,8 @@ final class BasicLibraryIndexPool {
     required BasicLaneIndexExecutor executor,
   })  : maxWorkers = maxWorkers,
         queueCapacity = kBasicLibraryIndexMaxQueuedLaneJobs,
-        testExecutor = executor {
+        testExecutor = executor,
+        _isolateSpawner = null {
     if (maxWorkers < 1) {
       throw ArgumentError.value(maxWorkers, 'maxWorkers', '必须 >= 1');
     }
@@ -227,6 +238,9 @@ final class BasicLibraryIndexPool {
 
   /// 测试执行器；非空即测试模式（不启动 isolate）。
   final BasicLaneIndexExecutor? testExecutor;
+
+  /// 测试注入的 spawn 缝；`null` 表示真实 `Isolate.spawn`。
+  final IsolateSpawner? _isolateSpawner;
 
   /// 生产 isolate worker（测试池恒为空）。
   final List<_IsolateWorker> _isolateWorkers = <_IsolateWorker>[];
@@ -268,7 +282,7 @@ final class BasicLibraryIndexPool {
 
   void _startWorkers() {
     for (var i = 0; i < maxWorkers; i += 1) {
-      _isolateWorkers.add(_IsolateWorker());
+      _isolateWorkers.add(_IsolateWorker(spawner: _isolateSpawner));
     }
   }
 
@@ -492,9 +506,16 @@ final class _LaneJob {
 /// 只传 [BasicLaneIndexRequest]（字符串/整数/纯 Dart 快照）与 [BasicLaneIndex]
 /// （字符串/整数/行条目），不传 `HttpClient`、`File`、Flutter 状态或 `ui.Image`。
 final class _IsolateWorker {
-  _IsolateWorker() {
+  _IsolateWorker({required IsolateSpawner? spawner})
+      : _isolateSpawner = spawner {
     unawaited(_start());
   }
+
+  /// 启动缝：测试可把它卡在 gate 上复现「spawn 未完成就被 close」。
+  final IsolateSpawner? _isolateSpawner;
+
+  /// 启动 Future 的句柄：`close()` 要能等迟到 spawn 收尾后才能返回。
+  Future<void>? _startFuture;
 
   final Completer<void> _ready = Completer<void>();
   final Map<int, Completer<BasicLaneIndex>> _pending =
@@ -506,25 +527,31 @@ final class _IsolateWorker {
   Object? _spawnError;
   bool _closing = false;
 
-  Future<void> _start() async {
-    try {
-      await _spawn();
-    } on Object catch (error, stackTrace) {
-      _spawnError = error;
-      if (!_ready.isCompleted) {
-        _ready.completeError(error, stackTrace);
-      }
-    }
+  Future<void> _start() {
+    final Future<void> start = _spawn().catchError(
+      (Object error, StackTrace stackTrace) {
+        _spawnError = error;
+        _results?.close();
+        _results = null;
+        if (!_ready.isCompleted) {
+          _ready.completeError(error, stackTrace);
+        }
+      },
+    );
+    return _startFuture = start;
   }
 
   Future<void> _spawn() async {
     final ReceivePort results = ReceivePort('basic-index-results');
     _results = results;
-    final Completer<SendPort> handshake = Completer<SendPort>();
     results.listen((Object? message) {
       if (message is SendPort) {
-        if (!handshake.isCompleted) {
-          handshake.complete(message);
+        // 握手端口只在这一处落袋；close 抢先时不再写 worker 状态。
+        if (!_closing && _commands == null) {
+          _commands = message;
+          if (!_ready.isCompleted) {
+            _ready.complete();
+          }
         }
         return;
       }
@@ -544,13 +571,24 @@ final class _IsolateWorker {
       }
     });
     // 一个池一个生命周期：spawn 只发生在这里，不在 build 的同步路径上。
-    _isolate = await Isolate.spawn(
-      _indexWorkerMain,
-      results.sendPort,
-      debugName: 'basic-index-worker',
-    );
-    _commands = await handshake.future;
-    if (!_ready.isCompleted) {
+    final IsolateSpawner? spawner = _isolateSpawner;
+    final Isolate isolate = await (spawner != null
+        ? spawner(results.sendPort)
+        : Isolate.spawn(
+            _indexWorkerMain,
+            results.sendPort,
+            debugName: 'basic-index-worker',
+          ));
+    // close 可能在 spawn/握手完成前就发生：这里必须自己把迟到 isolate 收掉，
+    // 否则 _isolate 永远为 null，close 无从 kill，isolate 泄漏、端口悬空。
+    if (_closing) {
+      isolate.kill(priority: Isolate.immediate);
+      _results?.close();
+      _results = null;
+      return;
+    }
+    _isolate = isolate;
+    if (_commands != null && !_ready.isCompleted) {
       _ready.complete();
     }
   }
@@ -564,6 +602,11 @@ final class _IsolateWorker {
       throw spawnError;
     }
     await _ready.future;
+    // close 会以正常完成结算 _ready（避免无人等待时的未处理错误）；
+    // 所以这里醒来后要再看一次关闭标志与命令端口。
+    if (_closing) {
+      throw StateError('index worker 已关闭');
+    }
     final SendPort? commands = _commands;
     if (commands == null) {
       throw StateError('index worker 未就绪');
@@ -580,12 +623,26 @@ final class _IsolateWorker {
       return;
     }
     _closing = true;
+    // 1) 先结算所有挂起状态：等待中的 lane job 与 `_ready` 的 waiter 都不能挂住。
     for (final Completer<BasicLaneIndex> pending in _pending.values) {
       if (!pending.isCompleted) {
         pending.completeError(StateError('index worker 已关闭'));
       }
     }
     _pending.clear();
+    if (!_ready.isCompleted) {
+      _ready.complete();
+    }
+    // 2) 等正在进行的启动收尾：迟到 spawn 会在这里看到 `_closing` 并自行 kill。
+    final Future<void>? start = _startFuture;
+    if (start != null) {
+      try {
+        await start;
+      } on Object {
+        // 启动失败已在 `_start` 里记进 `_spawnError`，关闭路径不必重复抛。
+      }
+    }
+    // 3) 最后收掉端口与 isolate（late-spawn 路径可能已经清空它们）。
     _results?.close();
     _results = null;
     _isolate?.kill(priority: Isolate.immediate);
