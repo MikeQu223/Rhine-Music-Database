@@ -48,16 +48,23 @@ export 'basic_art_cache_worker.dart'
         kBasicArtMaxTotalBytes,
         kBasicArtUserAgent;
 
+/// 启动 worker 的工厂：默认是 [BasicArtIsolateProxy.start]，测试可注入计数替身
+/// 以证明冷启动只发生一次。
+typedef BasicArtCacheWorkerFactory = Future<BasicArtCacheWorker?> Function();
+
 /// 把远端封面 URL 落成本地可解码文件的最小缓存。
 class BasicArtCache {
   BasicArtCache({
     required this._directory,
     BasicArtCacheWorker? worker,
+    BasicArtCacheWorkerFactory? workerFactory,
     this.maxEntries = kBasicArtMaxEntries,
     this.maxTotalBytes = kBasicArtMaxTotalBytes,
     this.maxEntryBytes = kBasicArtMaxEntryBytes,
     this.timeout = const Duration(seconds: 12),
-  }) : _worker = worker; // ignore: prefer_initializing_formals
+  })  : _worker = worker, // ignore: prefer_initializing_formals
+        // 公开名 `workerFactory` 与私有字段 `_workerFactory` 不同名，只能这样赋值。
+        _workerFactory = workerFactory; // ignore: prefer_initializing_formals
 
   /// 平台缓存目录的来源（Application.cacheDir）。返回 null 表示这一平台没有可写
   /// 目录，此时所有请求都如实返回 null。
@@ -67,12 +74,23 @@ class BasicArtCache {
   /// [BasicArtCacheWorkerCore]（进程内直跑）或替身。
   final BasicArtCacheWorker? _worker;
 
+  /// 测试注入点：替换真正的 isolate 启动，便于证明"只启动一次"。
+  final BasicArtCacheWorkerFactory? _workerFactory;
+
   final int maxEntries;
   final int maxTotalBytes;
   final int maxEntryBytes;
   final Duration timeout;
 
   BasicArtCacheWorker? _startedWorker;
+
+  /// worker 启动的单飞闸门：冷启动时并发的不同 URL 必须共享**同一个**启动
+  /// Future，否则每个首次请求都会各自 `Isolate.spawn` 一个 isolate。
+  Future<BasicArtCacheWorker?>? _startedFuture;
+
+  /// 目录解析的单飞闸门：平台 channel 回调在冷启动期同样只该走一次。
+  Future<String?>? _directoryFuture;
+
   bool _closed = false;
   int _generation = 0;
 
@@ -189,11 +207,17 @@ class BasicArtCache {
     if (_closed || base == null) {
       return null;
     }
+    // boot 期间的提权不能丢：预取请求在等 isolate 启动时，同 URL 的可见请求
+    // 会调用 [promote]，但那时 `_startedWorker` 还是 null，提权消息跨不过
+    // isolate 边界。这里在真正下单前消费那条提升状态，把优先级改成 visible；
+    // 否则连着正被画的那张图会一路排在预取队列里。
+    final BasicArtRequestPriority effective =
+        _raisedVisibles.contains(url) ? BasicArtRequestPriority.visible : priority;
     try {
       return await worker.localPath(
         url,
         baseDirectory: base,
-        priority: priority,
+        priority: effective,
       );
     } on Object {
       // worker 侧任何传输/解析问题都不能把异常漏给调用方。
@@ -202,20 +226,41 @@ class BasicArtCache {
   }
 
   /// 懒启动：第一次请求才 spawn，之后所有封面共用一个长期存活的 isolate。
-  Future<BasicArtCacheWorker?> _ensureWorker() async {
+  ///
+  /// 单飞：并发的不同 URL 在冷启动期会一起等**同一个**启动 Future。没有这层
+  /// 闸门时，每个首次请求都在 `_startedWorker` 赋值前看到 null，各 spawn 一次
+  /// isolate——滚动刚打开时的第一屏就是这种并发。
+  Future<BasicArtCacheWorker?> _ensureWorker() {
     if (_closed) {
-      return null;
+      return Future<BasicArtCacheWorker?>.value(null);
     }
     final BasicArtCacheWorker? injected = _worker;
     if (injected != null) {
-      return injected;
+      return Future<BasicArtCacheWorker?>.value(injected);
     }
     final BasicArtCacheWorker? existing = _startedWorker;
     if (existing != null) {
-      return existing;
+      return Future<BasicArtCacheWorker?>.value(existing);
     }
+    final Future<BasicArtCacheWorker?>? pending = _startedFuture;
+    if (pending != null) {
+      return pending;
+    }
+    late final Future<BasicArtCacheWorker?> launched;
+    launched = _bootWorker().whenComplete(() {
+      if (identical(_startedFuture, launched)) {
+        _startedFuture = null;
+      }
+    });
+    _startedFuture = launched;
+    return launched;
+  }
+
+  Future<BasicArtCacheWorker?> _bootWorker() async {
     final BasicArtCacheWorker? booted = await _startIsolateWorker();
     if (_closed) {
+      // close 与启动竞争：启动出来的 worker 没人用，必须立刻关掉，否则
+      // isolate 就泄漏在后台。
       await booted?.close();
       return null;
     }
@@ -224,6 +269,14 @@ class BasicArtCache {
   }
 
   Future<BasicArtCacheWorker?> _startIsolateWorker() async {
+    final BasicArtCacheWorkerFactory? factory = _workerFactory;
+    if (factory != null) {
+      try {
+        return await factory();
+      } on Object {
+        return null;
+      }
+    }
     try {
       return await BasicArtIsolateProxy.start(
         maxEntries: maxEntries,
@@ -239,14 +292,39 @@ class BasicArtCache {
     }
   }
 
-  Future<String?> _resolveDirectory() async {
-    if (_activeDirectory != null) {
-      return _activeDirectory;
+  /// 目录解析同样单飞：并发冷启动只回调一次平台 channel。
+  ///
+  /// 失败（null/空串）不缓存结果，下次请求还会再试一次——目录可能稍后才就绪。
+  Future<String?> _resolveDirectory() {
+    final String? resolved = _activeDirectory;
+    if (resolved != null) {
+      return Future<String?>.value(resolved);
+    }
+    final Future<String?>? pending = _directoryFuture;
+    if (pending != null) {
+      return pending;
+    }
+    late final Future<String?> resolving;
+    resolving = _readDirectory().whenComplete(() {
+      if (identical(_directoryFuture, resolving)) {
+        _directoryFuture = null;
+      }
+    });
+    _directoryFuture = resolving;
+    return resolving;
+  }
+
+  Future<String?> _readDirectory() async {
+    if (_closed) {
+      return null;
     }
     String? base;
     try {
       base = await _directory();
     } on Object {
+      return null;
+    }
+    if (_closed) {
       return null;
     }
     if (base == null || base.trim().isEmpty) {
