@@ -12,12 +12,20 @@ import 'package:rhine_music_database/basic/basic_hud.dart';
 import 'package:rhine_music_database/basic/basic_hud_resources.dart';
 import 'package:rhine_music_database/basic/basic_art_cache.dart';
 import 'package:rhine_music_database/basic/basic_cover_images.dart';
+import 'package:rhine_music_database/basic/basic_discover_mapper.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
 import 'package:rhine_music_database/hud/input/hit_layer.dart';
 import 'package:rhine_music_database/hud/protocol/hud_command.dart' show HudCommand, HudText, decodeHudCommands;
 import 'package:rhine_music_database/hud/protocol/hud_frame.dart' show HudStage;
 import 'package:rhine_music_database/hud/render/hud_painter.dart' show HudStagePainter;
 import 'package:rhine_music_database/hud/text/glyph_font.dart';
+import 'package:rhine_music_database/hud/modals/discover_modal.dart'
+    show discoverModalBounds;
+import 'package:rhine_music_database/hud/portrait/portrait_discover_page.dart'
+    show PortraitDiscoverChip, PortraitDiscoverEntry, portraitDiscoverTabPrefix;
+import 'package:rhine_music_database/hud/portrait/portrait_pages_gallery.dart'
+    show PortraitGalleryTile;
+import 'package:rhine_music_database/hud/widgets/discover_card.dart';
 import 'package:rhine_music_database/hud/text/glyph_run.dart';
 import 'package:rhine_music_database/ui/layout/portrait_bands.dart';
 import 'package:rhine_music_database/ui/layout/portrait_stage.dart';
@@ -113,6 +121,98 @@ Widget _laneSurface(BasicViewState state, {
       onLibraryScroll: commits.add,
       geometry: const StageGeometry(logicalWidth: 1920, logicalHeight: 1080),
       stage: const HudStage(scale: 1, width: 1920, height: 1080),
+    );
+
+/// 真实 Surface 的发现页宿主：只为了让「方向 → 相邻行预热」在 widget 层可测。
+Widget _discoverSurface(
+  BasicDiscoverSnapshot page, {
+  required double scroll,
+  required BasicGlyphPorts ports,
+}) =>
+    BasicHudSurface(
+      state: BasicViewState(phase: BasicPhase.library, dark: true),
+      ports: ports,
+      onAction: (String _) {},
+      onDiscoverScrollChanged: (double _) {},
+      discover: page,
+      discoverScroll: scroll,
+      modal: 'discover',
+      geometry: const StageGeometry(logicalWidth: 1920, logicalHeight: 1080),
+      stage: const HudStage(scale: 1, width: 1920, height: 1080),
+    );
+
+/// 竖屏发现页（真实 `PortraitStage`，几何由它自己注入）。
+Widget _portraitDiscoverSurface(
+  BasicDiscoverSnapshot page, {
+  required double scroll,
+  required BasicGlyphPorts ports,
+}) =>
+    PortraitStage(
+      child: BasicHudSurface(
+        state: BasicViewState(phase: BasicPhase.library, dark: true),
+        ports: ports,
+        onAction: (String _) {},
+        onDiscoverScrollChanged: (double _) {},
+        discover: page,
+        discoverScroll: scroll,
+        modal: 'discover',
+      ),
+    );
+
+/// 竖屏「收藏专辑」封面网格（lane 4）。
+Widget _portraitGallerySurface(
+  List<PortraitGalleryTile> tiles, {
+  required double scroll,
+  required BasicGlyphPorts ports,
+}) =>
+    PortraitStage(
+      child: BasicHudSurface(
+        state: BasicViewState(phase: BasicPhase.library, dark: true),
+        ports: ports,
+        onAction: (String _) {},
+        onGalleryScrollChanged: (double _) {},
+        savedGalleryTiles: tiles,
+        galleryScroll: scroll,
+        savedOverview: false,
+        savedLane: 4,
+        modal: 'saved',
+      ),
+    );
+
+/// 收藏封面网格的一页长瓦片。
+List<PortraitGalleryTile> _galleryTiles({int count = 40}) => <PortraitGalleryTile>[
+  for (int i = 0; i < count; i += 1)
+    PortraitGalleryTile(
+      title: '歌单 $i',
+      subtitle: '艺人 $i',
+      cover: 'https://c/cover-$i.jpg',
+      action: 'music:index:$i',
+      isPlaylist: true,
+      playAction: 'mobile:play-collection:$i',
+    ),
+];
+
+/// 横屏发现页的一页长条目（首图 + 足够多的瓦片，保证滚一帧就能换行）。
+BasicDiscoverSnapshot _discoverPage(String tab, {int count = 40}) =>
+    BasicDiscoverSnapshot(
+      tabs: <PortraitDiscoverChip>[
+        PortraitDiscoverChip(
+          label: tab == 'playlists' ? '推荐歌单' : '新歌速递',
+          action: '$portraitDiscoverTabPrefix$tab',
+          selected: true,
+        ),
+      ],
+      tab: tab,
+      entries: <PortraitDiscoverEntry>[
+        for (int i = 0; i < count; i += 1)
+          PortraitDiscoverEntry(
+            index: i,
+            title: '条目 $i',
+            artist: '艺人 $i',
+            kind: 'playlist',
+            image: 'https://c/cover-$i.jpg',
+          ),
+      ],
     );
 
 void main() {
@@ -335,6 +435,230 @@ void main() {
     direction.reset();
     expect(direction.sample(identity: 'discover:tab:b', scroll: 0), 0,
         reason: 'reset 之后同样要重新落种');
+  });
+
+  testWidgets('真实 Surface：横屏发现页向下滚一帧 → 只预热可见行之后的相邻行',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _HoldingArtWorker worker = _HoldingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+    final BasicDiscoverSnapshot page = _discoverPage('playlists', count: 400);
+
+    // 首帧：方向未知（没有可比的前值），不许预热。可见封面的请求会照常出现
+    // （`imageFor` 走 visible），所以只对「预热」这一批断言。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _discoverSurface(page, scroll: 0, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    expect(worker.prefetchRequests, isEmpty, reason: '没有可比的前值时不猜方向');
+
+    // 向下滚一帧：方向 = +1，只排「可见行之后那一行」的封面。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _discoverSurface(page, scroll: 300, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(worker.prefetchRequests, isNotEmpty, reason: '向下滚必须预热相邻行');
+    // 预热 key 必须落在「相邻行」里，不能是当前可见的那批。
+    final Rect bounds = discoverModalBounds(1920);
+    final List<int> adjacent =
+        DiscoverCard.adjacentIndices(bounds, page.entries.length, 300, 1);
+    expect(
+      worker.prefetchRequests.toSet(),
+      <String>{
+        for (final int index in adjacent) page.entries[index].image,
+      },
+      reason: '一帧只预热可见行之外的那一行',
+    );
+    expect(
+      worker.prefetchRequests.toSet().length,
+      worker.prefetchRequests.length,
+      reason: '相邻行内同一封面只排一次',
+    );
+
+    covers.dispose();
+    await cache.close();
+  });
+
+  testWidgets('真实 Surface：切到另一页/tab 后不派旧页面的预热任务',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _HoldingArtWorker worker = _HoldingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+
+    // 首帧就停在「playlists 已滚到 300」：同一帧内没有可比的前值，方向未知；
+    // 下一次 pump 才是同一页的 +1 方向。这样「切 tab」不会撞上一个已经合法
+    // 排出的旧页面回调（`pumpWidget` 自己会结束帧并执行 post-frame）。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _discoverSurface(_discoverPage('playlists'), scroll: 300, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    expect(worker.prefetchRequests, isEmpty, reason: '首帧没有前值，不猜方向');
+
+    // 这一帧排出 playlists 的相邻行；`pumpWidget` 结束时旧回调已经合法执行。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _discoverSurface(_discoverPage('playlists'), scroll: 600, ports: ports),
+      ),
+    ));
+    final int beforeSwitch = worker.prefetchRequests.length;
+    expect(beforeSwitch, greaterThan(0), reason: '向下滚必须预热相邻行，先建立基线');
+
+    // 切 tab（identity 换了）且滚动量归零：归零不得被算成「向上滚」，所以
+    // 切 tab 之后一帧不许再排任何预热；旧页面的那批已在上一次 pump 里派出，
+    // 不再重复追加，也不会去预取「上一行」。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _discoverSurface(_discoverPage('charts', count: 400), scroll: 0, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(worker.prefetchRequests.length, beforeSwitch,
+        reason: '切 tab 后归零不得被当成向上滚，也不许把旧页面的相邻行再排一次');
+    covers.dispose();
+    await cache.close();
+  });
+
+  testWidgets('真实 Surface：竖屏发现页向下滚 → 相邻行入预取队列，切 tab 后不再排',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _HoldingArtWorker worker = _HoldingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+    final BasicDiscoverSnapshot page = _discoverPage('playlists', count: 400);
+
+    // 首帧：竖屏发现页没有可比的前值，不许预热（可见封面照常走 visible）。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _portraitDiscoverSurface(page, scroll: 0, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    expect(worker.prefetchRequests, isEmpty, reason: '首帧不猜方向');
+
+    // 向下滚：竖屏 painter 的可见行区间之后那一行进入 prefetch。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _portraitDiscoverSurface(page, scroll: 240, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    final Set<String> pageCovers = <String>{
+      for (final PortraitDiscoverEntry entry in page.entries) entry.image,
+    };
+
+    expect(worker.prefetchRequests, isNotEmpty,
+        reason: '竖屏发现页的「相邻行」接线必须真的把 key 交出来');
+    expect(worker.prefetchRequests.toSet().difference(pageCovers), isEmpty,
+        reason: '预热的 key 必须都来自这一页的条目');
+    final int beforeSwitch = worker.prefetchRequests.length;
+
+    // 切 tab（identity 换了）且归零：不许被算成向上滚，也不许再排一次。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _portraitDiscoverSurface(_discoverPage('charts', count: 400), scroll: 0, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(worker.prefetchRequests.length, beforeSwitch,
+        reason: '切 tab 后归零不得被当成向上滚');
+    covers.dispose();
+    await cache.close();
+  });
+
+  testWidgets('真实 Surface：竖屏收藏封面网格向下滚 → 相邻行入预取队列',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _HoldingArtWorker worker = _HoldingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+    final List<PortraitGalleryTile> tiles = _galleryTiles(count: 400);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _portraitGallerySurface(tiles, scroll: 0, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    expect(worker.prefetchRequests, isEmpty, reason: '首帧不猜方向');
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _portraitGallerySurface(tiles, scroll: 120, ports: ports),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    final Set<String> tileCovers = <String>{
+      for (final PortraitGalleryTile tile in tiles) tile.cover,
+    };
+    expect(worker.prefetchRequests, isNotEmpty,
+        reason: 'saved 封面网格 lane≥3 的接线必须真的把相邻行 key 交出来');
+    expect(worker.prefetchRequests.toSet().difference(tileCovers), isEmpty,
+        reason: '预热的 key 必须都来自这一列的瓦片');
+    expect(worker.prefetchRequests.toSet().length, worker.prefetchRequests.length,
+        reason: '同一行内同一封面只排一次');
+    covers.dispose();
+    await cache.close();
   });
 
   test('帧内预热收集器：同一帧重复 key 只排一次，flush 后清空', () async {
@@ -666,6 +990,9 @@ testWidgets('横屏列表拖动：抬手前连续发 ENTRY 位置，抬手才提
   });
 }
 
+/// 请求挂着不完成、只记录 URL/优先级的 worker 替身。
+
+///
 /// 记录请求 URL 与优先级的封面 worker 替身（不触网、不落盘）。
 ///
 /// 请求**挂着不完成**：真实场景里相邻行的预热要么还在队列里、要么正在下载，
@@ -711,5 +1038,48 @@ class _RecordingArtWorker implements BasicArtCacheWorker {
 Future<void> _settleArtQueue() async {
   for (int i = 0; i < 16; i += 1) {
     await Future<void>.delayed(Duration.zero);
+  }
+}
+
+/// 请求挂着不完成、只记录 URL 与优先级的 worker 替身（真实 Surface 用例用）。
+class _HoldingArtWorker implements BasicArtCacheWorker {
+  final List<String> requests = <String>[];
+  final List<BasicArtRequestPriority> priorities = <BasicArtRequestPriority>[];
+
+  /// 只看预热请求：可见封面（真正画到屏幕上的那些）由 `imageFor` 走 visible
+  /// 优先级，它们出现在 [requests] 里并不代表预热被触发。
+  List<String> get prefetchRequests => <String>[
+    for (int i = 0; i < requests.length; i += 1)
+      if (priorities[i] == BasicArtRequestPriority.prefetch) requests[i],
+  ];
+  final Map<String, Completer<String?>> _held = <String, Completer<String?>>{};
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) {
+    requests.add(url);
+    priorities.add(priority);
+    final Completer<String?> held = Completer<String?>();
+    _held[url] = held;
+    return held.future;
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) async => null;
+
+  @override
+  void promote(String url) {}
+
+  @override
+  Future<void> close() async {
+    for (final Completer<String?> held in _held.values) {
+      if (!held.isCompleted) {
+        held.complete(null);
+      }
+    }
+    _held.clear();
   }
 }

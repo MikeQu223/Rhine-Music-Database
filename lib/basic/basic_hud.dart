@@ -205,13 +205,37 @@ class BasicPrefetchDirection {
 class BasicHudPrefetch {
   final Set<String> _keys = <String>{};
   final BasicPrefetchDirection _direction = BasicPrefetchDirection();
+  String? _identity;
+  int _current = 0;
 
   /// 这一帧的相邻行 key（只读，供测试与诊断）。
   Iterable<String> get keys => _keys;
 
   /// 本帧的滚动方向（-1/0/1）；[identity] 变化时按新的一页重新落种。
-  int sample({required String identity, required double scroll}) =>
-      _direction.sample(identity: identity, scroll: scroll);
+  int sample({required String identity, required double scroll}) {
+    _identity = identity;
+    _current = _direction.sample(identity: identity, scroll: scroll);
+    return _current;
+  }
+
+  /// 收尾：把这一帧的 identity/方向/keys 固化成 [BasicHudPrefetchRequest]。
+  ///
+  /// 这一帧不动（方向 0）或没有收集到任何 key 时返回 null——宿主据此**不排**
+  /// post-frame 回调，静止的帧不会每帧排一次空任务。
+  BasicHudPrefetchRequest? settle() {
+    final int direction = _current;
+    final String? identity = _identity;
+    _current = 0;
+    if (direction == 0 || identity == null || _keys.isEmpty) {
+      _keys.clear();
+      return null;
+    }
+    return BasicHudPrefetchRequest(
+      identity: identity,
+      direction: direction,
+      keys: take(),
+    );
+  }
 
   /// 记下一个相邻行封面 key；空串/重复直接忽略。
   void add(String key) {
@@ -221,13 +245,26 @@ class BasicHudPrefetch {
     }
   }
 
+  /// 取走本帧收集到的 key（快照副本）并清空待发集合。
+  ///
+  /// 宿主在帧尾取走快照、跨到 post-frame 再派发：回调借用的是**这一帧**的列表，
+  /// 之后新帧往 [_keys] 里写的 key 不会混进同一个回调。
+  Set<String> take() {
+    if (_keys.isEmpty) {
+      return const <String>{};
+    }
+    final Set<String> taken = Set<String>.of(_keys);
+    _keys.clear();
+    return taken;
+  }
+
   /// 把本帧收集到的 key 交给 [ports] 排进 prefetch 队列，并清空待发集合。
   void flush(BasicGlyphPorts ports) {
-    if (_keys.isEmpty) {
+    final Set<String> taken = take();
+    if (taken.isEmpty) {
       return;
     }
-    ports.primeImages(_keys);
-    _keys.clear();
+    ports.primeImages(taken);
   }
 
   /// 丢掉方向与待发集合（离开这一页/回到初始态时用）。
@@ -235,6 +272,38 @@ class BasicHudPrefetch {
     _keys.clear();
     _direction.reset();
   }
+}
+
+/// 竖屏发现页的预热身份：模态页 + tab + 瓦片列数。
+///
+/// tab 变了内容就换了（「推荐歌单」与「新歌速递」是两套列表），列数变了行边界
+/// 也换了；这两种情况都必须重新落种方向，否则切页后的归零会被算成向上滚。
+String basicDiscoverPrefetchIdentity({required String tab, required int columns}) =>
+    'discover:$tab:$columns';
+
+/// 竖屏收藏封面网格页的预热身份：lane + 列数（lane 决定是哪一列收藏）。
+String basicGalleryPrefetchIdentity({required int lane, required int columns}) =>
+    'saved-gallery:$lane:$columns';
+
+/// 一帧里需要结算的「相邻行预热」目标：哪个页面、哪一段内容、朝哪边滚。
+///
+/// 由 [BasicHudFrame] 在合成时按实际画到的页面算出来，宿主据此决定是否要在
+/// 帧尾排一次预热。页面/身份不同就视为不同目标（切页后不派旧任务）。
+class BasicHudPrefetchRequest {
+  const BasicHudPrefetchRequest({
+    required this.identity,
+    required this.direction,
+    required this.keys,
+  });
+
+  /// 「模态页 + tab + lane + 列数」拼成的内容身份。
+  final String identity;
+
+  /// 这一帧的滚动方向（-1/0/1）。0 表示不动，不排预热。
+  final int direction;
+
+  /// 本帧要预热的相邻行封面 key（已去重、已过滤空串）。
+  final Set<String> keys;
 }
 
 class BasicHudFrame {
@@ -245,6 +314,7 @@ class BasicHudFrame {
     required this.hits,
     this.fields = const <String, Rect>{},
     this.animating = false,
+    this.prefetch,
   });
 
   final int generation;
@@ -261,11 +331,19 @@ class BasicHudFrame {
   /// （[BasicHudSurface]）据此续帧；静止帧为 false，不空转 ticker。
   final bool animating;
 
+  /// 本帧的相邻行预热请求；null = 这一帧该页不动（或调用点没接预热端口）。
+  ///
+  /// 宿主在帧尾把它交给 [BasicGlyphPorts.primeImages]。值里带 identity 与方向，
+  /// 宿主可以在传到 post-frame 时复核「还是同一页」，避免切页后派旧任务。
+  BasicHudPrefetchRequest? prefetch;
+
   static int _generation = 0;
 
   static BasicHudFrame build({
     required BasicViewState state,
     required BasicGlyphPorts ports,
+    /// 相邻行封面收集器；null = 不预热（离屏/测试调用点保持旧行为）。
+    BasicHudPrefetch? prefetch,
     required double width,
     required double height,
     required bool portrait,
@@ -525,6 +603,7 @@ class BasicHudFrame {
         savedGalleryTiles: savedGalleryTiles,
         galleryScroll: galleryScroll,
         lyricsScroll: lyricsScroll,
+        prefetch: prefetch,
       );
     }
     final _HudSink sink = _HudSink();
@@ -674,7 +753,28 @@ class BasicHudFrame {
     } else if (modal == 'discover') {
       // 横屏发现页走 Qt 的桌面弹层：`discoverModalBounds` 外框里由 `DiscoverCard`
       // 自己画面板、tabs、档案网格与页脚；按竖屏稿整屏拉伸会让页头与标题重叠。
-      _paintDiscoverPanel(sink, ports, width, height, dark, discover, discoverScroll);
+      // 方向只由这一页自己的像素滚动量推（横屏 DiscoverCard 的 scroll 就是舞台
+      // px，与竖屏网格滚动量单位不同，不能混用）。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicDiscoverPrefetchIdentity(
+                tab: (discover ?? BasicDiscoverSnapshot.empty).tab,
+                columns: archiveColumns,
+              ),
+              scroll: discoverScroll,
+            );
+      _paintDiscoverPanel(
+        sink,
+        ports,
+        width,
+        height,
+        dark,
+        discover,
+        discoverScroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
+      );
     } else if (modal == 'playlist-picker' || modal == 'saved') {
       // 我的音乐 / 发现页 / 加入歌单只有 393 网格的竖屏排版；横屏用同一套 painter
       // 按舞台高重采样（unit = 高度 / 852），保证内容与动作都可达。
@@ -704,6 +804,7 @@ class BasicHudFrame {
         pickerNotice: pickerNotice,
         canCreatePlaylist: canCreatePlaylist,
         pickerScroll: pickerScroll,
+        prefetch: prefetch,
       );
     }
 
@@ -747,6 +848,7 @@ class BasicHudFrame {
       hits: sink.hits,
       fields: fields,
       animating: animating,
+      prefetch: prefetch?.settle(),
     );
   }
 
@@ -945,6 +1047,8 @@ class BasicHudFrame {
     /// 移到目标位置）。用户拖动一次后宿主写成具体值，页面按它画，直到重新进入
     /// 歌词页（Qt 在 `newScope` 里把 `m_followLyrics` 复位成真）。
     double? lyricsScroll,
+    /// 相邻行封面收集器；null = 不预热。
+    BasicHudPrefetch? prefetch,
     /// 发现页（`modal == 'discover'`）：tab chip、条目、状态行与「加载更多」。
     /// 发现页（`modal == 'discover'`）的一帧快照；null = 不进发现页。
     BasicDiscoverSnapshot? discover,
@@ -953,6 +1057,30 @@ class BasicHudFrame {
     ports.beginFrame(sink: sink, time: animationTime, ink: hudInk(dark), animate: animateText);
     final PortraitMetrics metrics = _portraitMetrics(ports);
     final double unit = portraitUnit(width, stageScale: stageScale);
+    // 帧前先按这一页自己的滚动量定方向：两人一页一个 identity（模态页 + tab/lane +
+    // 列数），切页/切 tab/换列数时追踪器重新落种，不会把「归零」算成反向滚动。
+    final int discoverDirection = prefetch == null || modal != 'discover'
+        ? 0
+        : prefetch.sample(
+            identity: basicDiscoverPrefetchIdentity(
+              tab: (discover ?? BasicDiscoverSnapshot.empty).tab,
+              columns: portraitDiscoverColumnsForWidth(
+                portraitGridWidth(width, stageScale: stageScale),
+              ),
+            ),
+            scroll: discoverScroll,
+          );
+    final int galleryDirection = prefetch == null || modal != 'saved' || savedLane < 3
+        ? 0
+        : prefetch.sample(
+            identity: basicGalleryPrefetchIdentity(
+              lane: savedLane,
+              columns: portraitTileColumnsForWidth(
+                portraitGridWidth(width, stageScale: stageScale),
+              ),
+            ),
+            scroll: galleryScroll,
+          );
     // 页面铺满舞台：网格宽度 = 舞台宽 / unit（元素按 1.3dp 缩小，页宽跟着变宽），
     // 页面里的右缘常量都读 canvas.gridWidth，不能再写死 393。
     final double gridWidth = portraitGridWidth(width, stageScale: stageScale);
@@ -1280,6 +1408,9 @@ class BasicHudFrame {
           loadingMore: page.loadingMore,
           // 拖动时用宿主传进来的实时滚动量（快照里的 scroll 只是 Reset 初值）。
           scroll: discoverScroll,
+          // 方向只由这一页自己的像素滚动量推（竖屏发现页单位是网格，与主库行号无关）。
+          scrollDirection: discoverDirection,
+          onPrefetchImage: prefetch?.add,
           // 上界由页面自报（页头/chip/瓦片/「加载更多」的真实高度只有页面知道）。
           onLayout: (double maximum) {
             BasicHudFrame._portraitDiscoverMaxScroll = maximum;
@@ -1328,6 +1459,8 @@ class BasicHudFrame {
               loading: state.loading,
               notice: savedNotice,
               scroll: galleryScroll,
+              scrollDirection: galleryDirection,
+              onPrefetchImage: prefetch?.add,
               onLayout: (double maximum) => _portraitSavedMaxScroll = maximum,
             );
           } else if (savedLane == 2) {
@@ -1488,6 +1621,7 @@ class BasicHudFrame {
       hits: sink.hits,
       fields: fields,
       animating: animating,
+      prefetch: prefetch?.settle(),
     );
   }
 
@@ -1528,6 +1662,7 @@ class BasicHudFrame {
     String pickerNotice = '',
     bool canCreatePlaylist = false,
     double pickerScroll = 0,
+    BasicHudPrefetch? prefetch,
   }) {
     // 横屏：这些竖屏稿一律放进 Qt 桌面的模态外框（宽 min(1260, stage-100)、top 122、高 836），
     // 铺全舞台遮罩后整体平移到外框左上角，尺寸按外框高度算。
@@ -1554,6 +1689,17 @@ class BasicHudFrame {
     canvas.contentBottom = referenceHeight - 40;
     if (modal == 'discover') {
       final BasicDiscoverSnapshot page = discover ?? BasicDiscoverSnapshot.empty;
+      // 方向只由这一页自己的像素滚动量推：横屏重采样用的是 `page.scroll`
+      // （竖屏宿主另走 `discoverScroll`），两者单位不同，不能混用。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicDiscoverPrefetchIdentity(
+                tab: page.tab,
+                columns: portraitDiscoverColumnsForWidth(canvas.gridWidth),
+              ),
+              scroll: page.scroll,
+            );
       paintPortraitDiscoverPage(
         canvas,
         tabs: page.tabs,
@@ -1566,6 +1712,8 @@ class BasicHudFrame {
         more: page.more,
         loadingMore: page.loadingMore,
         scroll: page.scroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
       );
     } else if (modal == 'playlist-picker') {
       // 横屏选择器是通用模态里的短列表（Qt `NativeHudModal` 列表分支自己滚），
@@ -1591,6 +1739,16 @@ class BasicHudFrame {
       );
     } else if (savedLane >= 3) {
       // 横屏同源：lane≥3 也是封面网格（Qt gallery 分支与方向无关）。
+      // 方向只由这一页自己的网格滚动量推（`galleryScroll`，与竖屏同源）。
+      final int direction = prefetch == null
+          ? 0
+          : prefetch.sample(
+              identity: basicGalleryPrefetchIdentity(
+                lane: savedLane,
+                columns: portraitTileColumnsForWidth(canvas.gridWidth),
+              ),
+              scroll: galleryScroll,
+            );
       paintPortraitGalleryPage(
         canvas,
         title: savedTitle.isNotEmpty
@@ -1604,6 +1762,8 @@ class BasicHudFrame {
         loading: state.loading,
         notice: savedNotice,
         scroll: galleryScroll,
+        scrollDirection: direction,
+        onPrefetchImage: prefetch?.add,
       );
     } else if (savedLane == 2) {
       paintPortraitPlaylistsPage(
@@ -3202,6 +3362,18 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   Ticker? _rollingTicker;
   bool _rollingAnimating = false;
 
+  /// 相邻行封面预热：帧内收集 key、帧尾结算成一次请求，再跨到 post-frame 派发。
+  ///
+  /// 只在真的动了的那一帧才排回调（[BasicHudPrefetch.settle] 静止返回 null），
+  /// 静止画面不会每帧排一次空任务。
+  final BasicHudPrefetch _prefetch = BasicHudPrefetch();
+
+  /// 已派出但还没执行的那次预热：页面身份 + 固化下来的 key。
+  ///
+  /// 回调执行时先复核「还是同一身份、还没被切页替掉」，避免 dispose/切页后把
+  /// 上一页的相邻行任务排进封面队列。
+  _PendingPrefetch? _pendingPrefetch;
+
   @override
   void initState() {
     super.initState();
@@ -3332,6 +3504,82 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     });
   }
 
+  /// 把这一帧结算出的相邻行预热排到帧尾。
+  ///
+  /// 只在有请求时排回调：静止画面（settle() == null）什么都不做，避免每次 build
+  /// 都往 post-frame 队列里塞一个空任务。同一次排队的旧请求会被新的替掉——以最新
+  /// 一帧的页面与 key 为准。
+  void _schedulePrefetch(BasicHudPrefetchRequest? request) {
+    if (request == null) {
+      return;
+    }
+    final _PendingPrefetch pending =
+        _PendingPrefetch(identity: request.identity, keys: request.keys);
+    _pendingPrefetch = pending;
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) {
+        return;
+      }
+      // 期间已经排了更新的一帧：这次请求属于上一页，直接丢（不动更新的那次）。
+      if (!identical(_pendingPrefetch, pending)) {
+        return;
+      }
+      _pendingPrefetch = null;
+      final String? current = _currentPrefetchIdentity();
+      if (current == null || current != pending.identity) {
+        return;
+      }
+      widget.ports.primeImages(pending.keys);
+    });
+  }
+
+  /// 当前 widget 还站在哪一页的预热身份上；null = 这一页不需要预热。
+  ///
+  /// 与 [BasicHudFrame] 里合成请求时用的是同一套 identity 规则，所以「切页 /
+  /// 切 tab / 换 lane / 换列数」之后这里算出来的串就不同了，上一页的回调自己
+  /// 失效——不需要额外的取消逻辑。
+  String? _currentPrefetchIdentity() {
+    final StageGeometry geometry =
+        widget.geometry ?? StageGeometryScope.of(context);
+    final HudStage stage = widget.stage ?? HudStageScope.of(context);
+    final bool portrait = widget.geometry == null;
+    if (widget.modal == 'discover') {
+      final BasicDiscoverSnapshot page =
+          widget.discover ?? BasicDiscoverSnapshot.empty;
+      if (!portrait) {
+        return basicDiscoverPrefetchIdentity(
+          tab: page.tab,
+          columns: archiveColumns,
+        );
+      }
+      return basicDiscoverPrefetchIdentity(
+        tab: page.tab,
+        columns: portraitDiscoverColumnsForWidth(
+          portraitGridWidth(stage.width, stageScale: geometry.stageScale),
+        ),
+      );
+    }
+    if (widget.modal == 'saved' && widget.savedLane >= 3) {
+      if (!portrait) {
+        // 横屏重采样：页面宽度由模态外框与 852 参考高决定，列数必须与 painter
+        // 现算的那一套一致，否则切页后身份比对会假阳性。
+        final Rect panel = discoverModalBounds(stage.width);
+        final double unit = panel.height / 852;
+        return basicGalleryPrefetchIdentity(
+          lane: widget.savedLane,
+          columns: portraitTileColumnsForWidth(panel.width / unit),
+        );
+      }
+      return basicGalleryPrefetchIdentity(
+        lane: widget.savedLane,
+        columns: portraitTileColumnsForWidth(
+          portraitGridWidth(stage.width, stageScale: geometry.stageScale),
+        ),
+      );
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final StageGeometry geometry = widget.geometry ?? StageGeometryScope.of(context);
@@ -3341,6 +3589,7 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     final BasicHudFrame frame = BasicHudFrame.build(
       state: state,
       ports: widget.ports,
+      prefetch: _prefetch,
       width: stage.width,
       height: stage.height,
       portrait: portrait,
@@ -3418,6 +3667,8 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       lyricsOffsetOpen: widget.lyricsOffsetOpen,
       safeBottomLogical: widget.safeBottomLogical,
     );
+    // 相邻行预热：这一帧真的动了才排一次 post-frame（静止帧 settle() 返回 null）。
+    _schedulePrefetch(frame.prefetch);
     // 输入框矩形回传宿主：登录页手机号/验证码框要按画出来的位置摆输入层。
     widget.onFields?.call(frame.fields);
     // 共享滚动文字有字符槽还在 kReelDuration 内 -> 续帧；静止后停 ticker。
@@ -4815,6 +5066,20 @@ class _NoImages implements detail.SongDetailImagePort {
   detail.SongDetailImage? image(String key) => null;
 }
 
+/// 已排到 post-frame、还没执行的一次相邻行预热。
+///
+/// 回调借用的是**这一帧**的 key 快照与页面身份；执行时只有「还是同一页」才派发，
+/// 切页/dispose 之后直接丢弃，旧任务不会污染新页面的封面队列。
+class _PendingPrefetch {
+  const _PendingPrefetch({required this.identity, required this.keys});
+
+  /// 发起这一帧的页面身份（页 + tab/lane + 列数）。
+  final String identity;
+
+  /// 这一帧固化下来的相邻行封面 key。
+  final Set<String> keys;
+}
+
 /// 列表行拖动的一次速度采样（Qt `SceneMotion::ArchiveDrag::Sample`）：毫秒时间戳
 /// 与条目单位的滚动位置。只用于抬手速度估计，不参与绘制、命中或选择。
 class _ScrollSample {
@@ -4836,8 +5101,12 @@ void _paintDiscoverPanel(
   double height,
   bool dark,
   BasicDiscoverSnapshot? snapshot,
-  double scroll,
-) {
+  double scroll, {
+  /// 相邻行预热方向（-1/0/1）；0 = 不动，不报任何 key。
+  int scrollDirection = 0,
+  /// 收集相邻行封面 key 的回调；null = 不预热。
+  void Function(String key)? onPrefetchImage,
+}) {
   final BasicDiscoverSnapshot page = snapshot ?? BasicDiscoverSnapshot.empty;
   final Rect bounds = discoverModalBounds(width);
   // 遮罩：Qt 桌面端 0.42 黑，横屏点「发现音乐」后底下的资料库仍在原处。
@@ -4877,6 +5146,21 @@ void _paintDiscoverPanel(
     ),
     _DiscoverCanvas(sink, ports, dark),
   );
+  // 相邻行预热：横屏面板的分页几何（特殊卡 + 五列常规行）由 DiscoverCard 自己算，
+  // 这里只把「可见行之外的那一行」的封面 key 报给宿主，不画、不发命令。
+  if (scrollDirection != 0 && onPrefetchImage != null) {
+    final Set<String> seen = <String>{};
+    for (final int index
+        in DiscoverCard.adjacentIndices(bounds, total, offset, scrollDirection)) {
+      if (index < 0 || index >= total) {
+        continue;
+      }
+      final String key = page.entries[index].image;
+      if (key.isNotEmpty && seen.add(key)) {
+        onPrefetchImage(key);
+      }
+    }
+  }
 }
 
 List<DiscoverChoice> _discoverChoices(List<PortraitDiscoverChip> chips) {
