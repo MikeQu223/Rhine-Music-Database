@@ -1383,10 +1383,16 @@ class Renderer {
         // 也少一遍第二附件的写出带宽。是否带第二个颜色附件由 motionVectors 指针表达：
         // 为空时 makeTarget 走单附件，pipeline() 据此选 surfaceNoMrt 变体（GL 只有一个
         // draw buffer，不能在片元着色器里声明 location=1）。
-        compactInstances = compactInstancesAllowed();
         motionVectors = motionTarget
                             ? create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, 1, rtFlags), true))
                             : nullptr;
+        // 顺序不能反：compactInstancesAllowed() 的口径是 motionVectors == nullptr，
+        // 它必须看到本次刚算出的 motionVectors。反过来（先算 compact 再分配矢量）在
+        // 「刚打开 TAA / FG」的那一帧读到的是上一次 resize 的残留指针，于是 pipeline()
+        // 同时拿到 compact=true 与 MRT（fragmentName 仍是 surface），去开一个从未烘焙的
+        // :/opticalCompact/opticalSurface.frag.qsb —— qFatal("Missing baked shader") 直接
+        // 在渲染线程 abort。紧凑变体只烘了 opticalSurfaceNoMrt.frag，不存在 MRT 版本。
+        compactInstances = compactInstancesAllowed();
         color = makeTarget(attachment, depth, resolved, motionVectors, !sizedDepthStore);
 #else
         color = makeTarget(attachment, depth, resolved, !sizedDepthStore);
