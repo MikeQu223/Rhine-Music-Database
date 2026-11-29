@@ -74,10 +74,10 @@ class Engine : public QObject {
     bool hudDirtyFull() const {
         return m_hudDirtyFull;
     }
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     /// 分层（见 render/HudLayers.h）：为真时 Hud 用「静态纹理 + 动态纹理」两张节点合成，
     /// 静态层只在它自己的命令段变化时重画。为假表示退回单层（启动动画 / 全屏播放页 /
-    /// 前缀不自成作用域 / RHINE_HUD_LAYERED=0）。
+    /// 竖屏紧凑页 / 前缀不自成作用域 / RHINE_HUD_LAYERED=0）。
     bool hudLayered() const {
         return m_hudLayered;
     }
@@ -102,6 +102,8 @@ class Engine : public QObject {
     bool hudDynamicChanged() const {
         return m_hudDynamicChanged;
     }
+#endif
+#ifdef Q_OS_ANDROID
     /// 渲染线程在 Hud::updatePaintNode() 里确认「这一份 HUD 命令流已经画进纹理」。
     /// 只做一次原子交换，不触碰 GUI 线程的任何状态。返回交换前的值，方便调用方
     /// 只在真正清掉待呈现位时打一行诊断。
@@ -521,7 +523,7 @@ class Engine : public QObject {
     /// 见 render/HudDirtyRect.h：Hud 只重画这块，纹理也只上传这块。
     QRectF m_hudDirtyStage;
     bool m_hudDirtyFull = true;
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     /// 分层：静态前缀的命令流与它自己的脏区（语义同上，独立维护）。
     QJsonArray m_hudStaticCommands;
     QJsonArray m_hudDynamicCommands;
@@ -532,6 +534,8 @@ class Engine : public QObject {
     /// 否则静态前缀会跟着动态条带一起重画，分层的收益就没了）。
     bool m_hudStaticChanged = false;
     bool m_hudDynamicChanged = false;
+#endif
+#ifdef Q_OS_ANDROID
     /// HUD 命令流已发布、但渲染线程还没调过 Hud::updatePaintNode()。这段时间内
     /// 引擎节拍必须让出 GUI 事件循环：0/1ms 的 QTimer 连轴转会把 Qt Quick 的
     /// render sync 饿死，QQuickPaintedItem 标了脏却永远等不到 updatePaintNode /

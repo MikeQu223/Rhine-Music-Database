@@ -1,4 +1,6 @@
 #include "Glyphs.h"
+#include "render/HudDirtyRect.h"
+#include "render/HudPaintStats.h"
 #include <QGuiApplication>
 #include <QFile>
 #include <QFileInfo>
@@ -11,6 +13,8 @@
 
 /** 直接验证实际绘制、度量和换行，不以业务状态存在代替字符可见。 */
 int main(int argc, char **argv) {
+    // 开启视口预筛以便在桌面回归里直接验证 iOS/Android 裁剪预筛与像素一致性。
+    qputenv("RHINE_HUD_CULL", "1");
     QGuiApplication application(argc, argv);
     const auto root = application.arguments().value(1);
     Glyphs glyphs(root);
@@ -165,6 +169,166 @@ int main(int argc, char **argv) {
     }
 
 #endif
+    {
+        // 验证带根节点 scale(unit, unit) 的竖屏资料库命令流脏区归因、1Hz 进度条、
+        // 播放键形变、文字降部覆盖与跨后缀变换兜底。
+        const double unit = 1080.0 / 852.0;
+        const QSizeF stage(393.0 * unit, 1080.0);
+        auto makePortraitArchive = [&](const QString &indexText, const QString &row0, const QString &row1,
+                                       double progress, const QString &playPath) {
+            QJsonArray cmds;
+            cmds.append(QJsonArray{"save"});
+            cmds.append(QJsonArray{"scale", unit, unit});
+            // 顶部标题栏
+            cmds.append(
+                QJsonArray{"text", "RHINE LAB", 20., 58., 15., "bold", 0., QJsonArray{.1, .1, .1, 1.}});
+            // 资料库索引与四行槽位
+            cmds.append(
+                QJsonArray{"text", indexText, 300., 512., 9., "regular", 0., QJsonArray{.4, .4, .4, 1.}});
+            cmds.append(QJsonArray{"save"});
+            cmds.append(QJsonArray{"clip", 0., 530., 393., 184.});
+            cmds.append(QJsonArray{"fill", QJsonArray{.8, .6, .2, .14}, 20., 578., 353., 42.});
+            cmds.append(QJsonArray{"text", row0, 56., 544., 14., "regular", 0., QJsonArray{.4, .4, .4, 1.}});
+            cmds.append(QJsonArray{"text", row1, 56., 590., 18., "demibold", 0., QJsonArray{.1, .1, .1, 1.}});
+            cmds.append(QJsonArray{"save"});
+            cmds.append(QJsonArray{"translate", 359., 592.});
+            cmds.append(QJsonArray{"scale", 16. / 24., 16. / 24.});
+            cmds.append(QJsonArray{"path", "M 9 6 L 15 12 L 9 18", 1.8, QJsonArray{.1, .1, .1, 1.},
+                                   QJsonArray{}, 0.});
+            cmds.append(QJsonArray{"restore"});
+            cmds.append(QJsonArray{"restore"});
+            // 底部迷你播放器与导航
+            cmds.append(QJsonArray{"fill", QJsonArray{.93, .93, .89, 1.}, 0., 718., 393., 134.});
+            cmds.append(QJsonArray{"fill", QJsonArray{.78, .61, .22, 1.}, 0., 718., 393. * progress, 2.});
+            cmds.append(QJsonArray{"image", "cover://mini", 20., 733., 34., 34.});
+            cmds.append(QJsonArray{"save"});
+            cmds.append(QJsonArray{"translate", 295., 752.});
+            cmds.append(QJsonArray{"scale", 40. / 46., 40. / 46.});
+            cmds.append(QJsonArray{"fill-path", playPath, QJsonArray{.1, .1, .1, 1.}});
+            cmds.append(QJsonArray{"restore"});
+            cmds.append(
+                QJsonArray{"text", "资料库", 40., 800., 13., "demibold", 0., QJsonArray{.1, .1, .1, 1.}});
+            cmds.append(QJsonArray{"restore"});
+            return cmds;
+        };
+        const QString playTri = QStringLiteral("M -5 -10 L 9 0 L -5 10 Z");
+        const QString pauseBars =
+            QStringLiteral("M -6 -9 L -3 -9 L -3 9 L -6 9 Z M 3 -9 L 6 -9 L 6 9 L 3 9 Z");
+        const auto frameA = makePortraitArchive("001 / 042", "Track A", "Track B", 0.25, playTri);
+        const auto frameScroll = makePortraitArchive("002 / 042", "Track B", "Track C", 0.25, playTri);
+        const auto scrollDirty = RhineRender::hudDirtyRect(frameA, frameScroll, stage);
+        const double scrollAreaRatio =
+            (scrollDirty.rect.width() * scrollDirty.rect.height()) / (stage.width() * stage.height());
+        check(!scrollDirty.full && !scrollDirty.equal && scrollAreaRatio > 0.05 && scrollAreaRatio < 0.35 &&
+                  scrollDirty.rect.top() > 480. * unit && scrollDirty.rect.bottom() <= 716. * unit,
+              "portrait archive scroll dirty rect isolates list band and skips header/player");
+
+        const auto frameProgress = makePortraitArchive("001 / 042", "Track A", "Track B", 0.26, playTri);
+        const auto progressDirty = RhineRender::hudDirtyRect(frameA, frameProgress, stage);
+        const double progressAreaRatio =
+            (progressDirty.rect.width() * progressDirty.rect.height()) / (stage.width() * stage.height());
+        check(!progressDirty.full && !progressDirty.equal && progressAreaRatio > 0.0 &&
+                  progressAreaRatio < 0.02,
+              "1Hz playback progress tick dirties < 2% of portrait canvas");
+
+        const auto frameMorph = makePortraitArchive("001 / 042", "Track A", "Track B", 0.25, pauseBars);
+        const auto morphDirty = RhineRender::hudDirtyRect(frameA, frameMorph, stage);
+        const double morphAreaRatio =
+            (morphDirty.rect.width() * morphDirty.rect.height()) / (stage.width() * stage.height());
+        check(!morphDirty.full && !morphDirty.equal && morphAreaRatio > 0.0 && morphAreaRatio < 0.02,
+              "play button SVG path morph dirties tight button rect under translate+scale");
+
+        // 文字降部覆盖校验：y=100、size=20 时基线在 120.88，降部约到 130，必须落入脏区。
+        const QJsonArray textBefore{
+            QJsonArray{"text", "gyjpq", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}}};
+        const QJsonArray textAfter{
+            QJsonArray{"text", "GYJPQ", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}}};
+        const auto textDirty = RhineRender::hudDirtyRect(textBefore, textAfter, QSizeF(1920., 1080.));
+        check(!textDirty.full && textDirty.rect.top() <= 100. && textDirty.rect.bottom() >= 130.,
+              "text dirty rect covers full ascender and descender below y");
+
+        // ellipse-stroke / rounded-image / blur-text 均可定位而不退回整屏重画。
+        const QJsonArray miscBefore{
+            QJsonArray{"ellipse-stroke", QJsonArray{.1, .1, .1, 1.}, 10., 20., 30., 30., 2.},
+            QJsonArray{"rounded-image", "cover://a", 60., 20., 56., 56., 6.},
+            QJsonArray{"blur-text", "future", 20., 120., 24., "bold", 0., QJsonArray{.1, .1, .1, 1.}, 2.}};
+        const QJsonArray miscAfter{
+            QJsonArray{"ellipse-stroke", QJsonArray{.2, .2, .2, 1.}, 10., 20., 30., 30., 2.},
+            QJsonArray{"rounded-image", "cover://b", 60., 20., 56., 56., 6.},
+            QJsonArray{"blur-text", "next", 20., 120., 24., "bold", 0., QJsonArray{.1, .1, .1, 1.}, 2.}};
+        const auto miscDirty = RhineRender::hudDirtyRect(miscBefore, miscAfter, QSizeF(1920., 1080.));
+        check(!miscDirty.full && !miscDirty.rect.isEmpty() && miscDirty.rect.bottom() < 220.,
+              "ellipse-stroke, rounded-image, and blur-text compute bounded dirty rects");
+
+        // 中间段修改了后续公共后缀继承的 translate 时，必须安全退回整屏重画。
+        const QJsonArray shiftBefore{QJsonArray{"save"}, QJsonArray{"translate", 10., 0.},
+                                     QJsonArray{"fill", QJsonArray{1., 0., 0., 1.}, 0., 0., 20., 20.},
+                                     QJsonArray{"restore"}};
+        const QJsonArray shiftAfter{QJsonArray{"save"}, QJsonArray{"translate", 40., 0.},
+                                    QJsonArray{"fill", QJsonArray{1., 0., 0., 1.}, 0., 0., 20., 20.},
+                                    QJsonArray{"restore"}};
+        check(RhineRender::hudDirtyRect(shiftBefore, shiftAfter, QSizeF(1920., 1080.)).full,
+              "translate leak into common suffix safely falls back to full repaint");
+
+        // 视口预筛（含根节点 scale 与图标 translate+scale）与未裁剪渲染像素一致，且不触发裁剪外图片加载。
+        QImage cover1024(1024, 1024, QImage::Format_RGBA8888_Premultiplied);
+        cover1024.fill(QColor(200, 120, 60, 255));
+        {
+            QPainter cp(&cover1024);
+            cp.fillRect(128, 128, 768, 768, QColor(40, 90, 180, 255));
+        }
+        const QSize canvasPx(393, 852);
+        QImage fullRef(canvasPx, QImage::Format_RGBA8888_Premultiplied);
+        fullRef.fill(Qt::transparent);
+        {
+            QPainter p(&fullRef);
+            p.scale(852. / 1080., 852. / 1080.);
+            glyphs.commands(p, frameScroll,
+                            [&](QString key) { return key == "cover://mini" ? cover1024 : QImage(); });
+        }
+        const QRect clipBand(0, 500, 393, 216);
+        int offClipImageLookups = 0;
+        auto &stats = RhineRender::hudPaintStats();
+        stats.cullConsidered.store(0, std::memory_order_relaxed);
+        stats.cullSkipped.store(0, std::memory_order_relaxed);
+        QImage culledImg(canvasPx, QImage::Format_RGBA8888_Premultiplied);
+        culledImg.fill(Qt::transparent);
+        {
+            QPainter p(&culledImg);
+            p.setClipRect(clipBand);
+            p.scale(852. / 1080., 852. / 1080.);
+            glyphs.commands(p, frameScroll, [&](QString key) {
+                ++offClipImageLookups;
+                return key == "cover://mini" ? cover1024 : QImage();
+            });
+        }
+        check(offClipImageLookups == 0 && stats.cullSkipped.load(std::memory_order_relaxed) > 0,
+              "portrait viewport culling skips off-clip commands and mini-player cover lookup");
+        check(culledImg.copy(clipBand) == fullRef.copy(clipBand),
+              "portrait viewport culling matches unclipped reference pixels bit-for-bit");
+
+        // 预缩放 HUD 封面缓存：1024×1024 封面画进 34pt@3x（102px）和 rounded-image 56pt@3x 命中缓存且可清理。
+        glyphs.clearBlurCache();
+        const QJsonArray coverCmds{QJsonArray{"save"}, QJsonArray{"scale", 3., 3.},
+                                   QJsonArray{"image", "cover://mini", 20., 20., 34., 34.},
+                                   QJsonArray{"rounded-image", "cover://mini", 80., 20., 56., 56., 6.},
+                                   QJsonArray{"restore"}};
+        QImage coverCanvas(480, 260, QImage::Format_RGBA8888_Premultiplied);
+        const auto paintCovers = [&] {
+            coverCanvas.fill(Qt::transparent);
+            QPainter p(&coverCanvas);
+            glyphs.commands(p, coverCmds, [&](QString) { return cover1024; });
+        };
+        const quint64 hitsBefore = glyphs.scaledImageCacheHits();
+        paintCovers();
+        const int bytesAfterFirst = glyphs.scaledImageCacheBytes();
+        paintCovers();
+        const quint64 hitsAfterSecond = glyphs.scaledImageCacheHits();
+        check(bytesAfterFirst > 0 && hitsAfterSecond >= hitsBefore + 2,
+              "oversized HUD covers populate and hit prescaled image cache");
+        glyphs.clearBlurCache();
+        check(glyphs.scaledImageCacheBytes() == 0, "clearBlurCache releases prescaled HUD cover cache");
+    }
     const auto previewPath = application.arguments().value(2);
     if (!previewPath.isEmpty()) {
         QDir().mkpath(QFileInfo(previewPath).absolutePath());

@@ -6,13 +6,13 @@
 #include <QElapsedTimer>
 #include <QPainter>
 #include <QQuickWindow>
-#if defined(Q_OS_MACOS) || defined(Q_OS_ANDROID)
+#if defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)
 #include "render/HudUploadTexture.h"
 #include <QSGSimpleTextureNode>
 #include <QSGTransformNode>
 #include <QtMath>
 #endif
-#if defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
 #include "render/HudPaintStats.h"
 #endif
 Hud::Hud(QQuickItem *parent) : QQuickPaintedItem(parent) {
@@ -42,7 +42,7 @@ void Hud::requestWindowFrame() {
         w->update();
     }
 }
-#if defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
 namespace {
 /// 舞台坐标脏区 → item 逻辑坐标。归因失效（空矩形、不足 1 像素、超过 92% 画布）
 /// 时返回 full=true，调用方整块重画——绝不能静默跳过，那会让纹理停在上一份内容。
@@ -76,7 +76,8 @@ HudItemRegion hudItemRegion(QRectF stage, double scale, double itemWidth, double
 #endif
 
 void Hud::scheduleUpdate() {
-#if defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_ANDROID
     // HUDFLOW 诊断（第六轮，默认开、限流）：区分「调度没发生」和「调度了但出帧链断了」。
     static int schedCount = 0;
     if (++schedCount % 240 == 1) {
@@ -84,6 +85,7 @@ void Hud::scheduleUpdate() {
                  schedCount, int(m_fullRepaint), int(m_staticFullRepaint),
                  int(m_engine && m_engine->hudDirtyFull()), int(width()), int(height()));
     }
+#endif
     // 局部重绘：命令流比对出改动区域，只重画这块、只上传这块（见 render/HudDirtyRect.h）。
     // 默认开启；RHINE_HUD_DIRTY_RECT=0 退回整窗重绘，方便 A/B。
     // 注意别写成 qEnvironmentVariableIntValue(...) != 0——变量未设置时它返回 0，
@@ -126,9 +128,11 @@ void Hud::scheduleUpdate() {
                        m_pendingStatic);
         }
         if (!m_dynamicDirty && !m_staticDirty) {
+#ifdef Q_OS_ANDROID
             // 过渡期 Engine 会「命令流没变也发一帧」逼呈现。这一帧确实无事可画，
             // 直接回报已消费，别让引擎的兜底轮询空转到超时。
             m_engine->noteHudFramePainted();
+#endif
             return;
         }
         if (m_fullRepaint || m_staticFullRepaint) {
@@ -137,6 +141,7 @@ void Hud::scheduleUpdate() {
         if (anyFull) {
             QQuickPaintedItem::update();
         } else {
+#ifdef Q_OS_ANDROID
             // 观测：滑动时到底脏了多少。设备上设不了环境变量，所以默认开着、
             // 只按次数限流（每 240 次局部重绘一行），定位完这段可以删。
             static int probeFrames = 0;
@@ -152,6 +157,7 @@ void Hud::scheduleUpdate() {
                 probePeak = 0;
                 probeFrames = 0;
             }
+#endif
             QQuickPaintedItem::update(pending.toAlignedRect());
         }
         requestWindowFrame();
@@ -239,10 +245,9 @@ void Hud::paintCommands(QPainter *painter, const QJsonArray &commands) {
 #endif
 }
 
-#ifdef Q_OS_DARWIN
+#ifdef Q_OS_MACOS
 /** Metal 排障候选：复用原绘制顺序和物理尺寸，只替换纹理上传策略。 */
 QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) {
-#ifdef Q_OS_MACOS
     static const bool partialUpload = qEnvironmentVariableIntValue("RHINE_HUD_PARTIAL_UPLOAD") == 1;
     if (partialUpload && window() && window()->rhi() && window()->rhi()->backend() == QRhi::Metal) {
         const QSize logical(qCeil(width()), qCeil(height()));
@@ -270,26 +275,27 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
         node->markDirty(QSGNode::DirtyMaterial);
         return node;
     }
-#endif
     return QQuickPaintedItem::updatePaintNode(oldNode, updateData);
 }
-
 #endif
 
-#if defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
 /**
- * Android：把 HUD 画进自己管的纹理，只重传改动过的子矩形。
+ * Android / iOS：把 HUD 画进自管纹理，只重画并重传改动过的子矩形。
  *
  * 默认的 QQuickPaintedItem 节点不管脏区大小，每次 commit 都 `uploadTexture(整张)`，
- * 2880x1800 就是每帧 20.7MB 的写带宽；叠上整张画布的透明清屏，滑动时等于每帧
- * 白白来回搬 40MB 以上。这里换成子区域上传，块大小由命令流比对给出。
+ * 在 3x iPhone / 高分平板上就是每帧 15~21MB 的写带宽；叠上整张画布的透明清屏与全量命令遍历，
+ * 在 120Hz（8.33ms 预算）下会直接把 syncCpuMs 推过帧预算。这里换成子区域重绘与子区域上传，
+ * 块大小由命令流比对给出（见 render/HudDirtyRect.h）。
  *
- * 分层（见 render/HudLayers.h）：命令流被切成「静态前缀 / 动态条带」两段，各一张纹理、
+ * 分层（见 render/HudLayers.h）：横屏命令流被切成「静态前缀 / 动态条带」两段，各一张纹理、
  * 各一个节点，静态在前动态在后。静态前缀（列表遮罩、品牌、导航、footer）不变时
- * 这一层完全不画、不上传——滑列表时它覆盖整个列表条带，正是单层脏区退化成整屏的原因。
+ * 这一层完全不画、不上传；竖屏紧凑布局由单层局部脏区 + 命令视口预筛覆盖。
  */
 QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) {
+#ifdef Q_OS_ANDROID
     const bool hadNode = oldNode != nullptr;
+#endif
     static const bool partial = [] {
         const auto value = qEnvironmentVariable("RHINE_HUD_DIRTY_RECT");
         return value.isEmpty() || value != QLatin1String("0");
@@ -300,9 +306,11 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
         return value.isEmpty() || value != QLatin1String("0");
     }();
     if (!partial || !window() || !window()->rhi()) {
+#ifdef Q_OS_ANDROID
         if (m_engine) {
             m_engine->noteHudFramePainted();
         }
+#endif
         if (m_layeredNode) {
             // 退回默认绘制路径：节点形态不同，不能把这个容器节点交给基类强转。
             delete oldNode;
@@ -356,6 +364,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
         texture->paintRegion(pixels, region, [&](QPainter &painter) {
             painter.scale(double(pixels.width()) / logical.width(),
                           double(pixels.height()) / logical.height());
+            painter.scale(height() / 1080, height() / 1080);
             paintCommands(&painter, commands);
         });
     };
@@ -392,10 +401,17 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
             m_dynamicDirty = true;
             m_staticDirty = true;
         }
-        const QRect staticRegion = m_staticDirty ? pixelRegion(m_pendingStatic, m_staticFullRepaint)
-                                                 : QRect();
-        const QRect dynamicRegion = m_dynamicDirty ? pixelRegion(m_pendingDirty, m_fullRepaint)
-                                                   : QRect();
+        auto bgTex = static_cast<RhineRender::HudUploadTexture *>(background->texture());
+        auto fgTex = static_cast<RhineRender::HudUploadTexture *>(foreground->texture());
+        const bool bgResized = bgTex->textureSize() != pixels;
+        const bool fgResized = fgTex->textureSize() != pixels;
+        const QRect staticRegion =
+            (m_staticDirty || bgResized) ? pixelRegion(m_pendingStatic, m_staticFullRepaint || bgResized)
+                                         : QRect();
+        const QRect dynamicRegion =
+            (m_dynamicDirty || fgResized) ? pixelRegion(m_pendingDirty, m_fullRepaint || fgResized)
+                                          : QRect();
+#ifdef Q_OS_ANDROID
         // HUDFLOW 诊断（默认开、限流）：sync 真发生了才有这行。两层都 0x0 表示这一帧
         // 被判定为「无事可画」——若此时 Engine 侧 pending 仍置位，说明握手没被清掉。
         static int nodeCount = 0;
@@ -405,6 +421,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
                      dynamicRegion.height(), int(m_staticFullRepaint), int(m_fullRepaint),
                      int(hadNode));
         }
+#endif
         if (!staticRegion.isEmpty() || !dynamicRegion.isEmpty()) {
             // 与单层路径同一口径：一帧记一次 paints，命令条数记两段之和，
             // hudNs 覆盖两层的栅格化时间（这才是这一帧真实的 HUD 成本）。
@@ -424,6 +441,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
         m_fullRepaint = false;
         m_pendingStatic = QRectF();
         m_pendingDirty = QRectF();
+#ifdef Q_OS_ANDROID
         if ((!staticRegion.isEmpty() || !dynamicRegion.isEmpty()) &&
             m_engine->noteHudFramePainted()) {
             static int consumedFrames = 0;
@@ -433,6 +451,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
                       dynamicRegion.height());
             }
         }
+#endif
         return root;
     }
     if (m_layeredNode) {
@@ -448,7 +467,10 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
     auto node = static_cast<QSGSimpleTextureNode *>(oldNode);
     auto texture = node ? static_cast<RhineRender::HudUploadTexture *>(node->texture())
                         : new RhineRender::HudUploadTexture();
-    const QRect region = m_dynamicDirty ? pixelRegion(m_pendingDirty, m_fullRepaint) : QRect();
+    const bool resized = texture->textureSize() != pixels;
+    const QRect region =
+        (m_dynamicDirty || resized) ? pixelRegion(m_pendingDirty, m_fullRepaint || resized) : QRect();
+#ifdef Q_OS_ANDROID
     // HUDFLOW 诊断（第六轮，默认开、限流）：region=0x0 表示被判定为「无事可画」——
     // 若此时 Engine 侧 pending 仍置位，说明 item 脏位/基线出了问题。
     static int nodeCount = 0;
@@ -457,6 +479,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
                  region.width(), region.height(), int(m_fullRepaint), int(m_pendingDirty.width()),
                  int(m_pendingDirty.height()), int(node != nullptr));
     }
+#endif
     if (!node) {
         node = new QSGSimpleTextureNode();
         node->setTexture(texture);
@@ -484,6 +507,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
     m_staticFullRepaint = false;
     m_pendingDirty = QRectF();
     m_pendingStatic = QRectF();
+#ifdef Q_OS_ANDROID
     if (m_engine && !region.isEmpty()) {
         // 只有真正把命令流画进了纹理才允许 Engine 恢复连轴转；上面 fallback 分支
         // 也在自己的出口清位。区域为空时不画也不清位（交给 Engine 的 2 秒兜底）。
@@ -495,6 +519,7 @@ QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData)
             }
         }
     }
+#endif
     return node;
 }
 #endif

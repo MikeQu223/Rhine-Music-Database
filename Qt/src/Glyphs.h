@@ -47,11 +47,15 @@ class Glyphs : public QObject {
 #endif
     QImage label(const QJsonObject &item);
     void clearBlurCache();
+    int scaledImageCacheBytes();
+    quint64 scaledImageCacheHits();
 
   private:
     // 界面线程测量时读取倍率，绘制线程直接消费命令中的实际字号。
     double m_textScale = 1.;
     QVariantMap boundsAtSize(const QString &text, double size, const QString &weight);
+    QImage scaledImageForDraw(const QImage &source, const QRectF &targetRect,
+                              const QTransform &deviceTransform);
     // 字体只读映射必须晚于 QRawFont 析构，避免后端仍引用输入字节。
     std::vector<std::unique_ptr<QFile>> mappedFonts;
     QRawFont loadFont(const QString &filename);
@@ -67,6 +71,9 @@ class Glyphs : public QObject {
         QRectF localRect;
     };
     QCache<QString, BlurredText> blurredTexts{8 * 1024 * 1024};
+    /// HUD 缩略封面预缩放缓存：避免在绘制热路径里每帧把 1024×1024 封面 CPU 双线性缩到 34pt。
+    QCache<QString, QImage> scaledImages{8 * 1024 * 1024};
+    quint64 scaledImageHits = 0;
     QList<int> applicationFonts;
     QHash<QString, QString> layoutFamilies;
     QCache<QString, Glyph> shapedText{32 * 1024};
