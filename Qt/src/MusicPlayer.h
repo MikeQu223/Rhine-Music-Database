@@ -51,6 +51,7 @@ class MusicPlayer : public QObject {
     bool loading = false;
     bool failed = false;
     bool trial = false;
+    bool cachedPlayback = false;
     QString coverImage;
     QString mode = "all";
     QString status;

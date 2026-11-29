@@ -16,6 +16,7 @@ QString modalTitle(const QString &modal, const MusicLibrary &music) {
                                                 {"disc-rotation-warning", "DISC ROTATION"},
                                                 {"saved", "MY MUSIC"},
                                                 {"player", "NOW PLAYING"},
+                                                {"audio-cache", "LOCAL CACHE"},
                                                 {"discover", "DISCOVER MUSIC"},
                                                 {"playlist-form", "PLAYLIST EDITOR"},
                                                 {"playlist-picker", "PLAYLIST DIRECTORY"},
@@ -41,6 +42,7 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
                                                    {"quality", "声音档案 / 播放音质"},
                                                    {"disc-rotation-warning", "开启前请确认资源与功耗风险"},
                                                    {"player", "播放队列 / QUEUE"},
+                                                   {"audio-cache", "本地音频缓存 / CACHED TRACKS"},
                                                    {"discover", "推荐 / 排行榜 / 新专辑"},
                                                    {"playlist-form", "编辑我的歌单"},
                                                    {"playlist-picker", "添加到我的歌单"},
@@ -184,6 +186,12 @@ void NativeHud::modalDraw(double width) {
         restore();
         return;
     }
+    if (modal == "audio-cache") {
+        audioCachePanel(x, y, usable);
+        m_modalControls = false;
+        restore();
+        return;
+    }
     if (modal == "discover") {
         // 发现页独立绘制内部外观；弹层边界、遮罩、位移动画与关闭流程仍由宿主管理。
         discoverPanel(x, y, usable);
@@ -211,17 +219,17 @@ void NativeHud::modalDraw(double width) {
     text("RHINE LAB / MUSIC DATABASE / " + category, x + 53, y + 37,
          pluginPage ? 12 : (modal == "settings" ? 14 : 11));
     button("← 返回", x + usable - 220, y + 18, 167, 54,
-           modal == "desktop-lyrics" ? "desktop-lyrics:back"
+           modal == "desktop-lyrics"    ? "desktop-lyrics:back"
            : modal == "menu-bar-lyrics" ? "menu-bar-lyrics:back"
-           : modal == "shortcuts"    ? "shortcuts:back"
-                                     : "close-modal",
+           : modal == "shortcuts"       ? "shortcuts:back"
+                                        : "close-modal",
            20, "demibold");
     const auto extra = textScale() - 1;
     const double titleSize = pluginPage ? 44. : 38.;
     const double subtitleSize = pluginPage ? 17. : (modal == "settings" ? 18. : 15.);
     if (extra > 0) {
-        limited(modalTitle(modal, music), x + 53, y + 91 - titleSize * extra, titleSize,
-                usable - 106, "demibold");
+        limited(modalTitle(modal, music), x + 53, y + 91 - titleSize * extra, titleSize, usable - 106,
+                "demibold");
         limited(modalSubtitle(modal, music), x + 53, y + 147 - subtitleSize * extra, subtitleSize,
                 usable - 106);
     } else {
@@ -588,8 +596,8 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
     const auto firstInstalledHit = hits.size();
     if (installed.isEmpty()) {
         text("尚未安装插件", installedLeft, installedViewport.top(), 19, "demibold");
-        text(fit("可从插件市场安装，或导入分享给你的插件包。", 13, installedViewport.width()),
-             installedLeft, installedViewport.top() + 32, 13, "regular", 0, muted);
+        text(fit("可从插件市场安装，或导入分享给你的插件包。", 13, installedViewport.width()), installedLeft,
+             installedViewport.top() + 32, 13, "regular", 0, muted);
     } else {
         save();
         clip(installedViewport.x(), installedViewport.y(), installedViewport.width(),
@@ -608,11 +616,11 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
                      textWidth),
                  installedLeft, row + 27, 13, "regular", 0, muted);
             fill(installedLeft, row + 51, 7, 7, enabled ? accent : muted);
-            const auto status = enabled ? QStringLiteral("已启用") :
-                                value["compatibilityProblem"].toString().isEmpty() ?
-                                    QStringLiteral("已禁用") : QStringLiteral("暂停加载");
-            text(status, installedLeft + 15, row + 44, 13, "regular", 0,
-                 enabled ? ink() : muted);
+            const auto status = enabled ? QStringLiteral("已启用")
+                                : value["compatibilityProblem"].toString().isEmpty()
+                                    ? QStringLiteral("已禁用")
+                                    : QStringLiteral("暂停加载");
+            text(status, installedLeft + 15, row + 44, 13, "regular", 0, enabled ? ink() : muted);
             if (userInstalled) {
                 pluginButton("详情", installedViewport.right() - 276, row + 18, 84, 38, "plugin:detail:" + id,
                              13);
@@ -696,8 +704,8 @@ void NativeHud::pluginInstallPanel(double x, double y, double width) {
         limited(line, left, row, 16, usable);
         row += 39;
     }
-    const auto label = pluginInstall["willEnable"].toBool() ? QStringLiteral("确认安装并启用") :
-                                                             QStringLiteral("确认安装");
+    const auto label =
+        pluginInstall["willEnable"].toBool() ? QStringLiteral("确认安装并启用") : QStringLiteral("确认安装");
     pluginButton(label, left, row + 18, 198, 46, "plugin:confirm-install", 15, true);
     pluginButton("取消", left + 216, row + 18, 128, 46, "close-modal", 15);
 }

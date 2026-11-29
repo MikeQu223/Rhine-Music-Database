@@ -6,6 +6,7 @@
 #include "ResponsiveHudContent.h"
 #include "PlayerBar.h"
 #include "PlaybackQueueCard.h"
+#include "AudioCacheCard.h"
 #include "SettingsCard.h"
 #include "UiMotion.h"
 #include <optional>
@@ -34,6 +35,9 @@ class ResponsiveHudLayout {
     }
     void setQueue(const PlaybackQueueCard::Model &v) {
         m_queue = v;
+    }
+    void setAudioCache(const AudioCacheCard::Model &v) {
+        m_audioCache = v;
     }
     void setSong(const SongDetailCard::Model &v) {
         m_song = v;
@@ -139,6 +143,7 @@ class ResponsiveHudLayout {
     std::optional<UiMotion::ReelCurve> m_lyricCurve;
     PlayerBar::State m_player;
     PlaybackQueueCard::Model m_queue;
+    AudioCacheCard::Model m_audioCache;
     std::optional<SongDetailCard::Model> m_song;
     std::optional<CollectionDetailCard::Model> m_collection;
     std::optional<DiscoverMusicCard::Model> m_discover;
@@ -165,6 +170,7 @@ class ResponsiveHudLayout {
     double collection(ResponsiveHudCanvas &c);
     double discover(ResponsiveHudCanvas &c);
     double queue(ResponsiveHudCanvas &c, bool newScope, const QJsonObject &source);
+    double audioCachePage(ResponsiveHudCanvas &c);
     double settings(ResponsiveHudCanvas &c, const QJsonObject &source);
     double providerPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginsPage(ResponsiveHudCanvas &c, const QJsonObject &source);

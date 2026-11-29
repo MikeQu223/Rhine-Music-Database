@@ -1,4 +1,5 @@
 #include "NativeHud.h"
+#include "AudioCacheCard.h"
 #include "PlaybackQueueCard.h"
 #include "MusicDiscover.h"
 #include "DiscoverMusicCard.h"
@@ -140,6 +141,11 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         if (modal == "player") {
             queueOffset = std::clamp(queueOffset + step, 0,
                                      PlaybackQueueCard::maximumOffset(music.player.queue.size()));
+            return;
+        }
+        if (modal == "audio-cache") {
+            audioCacheOffset = std::clamp(audioCacheOffset + step, 0,
+                                          AudioCacheCard::maximumOffset(int(audioCacheEntries.size())));
             return;
         }
         if (modal == "search") {

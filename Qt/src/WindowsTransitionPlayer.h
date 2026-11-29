@@ -1,5 +1,6 @@
 #pragma once
 #include "AudioOutputFormat.h"
+#include "storage/AudioCacheStore.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTimer>
@@ -9,6 +10,7 @@
 
 class AudioPlayer;
 class AppleTransitionAudio;
+class LocalAudioCacheProxy;
 
 // A Qt decoder and existing PCM/WASAPI output, with preroll and source-clock mapping.
 class WindowsTransitionPlayer {
@@ -17,7 +19,10 @@ class WindowsTransitionPlayer {
     enum class TransitionOutput { Unsupported, BuiltIn, Bluetooth, Wired };
     static std::unique_ptr<WindowsTransitionPlayer>
     open(const QUrl &source, std::shared_ptr<const AppleTransitionAudio> prepared = {}, QString provider = {},
-         bool alternative = false);
+         bool alternative = false, std::shared_ptr<AudioCacheStore> cacheStore = {},
+         LocalAudioCacheProxy *cacheProxy = nullptr, bool allowCache = false,
+         const AudioCacheMeta &cacheMeta = {}, AudioCachePin cachePin = {},
+         std::function<void(AudioCacheEntry)> onCacheCommitted = {});
     static std::unique_ptr<WindowsTransitionPlayer> borrow(AudioPlayer &current);
     bool isBorrowed() const {
         return !ownedAudio;

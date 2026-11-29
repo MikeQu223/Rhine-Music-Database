@@ -113,7 +113,7 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
 
     // 歌词页由独立的 LyricsBackdrop 提供纸色底和色彩流动，HUD 不再整页盖住它。
     if (!home && !songPage && !lyric) {
-        if (modal == "discover" && !source["dark"].toBool()) {
+        if ((modal == "discover" || modal == "audio-cache") && !source["dark"].toBool()) {
             // 发现页浅色主题使用规范中的精确语义色，深色主题保留现有可读性配色。
             c.paper = {241. / 255., 240. / 255., 231. / 255., 1.};
             c.surface = {248. / 255., 247. / 255., 238. / 255., 1.};
@@ -126,6 +126,7 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         c.fill({0, 0, 393, m_height}, c.paper);
     }
     QString title = modal == "player"           ? "播放队列"
+                    : modal == "audio-cache"    ? "本地缓存"
                     : modal == "search"         ? "音乐检索"
                     : modal == "saved"          ? "我的音乐"
                     : modal == "settings"       ? "设置"
@@ -223,6 +224,15 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             }
         }
     }
+    if (modal == "audio-cache") {
+        for (int index = 0; index < c.hits.size(); ++index) {
+            auto hit = c.hits[index].toObject();
+            if (hit["action"] == "close-modal") {
+                hit["action"] = "audio-cache:back";
+                c.hits[index] = hit;
+            }
+        }
+    }
     if (!home && modal.isEmpty()) {
         // 详情返回现有资料库路由，不使用弹窗关闭动作。
         for (int i = 0; i < c.hits.size(); ++i) {
@@ -246,6 +256,8 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
                                     : 158);
         if (modal == "player") {
             end = queue(c, newScope, source);
+        } else if (modal == "audio-cache") {
+            end = audioCachePage(c);
         } else if (m_settings && modal == "settings") {
             end = settings(c, source);
         } else if (modal == "provider") {

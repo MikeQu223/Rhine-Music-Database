@@ -331,9 +331,8 @@ QString renderScaleLabel(const SettingsContext &context, const SettingsValue &va
     const int factor = supersample(context);
     if (factor > 1) {
         const auto label = QStringLiteral("%1% · %2×").arg(value.integer).arg(factor);
-        return RhineRender::supersamplingEnabled(value.integer, factor)
-                   ? label + QStringLiteral(" 超采样")
-                   : label;
+        return RhineRender::supersamplingEnabled(value.integer, factor) ? label + QStringLiteral(" 超采样")
+                                                                        : label;
     }
     if (value.integer == 100) {
         return QStringLiteral("100% · 原生");
@@ -770,7 +769,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 110,
              .titleEn = "RIGHT MASK",
              .titleZh = "右侧画面遮罩",
-              // 出厂默认 0（关闭）：曲库页不压暗右侧画面。
+             // 出厂默认 0（关闭）：曲库页不压暗右侧画面。
              .defaultValue = "0",
              .minimum = 0,
              .maximum = 100,
@@ -971,7 +970,7 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Rendering, 5, 50, "RENDERING SETTINGS", "渲染设置", {}, 0, alwaysVisible},
         {SectionId::Experimental, 6, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
          discRotationVisible},
-        {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 174, alwaysVisible},
+        {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 274, alwaysVisible},
 #if RHINE_SENTRY && (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 436, alwaysVisible},
 #elif RHINE_SENTRY

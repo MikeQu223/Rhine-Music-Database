@@ -126,6 +126,12 @@ set(RHINE_APP_SOURCES
     Qt/src/AudioSpectrum.h
     Qt/src/HttpAudioStream.cpp
     Qt/src/HttpAudioStream.h
+    Qt/src/AudioCacheSession.cpp
+    Qt/src/AudioCacheSession.h
+    Qt/src/AudioCacheDevice.cpp
+    Qt/src/AudioCacheDevice.h
+    Qt/src/LocalAudioCacheProxy.cpp
+    Qt/src/LocalAudioCacheProxy.h
     Qt/src/PlaybackDiagnostics.cpp
     Qt/src/PlaybackDiagnostics.h
     Qt/src/AppStorage.cpp
@@ -169,6 +175,8 @@ set(RHINE_APP_SOURCES
     Qt/src/PlaybackQueue.h
     Qt/src/storage/StorageCoordinator.cpp
     Qt/src/storage/StorageCoordinator.h
+    Qt/src/storage/AudioCacheStore.cpp
+    Qt/src/storage/AudioCacheStore.h
     Qt/src/storage/CacheManager.cpp
     Qt/src/storage/CacheManager.h
     Qt/src/storage/CacheDatabase.cpp
@@ -210,6 +218,9 @@ set(RHINE_APP_SOURCES
     Qt/src/PlayerBar.h
     Qt/src/PlaybackQueueCard.h
     Qt/src/PlaybackQueueCard.cpp
+    Qt/src/AudioCacheCard.h
+    Qt/src/AudioCacheCard.cpp
+    Qt/src/NativeHudAudioCache.cpp
     Qt/src/PlayerBar.cpp
     Qt/src/NativeHudLibrary.cpp
     Qt/src/NativeHudSearch.cpp
@@ -334,7 +345,7 @@ if(NOT RHINE_MOBILE_PLATFORM)
         RHINE_PLAYBACK_SOURCES
         INCLUDE
         REGEX
-        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|PlaybackDiagnostics|PlaybackConnection|Host|HostPlugins|MusicApi|MusicPlayer|PlaybackQueue|LyricsController|Platform|ProviderRegistry|PluginInstaller)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator)\\.(cpp|h)$|/qrcodegen\\.cpp$"
+        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|AudioCacheSession|AudioCacheDevice|LocalAudioCacheProxy|PlaybackDiagnostics|PlaybackConnection|Host|HostPlugins|MusicApi|MusicPlayer|PlaybackQueue|LyricsController|Platform|ProviderRegistry|PluginInstaller)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator|AudioCacheStore)\\.(cpp|h)$|/qrcodegen\\.cpp$"
     )
     list(REMOVE_ITEM RHINE_CORE_SOURCES ${RHINE_PLAYBACK_SOURCES})
     add_library(RhinePlaybackCore STATIC ${RHINE_PLAYBACK_SOURCES})
@@ -858,11 +869,19 @@ qt_add_executable(
     Qt/src/AudioPlayer.cpp
     Qt/src/AudioSpectrum.cpp
     Qt/src/HttpAudioStream.cpp
+    Qt/src/AudioCacheSession.cpp
+    Qt/src/AudioCacheDevice.cpp
+    Qt/src/LocalAudioCacheProxy.cpp
+    Qt/src/storage/AudioCacheStore.cpp
     Qt/src/ProcessMetrics.cpp
     Qt/src/ProviderRegistry.cpp)
 target_include_directories(RhinePlatformRegression PRIVATE Qt/src)
+target_compile_definitions(RhinePlatformRegression PRIVATE RHINE_SQL_CACHE=$<BOOL:${RHINE_SQL_CACHE}>)
 target_link_libraries(RhinePlatformRegression PRIVATE RhineAudioOutput Qt6::Core Qt6::Gui Qt6::Multimedia
                                                       Qt6::Network Qt6::MultimediaPrivate)
+if(RHINE_SQL_CACHE)
+    target_link_libraries(RhinePlatformRegression PRIVATE Qt6::Sql)
+endif()
 if(WIN32)
     target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformWindows.cpp)
     target_link_libraries(
@@ -1010,15 +1029,46 @@ if(MSVC)
 endif()
 add_test(NAME qt_linux_display_regression COMMAND RhineLinuxDisplayRegression)
 
-qt_add_executable(RhineAudioStreamRegression Qt/tests/AudioStreamChecks.cpp Qt/src/AudioPlayer.cpp
-                  Qt/src/AudioSpectrum.cpp Qt/src/HttpAudioStream.cpp Qt/src/ProviderRegistry.cpp)
+qt_add_executable(
+    RhineAudioStreamRegression
+    Qt/tests/AudioStreamChecks.cpp
+    Qt/src/AudioPlayer.cpp
+    Qt/src/AudioSpectrum.cpp
+    Qt/src/HttpAudioStream.cpp
+    Qt/src/AudioCacheSession.cpp
+    Qt/src/AudioCacheDevice.cpp
+    Qt/src/LocalAudioCacheProxy.cpp
+    Qt/src/storage/AudioCacheStore.cpp
+    Qt/src/ProviderRegistry.cpp)
 target_include_directories(RhineAudioStreamRegression PRIVATE Qt/src)
+target_compile_definitions(RhineAudioStreamRegression PRIVATE RHINE_SQL_CACHE=$<BOOL:${RHINE_SQL_CACHE}>)
 target_link_libraries(RhineAudioStreamRegression PRIVATE RhineAudioOutput Qt6::Core Qt6::Multimedia
                                                          Qt6::Network)
+if(RHINE_SQL_CACHE)
+    target_link_libraries(RhineAudioStreamRegression PRIVATE Qt6::Sql)
+endif()
 if(MSVC)
     target_compile_options(RhineAudioStreamRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_audio_stream_regression COMMAND RhineAudioStreamRegression)
+
+qt_add_executable(
+    RhineAudioCacheRegression
+    Qt/tests/AudioCacheChecks.cpp
+    Qt/src/storage/AudioCacheStore.cpp
+    Qt/src/AudioCacheSession.cpp
+    Qt/src/AudioCacheDevice.cpp
+    Qt/src/LocalAudioCacheProxy.cpp)
+target_include_directories(RhineAudioCacheRegression PRIVATE Qt/src)
+target_compile_definitions(RhineAudioCacheRegression PRIVATE RHINE_SQL_CACHE=$<BOOL:${RHINE_SQL_CACHE}>)
+target_link_libraries(RhineAudioCacheRegression PRIVATE Qt6::Core Qt6::Network)
+if(RHINE_SQL_CACHE)
+    target_link_libraries(RhineAudioCacheRegression PRIVATE Qt6::Sql)
+endif()
+if(MSVC)
+    target_compile_options(RhineAudioCacheRegression PRIVATE /utf-8)
+endif()
+add_test(NAME qt_audio_cache_regression COMMAND RhineAudioCacheRegression)
 if(WIN32 OR (APPLE AND NOT IOS))
     qt_add_executable(RhineGlobalShortcutRegression Qt/tests/GlobalShortcutChecks.cpp)
     target_link_libraries(RhineGlobalShortcutRegression PRIVATE RhineCore)
@@ -1040,9 +1090,18 @@ qt_add_executable(
     Qt/src/AudioPlayer.cpp
     Qt/src/AudioSpectrum.cpp
     Qt/src/HttpAudioStream.cpp
+    Qt/src/AudioCacheSession.cpp
+    Qt/src/AudioCacheDevice.cpp
+    Qt/src/LocalAudioCacheProxy.cpp
+    Qt/src/storage/AudioCacheStore.cpp
     Qt/src/PlaybackDiagnostics.cpp
     Qt/src/ProviderRegistry.cpp)
+target_include_directories(RhineAudioOutputRegression PRIVATE Qt/src)
+target_compile_definitions(RhineAudioOutputRegression PRIVATE RHINE_SQL_CACHE=$<BOOL:${RHINE_SQL_CACHE}>)
 target_link_libraries(RhineAudioOutputRegression PRIVATE RhineAudioOutput Qt6::Network)
+if(RHINE_SQL_CACHE)
+    target_link_libraries(RhineAudioOutputRegression PRIVATE Qt6::Sql)
+endif()
 if(MSVC)
     target_compile_options(RhineAudioOutputRegression PRIVATE /utf-8)
 endif()

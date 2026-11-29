@@ -5,7 +5,11 @@
 #include "PlatformFeatures.h"
 #include "AppStorage.h"
 #include "ProviderRegistry.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QUrl>
+#include <QUuid>
 #include <QMediaMetaData>
 #include <QMediaFormat>
 #include <QAudioBuffer>
@@ -64,6 +68,21 @@ bool allowsPlaybackSource(const QUrl &url, bool offline, bool alternative, const
                : allowsMediaEndpoint(url, alternative, ProviderRegistry::instance().mediaPolicy(provider));
 }
 
+bool isAuthorizedCachedBlob(const QUrl &url, const std::shared_ptr<AudioCacheStore> &store) {
+    if (!store || !url.isLocalFile()) {
+        return false;
+    }
+    const auto root = QDir::cleanPath(store->rootDirectory() + QStringLiteral("/blobs"));
+    const auto file = QDir::cleanPath(url.toLocalFile());
+    const QFileInfo info(file);
+    return !root.isEmpty() && file.startsWith(root + QLatin1Char('/')) && info.exists() && info.isFile() &&
+           !info.isSymLink();
+}
+
+bool isHlsPlaylistUrl(const QUrl &url) {
+    return QFileInfo(url.path()).suffix().compare(QStringLiteral("m3u8"), Qt::CaseInsensitive) == 0;
+}
+
 #ifdef Q_OS_WIN
 /** 自动过渡默认开启；未写入偏好时与设置页的默认值保持一致。 */
 bool automaticTransitionsEnabled() {
@@ -120,6 +139,10 @@ struct AudioPlayer::AppleTransition {
     bool rejectedPreparedAudio = false;
     float outgoingGain = 1.0f;
     float incomingGain = 0.0f;
+    CacheOptions cacheOptions;
+    std::shared_ptr<AudioCacheSession> incomingCacheSession;
+    QString incomingCacheProxyToken;
+    AudioCachePin incomingCachePin;
 };
 #endif
 
@@ -229,7 +252,9 @@ class AudioPlayer::OutputFormatProbe {
  * 每次设备通知重新读取当前默认设备，避免蓝牙连接或切换后继续输出到启动时的设备。
  */
 AudioPlayer::AudioPlayer(std::function<void()> changed, bool allowSmartPlayback)
-    : playbackChanged(std::move(changed)) {
+    : persistGuard(std::make_shared<PersistTaskGuard>()), playbackChanged(std::move(changed)) {
+    persistGuard->receiver = &playbackWatchdog;
+    persistGuard->player = this;
 #ifdef Q_OS_WIN
     allowWindowsTransitions = allowSmartPlayback;
     useApplePlayback = false;
@@ -471,16 +496,40 @@ void AudioPlayer::checkPlaybackHealth() {
     }
 }
 
-/** 在线音源使用可续传的字节流 */
-void AudioPlayer::startMediaSource(const QUrl &url) {
+/** 绑定远程流本地缓存仓库与 Apple 回环代理。 */
+void AudioPlayer::setAudioCache(std::shared_ptr<AudioCacheStore> store, LocalAudioCacheProxy *proxy) {
+    audioCacheStore = std::move(store);
+    audioCacheProxy = proxy;
+}
+
+bool AudioPlayer::isStreamingCacheActive() const {
+    return cacheSession && !cacheSession->isComplete() && !cacheSession->isBroken() &&
+           !cacheSession->isCancelled();
+}
+
+void AudioPlayer::releaseAudioCacheSession() {
+    if (audioCacheProxy && !cacheProxyToken.isEmpty()) {
+        audioCacheProxy->unregisterSession(cacheProxyToken);
+        cacheProxyToken.clear();
+    }
+    if (cacheDevice) {
+        cacheDevice->cancel();
+        cacheDevice.reset();
+    }
+    if (cacheSession) {
+        cacheSession->cancel();
+        cacheSession.reset();
+    }
+    activeCachePin.release();
+}
+
+/** 在线音源使用可续传的字节流；允许缓存时改由 AudioCacheSession 边下边播落盘。 */
+void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOptions) {
 #if RHINE_SENTRY
     RhineSentry::audioBackend(pcmEnabled ? RhineSentry::AudioBackend::QtFfmpeg
                                          : RhineSentry::AudioBackend::QtMultimedia);
 #endif
 #ifdef Q_OS_ANDROID
-    // Android 后端的 setMedia 会忽略 QIODevice、直接把 URL 交给系统播放器流式播放
-    // （qandroidmediaplayer.cpp 的 setMedia 只取 URL）；若仍启动 HttpAudioStream 预下载，
-    // 只会产生一份用不上的流量。Range 续传与 seek 由系统播放器自己处理。
     player->setSource(url);
     if (playbackRequested && recoveryPosition < 0) {
         player->play();
@@ -493,6 +542,96 @@ void AudioPlayer::startMediaSource(const QUrl &url) {
             player->play();
         }
         return;
+    }
+    if (cacheOptions.allowCache && audioCacheStore && audioCacheStore->isEnabled() &&
+        !isHlsPlaylistUrl(url)) {
+        pendingSource = url;
+        AudioCacheSession::Options options;
+        options.sourceUrl = url;
+        options.meta = cacheOptions.meta;
+        options.store = audioCacheStore;
+        options.persistToCache = true;
+        const auto providerName = cacheOptions.meta.provider;
+        const auto allowAlternative = cacheOptions.meta.alternative;
+        options.allowsUrl = [providerName, allowAlternative](const QUrl &candidate) {
+            return allowsMediaEndpoint(candidate, allowAlternative,
+                                       ProviderRegistry::instance().mediaPolicy(providerName));
+        };
+        cacheSession = std::make_shared<AudioCacheSession>(std::move(options));
+        cacheDevice = std::make_unique<AudioCacheDevice>(cacheSession);
+        const auto sessionToken = sourceSerial;
+        QObject::connect(cacheSession.get(), &AudioCacheSession::ready, player.get(),
+                         [this, url, sessionToken] {
+                             if (sessionToken != sourceSerial || outputUnavailable || !cacheDevice) {
+                                 return;
+                             }
+                             pendingSource.clear();
+                             progressClock.restart();
+                             player->setSourceDevice(cacheDevice.get(), url);
+                             if (playbackRequested && recoveryPosition < 0) {
+                                 player->play();
+                             }
+                             if (playbackChanged) {
+                                 playbackChanged();
+                             }
+                         });
+        QObject::connect(cacheSession.get(), &AudioCacheSession::transportChanged, player.get(),
+                         [this, sessionToken] {
+                             if (sessionToken == sourceSerial) {
+                                 diagnose("media-transfer");
+                             }
+                         });
+        QObject::connect(cacheSession.get(), &AudioCacheSession::failed, player.get(), [this, sessionToken] {
+            if (sessionToken != sourceSerial) {
+                return;
+            }
+            pendingFailure = true;
+            if (player->source().isEmpty()) {
+                error = QStringLiteral("音频连接失败，请重试或打开来源页面");
+                pendingSource.clear();
+                playbackRequested = false;
+                playbackWatchdog.stop();
+            }
+            if (playbackChanged) {
+                playbackChanged();
+            }
+        });
+        QObject::connect(cacheSession.get(), &AudioCacheSession::storageFailed, player.get(),
+                         [this, url, sessionToken] {
+                             if (sessionToken != sourceSerial) {
+                                 return;
+                             }
+                             const auto pos = playbackPosition();
+                             if (pos > 0) {
+                                 recoveryPosition = pos;
+                                 lastPosition = pos;
+                             }
+                             if (player) {
+                                 player->stop();
+                                 player->setSource({});
+                             }
+                             releaseAudioCacheSession();
+                             pendingFailure = false;
+                             error.clear();
+                             startMediaSource(url, {});
+                         });
+        QObject::connect(cacheSession.get(), &AudioCacheSession::committed, player.get(),
+                         [this, sessionToken](AudioCacheEntry entry) {
+                             if (sessionToken == sourceSerial && audioCacheStore) {
+                                 activeCachePin = audioCacheStore->pin(entry.cacheKey, entry.blobPath);
+#if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
+                                 appleAnalysisFile = std::make_shared<const QString>(entry.blobPath);
+#endif
+                             }
+                             if (audioCacheCommitted) {
+                                 audioCacheCommitted(std::move(entry));
+                             }
+                         });
+        if (cacheSession->start()) {
+            return;
+        }
+        // 本地缓存暂存文件不可写时，无缝回退到原有 HttpAudioStream 流式路径继续播放。
+        releaseAudioCacheSession();
     }
     pendingSource = url;
     stream = std::make_unique<HttpAudioStream>(url);
@@ -739,12 +878,15 @@ bool AudioPlayer::applyPendingOutputFormatObservation() {
  * 校验音源并交给系统解码播放，沿用原生状态和错误反馈。
  */
 bool AudioPlayer::load(QString input, bool offline, bool alternative, QString provider, double position,
-                       bool paused) {
+                       bool paused, CacheOptions cacheOptions) {
     if (!std::isfinite(position) || position < 0 || position > 1e12) {
         return false;
     }
     QUrl url(input);
-    if (!allowsPlaybackSource(url, offline, alternative, provider)) {
+    const bool cachedBlob =
+        (cacheOptions.pin.valid() && url.isLocalFile() && url.toLocalFile() == cacheOptions.pin.filePath()) ||
+        isAuthorizedCachedBlob(url, audioCacheStore);
+    if (!cachedBlob && !allowsPlaybackSource(url, offline, alternative, provider)) {
         diagnose("load-rejected");
         return false;
     }
@@ -776,6 +918,8 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
     decodeClock.restart();
     // 每次加载隔离旧媒体会话，防止旧解码器的迟到错误污染新曲目。
     createPlayer();
+    releaseAudioCacheSession();
+    activeCachePin = std::move(cacheOptions.pin);
     if (diagnosticsEnabled || spectrumEnabled) {
         observeDecodedBuffers();
     }
@@ -798,7 +942,7 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
         // 音频会话激活前，Qt 的设备列表可能为空；路由和中断由 AVAudioSession 管理。
         outputUnavailable = false;
 #endif
-        const bool opened = startApplePlayback(url, paused);
+        const bool opened = startApplePlayback(url, paused, std::move(cacheOptions));
         diagnose(opened ? "load" : "load-rejected");
         return opened;
     }
@@ -814,7 +958,7 @@ bool AudioPlayer::load(QString input, bool offline, bool alternative, QString pr
     playbackRequested = !paused;
     pcm.reset(output.device(), outputPolicy, qint64(position));
     pcm.pause(paused);
-    startMediaSource(url);
+    startMediaSource(url, cacheOptions);
     if (playbackRequested) {
         playbackWatchdog.start();
     }
@@ -914,8 +1058,8 @@ QVariantMap AudioPlayer::state() const {
     if (hasNativePlayback()) {
         const auto status = applePlayer->status();
         const auto duration = applePlayer->duration();
-        const bool buffering = error.isEmpty() &&
-                               (status == NativeTransitionPlayer::Status::Loading || recoveryPosition >= 0 ||
+        const bool buffering =
+            error.isEmpty() && (status == NativeTransitionPlayer::Status::Loading || recoveryPosition >= 0 ||
                                 applePlayer->isSeeking() ||
                                 (playbackRequested && !outputUnavailable && !applePlayer->isPlaying()));
         auto mediaStatus = QMediaPlayer::LoadedMedia;
@@ -1020,7 +1164,8 @@ QJsonObject AudioPlayer::diagnosticState() const {
         codec > int(QMediaFormat::AudioCodec::LastAudioCodec)) {
         codec = int(QMediaFormat::AudioCodec::Unspecified);
     }
-    auto values = stream ? stream->diagnosticState() : QJsonObject{};
+    auto values =
+        stream ? stream->diagnosticState() : (cacheSession ? cacheSession->diagnosticState() : QJsonObject{});
     const auto outputValues = pcm.snapshot();
     for (auto it = outputValues.begin(); it != outputValues.end(); ++it) {
         values[it.key()] = it.value();
@@ -1206,6 +1351,12 @@ void AudioPlayer::observeDecodedBuffers() {
 }
 
 AudioPlayer::~AudioPlayer() {
+    if (persistGuard) {
+        std::lock_guard<std::mutex> lock(persistGuard->mutex);
+        persistGuard->cancelled = true;
+        persistGuard->receiver = nullptr;
+        persistGuard->player = nullptr;
+    }
     playbackWatchdog.stop();
     // 先停探测线程再释放播放器与 PCM：退出最多等一次在途的平台调用。
     outputFormatProbe.reset();
@@ -1226,6 +1377,12 @@ void AudioPlayer::releasePlayer() {
     if (stream) {
         stream->cancel();
     }
+    if (cacheDevice) {
+        cacheDevice->cancel();
+    }
+    if (cacheSession) {
+        cacheSession->cancel();
+    }
     if (player) {
         // 销毁旧会话期间不再发送状态快照，避免访问正在释放的成员。
         player->blockSignals(true);
@@ -1233,6 +1390,7 @@ void AudioPlayer::releasePlayer() {
     decodedOutput.reset();
     player.reset();
     stream.reset();
+    releaseAudioCacheSession();
 }
 
 qint64 AudioPlayer::playbackPosition() const {
@@ -1314,6 +1472,7 @@ void AudioPlayer::stopWindowsDecoder() {
     if (stream) {
         stream->cancel();
     }
+    releaseAudioCacheSession();
     if (player) {
         player->blockSignals(true);
         player->stop();
@@ -1336,22 +1495,82 @@ bool AudioPlayer::hasNativePlayback() const {
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
 void AudioPlayer::closeApplePlayback() {
     cancelAppleTransition();
-    if (!applePlayer) {
-        return;
+    if (applePlayer) {
+        playbackWatchdog.stop();
+        applePlayer.reset();
     }
-    playbackWatchdog.stop();
-    applePlayer.reset();
+    releaseAudioCacheSession();
     appleAnalysisFile.reset();
     appleSource.clear();
     appleSystemFormat = {};
     playbackWatchdog.setInterval(250);
 }
 
-bool AudioPlayer::startApplePlayback(const QUrl &source, bool paused) {
+bool AudioPlayer::startApplePlayback(const QUrl &source, bool paused, CacheOptions cacheOptions) {
 #ifdef Q_OS_WIN
-    applePlayer = NativeTransitionPlayer::open(source, {}, windowsProvider, windowsAlternative);
+    applePlayer = NativeTransitionPlayer::open(
+        source, {}, windowsProvider, windowsAlternative, audioCacheStore, audioCacheProxy,
+        cacheOptions.allowCache, cacheOptions.meta, std::move(activeCachePin), audioCacheCommitted);
 #else
-    applePlayer = NativeTransitionPlayer::open(source);
+    QUrl effectiveSource = source;
+    if (!source.isLocalFile() && cacheOptions.allowCache && audioCacheStore && audioCacheStore->isEnabled() &&
+        audioCacheProxy && !isHlsPlaylistUrl(source)) {
+        AudioCacheSession::Options options;
+        options.sourceUrl = source;
+        options.meta = cacheOptions.meta;
+        options.store = audioCacheStore;
+        options.persistToCache = true;
+        const auto providerName = cacheOptions.meta.provider;
+        const auto allowAlternative = cacheOptions.meta.alternative;
+        options.allowsUrl = [providerName, allowAlternative](const QUrl &candidate) {
+            return allowsMediaEndpoint(candidate, allowAlternative,
+                                       ProviderRegistry::instance().mediaPolicy(providerName));
+        };
+        auto session = std::make_shared<AudioCacheSession>(std::move(options));
+        const auto sessionToken = sourceSerial;
+        QObject::connect(session.get(), &AudioCacheSession::committed, &playbackWatchdog,
+                         [this, sessionToken](AudioCacheEntry entry) {
+                             if (sessionToken == sourceSerial && audioCacheStore) {
+                                 activeCachePin = audioCacheStore->pin(entry.cacheKey, entry.blobPath);
+                                 appleAnalysisFile = std::make_shared<const QString>(entry.blobPath);
+                             }
+                             if (audioCacheCommitted) {
+                                 audioCacheCommitted(std::move(entry));
+                             }
+                         });
+        QObject::connect(session.get(), &AudioCacheSession::storageFailed, &playbackWatchdog,
+                         [this, sessionToken] {
+                             if (sessionToken != sourceSerial || appleSource.isLocalFile()) {
+                                 return;
+                             }
+                             const auto pos = applePlayer ? applePlayer->position() : 0;
+                             if (pos > 0) {
+                                 recoveryPosition = pos;
+                                 lastPosition = pos;
+                             }
+                             const bool pausedNow = !playbackRequested;
+                             const auto fallbackSource = appleSource;
+                             if (applePlayer) {
+                                 applePlayer.reset();
+                             }
+                             releaseAudioCacheSession();
+                             startApplePlayback(fallbackSource, pausedNow, {});
+                         });
+        if (session->start()) {
+            const auto ext =
+                cacheOptions.meta.format.isEmpty() ? session->detectedExtension() : cacheOptions.meta.format;
+            QString token;
+            const auto proxyUrl = audioCacheProxy->registerSession(session, ext, &token);
+            if (!proxyUrl.isEmpty()) {
+                cacheSession = std::move(session);
+                cacheProxyToken = token;
+                effectiveSource = proxyUrl;
+            } else {
+                session->cancel();
+            }
+        }
+    }
+    applePlayer = NativeTransitionPlayer::open(effectiveSource);
 #endif
     if (!applePlayer) {
         return false;
@@ -1375,6 +1594,9 @@ bool AudioPlayer::startApplePlayback(const QUrl &source, bool paused) {
     applePlayer->enableSpectrum(spectrumEnabled);
 #endif
     appleSource = source;
+    if (source.isLocalFile() && activeCachePin.valid()) {
+        appleAnalysisFile = std::make_shared<const QString>(source.toLocalFile());
+    }
     playbackRequested = !paused;
     applePlayer->setVolume(output.volume());
 #ifdef Q_OS_MACOS
@@ -1391,7 +1613,7 @@ bool AudioPlayer::startApplePlayback(const QUrl &source, bool paused) {
 
 /** 播放开始后立即准备两首曲目的分析输入，并在输入齐备时计算过渡。 */
 bool AudioPlayer::prepareAppleTransition(const QUrl &next, bool offline, bool alternative,
-                                         const QString &provider) {
+                                         const QString &provider, CacheOptions nextCacheOptions) {
 #ifdef Q_OS_WIN
     if (!applePlayer && allowWindowsTransitions && !sourceEnded && !player->source().isEmpty() &&
         automaticTransitionsEnabled() &&
@@ -1401,8 +1623,9 @@ bool AudioPlayer::prepareAppleTransition(const QUrl &next, bool offline, bool al
         appleSource = player->source();
     }
 #endif
-    if (appleTransition || !applePlayer || sourceEnded || appleSource == next ||
-        !allowsPlaybackSource(next, offline, alternative, provider)) {
+    const bool allowedNext = isAuthorizedCachedBlob(next, audioCacheStore) ||
+                             allowsPlaybackSource(next, offline, alternative, provider);
+    if (appleTransition || !applePlayer || sourceEnded || appleSource == next || !allowedNext) {
         return false;
     }
     const auto route = NativeTransitionPlayer::transitionOutput();
@@ -1412,6 +1635,7 @@ bool AudioPlayer::prepareAppleTransition(const QUrl &next, bool offline, bool al
     appleTransition = std::make_unique<AppleTransition>();
     appleTransition->source = next;
     appleTransition->route = route;
+    appleTransition->cacheOptions = std::move(nextCacheOptions);
     auto &transition = *appleTransition;
     const bool streaming = !appleSource.isLocalFile() || !next.isLocalFile();
     transition.streaming = streaming;
@@ -1483,6 +1707,16 @@ void AudioPlayer::cancelAppleTransition() {
     if (appleTransition->outgoingGain < 1.0f) {
         applePlayer->setVolume(output.volume());
     }
+    appleTransition->incoming.reset();
+    if (audioCacheProxy && !appleTransition->incomingCacheProxyToken.isEmpty()) {
+        audioCacheProxy->unregisterSession(appleTransition->incomingCacheProxyToken);
+        appleTransition->incomingCacheProxyToken.clear();
+    }
+    if (appleTransition->incomingCacheSession) {
+        appleTransition->incomingCacheSession->cancel();
+        appleTransition->incomingCacheSession.reset();
+    }
+    appleTransition->incomingCachePin.release();
     appleTransition.reset();
 #ifdef Q_OS_WIN
     if (applePlayer && applePlayer->isBorrowed()) {
@@ -1499,6 +1733,14 @@ void AudioPlayer::resetAppleTransitionSchedule() {
     }
     auto &transition = *appleTransition;
     transition.incoming.reset();
+    if (audioCacheProxy && !transition.incomingCacheProxyToken.isEmpty()) {
+        audioCacheProxy->unregisterSession(transition.incomingCacheProxyToken);
+        transition.incomingCacheProxyToken.clear();
+    }
+    if (transition.incomingCacheSession) {
+        transition.incomingCacheSession->cancel();
+        transition.incomingCacheSession.reset();
+    }
     transition.fadeProgress = 0;
     transition.fadeTailClock.invalidate();
     transition.syncProblemSinceMs = -1;
@@ -1597,25 +1839,97 @@ void AudioPlayer::advanceAppleTransition() {
         // 解码分析可以尽早完成，第二个 AVPlayer 只在换曲前一小段时间占用资源。
         if (leadMs <= preloadLeadMs) {
             const auto &file = transition.analysis->incomingFile;
-            const auto url = file ? QUrl::fromLocalFile(*file) : transition.source;
-            transition.incoming = NativeTransitionPlayer::open(
-                url, transition.rejectedPreparedAudio ? nullptr : transition.analysis->preparedAudio
+            QUrl url = file ? QUrl::fromLocalFile(*file) : transition.source;
+            const auto prepared =
+                transition.rejectedPreparedAudio ? nullptr : transition.analysis->preparedAudio;
 #ifdef Q_OS_WIN
-                ,
-                transition.provider, transition.alternative
-#endif
-            );
-#ifdef Q_OS_WIN
-            if (transition.incoming) {
-                transition.incoming->setOutputPolicy(outputPolicy);
-                transition.incoming->enableDiagnostics(diagnosticsEnabled);
-                transition.incoming->spectrumChanged = [this](QJsonArray levels) {
-                    if (spectrumChanged) {
-                        spectrumChanged(levels);
-                    }
-                };
-                transition.incoming->enableSpectrum(false);
+            if (file) {
+                transition.incomingCachePin = std::move(transition.cacheOptions.pin);
+                transition.incoming =
+                    NativeTransitionPlayer::open(url, prepared, transition.provider, transition.alternative,
+                                                 {}, nullptr, false, {}, AudioCachePin{});
+            } else {
+                const bool shouldStreamCache =
+                    transition.cacheOptions.allowCache && audioCacheStore && audioCacheStore->isEnabled() &&
+                    !transition.source.isLocalFile() && !isHlsPlaylistUrl(transition.source);
+                transition.incoming = NativeTransitionPlayer::open(
+                    url, prepared, transition.provider, transition.alternative,
+                    shouldStreamCache ? audioCacheStore : nullptr, audioCacheProxy, shouldStreamCache,
+                    transition.cacheOptions.meta, std::move(transition.cacheOptions.pin),
+                    audioCacheCommitted);
             }
+#else
+            if (!file && transition.cacheOptions.allowCache && audioCacheStore &&
+                audioCacheStore->isEnabled() && audioCacheProxy && !transition.source.isLocalFile() &&
+                !isHlsPlaylistUrl(transition.source)) {
+                AudioCacheSession::Options options;
+                options.sourceUrl = transition.source;
+                options.meta = transition.cacheOptions.meta;
+                options.store = audioCacheStore;
+                options.persistToCache = true;
+                const auto providerName = transition.cacheOptions.meta.provider;
+                const auto allowAlternative = transition.cacheOptions.meta.alternative;
+                options.allowsUrl = [providerName, allowAlternative](const QUrl &candidate) {
+                    return allowsMediaEndpoint(candidate, allowAlternative,
+                                               ProviderRegistry::instance().mediaPolicy(providerName));
+                };
+                auto session = std::make_shared<AudioCacheSession>(std::move(options));
+                std::weak_ptr<AudioCacheSession> sessionWeak(session);
+                QObject::connect(
+                    session.get(), &AudioCacheSession::committed, &playbackWatchdog,
+                    [this, sessionWeak](AudioCacheEntry entry) {
+                        if (auto s = sessionWeak.lock(); s && s == cacheSession && audioCacheStore) {
+                            activeCachePin = audioCacheStore->pin(entry.cacheKey, entry.blobPath);
+                            appleAnalysisFile = std::make_shared<const QString>(entry.blobPath);
+                        }
+                        if (audioCacheCommitted) {
+                            audioCacheCommitted(std::move(entry));
+                        }
+                    });
+                QObject::connect(session.get(), &AudioCacheSession::storageFailed, &playbackWatchdog,
+                                 [this, sessionWeak] {
+                                     auto s = sessionWeak.lock();
+                                     if (!s) {
+                                         return;
+                                     }
+                                     if (appleTransition && appleTransition->incomingCacheSession == s) {
+                                         cancelAppleTransition();
+                                         return;
+                                     }
+                                     if (s != cacheSession || appleSource.isLocalFile()) {
+                                         return;
+                                     }
+                                     const auto pos = applePlayer ? applePlayer->position() : 0;
+                                     if (pos > 0) {
+                                         recoveryPosition = pos;
+                                         lastPosition = pos;
+                                     }
+                                     const bool pausedNow = !playbackRequested;
+                                     const auto fallbackSource = appleSource;
+                                     if (applePlayer) {
+                                         applePlayer.reset();
+                                     }
+                                     releaseAudioCacheSession();
+                                     startApplePlayback(fallbackSource, pausedNow, {});
+                                 });
+                if (session->start()) {
+                    const auto ext = transition.cacheOptions.meta.format.isEmpty()
+                                         ? session->detectedExtension()
+                                         : transition.cacheOptions.meta.format;
+                    QString token;
+                    const auto proxyUrl = audioCacheProxy->registerSession(session, ext, &token);
+                    if (!proxyUrl.isEmpty()) {
+                        transition.incomingCacheSession = std::move(session);
+                        transition.incomingCacheProxyToken = token;
+                        url = proxyUrl;
+                    } else {
+                        session->cancel();
+                    }
+                }
+            } else if (transition.cacheOptions.pin.valid()) {
+                transition.incomingCachePin = std::move(transition.cacheOptions.pin);
+            }
+            transition.incoming = NativeTransitionPlayer::open(url, prepared);
 #endif
             if (!transition.incoming) {
                 cancelAppleTransition();
@@ -1765,22 +2079,66 @@ void AudioPlayer::updateAppleTransitionMix() {
 
 void AudioPlayer::commitAppleTransition() {
     auto &transition = *appleTransition;
-    // 交接后仅保留 B。A 的结束观察与旧媒体会话一并销毁，不再触发队列前进。
+    auto incomingPlayer = std::move(transition.incoming);
+    auto incomingFile = transition.analysis->incomingFile;
+    auto incomingSource = transition.source;
+    auto incomingCacheSession = std::move(transition.incomingCacheSession);
+    auto incomingProxyToken = std::move(transition.incomingCacheProxyToken);
+    auto incomingCachePin = std::move(transition.incomingCachePin);
+    const bool shouldPersistIncomingFile = !incomingCacheSession && incomingFile &&
+                                           transition.cacheOptions.allowCache && audioCacheStore &&
+                                           audioCacheStore->isEnabled();
+    auto incomingMeta = transition.cacheOptions.meta;
+
+    // 交接后先关闭旧播放器并释放旧缓存会话，再接管 B 的播放器与缓存会话。
 #ifdef Q_OS_WIN
     if (applePlayer->isBorrowed()) {
         stopWindowsDecoder();
     }
+    applePlayer.reset();
     useApplePlayback = true;
 #if RHINE_SENTRY
     RhineSentry::audioBackend(RhineSentry::AudioBackend::WindowsTransition);
 #endif
+#else
+    applePlayer.reset();
 #endif
-    applePlayer = std::move(transition.incoming);
+    releaseAudioCacheSession();
+
+    applePlayer = std::move(incomingPlayer);
 #ifdef Q_OS_WIN
-    applePlayer->enableSpectrum(spectrumEnabled);
+    if (applePlayer) {
+        applePlayer->setOutputPolicy(outputPolicy);
+        applePlayer->enableDiagnostics(diagnosticsEnabled);
+        applePlayer->spectrumChanged = [this](QJsonArray levels) {
+            if (spectrumChanged) {
+                spectrumChanged(levels);
+            }
+        };
+        applePlayer->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
+            if (diagnosticEvent) {
+                diagnosticEvent(event, values);
+            }
+        };
+        applePlayer->enableSpectrum(spectrumEnabled);
+    }
 #endif
-    appleAnalysisFile = transition.analysis->incomingFile;
-    appleSource = transition.source;
+    cacheSession = std::move(incomingCacheSession);
+    cacheProxyToken = std::move(incomingProxyToken);
+    activeCachePin = std::move(incomingCachePin);
+    if (cacheSession) {
+        const auto committedPath = cacheSession->committedBlobPath();
+        if (!committedPath.isEmpty()) {
+            incomingFile = std::make_shared<const QString>(committedPath);
+            if (audioCacheStore) {
+                const auto key = AudioCacheStore::makeKey(incomingMeta.provider, incomingMeta.trackId,
+                                                          incomingMeta.quality, incomingMeta.alternative);
+                activeCachePin = audioCacheStore->pin(key, committedPath);
+            }
+        }
+    }
+    appleAnalysisFile = incomingFile;
+    appleSource = incomingSource;
     sourceKind = appleSource.isLocalFile() ? 3 : (appleSource.scheme() == "https" ? 1 : 2);
     applePlayer->completeTransition();
     appleTransition.reset();
@@ -1789,6 +2147,89 @@ void AudioPlayer::commitAppleTransition() {
     lastPosition = applePlayer->position();
     progressClock.restart();
     diagnose("transition-committed");
+
+    // 过渡预下载到的临时完整文件异步提交到本地持久化缓存，避免多曲目连播丢缓存。
+    if (shouldPersistIncomingFile) {
+        const auto store = audioCacheStore;
+        const auto expectedSource = incomingSource;
+        const auto commitSerial = sourceSerial;
+        const auto guard = persistGuard;
+        QThreadPool::globalInstance()->start([guard, store, incomingFile, incomingMeta, expectedSource,
+                                              commitSerial]() {
+            auto isCancelled = [&guard] {
+                std::lock_guard<std::mutex> lock(guard->mutex);
+                return guard->cancelled;
+            };
+            if (isCancelled()) {
+                return;
+            }
+            QFile src(*incomingFile);
+            if (!src.open(QIODevice::ReadOnly)) {
+                return;
+            }
+            const auto header = src.read(64);
+            const auto ext = AudioCacheStore::sniffExtension(
+                header, AudioCacheStore::mimeTypeForExtension(incomingMeta.format), *incomingFile);
+            const auto stagingPath = store->allocateStagingPath(QStringLiteral("transition-") +
+                                                                QUuid::createUuid().toString(QUuid::Id128));
+            src.seek(0);
+            QFile dst(stagingPath);
+            if (!dst.open(QIODevice::WriteOnly)) {
+                return;
+            }
+            QByteArray buf(256 * 1024, Qt::Uninitialized);
+            bool copyOk = true;
+            while (!src.atEnd()) {
+                if (isCancelled()) {
+                    copyOk = false;
+                    break;
+                }
+                const qint64 n = src.read(buf.data(), buf.size());
+                if (n < 0 || (n > 0 && dst.write(buf.constData(), n) != n)) {
+                    copyOk = false;
+                    break;
+                }
+            }
+            dst.close();
+            src.close();
+            if (!copyOk || isCancelled()) {
+                QFile::remove(stagingPath);
+                return;
+            }
+            AudioCachePin pin;
+            auto committed = store->commitStaging(stagingPath, ext, incomingMeta, &pin);
+            if (!committed) {
+                QFile::remove(stagingPath);
+                return;
+            }
+            std::lock_guard<std::mutex> lock(guard->mutex);
+            if (guard->cancelled || !guard->receiver) {
+                return;
+            }
+            auto sharedPin = std::make_shared<AudioCachePin>(std::move(pin));
+            QMetaObject::invokeMethod(
+                guard->receiver,
+                [guard, entry = std::move(*committed), sharedPin, expectedSource, commitSerial]() mutable {
+                    AudioPlayer *self = nullptr;
+                    {
+                        std::lock_guard<std::mutex> innerLock(guard->mutex);
+                        if (guard->cancelled || !guard->player) {
+                            return;
+                        }
+                        self = guard->player;
+                    }
+                    if (self->sourceSerial == commitSerial && self->appleSource == expectedSource) {
+                        self->activeCachePin = std::move(*sharedPin);
+                        self->appleAnalysisFile = std::make_shared<const QString>(entry.blobPath);
+                    }
+                    if (self->audioCacheCommitted) {
+                        self->audioCacheCommitted(std::move(entry));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    }
+
     if (appleTransitionCommitted) {
         appleTransitionCommitted();
     }

@@ -26,6 +26,8 @@ struct Model {
     QString quality;
     QString badgeKey;
     double badgeWidth = 0;
+    double qualityTextWidth = 0;
+    bool cached = false;
     QString tab;
     int trackCount = 0;
     bool comments = false;

@@ -116,9 +116,8 @@ static QUrl coverRequestUrl(const QUrl &url, int maximumDimension) {
     if (host != QLatin1String("music.126.net") && !host.endsWith(QLatin1String(".music.126.net"))) {
         return url;
     }
-    const auto dimension = maximumDimension <= CoverListRequestDimension
-                               ? CoverListRequestDimension
-                               : CoverLargeRequestDimension;
+    const auto dimension = maximumDimension <= CoverListRequestDimension ? CoverListRequestDimension
+                                                                         : CoverLargeRequestDimension;
     auto requestUrl = url;
     QUrlQuery query(requestUrl);
     query.removeAllQueryItems(QStringLiteral("param"));
@@ -534,9 +533,7 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
     connect(&updater, &AppUpdater::changed, this, &Host::invalidate);
     if (remote) {
         connect(remote, &PlaybackConnection::pluginRuntimeFailed, this, &Host::markPluginRuntimeFailure);
-        connect(remote, &PlaybackConnection::storageInvalidated, this, [this] {
-            clearNetworkImages();
-        });
+        connect(remote, &PlaybackConnection::storageInvalidated, this, [this] { clearNetworkImages(); });
         connect(remote, &PlaybackConnection::spectrumChanged, this, &Host::audioSpectrumChanged);
         connect(remote, &PlaybackConnection::diagnosticEvent, this,
                 [this](QString event, QJsonObject values) { playbackDiagnostics.record(event, values); });
@@ -564,7 +561,8 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
     if ((!offline && !remote) || (offline && !isolatedCachePath.isEmpty())) {
         const auto cacheRoot = AppStorage::cacheDirectory();
         if (!cacheRoot.isEmpty() || !isolatedCachePath.isEmpty()) {
-            const auto database = isolatedCachePath.isEmpty() ? cacheRoot + "/cache.sqlite" : isolatedCachePath;
+            const auto database =
+                isolatedCachePath.isEmpty() ? cacheRoot + "/cache.sqlite" : isolatedCachePath;
             m_cacheManager = std::make_unique<CacheManager>(database);
             const auto settings = AppStorage::settings();
             const auto quota = [&settings](const QString &name, int fallback, int maximum) {
@@ -582,6 +580,22 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
                     }
                 });
             }
+        }
+    }
+    if (!remote && !renderOnly) {
+        const auto cacheRoot = isolatedCachePath.isEmpty() ? AppStorage::cacheDirectory()
+                                                           : QFileInfo(isolatedCachePath).absolutePath();
+        if (!cacheRoot.isEmpty()) {
+            bool validLimit = false;
+            const auto savedLimit =
+                AppStorage::settings().value("panel/audio-cache-limit-mib").toLongLong(&validLimit);
+            const qint64 limitMiB = validLimit && savedLimit >= -1 && savedLimit <= 1048576
+                                        ? savedLimit
+                                        : AudioCacheStore::DefaultLimitMiB;
+            m_audioCacheStore =
+                std::make_shared<AudioCacheStore>(cacheRoot + QStringLiteral("/audio"), limitMiB);
+            m_audioCacheStore->open();
+            m_audioCacheProxy = std::make_unique<LocalAudioCacheProxy>(this);
         }
     }
     // 内嵌模式下 Flutter 侧持有账号，Qt 不再自取凭据（main 的 credentials 迁移逻辑保留）。
@@ -647,11 +661,11 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
                 !request->waiters.isEmpty() && request->waiters.first().epoch == epoch) {
                 const auto &route = request->route;
                 const auto operation = route.section('/', 3, 3);
-                const bool canRetry = route == "/local/lyrics" || route == "/song/url" ||
-                                      route == "/song/url/v1" ||
-                                      (route.startsWith("/native/") &&
-                                       QStringList{"playback", "preview", "search", "songs", "lyrics",
-                                                   "comments", "commentReplies"}.contains(operation));
+                const bool canRetry =
+                    route == "/local/lyrics" || route == "/song/url" || route == "/song/url/v1" ||
+                    (route.startsWith("/native/") && QStringList{"playback", "preview", "search", "songs",
+                                                                 "lyrics", "comments", "commentReplies"}
+                                                         .contains(operation));
                 if (canRetry) {
                     // 新请求 ID 隔离旧连接上的超时定时器，原有等待者继续等待结果。
                     request->retriedAfterDisconnect = true;
@@ -801,12 +815,10 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
         cachePolicy["version"].toString(manifest["version"].toString(QStringLiteral("0")));
     const auto cacheOperation = route.section('/', 3, 3);
     const auto variant = variantFor(service);
-    const auto key =
-        cached
-            ? cacheKey(service + ":" + cacheVersion + ":" + variant + ":" + scope + ":" +
-                           QString::number(metadataRevision),
-                       route, values)
-            : QUuid::createUuid().toString();
+    const auto key = cached ? cacheKey(service + ":" + cacheVersion + ":" + variant + ":" + scope + ":" +
+                                           QString::number(metadataRevision),
+                                       route, values)
+                            : QUuid::createUuid().toString();
     const auto diskOperations = cachePolicy["diskOperations"].toArray();
     bool diskOperation = false;
     for (const auto &value : diskOperations) {
@@ -834,8 +846,15 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
                            QByteArray::fromHex(cacheKey(variant, route, values).toLatin1())};
         diskGeneration = m_cacheManager->generation("metadata");
     }
-    flights.insert(key, {QUuid::createUuid().toString(), route, key, values, scopedCookies, {waiter},
-                         diskKey, diskGeneration, metadataRevision});
+    flights.insert(key, {QUuid::createUuid().toString(),
+                         route,
+                         key,
+                         values,
+                         scopedCookies,
+                         {waiter},
+                         diskKey,
+                         diskGeneration,
+                         metadataRevision});
     if (diskKey) {
         m_cacheManager->lookup(*diskKey, diskGeneration, [this, key](std::optional<QJsonObject> hit) {
             if (stopped || !flights.contains(key)) {
@@ -1075,9 +1094,8 @@ void Host::finish(QString key, QJsonObject response, QString error) {
             if (work.diskKey && !work.waiters.isEmpty() && work.waiters.first().epoch == epoch &&
                 cacheAccountScope(service) == "guest" && response["cookies"].toArray().isEmpty() &&
                 !response.contains("cookie") && !response["authExpired"].toBool() && !secretsChanged) {
-                m_cacheManager->store(*work.diskKey, work.diskGeneration, body,
-                                      lifetime(work.route) * 1000LL, {},
-                                      [](const QJsonObject &value) { return isDiskCachePayload(value); });
+                m_cacheManager->store(*work.diskKey, work.diskGeneration, body, lifetime(work.route) * 1000LL,
+                                      {}, [](const QJsonObject &value) { return isDiskCachePayload(value); });
             }
         }
     }
@@ -1497,8 +1515,8 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
             }
         }
     };
-    const auto completeFlight = [this, key, cachePath, flightKey, imageEpoch, imageGeneration, generationState,
-                                 thumbnail](QImage image, QByteArray sourceBytes = {}) {
+    const auto completeFlight = [this, key, cachePath, flightKey, imageEpoch, imageGeneration,
+                                 generationState, thumbnail](QImage image, QByteArray sourceBytes = {}) {
         const auto waiters = coverFlights.take(flightKey);
         // 账号切换后旧响应既不能进入内存缓存，也不能通知当前账号的 waiter。
         if (stopped || imageEpoch != epoch || imageGeneration != imageCacheGeneration || image.isNull()) {
@@ -1705,7 +1723,32 @@ void Host::playOfficial(QString id, TextReply callback) {
         }
     });
 }
+void Host::ensureAudioPlayer() {
+    if (audio) {
+        return;
+    }
+    audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
+    audio->setAudioCache(m_audioCacheStore, m_audioCacheProxy.get());
+    audio->audioCacheCommitted = [this](AudioCacheEntry) { emit audioCacheChanged(); };
+    audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
+        recordPlaybackDiagnostic(event, values);
+    };
+    if constexpr (!PlatformFeatures::NativeAppleAudio) {
+        audio->setOutputPolicy(preference("audio-output-policy") == "source"
+                                   ? AudioOutputFormat::Policy::Source
+                                   : AudioOutputFormat::Policy::System);
+    }
+    audio->enableDiagnostics(audioDiagnosticsEnabled);
+    audio->spectrumChanged = [this](QJsonArray levels) { emit audioSpectrumChanged(levels); };
+    audio->enableSpectrum(audioSpectrumEnabled);
+}
+
 bool Host::mediaLoad(QString url, bool alternative, double position, bool paused) {
+    return mediaLoadWithCache(std::move(url), alternative, position, paused, {});
+}
+
+bool Host::mediaLoadWithCache(QString url, bool alternative, double position, bool paused,
+                              AudioPlayer::CacheOptions cacheOptions) {
     if (renderOnly) {
         // 内嵌：Flutter 的 BasicAudioChannel 是唯一播放通道，这里连 AudioPlayer 都不建，
         // 否则会在内嵌进程里多出一个 QMediaPlayer（及其 Android MediaPlayer 的 mContext 根）。
@@ -1719,29 +1762,21 @@ bool Host::mediaLoad(QString url, bool alternative, double position, bool paused
                                       {"paused", paused}})["value"]
             .toBool();
     }
-    if (!audio) {
-        audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
-        audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
-            recordPlaybackDiagnostic(event, values);
-        };
-        if constexpr (!PlatformFeatures::NativeAppleAudio) {
-            audio->setOutputPolicy(preference("audio-output-policy") == "source"
-                                       ? AudioOutputFormat::Policy::Source
-                                       : AudioOutputFormat::Policy::System);
-        }
-        audio->enableDiagnostics(audioDiagnosticsEnabled);
-        audio->spectrumChanged = [this](QJsonArray levels) { emit audioSpectrumChanged(levels); };
-        audio->enableSpectrum(audioSpectrumEnabled);
-    }
+    ensureAudioPlayer();
 #if RHINE_SENTRY
     auto *trace = RhineSentry::beginPlaybackPreparation();
-    const bool prepared = audio->load(url, offline, alternative, provider, position, paused);
+    const bool prepared =
+        audio->load(url, offline, alternative, provider, position, paused, std::move(cacheOptions));
     RhineSentry::finishPlaybackPreparation(trace, prepared);
     return prepared;
 #else
-    return audio->load(url, offline, alternative, provider, position, paused);
+    return audio->load(url, offline, alternative, provider, position, paused, std::move(cacheOptions));
 #endif
 }
+bool Host::isStreamingAudioCacheActive() const {
+    return audio && audio->isStreamingCacheActive();
+}
+
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
 void Host::setAppleTransitionPreparation(AppleTransitionPreparation preparation) {
     if (appleTransitionPreparation == preparation) {
@@ -1753,8 +1788,10 @@ void Host::setAppleTransitionPreparation(AppleTransitionPreparation preparation)
     }
 }
 
-bool Host::prepareAppleTransition(const QUrl &next, bool alternative) {
-    if (!audio || !audio->prepareAppleTransition(next, offline, alternative, provider)) {
+bool Host::prepareAppleTransition(const QUrl &next, bool alternative,
+                                  AudioPlayer::CacheOptions nextCacheOptions) {
+    if (!audio ||
+        !audio->prepareAppleTransition(next, offline, alternative, provider, std::move(nextCacheOptions))) {
         setAppleTransitionPreparation(AppleTransitionPreparation::PlaybackUnavailable);
         return false;
     }
@@ -1790,18 +1827,7 @@ void Host::mediaControl(QString action, double value) {
         return;
     }
     if (!audio && action == "volume") {
-        audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
-        audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
-            recordPlaybackDiagnostic(event, values);
-        };
-        if constexpr (!PlatformFeatures::NativeAppleAudio) {
-            audio->setOutputPolicy(preference("audio-output-policy") == "source"
-                                       ? AudioOutputFormat::Policy::Source
-                                       : AudioOutputFormat::Policy::System);
-        }
-        audio->enableDiagnostics(audioDiagnosticsEnabled);
-        audio->spectrumChanged = [this](QJsonArray levels) { emit audioSpectrumChanged(levels); };
-        audio->enableSpectrum(audioSpectrumEnabled);
+        ensureAudioPlayer();
     }
     if (audio) {
         audio->control(action, value);
@@ -1851,8 +1877,7 @@ bool Host::isMusicPlaybackRequested() const {
         const auto &snapshot = remote->snapshot();
         const auto state = snapshot.value("state").toObject();
         const bool preparing = snapshot.value("preparingPlayback").toBool(snapshot.value("loading").toBool());
-        return preparing || state.value("playing").toBool() ||
-               state.value("requested").toBool();
+        return preparing || state.value("playing").toBool() || state.value("requested").toBool();
     }
     return audio && audio->isPlaybackRequested();
 }
@@ -1918,7 +1943,8 @@ void Host::clearLegacyMetadata(StorageCoordinator::Completion done) {
     watcher->setFuture(QtConcurrent::run([path = AppStorage::cacheDirectory() + "/metadata"] {
         const QFileInfo directory(path);
         if (directory.isSymLink() || (directory.exists() && !directory.isReadable())) {
-            return StorageCoordinator::result("legacy-metadata", "failed", QStringLiteral("无法读取缓存目录"));
+            return StorageCoordinator::result("legacy-metadata", "failed",
+                                              QStringLiteral("无法读取缓存目录"));
         }
         const QDir metadata(path);
         const QRegularExpression key(QStringLiteral("^[0-9a-f]{64}\\.json$"));
@@ -1998,30 +2024,78 @@ const QStringList &preferenceKeys() {
 #if RHINE_SENTRY
         QString::fromLatin1(RhineSentry::ConsentKey),
 #endif
-        "search-history", "play-history", "local-cover-cache", "theme", "motion", "startup-animation",
-        "detail-autoplay", "skip-detail-on-switch", "single-play-mode", "disc-rotation", "scene-enhancement",
-        "play-button-style", "ui-sounds", "text-scale",
-        "archive-mask-strength", "debug-mode", "audio-exclusive", "graphics-backend", "mv-auto", "mv-opacity",
-        "mv-screen", "mv-offsets", "mv-versions", "mv-mode", "global-shortcuts", "global-shortcuts-enabled",
+        "search-history",
+        "play-history",
+        "local-cover-cache",
+        "theme",
+        "motion",
+        "startup-animation",
+        "detail-autoplay",
+        "skip-detail-on-switch",
+        "single-play-mode",
+        "disc-rotation",
+        "scene-enhancement",
+        "play-button-style",
+        "ui-sounds",
+        "text-scale",
+        "archive-mask-strength",
+        "debug-mode",
+        "audio-exclusive",
+        "graphics-backend",
+        "mv-auto",
+        "mv-opacity",
+        "mv-screen",
+        "mv-offsets",
+        "mv-versions",
+        "mv-mode",
+        "global-shortcuts",
+        "global-shortcuts-enabled",
         // Linux 显卡选择：存的是 /sys/class/drm 里 cardN 的序号（0 基），不是型号。
         // 换卡后序号可能指向另一张卡或不存在，启动时由 initializeLinuxGraphics 校验并回退。
-        "gpu-index", "vsync", "supersample", "render-scale", "aa-mode", "aa-scale", "msaa", "fsr-quality",
-        "fsr-sharpness", "fg", "close-behavior", "auto-update", "volume", "quality", "alternate-source",
+        "gpu-index",
+        "vsync",
+        "supersample",
+        "render-scale",
+        "aa-mode",
+        "aa-scale",
+        "msaa",
+        "fsr-quality",
+        "fsr-sharpness",
+        "fg",
+        "close-behavior",
+        "auto-update",
+        "volume",
+        "quality",
+        "alternate-source",
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_IOS)
         "audio-output-policy",
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
         "apple-smart-transition",
 #endif
-        "provider", "lyrics-cache", "lyrics-global-offset-ms", "desktop-lyrics", "desktop-lyrics-size",
-        "desktop-lyrics-translation-size", "desktop-lyrics-opacity", "desktop-lyrics-line-color",
-        "desktop-lyrics-translation-color", "desktop-lyrics-line-weight", "desktop-lyrics-translation-weight",
-        "desktop-lyrics-line-outline", "desktop-lyrics-translation-outline",
-        "desktop-lyrics-line-outline-color", "desktop-lyrics-translation-outline-color",
+        "provider",
+        "lyrics-cache",
+        "lyrics-global-offset-ms",
+        "audio-cache-limit-mib",
+        "desktop-lyrics",
+        "desktop-lyrics-size",
+        "desktop-lyrics-translation-size",
+        "desktop-lyrics-opacity",
+        "desktop-lyrics-line-color",
+        "desktop-lyrics-translation-color",
+        "desktop-lyrics-line-weight",
+        "desktop-lyrics-translation-weight",
+        "desktop-lyrics-line-outline",
+        "desktop-lyrics-translation-outline",
+        "desktop-lyrics-line-outline-color",
+        "desktop-lyrics-translation-outline-color",
 #if defined(Q_OS_MACOS)
         "menu-bar-layout",
-        MacMenuBar::EnabledPreference, MacMenuBar::ControlsPreference, MacMenuBar::IconPreference,
-        MacMenuBar::WidthPreference, MacMenuBar::TranslationPreference,
+        MacMenuBar::EnabledPreference,
+        MacMenuBar::ControlsPreference,
+        MacMenuBar::IconPreference,
+        MacMenuBar::WidthPreference,
+        MacMenuBar::TranslationPreference,
 #endif
     };
     return keys;
@@ -2056,15 +2130,15 @@ void Host::readPreferenceAsync(const QString &key, TextReply callback) {
     }
     remote->request("host.preference", {{"key", key}},
                     [owner = QPointer(this), key, callback = std::move(callback)](const QJsonObject &result,
-                                                                                const QString &error) {
-        if (!owner) {
-            return;
-        }
-        if (error.isEmpty() && !owner->remotePreferences.contains(key)) {
-            owner->remotePreferences.insert(key, result.value("value").toString());
-        }
-        callback(owner->remotePreferences.value(key));
-    });
+                                                                                  const QString &error) {
+                        if (!owner) {
+                            return;
+                        }
+                        if (error.isEmpty() && !owner->remotePreferences.contains(key)) {
+                            owner->remotePreferences.insert(key, result.value("value").toString());
+                        }
+                        callback(owner->remotePreferences.value(key));
+                    });
 }
 
 void Host::setPreference(QString key, QString value) {
@@ -2138,6 +2212,71 @@ void Host::forgetPreference(const QString &key) {
 
 CacheManager *Host::cacheManager() const {
     return m_cacheManager.get();
+}
+
+std::shared_ptr<AudioCacheStore> Host::audioCacheStore() const {
+    return m_audioCacheStore;
+}
+
+LocalAudioCacheProxy *Host::audioCacheProxy() const {
+    return m_audioCacheProxy.get();
+}
+
+QJsonObject Host::audioCacheList() const {
+    if (!m_audioCacheStore) {
+        return {{"available", false},
+                {"entries", QJsonArray{}},
+                {"entryCount", 0},
+                {"totalBytes", 0},
+                {"limitMiB", double(AudioCacheStore::DefaultLimitMiB)}};
+    }
+    const auto stats = m_audioCacheStore->stats();
+    QJsonArray entries;
+    for (const auto &entry : m_audioCacheStore->listEntries()) {
+        entries.append(entry.toJson());
+    }
+    return {
+        {"available", stats.available},           {"entries", entries},
+        {"entryCount", double(stats.entryCount)}, {"totalBytes", double(stats.totalBytes)},
+        {"limitMiB", double(stats.limitMiB)},
+    };
+}
+
+QJsonObject Host::audioCacheDelete(const QStringList &keys) {
+    if (!m_audioCacheStore) {
+        return {{"available", false}, {"removedCount", 0}, {"freedBytes", 0}};
+    }
+    const auto removal = m_audioCacheStore->removeKeys(keys);
+    emit audioCacheChanged();
+    auto result = removal.toJson();
+    result.insert(QStringLiteral("available"), m_audioCacheStore->isAvailable());
+    result.insert(QStringLiteral("limitMiB"), double(m_audioCacheStore->limitMiB()));
+    return result;
+}
+
+QJsonObject Host::audioCacheClear() {
+    if (!m_audioCacheStore) {
+        return {{"available", false}, {"removedCount", 0}, {"freedBytes", 0}};
+    }
+    const auto removal = m_audioCacheStore->clearAll();
+    emit audioCacheChanged();
+    auto result = removal.toJson();
+    result.insert(QStringLiteral("available"), m_audioCacheStore->isAvailable());
+    result.insert(QStringLiteral("limitMiB"), double(m_audioCacheStore->limitMiB()));
+    return result;
+}
+
+QJsonObject Host::audioCacheSetLimit(qint64 limitMiB) {
+    const qint64 clamped = limitMiB < 0 ? -1 : std::clamp<qint64>(limitMiB, 0, 1048576);
+    setPreference(QStringLiteral("audio-cache-limit-mib"), QString::number(clamped));
+    if (!m_audioCacheStore) {
+        return {{"available", false}, {"limitMiB", double(clamped)}};
+    }
+    const auto stats = m_audioCacheStore->setLimitMiB(clamped);
+    emit audioCacheChanged();
+    auto result = stats.toJson();
+    result.insert(QStringLiteral("available"), stats.available);
+    return result;
 }
 
 QString Host::cacheAccountScope(const QString &service) const {
@@ -2216,6 +2355,8 @@ void Host::shutdown() {
         platformMediaInfo({}, {}, {}, {});
     }
     audio.reset();
+    m_audioCacheProxy.reset();
+    m_audioCacheStore.reset();
     disconnect(&child, nullptr, this, nullptr);
     child.closeWriteChannel();
     if (child.state() != BridgeProcess::NotRunning) {

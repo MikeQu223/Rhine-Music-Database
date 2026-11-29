@@ -256,9 +256,8 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
         }
     };
     useGroup("top");
-    const double controlsOpacity = lyricTarget
-                                        ? std::clamp(s["lyricsControlsOpacity"].toDouble(1.), 0., 1.)
-                                        : 1.;
+    const double controlsOpacity =
+        lyricTarget ? std::clamp(s["lyricsControlsOpacity"].toDouble(1.), 0., 1.) : 1.;
     const double controlsOffset = lyricTarget ? s["lyricsControlsOffset"].toDouble(0.) : 0.;
     const auto smooth = [](double value) {
         const double clamped = std::clamp(value, 0., 1.);
@@ -323,9 +322,12 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
         }
         return label;
     }();
+    const bool cachedHit = current && !model.local && s["playerCachedPlayback"].toBool();
+    const auto qualityDisplay =
+        cachedHit && !quality.isEmpty() ? quality + QStringLiteral(" · 本地") : quality;
     c.text(playbackState, 24, statusTop, 8, 180, "regular", c.muted);
     c.rightText("STEREO", 376, statusTop, 8, "regular", c.muted);
-    c.rightText(quality, 320, statusTop, 8, "regular", c.amber);
+    c.rightText(qualityDisplay, 320, statusTop, 8, "regular", c.amber);
     c.restore();
 
     // 歌词模式端点：封面、标题与歌手移动到顶部；专辑和状态信息淡出。
@@ -341,7 +343,7 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
         }
         c.text(model.title, 80, layout.infoTop + 4., 17, 252, "demibold", c.ink);
         c.text(model.artist, 80, layout.infoTop + 28., 11, 252, "regular", c.muted);
-            c.icon(liked.toBool() ? "heart-filled" : "heart", 345, layout.infoTop + 1., 22,
+        c.icon(liked.toBool() ? "heart-filled" : "heart", 345, layout.infoTop + 1., 22,
                liked.toBool() ? c.amber : c.ink);
         if (infoIn > .5) {
             for (const auto &action : model.primaryActions) {
@@ -451,8 +453,7 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
             }
         };
         const bool commentsAvailable = s["commentsAvailable"].toBool();
-        utility(0, "歌词", "歌词", "player:lyrics", current,
-                lyricProgress > .01 ? c.amber : utilityInk);
+        utility(0, "歌词", "歌词", "player:lyrics", current, lyricProgress > .01 ? c.amber : utilityInk);
         utility(1, "评论", "评论", "music:comments", commentsAvailable, utilityInk);
         QString modeTitle = "顺序";
         QString modeLabel = "顺序播放";
@@ -780,6 +781,131 @@ double ResponsiveHudLayout::queue(ResponsiveHudCanvas &c, bool newScope, const Q
     return std::max(y + m_scroll + 20,
                     409. + std::max(0, int(m_queue.tracks.size()) - 1) * 68. + c.contentBottom - 158);
 }
+
+/** 移动端本地音频缓存管理页：延续播放队列布局，支持查看大小、音质与多选删除。 */
+double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
+    double y = 158 - m_scroll;
+    c.fill({20, y, 353, 106}, c.surface);
+    c.border({20, y, 353, 106}, c.line);
+    c.fill({20, y, 2, 106}, c.amber);
+    c.text("LOCAL AUDIO CACHE / 占用概览", 34, y + 14, 9, 325, "regular", c.muted);
+    c.text(AudioCacheCard::formatBytes(m_audioCache.totalBytes) + "  /  " +
+               AudioCacheCard::formatLimit(m_audioCache.limitMiB),
+           34, y + 34, 18, 325, "demibold");
+    c.fill({34, y + 66, 325, 3}, c.line);
+    if (m_audioCache.limitMiB > 0 && m_audioCache.totalBytes > 0) {
+        const double ratio = std::clamp(
+            double(m_audioCache.totalBytes) / (double(m_audioCache.limitMiB) * 1024.0 * 1024.0), 0.0, 1.0);
+        c.fill({34, y + 66, std::max(3.0, 325.0 * ratio), 3}, c.amber);
+    } else if (m_audioCache.limitMiB < 0 && m_audioCache.totalBytes > 0) {
+        c.fill({34, y + 66, 325, 3}, c.amber);
+    }
+    const QString summaryNote =
+        m_audioCache.limitMiB == 0
+            ? QStringLiteral("已关闭自动缓存 · 仍可管理已有缓存")
+            : QStringLiteral("已缓存 %1 首 · 命中时优先本地离线播放").arg(m_audioCache.entries.size());
+    c.text(summaryNote, 34, y + 78, 10, 325, "regular", c.muted);
+    y += 124;
+
+    c.text("CACHE LIMIT / 缓存上限", 20, y, 9, 353, "regular", c.muted);
+    y += 22;
+    const QVector<QPair<qint64, QString>> limits{
+        {0, QStringLiteral("关闭")},     {512, QStringLiteral("512 MiB")}, {1024, QStringLiteral("1 GiB")},
+        {2048, QStringLiteral("2 GiB")}, {4096, QStringLiteral("4 GiB")},  {-1, QStringLiteral("不限制")},
+    };
+    for (int index = 0; index < limits.size(); ++index) {
+        const double chipX = 20 + (index % 3) * 121.;
+        const double chipY = y + (index / 3) * 44.;
+        c.chip({chipX, chipY, 111, 36}, limits[index].second,
+               "audio-cache:limit:" + QString::number(limits[index].first),
+               m_audioCache.limitMiB == limits[index].first);
+    }
+    y += 96;
+
+    int selectedCount = 0;
+    qint64 selectedBytes = 0;
+    for (const auto &value : m_audioCache.entries) {
+        const auto obj = value.toObject();
+        if (m_audioCache.selectedKeys.contains(obj["cacheKey"].toString())) {
+            ++selectedCount;
+            selectedBytes += obj["sizeBytes"].toInteger();
+        }
+    }
+    const bool allSelected = !m_audioCache.entries.isEmpty() && selectedCount == m_audioCache.entries.size();
+    c.section(y, selectedCount > 0 ? QStringLiteral("已选 %1 首 · %2")
+                                         .arg(selectedCount)
+                                         .arg(AudioCacheCard::formatBytes(selectedBytes))
+                                   : QStringLiteral("已缓存曲目  %1").arg(m_audioCache.entries.size()));
+    y += 42;
+    if (!m_audioCache.entries.isEmpty()) {
+        c.button({20, y, 110, 44}, allSelected ? "取消全选" : "全选", "audio-cache:select-all");
+        c.button({138, y, 132, 44},
+                 selectedCount > 0 ? QStringLiteral("删除选中 (%1)").arg(selectedCount)
+                                   : QStringLiteral("删除选中"),
+                 selectedCount > 0 ? QStringLiteral("audio-cache:delete-selected") : QString(),
+                 selectedCount > 0);
+        c.button({278, y, 95, 44}, "清空", "audio-cache:clear");
+        y += 56;
+    }
+
+    const auto [first, last] = c.visibleRows(y, 72, int(m_audioCache.entries.size()));
+    for (int index = first; index < last; ++index) {
+        const auto entry = m_audioCache.entries.at(index).toObject();
+        const auto cacheKey = entry["cacheKey"].toString();
+        const bool selected = m_audioCache.selectedKeys.contains(cacheKey);
+        const double top = y + index * 72.;
+        if (selected) {
+            c.fill({20, top, 353, 68}, c.raised);
+            c.fill({20, top, 3, 68}, c.amber);
+        }
+        const QRectF checkRect(28, top + 25, 18, 18);
+        if (selected) {
+            c.fill(checkRect, c.ink);
+            c.centered("✓", checkRect.center().x(), checkRect.center().y(), 11, "demibold", c.paper);
+        } else {
+            c.border(checkRect, c.muted);
+        }
+        const auto coverUrl = entry["cover"].toString();
+        const auto cover = m_audioCache.image ? m_audioCache.image(coverUrl) : coverUrl;
+        const QRectF art(56, top + 12, 44, 44);
+        c.fill(art, c.raised);
+        if (!cover.isEmpty()) {
+            c.image(cover, art);
+        }
+        c.border(art, c.line);
+        const auto provider = entry["provider"].toString();
+        const auto qualityId = entry["quality"].toString();
+        auto qualityName =
+            m_audioCache.qualityLabel ? m_audioCache.qualityLabel(provider, qualityId) : qualityId;
+        const auto fmt = entry["format"].toString().toUpper();
+        if (!fmt.isEmpty() && !qualityName.contains(fmt, Qt::CaseInsensitive)) {
+            qualityName += " · " + fmt;
+        }
+        const auto title = entry["title"].toString("未知曲目");
+        const auto artist = entry["artist"].toString();
+        const auto sizeText = AudioCacheCard::formatBytes(entry["sizeBytes"].toInteger());
+        c.text(title, 110, top + 12, 14, 214, selected ? "demibold" : "regular");
+        c.text(artist + " · " + qualityName, 110, top + 36, 10, 152, "regular", c.muted);
+        c.rightText(sizeText, 326, top + 36, 10, "regular", c.ink);
+        c.hit({20, top, 308, 68}, "audio-cache:toggle:" + QString::number(index),
+              (selected ? "取消选择 " : "选择 ") + title);
+        c.centered("×", 351, top + 34, 15, "regular", c.muted);
+        c.hit({329, top + 12, 44, 44}, "audio-cache:delete:" + QString::number(index), "删除缓存 " + title);
+        c.fill({20, top + 71, 353, .6}, c.line);
+    }
+    y += m_audioCache.entries.size() * 72.;
+    if (m_audioCache.loading && m_audioCache.entries.isEmpty()) {
+        c.text("正在读取本地音频缓存…", 20, y + 20, 15, 353);
+        y += 60;
+    } else if (m_audioCache.entries.isEmpty()) {
+        c.text("暂无本地音频缓存", 20, y + 20, 16, 353, "demibold");
+        y = c.paragraph("播放远程歌曲时会自动边下边播并缓存到本地。", 20, y + 50, 12, 353, c.muted) + 20;
+    }
+    if (!m_audioCache.status.isEmpty()) {
+        y = c.paragraph(m_audioCache.status, 20, y + 12, 11, 353, c.muted) + 16;
+    }
+    return y + m_scroll + 24;
+}
 double ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &s) {
     double y = 130 - m_scroll;
     c.fill({20, y, 353, 96}, c.surface);
@@ -1018,8 +1144,7 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
     y += 26;
     if (installed.isEmpty()) {
         c.text("尚未安装插件", 20, y + 4, 14, 353, "demibold");
-        c.paragraph("可从上方市场安装插件。", 20, y + 28, 10, 353, muted, "regular",
-                    2);
+        c.paragraph("可从上方市场安装插件。", 20, y + 28, 10, 353, muted, "regular", 2);
         y += 76;
     }
     for (const auto &value : installed) {
@@ -1028,12 +1153,11 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
         const bool enabled = entry["enabled"].toBool();
         const bool userInstalled = entry["userInstalled"].toBool();
         c.text(entry["name"].toString(id), 20, y + 10, 14, 250, "demibold");
-        const auto state = enabled ? QStringLiteral("已启用") :
-                           entry["compatibilityProblem"].toString().isEmpty() ?
-                               QStringLiteral("已禁用") : QStringLiteral("暂停加载");
+        const auto state = enabled                                              ? QStringLiteral("已启用")
+                           : entry["compatibilityProblem"].toString().isEmpty() ? QStringLiteral("已禁用")
+                                                                                : QStringLiteral("暂停加载");
         c.rightText(state, 373, y + 10, 9, "regular", enabled ? c.ink : muted);
-        c.fill({373 - c.measure(state, 9) - 11, y + 14, 5, 5},
-               enabled ? c.amber : muted);
+        c.fill({373 - c.measure(state, 9) - 11, y + 14, 5, 5}, enabled ? c.amber : muted);
         c.text(id + " / " + entry["version"].toString() + " / " + entry["publisher"].toString(), 20, y + 31,
                9, 340, "regular", muted);
         if (userInstalled) {
@@ -1074,8 +1198,8 @@ double ResponsiveHudLayout::pluginInstallPage(ResponsiveHudCanvas &c, const QJso
     for (const auto &line : s["pluginInstallLines"].toArray()) {
         y = c.paragraph(line.toString(), 20, y, 13, 353, c.ink, "regular", 4) + 13;
     }
-    const auto label = preview["willEnable"].toBool() ? QStringLiteral("确认安装并启用") :
-                                                       QStringLiteral("确认安装");
+    const auto label =
+        preview["willEnable"].toBool() ? QStringLiteral("确认安装并启用") : QStringLiteral("确认安装");
     c.button({20, y + 6, 172, 44}, label, "plugin:confirm-install", true);
     c.button({201, y + 6, 172, 44}, "取消", "close-modal");
     return y + m_scroll + 70;

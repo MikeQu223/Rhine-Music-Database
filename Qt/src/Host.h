@@ -65,7 +65,9 @@ class Host : public QObject {
     QString importPluginPackage(const QUrl &url);
     void confirmPluginInstall();
     void cancelPluginInstall();
-    bool pluginInstallPending() const { return bool(m_pluginStaging); }
+    bool pluginInstallPending() const {
+        return bool(m_pluginStaging);
+    }
     QJsonObject pluginCatalog() const;
     void reloadPlugins();
     // v2 凭据封装：按 provider 隔离 cookie 与 secretState；旧扁平 jar 在加载时迁移。
@@ -80,12 +82,16 @@ class Host : public QObject {
                                    const QString &coverUrl = {});
     Q_INVOKABLE bool mediaLoad(QString url, bool alternative = false, double position = 0,
                                bool paused = false);
+    bool mediaLoadWithCache(QString url, bool alternative, double position, bool paused,
+                            AudioPlayer::CacheOptions cacheOptions);
+    bool isStreamingAudioCacheActive() const;
     Q_INVOKABLE void mediaControl(QString action, double value = 0);
     Q_INVOKABLE QVariantMap mediaState() const;
     bool isMusicPlaybackRequested() const;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void setAppleTransitionPreparation(AppleTransitionPreparation preparation);
-    bool prepareAppleTransition(const QUrl &next, bool alternative);
+    bool prepareAppleTransition(const QUrl &next, bool alternative,
+                                AudioPlayer::CacheOptions nextCacheOptions = {});
     void cancelAppleTransition();
 #endif
     Q_INVOKABLE void copy(QString text);
@@ -108,6 +114,12 @@ class Host : public QObject {
     QString writeStoragePreference(const QString &key, const QString &value);
     void forgetPreference(const QString &key);
     CacheManager *cacheManager() const;
+    std::shared_ptr<AudioCacheStore> audioCacheStore() const;
+    LocalAudioCacheProxy *audioCacheProxy() const;
+    QJsonObject audioCacheList() const;
+    QJsonObject audioCacheDelete(const QStringList &keys);
+    QJsonObject audioCacheClear();
+    QJsonObject audioCacheSetLimit(qint64 limitMiB);
     QString cacheAccountScope(const QString &service) const;
     QString cacheVariant(const QString &service) const;
     QByteArray cacheScopeIdentity(const QString &service) const;
@@ -159,6 +171,7 @@ class Host : public QObject {
     void appleTransitionCommitted();
 #endif
     void audioSpectrumChanged(QJsonArray levels);
+    void audioCacheChanged();
     void playbackDiagnostic(QString event, QJsonObject values);
     void invalidated();
     void pluginsReloaded();
@@ -206,6 +219,8 @@ class Host : public QObject {
     void refreshMediaCover();
     int metadataRevision = 0;
     std::unique_ptr<CacheManager> m_cacheManager;
+    std::shared_ptr<AudioCacheStore> m_audioCacheStore;
+    std::unique_ptr<LocalAudioCacheProxy> m_audioCacheProxy;
     quint64 imageCacheGeneration = 0;
     mutable qint64 lastMediaUpdate = 0;
     QNetworkAccessManager network;
@@ -274,6 +289,7 @@ class Host : public QObject {
     void pump();
     void dispatchRequest(const QString &key);
     void clearLegacyMetadata(StorageCoordinator::Completion done);
+    void ensureAudioPlayer();
     void recordPlaybackDiagnostic(const QString &event, const QJsonObject &values);
     void send(QString key);
     void finish(QString key, QJsonObject response, QString error = {});

@@ -88,8 +88,7 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
         for (const auto &value : registry.variants(id)) {
             const auto variant = value.toObject()["id"].toString();
             if (!variant.isEmpty()) {
-                identityNames[id + "-" + variant] =
-                    host->preference("welcome-name-" + id + "-" + variant);
+                identityNames[id + "-" + variant] = host->preference("welcome-name-" + id + "-" + variant);
             }
         }
     }
@@ -99,8 +98,8 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
     }
     // 本地库即便在内嵌模式下也保留对象（渲染投影可能读它的行），但强制离线/惰性：
     // 第二个参数为 true 时它不扫描目录、不建监听。
-    local = std::make_unique<LocalMusicLibrary>(
-        QString(), host->offline || host->renderOnly || !PlatformFeatures::LocalMusic);
+    local = std::make_unique<LocalMusicLibrary>(QString(), host->offline || host->renderOnly ||
+                                                               !PlatformFeatures::LocalMusic);
     connect(local.get(), &LocalMusicLibrary::changed, this, [this] {
         if (isLocal()) {
             refreshLocal();
@@ -256,13 +255,74 @@ void MusicLibrary::storageStats(StorageCoordinator::Completion done) {
     m_storage.stats(std::move(done));
 }
 
+void MusicLibrary::loadAudioCache(std::function<void(QJsonObject)> done) {
+    if (auto *connection = host->playbackConnection()) {
+        connection->request(QStringLiteral("audioCache.list"), {},
+                            [done = std::move(done)](QJsonObject response, QString error) {
+                                if (!error.isEmpty()) {
+                                    done({{"available", false}, {"error", error}, {"entries", QJsonArray{}}});
+                                    return;
+                                }
+                                done(response);
+                            });
+        return;
+    }
+    done(host->audioCacheList());
+}
+
+void MusicLibrary::deleteAudioCache(const QStringList &keys, std::function<void(QJsonObject)> done) {
+    if (auto *connection = host->playbackConnection()) {
+        QJsonArray array;
+        for (const auto &key : keys) {
+            array.append(key);
+        }
+        connection->request(QStringLiteral("audioCache.delete"), {{"keys", array}},
+                            [done = std::move(done)](QJsonObject response, QString error) {
+                                if (!error.isEmpty()) {
+                                    done({{"available", false}, {"error", error}});
+                                    return;
+                                }
+                                done(response);
+                            });
+        return;
+    }
+    done(host->audioCacheDelete(keys));
+}
+
+void MusicLibrary::clearAudioCache(std::function<void(QJsonObject)> done) {
+    if (auto *connection = host->playbackConnection()) {
+        connection->request(QStringLiteral("audioCache.clear"), {},
+                            [done = std::move(done)](QJsonObject response, QString error) {
+                                if (!error.isEmpty()) {
+                                    done({{"available", false}, {"error", error}});
+                                    return;
+                                }
+                                done(response);
+                            });
+        return;
+    }
+    done(host->audioCacheClear());
+}
+
+void MusicLibrary::setAudioCacheLimit(qint64 limitMiB, std::function<void(QJsonObject)> done) {
+    if (auto *connection = host->playbackConnection()) {
+        connection->request(QStringLiteral("audioCache.setLimit"), {{"limitMiB", double(limitMiB)}},
+                            [done = std::move(done)](QJsonObject response, QString error) {
+                                if (!error.isEmpty()) {
+                                    done({{"available", false}, {"error", error}});
+                                    return;
+                                }
+                                done(response);
+                            });
+        return;
+    }
+    done(host->audioCacheSetLimit(limitMiB));
+}
+
 void MusicLibrary::registerRenderCache(RenderCacheStorage &cache) {
-    m_storage.addCacheOperation([&cache](StorageCoordinator::Completion done) {
-        done(cache.scheduleClear());
-    });
-    m_storage.addStatsOperation([&cache](StorageCoordinator::Completion done) {
-        done(cache.stats());
-    });
+    m_storage.addCacheOperation(
+        [&cache](StorageCoordinator::Completion done) { done(cache.scheduleClear()); });
+    m_storage.addStatsOperation([&cache](StorageCoordinator::Completion done) { done(cache.stats()); });
 }
 
 void MusicLibrary::clearHistory(StorageCoordinator::Completion done) {
@@ -817,8 +877,8 @@ void MusicLibrary::showSource(int lane) {
 
 /** 串行读回当前远程个人库，清理旧缓存与分页游标。 */
 void MusicLibrary::refreshPersonal(int lane) {
-    if (isLocal() || isSiren() || uid.isEmpty() || lane < 1 || lane >= 5 || personalLoading ||
-        writeLoading || accountLoading) {
+    if (isLocal() || isSiren() || uid.isEmpty() || lane < 1 || lane >= 5 || personalLoading || writeLoading ||
+        accountLoading) {
         return;
     }
     host->invalidateMetadata();

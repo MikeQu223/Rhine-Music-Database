@@ -61,6 +61,10 @@ class MusicLibrary : public QObject {
     bool openSirenAllSongs();
     void clearCaches(StorageCoordinator::Completion done);
     void storageStats(StorageCoordinator::Completion done);
+    void loadAudioCache(std::function<void(QJsonObject)> done);
+    void deleteAudioCache(const QStringList &keys, std::function<void(QJsonObject)> done);
+    void clearAudioCache(std::function<void(QJsonObject)> done);
+    void setAudioCacheLimit(qint64 limitMiB, std::function<void(QJsonObject)> done);
     void registerRenderCache(RenderCacheStorage &cache);
     void clearHistory(StorageCoordinator::Completion done);
     void searchLocal(QString text, QString kind = {});

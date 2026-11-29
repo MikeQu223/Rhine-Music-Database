@@ -129,7 +129,7 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
 #if RHINE_SENTRY
     connect(&m_host, &Host::preferenceChanged, this, [](const QString &key, const QString &value) {
         if (key == QLatin1String(RhineSentry::ConsentKey) &&
-                value == QLatin1String(RhineSentry::DisabledPreference)) {
+            value == QLatin1String(RhineSentry::DisabledPreference)) {
             RhineSentry::revoke();
         }
     });
@@ -466,6 +466,21 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         result["items"] = QJsonArray{
             StorageCoordinator::result("search-history", failure.isEmpty() ? "cleared" : "failed", failure),
             m_player.clearPlayHistory()};
+    } else if (method == "audioCache.list") {
+        result = m_host.audioCacheList();
+    } else if (method == "audioCache.delete") {
+        QStringList keys;
+        for (const auto &value : arguments["keys"].toArray()) {
+            const auto key = value.toString();
+            if (!key.isEmpty()) {
+                keys.append(key);
+            }
+        }
+        result = m_host.audioCacheDelete(keys);
+    } else if (method == "audioCache.clear") {
+        result = m_host.audioCacheClear();
+    } else if (method == "audioCache.setLimit") {
+        result = m_host.audioCacheSetLimit(arguments["limitMiB"].toInteger(AudioCacheStore::DefaultLimitMiB));
     } else if (method == "host.request") {
         QPointer<QLocalSocket> target(socket);
         m_host.requestJson(arguments["route"].toString(), arguments["values"].toObject(),

@@ -2,6 +2,7 @@
 #include "fg/FgConfig.h"
 #include "GraphicsBackend.h"
 #include "NativeHud.h"
+#include "AudioCacheCard.h"
 #include "UiSoundFeedback.h"
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
@@ -43,8 +44,8 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             connect(music, &MusicLibrary::musicIdentityRequested, m_uiSounds, [this](const QString &key) {
                 // 场景和移动列表都在原有选择流程发布唱片身份，重绘和指针位移无需查询音效。
                 const auto &selectionFrame = m_music->frame;
-                const bool inArchive = modal.isEmpty() && !lyricsMode && !commentsMode && !m_music->directoryInfo &&
-                                       selectionFrame.value("mode") == "archive" &&
+                const bool inArchive = modal.isEmpty() && !lyricsMode && !commentsMode &&
+                                       !m_music->directoryInfo && selectionFrame.value("mode") == "archive" &&
                                        !selectionFrame.value("viewer").toBool() && !m_music->wantsSongDetails;
                 m_uiSounds->observeSelection(key, inArchive);
             });
@@ -70,15 +71,15 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         // Host 已在系统配色变化时唤醒引擎；在下一帧前更新 HUD 和场景，避免复用旧主题的冻结帧。
         connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
                 [this](Qt::ColorScheme scheme) {
-            const bool systemDark = scheme == Qt::ColorScheme::Dark;
-            if (themeMode != "system" || dark == systemDark) {
-                return;
-            }
-            dark = systemDark;
-            if (m_scene.theme) {
-                m_scene.theme(dark);
-            }
-        });
+                    const bool systemDark = scheme == Qt::ColorScheme::Dark;
+                    if (themeMode != "system" || dark == systemDark) {
+                        return;
+                    }
+                    dark = systemDark;
+                    if (m_scene.theme) {
+                        m_scene.theme(dark);
+                    }
+                });
     }
     reduced = host->preference("motion") == "reduced";
     startupAnimation = host->preference("startup-animation") == "on";
@@ -95,20 +96,22 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
     discRotation = PlatformFeatures::discRotationAvailable() && host->preference("disc-rotation") == "on";
     m_boxedPlayButton = host->preference("play-button-style") == "boxed";
     const auto *textScaleSetting = SettingsSchema::find("text-scale");
-    m_interfaceScale = PlatformFeatures::textScaleAvailable()
-                           ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
-                           : 1.;
-    connect(host, &Host::preferenceChanged, this, [this, textScaleSetting](const QString &key,
-                                                                          const QString &value) {
-        if (key == "play-button-style") {
-            m_boxedPlayButton = value == "boxed";
-        } else if (key == textScaleSetting->binding.preferenceKey &&
-                   PlatformFeatures::textScaleAvailable()) {
-            const auto percent = SettingsSchema::normalize(*textScaleSetting, settingsContext(), value).toInt();
-            m_interfaceScale = percent / 100.;
-            m_host->invalidate();
-        }
-    });
+    m_interfaceScale =
+        PlatformFeatures::textScaleAvailable()
+            ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
+            : 1.;
+    connect(host, &Host::preferenceChanged, this,
+            [this, textScaleSetting](const QString &key, const QString &value) {
+                if (key == "play-button-style") {
+                    m_boxedPlayButton = value == "boxed";
+                } else if (key == textScaleSetting->binding.preferenceKey &&
+                           PlatformFeatures::textScaleAvailable()) {
+                    const auto percent =
+                        SettingsSchema::normalize(*textScaleSetting, settingsContext(), value).toInt();
+                    m_interfaceScale = percent / 100.;
+                    m_host->invalidate();
+                }
+            });
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
     bool hasMaskStrength = false;
@@ -1063,6 +1066,10 @@ void NativeHud::action(QString value) {
         applyShortcutAction(value);
         return;
     }
+    if (value.startsWith("audio-cache:")) {
+        applyAudioCacheAction(value);
+        return;
+    }
     if (value.startsWith("setting:")) {
         // Schema 控件使用 setting:<id>:<value> 写入；旧版动作字符串仍由各自分支处理。
         const auto rest = value.mid(8);
@@ -1113,8 +1120,8 @@ void NativeHud::action(QString value) {
             for (const auto &item : items) {
                 const auto result = item.toObject();
                 deferred |= result["status"] == "deferred";
-                releasedBytes += result["removedFileBytes"].toInteger() +
-                                 result["releasedFileBytes"].toInteger();
+                releasedBytes +=
+                    result["removedFileBytes"].toInteger() + result["releasedFileBytes"].toInteger();
                 if (result["status"] == "failed" || result["status"] == "unavailable") {
                     errors.append(result["error"].toString(result["category"].toString()));
                 }
@@ -1124,7 +1131,8 @@ void NativeHud::action(QString value) {
             } else if (deferred) {
                 owner->cacheMessage = QStringLiteral("已清理，重启后清渲染缓存");
             } else if (releasedBytes > 0) {
-                owner->cacheMessage = QStringLiteral("已释放 %1 MiB").arg(releasedBytes / 1048576., 0, 'f', 1);
+                owner->cacheMessage =
+                    QStringLiteral("已释放 %1 MiB").arg(releasedBytes / 1048576., 0, 'f', 1);
             } else {
                 owner->cacheMessage = QStringLiteral("已清除");
             }
@@ -1264,8 +1272,9 @@ void NativeHud::action(QString value) {
             return;
         }
         const auto error = m_host->setPluginEnabled(id, !enabled);
-        pluginManagerMessage = !error.isEmpty() ? error :
-                               enabled ? QStringLiteral("已禁用插件") : QStringLiteral("已启用插件");
+        pluginManagerMessage = !error.isEmpty() ? error
+                               : enabled        ? QStringLiteral("已禁用插件")
+                                                : QStringLiteral("已启用插件");
         m_host->invalidate();
         return;
     }
@@ -1787,31 +1796,26 @@ void NativeHud::runSentryDiagnostic() {
     m_host->invalidate();
     const bool debugMode = m_host->preference("debug-mode") == "on";
     RhineSentry::diagnose(
-        !debugMode,
-        [owner = QPointer(this), debugMode](RhineSentry::DiagnosticResult result) {
+        !debugMode, [owner = QPointer(this), debugMode](RhineSentry::DiagnosticResult result) {
             if (!owner) {
                 return;
             }
             owner->sentryDiagnosticBusy = false;
             if (result.connected) {
-                const auto eventNote = result.eventId.isEmpty()
-                                           ? QString()
-                                           : QStringLiteral(" · event_id: ") + result.eventId;
+                const auto eventNote =
+                    result.eventId.isEmpty() ? QString() : QStringLiteral(" · event_id: ") + result.eventId;
                 if (!result.activationError.isEmpty()) {
-                    owner->sentryDiagnosticMessage =
-                        QStringLiteral("连接正常（HTTP %1），但激活失败：%2%3")
-                            .arg(result.statusCode)
-                            .arg(result.activationError, eventNote);
+                    owner->sentryDiagnosticMessage = QStringLiteral("连接正常（HTTP %1），但激活失败：%2%3")
+                                                         .arg(result.statusCode)
+                                                         .arg(result.activationError, eventNote);
                 } else if (result.captureStarted) {
-                    owner->sentryDiagnosticMessage =
-                        QStringLiteral("连接正常（HTTP %1），界面采集已恢复%2")
-                            .arg(result.statusCode)
-                            .arg(eventNote);
+                    owner->sentryDiagnosticMessage = QStringLiteral("连接正常（HTTP %1），界面采集已恢复%2")
+                                                         .arg(result.statusCode)
+                                                         .arg(eventNote);
                 } else if (result.captureActive) {
-                    owner->sentryDiagnosticMessage =
-                        QStringLiteral("连接正常（HTTP %1），界面采集已激活%2")
-                            .arg(result.statusCode)
-                            .arg(eventNote);
+                    owner->sentryDiagnosticMessage = QStringLiteral("连接正常（HTTP %1），界面采集已激活%2")
+                                                         .arg(result.statusCode)
+                                                         .arg(eventNote);
                 } else if (debugMode) {
                     owner->sentryDiagnosticMessage =
                         QStringLiteral("连接正常（HTTP %1），端点已绑定；"
@@ -1819,11 +1823,10 @@ void NativeHud::runSentryDiagnostic() {
                             .arg(result.statusCode)
                             .arg(eventNote);
                 } else {
-                    owner->sentryDiagnosticMessage =
-                        QStringLiteral("连接正常（HTTP %1），端点已绑定；"
-                                       "请重启应用后启用采集%2")
-                            .arg(result.statusCode)
-                            .arg(eventNote);
+                    owner->sentryDiagnosticMessage = QStringLiteral("连接正常（HTTP %1），端点已绑定；"
+                                                                    "请重启应用后启用采集%2")
+                                                         .arg(result.statusCode)
+                                                         .arg(eventNote);
                 }
             } else {
                 auto detail = result.error;
@@ -1873,6 +1876,12 @@ void NativeHud::key(QString value, bool command) {
                                                      DesktopLyricsViewportBottom - DesktopLyricsViewportTop);
         return;
     }
+    if (modal == "audio-cache" && !closing && (value == "ArrowDown" || value == "ArrowUp")) {
+        const int step = value == "ArrowDown" ? 1 : -1;
+        audioCacheOffset = std::clamp(audioCacheOffset + step, 0,
+                                      AudioCacheCard::maximumOffset(int(audioCacheEntries.size())));
+        return;
+    }
     if (value == "Enter" && command) {
         m_music->play();
         return;
@@ -1886,6 +1895,8 @@ void NativeHud::key(QString value, bool command) {
             action("shortcuts:back");
         } else if (modal == "desktop-lyrics") {
             action("desktop-lyrics:back");
+        } else if (modal == "audio-cache") {
+            action("audio-cache:back");
 #ifdef Q_OS_MACOS
         } else if (modal == "menu-bar-lyrics") {
             action("menu-bar-lyrics:back");
@@ -1947,9 +1958,8 @@ bool NativeHud::animating(double time) const {
     const bool adaptiveColors = m_lyricsColorStart >= 0 && time - m_lyricsColorStart < .34;
     // 播放键变形期间保持出帧，否则引擎休眠会让图标停在半变形状态。
     const bool playMorphing = m_playMorphStart >= 0 && time - m_playMorphStart < PlayMorphDuration;
-    if (!motion.finished() || !m_playerModeMotion.finished() || !m_lyricsControlsMotion.finished() || lyrics ||
-        adaptiveColors || trackList || playMorphing ||
-        closing || time - m_resultStart < 0.5) {
+    if (!motion.finished() || !m_playerModeMotion.finished() || !m_lyricsControlsMotion.finished() ||
+        lyrics || adaptiveColors || trackList || playMorphing || closing || time - m_resultStart < 0.5) {
         return true;
     }
     return std::any_of(m_rolling.cbegin(), m_rolling.cend(),

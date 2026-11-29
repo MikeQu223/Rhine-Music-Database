@@ -12,9 +12,14 @@
 #include <QVariantMap>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include "HttpAudioStream.h"
+#include "AudioCacheDevice.h"
+#include "AudioCacheSession.h"
 #include "AudioSpectrum.h"
 #include "AudioPcmOutput.h"
+#include "LocalAudioCacheProxy.h"
+#include "storage/AudioCacheStore.h"
 
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
 class AppleAudioPlayer;
@@ -24,26 +29,38 @@ class WindowsTransitionPlayer;
 using NativeTransitionPlayer = WindowsTransitionPlayer;
 #endif
 
+struct AudioPlayerCacheOptions {
+    bool allowCache = false;
+    AudioCacheMeta meta;
+    AudioCachePin pin;
+};
+
 // 在线模式只接收锁定上游的播放链接；本地模式只接收文件 URL
 class AudioPlayer {
   public:
+    using CacheOptions = AudioPlayerCacheOptions;
+
     explicit AudioPlayer(std::function<void()> changed = {}, bool allowSmartPlayback = true);
     ~AudioPlayer();
+    void setAudioCache(std::shared_ptr<AudioCacheStore> store, LocalAudioCacheProxy *proxy);
     bool load(QString input, bool offline, bool alternative = false, QString provider = {},
-              double position = 0, bool paused = false);
+              double position = 0, bool paused = false, CacheOptions cacheOptions = {});
     void control(QString action, double value = 0);
     QVariantMap state() const;
     bool isPlaybackRequested() const {
         return playbackRequested;
     }
+    bool isStreamingCacheActive() const;
     QJsonObject diagnosticState() const;
     void enableDiagnostics(bool enabled);
     void enableSpectrum(bool enabled);
     void setOutputPolicy(AudioOutputFormat::Policy policy);
     std::function<void(QJsonArray)> spectrumChanged;
     std::function<void(const QString &, const QJsonObject &)> diagnosticEvent;
+    std::function<void(AudioCacheEntry)> audioCacheCommitted;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
-    bool prepareAppleTransition(const QUrl &next, bool offline, bool alternative, const QString &provider);
+    bool prepareAppleTransition(const QUrl &next, bool offline, bool alternative, const QString &provider,
+                                CacheOptions nextCacheOptions = {});
     void cancelAppleTransition();
     std::function<void()> appleTransitionCommitted;
 #endif
@@ -71,7 +88,21 @@ class AudioPlayer {
     std::unique_ptr<QMediaPlayer> player;
     std::unique_ptr<QAudioBufferOutput> decodedOutput;
     std::unique_ptr<HttpAudioStream> stream;
-    void startMediaSource(const QUrl &url);
+    std::shared_ptr<AudioCacheStore> audioCacheStore;
+    LocalAudioCacheProxy *audioCacheProxy = nullptr;
+    std::shared_ptr<AudioCacheSession> cacheSession;
+    std::unique_ptr<AudioCacheDevice> cacheDevice;
+    QString cacheProxyToken;
+    AudioCachePin activeCachePin;
+    struct PersistTaskGuard {
+        std::mutex mutex;
+        bool cancelled = false;
+        QObject *receiver = nullptr;
+        AudioPlayer *player = nullptr;
+    };
+    std::shared_ptr<PersistTaskGuard> persistGuard;
+    void releaseAudioCacheSession();
+    void startMediaSource(const QUrl &url, const CacheOptions &cacheOptions = {});
     void releasePlayer();
     bool diagnosticsEnabled = false;
     QMetaObject::Connection decoderConnection;
@@ -135,7 +166,7 @@ class AudioPlayer {
     std::unique_ptr<AppleTransition> appleTransition;
     AudioOutputFormat::SystemFormat appleSystemFormat;
     void closeApplePlayback();
-    bool startApplePlayback(const QUrl &source, bool paused);
+    bool startApplePlayback(const QUrl &source, bool paused, CacheOptions cacheOptions = {});
     void checkApplePlayback();
     bool isApplePlaybackStoppedAtEnd() const;
     void resetAppleTransitionSchedule();

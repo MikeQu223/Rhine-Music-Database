@@ -193,8 +193,8 @@ void NativeHud::blurText(QString value, double x, double y, double size, QString
         return;
     }
     const auto scale = textScale();
-    op({"blur-text", value, x, y, size * scale, weight, tracking * scale,
-        color.isEmpty() ? ink() : color, radius});
+    op({"blur-text", value, x, y, size * scale, weight, tracking * scale, color.isEmpty() ? ink() : color,
+        radius});
 }
 void NativeHud::aligned(QString value, double x, double y, double size, QString weight, double tracking) {
     if (m_contentSink) {
@@ -258,9 +258,8 @@ void NativeHud::rollingText(QString key, QString value, double x, double y, doub
                             double tracking, bool numeric) {
     const auto scale = textScale();
     const auto result = m_rolling[key].render(
-        value, x, y, size * scale, weight, tracking * scale, lastTime,
-        !reduced && frame["mode"] == "archive", numeric, ink(),
-        [this](const QString &text, double size, const QString &weight, double tracking) {
+        value, x, y, size * scale, weight, tracking * scale, lastTime, !reduced && frame["mode"] == "archive",
+        numeric, ink(), [this](const QString &text, double size, const QString &weight, double tracking) {
             return m_glyphs->widthAtSize(text, size, weight, tracking);
         });
     for (const auto &command : result) {
@@ -335,8 +334,8 @@ void NativeHud::pluginButton(const QString &label, double x, double y, double wi
     if (scale > 1) {
         size = std::min(size, std::max(1., height - 10) / scale);
     }
-    text(fit(label, size, width - 16, "demibold"), x + 8, y + (height - size * scale) / 2 - 4,
-         size, "demibold", 0, color);
+    text(fit(label, size, width - 16, "demibold"), x + 8, y + (height - size * scale) / 2 - 4, size,
+         "demibold", 0, color);
 }
 void NativeHud::control(QString label, double x, double y, double width, QString action) {
     if (m_contentSink) {
@@ -785,6 +784,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["lyricIndex"] = m_music->player.lyrics.index;
     mobile["lyricMessage"] = m_music->player.lyrics.message;
     mobile["playerQuality"] = m_music->player.actualQuality;
+    mobile["playerCachedPlayback"] = m_music->player.cachedPlayback;
     mobile["playerQueueCount"] = m_music->player.queue.size();
     mobile["providerName"] = m_music->providerName();
     mobile["loggedIn"] = !m_music->uid.isEmpty();
@@ -1117,8 +1117,8 @@ void NativeHud::archive(double width) {
         }
         text("TRACK / SELECT", 60, 865, 11);
         const auto number = MusicData::pad(music.libraryIndex() + 1);
-        const auto numberSize = std::min({58., 64. / textScale(),
-                                         58. * 77 / std::max(1., m_glyphs->width(number, 58))});
+        const auto numberSize =
+            std::min({58., 64. / textScale(), 58. * 77 / std::max(1., m_glyphs->width(number, 58))});
         rollingText("music-number", number, 60, 901.2, numberSize, "regular", 0, true);
         text("/", 141, 925, 32, "light");
         text(QString::number(music.libraryTotal()), 172, 932, 22);

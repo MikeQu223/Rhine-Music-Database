@@ -152,6 +152,7 @@ class NativeHud : public QObject {
     int trackOffset = 0;
     int bodyOffset = 0;
     int queueOffset = 0;
+    int audioCacheOffset = 0;
     // 设置沿用原舞台坐标与行高，只在固定标题下滚动内容。
     static constexpr double SettingsViewportTop = 176;
     static constexpr double SettingsViewportBottom = 836;
@@ -162,9 +163,20 @@ class NativeHud : public QObject {
     // 清除缓存后的结果提示；重新打开设置页时清空。
     QString cacheMessage;
     QString storageUsage;
+    QString audioCacheUsage;
+    QJsonArray audioCacheEntries;
+    QSet<QString> audioCacheSelected;
+    qint64 audioCacheTotalBytes = 0;
+    qint64 audioCacheLimitMiB = 2048;
+    bool audioCacheLoading = false;
+    bool audioCacheAvailable = true;
+    QString audioCacheMessage;
     QString sentryDiagnosticMessage;
     bool sentryDiagnosticBusy = false;
     void refreshStorageUsage();
+    void refreshAudioCache();
+    void audioCachePanel(double x, double y, double width);
+    void applyAudioCacheAction(const QString &value);
     void runSentryDiagnostic();
     // 从主设置页进入桌面歌词页时保留原滚动位置。
     double settingsReturnScroll = 0;
@@ -289,6 +301,7 @@ class NativeHud : public QObject {
     DiscoverArtwork *m_savedArtwork = nullptr;
     DiscoverArtwork *m_detailArtwork = nullptr;
     DiscoverArtwork *m_queueArtwork = nullptr;
+    DiscoverArtwork *m_audioCacheArtwork = nullptr;
     QString m_discoverScrollScope;
     std::optional<bool> m_discoverCompactLayout;
     QString m_pendingDiscoverSection;

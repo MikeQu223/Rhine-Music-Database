@@ -1,5 +1,6 @@
 #include <QScopedValueRollback>
 #include "NativeHud.h"
+#include "AudioCacheCard.h"
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
 #endif
@@ -113,8 +114,8 @@ void NativeHud::refreshSettingsLayout() {
     const auto bounds = modalBounds(width);
     const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    const auto model = buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference,
-                                          textScale());
+    const auto model =
+        buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
     const auto layout = SettingsCard::layout(model);
     settingsContentBottom = SettingsViewportTop + layout.contentHeight;
     settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
@@ -128,7 +129,8 @@ void NativeHud::beginSettingEdit(const QString &id) {
     const auto bounds = modalBounds(width);
     const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    auto model = buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    auto model =
+        buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
     const auto layout = SettingsCard::layout(model);
     for (const auto &section : layout.sections) {
         for (const auto &row : section.rows) {
@@ -177,7 +179,8 @@ void NativeHud::cancelSettingEdit() {
 void NativeHud::settingsPanel(double x, double y, double width) {
     const QRectF viewport(x + 40, y + SettingsViewportTop, width - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    auto model = buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    auto model =
+        buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
     if (m_responsive.compact()) {
         m_responsive.setSettings(model);
         for (const auto &section : model.sections) {
@@ -301,9 +304,12 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         op({"fill-path", QString::fromUtf8(AppleMusicIcon), baseInk});
         op({"fill-path", QString::fromUtf8(AppleMusicNote), panel});
         restore();
-        text("CURRENT PROVIDER / 当前平台", card.left() + 74, card.top() + vertical(10), 10, "regular", 0.08, muted);
-        text(m_music->providerName(), card.left() + 74, card.top() + vertical(24), 20, "demibold", -0.02, baseInk);
-        text(m_music->provider.toUpper(), card.left() + 74, card.top() + vertical(52), 10, "regular", 0.07, muted);
+        text("CURRENT PROVIDER / 当前平台", card.left() + 74, card.top() + vertical(10), 10, "regular", 0.08,
+             muted);
+        text(m_music->providerName(), card.left() + 74, card.top() + vertical(24), 20, "demibold", -0.02,
+             baseInk);
+        text(m_music->provider.toUpper(), card.left() + 74, card.top() + vertical(52), 10, "regular", 0.07,
+             muted);
         const auto switchRect = QRectF(card.right() - 126, card.top() + vertical(23), 110, vertical(34));
         actionBlock(switchRect, QStringLiteral("切换平台 ▾"), "provider", QStringLiteral("切换平台"), true);
 
@@ -324,8 +330,8 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         }
         const auto account = QRectF(body.left(), body.top() + vertical(98), 320, vertical(46));
         if (accountAction.isEmpty()) {
-            text(fit(accountLabel, 15, account.width(), "regular"), account.left() + 2, account.top() + vertical(15),
-                 15, "regular", 0, baseInk);
+            text(fit(accountLabel, 15, account.width(), "regular"), account.left() + 2,
+                 account.top() + vertical(15), 15, "regular", 0, baseInk);
         } else {
             actionBlock(account, accountLabel, accountAction, accountLabel);
         }
@@ -452,19 +458,30 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
     }
 
     if (renderer == "storage") {
-        const auto control = QRectF(body.right() - 300, body.top() + vertical(8), 300, vertical(48));
-        text("STORAGE", body.left(), body.top() + vertical(10), 11, "regular", 0.08, muted);
-        text(QStringLiteral("存储与缓存"), body.left(), body.top() + vertical(25), SettingTitleSize, "demibold", -0.01,
-             baseInk);
-        actionBlock(control, QStringLiteral("清除缓存"), "cache:clear", QStringLiteral("清除缓存"));
-        text(cacheMessage.isEmpty() ? storageUsage : cacheMessage, body.left(), body.top() + vertical(72),
-             SettingNoteSize, "regular", 0, muted);
+        const auto localControl = QRectF(body.right() - 300, body.top() + vertical(8), 300, vertical(48));
+        text("LOCAL AUDIO CACHE", body.left(), body.top() + vertical(10), 11, "regular", 0.08, muted);
+        text(QStringLiteral("本地缓存"), body.left(), body.top() + vertical(25), SettingTitleSize, "demibold",
+             -0.01, baseInk);
+        actionBlock(localControl, QStringLiteral("管理本地缓存 ↗"), "audio-cache:open",
+                    QStringLiteral("本地缓存"));
+        text(audioCacheUsage.isEmpty() ? QStringLiteral("远程音频边下边播自动缓存到本地") : audioCacheUsage,
+             body.left(), body.top() + vertical(72), SettingNoteSize, "regular", 0, muted);
         fill(body.left(), body.top() + vertical(100), body.width(), 1, line);
-        const auto historyControl = QRectF(body.right() - 300, body.top() + vertical(110), 300, vertical(48));
+
+        const auto control = QRectF(body.right() - 300, body.top() + vertical(110), 300, vertical(48));
+        text("STORAGE", body.left(), body.top() + vertical(112), 11, "regular", 0.08, muted);
+        text(QStringLiteral("结构化与图片缓存"), body.left(), body.top() + vertical(127), SettingTitleSize,
+             "demibold", -0.01, baseInk);
+        actionBlock(control, QStringLiteral("清除缓存"), "cache:clear", QStringLiteral("清除缓存"));
+        text(cacheMessage.isEmpty() ? storageUsage : cacheMessage, body.left(), body.top() + vertical(174),
+             SettingNoteSize, "regular", 0, muted);
+        fill(body.left(), body.top() + vertical(202), body.width(), 1, line);
+
+        const auto historyControl = QRectF(body.right() - 300, body.top() + vertical(212), 300, vertical(48));
         actionBlock(historyControl, QStringLiteral("清除历史"), "history:clear", QStringLiteral("清除历史"));
-        text(QStringLiteral("搜索与播放历史"), body.left(), body.top() + vertical(124), SettingTitleSize, "regular", 0,
-             baseInk);
-        fill(body.left(), body.top() + vertical(162), body.width(), 1, line);
+        text(QStringLiteral("搜索与播放历史"), body.left(), body.top() + vertical(226), SettingTitleSize,
+             "regular", 0, baseInk);
+        fill(body.left(), body.top() + vertical(264), body.width(), 1, line);
         return;
     }
 
@@ -486,11 +503,11 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         actionBlock(check, m_host->updater.busy() ? QStringLiteral("取消") : QStringLiteral("检查更新"),
                     m_host->updater.busy() ? "update:cancel" : "update:check", QStringLiteral("检查更新"));
         if (!m_host->updater.busy() && m_host->updater.available()) {
-            actionBlock(QRectF(body.left() + 186, body.top() + vertical(112), 210, vertical(46)), QStringLiteral("前往更新 ↗"),
-                        "update:release", QStringLiteral("前往更新"));
+            actionBlock(QRectF(body.left() + 186, body.top() + vertical(112), 210, vertical(46)),
+                        QStringLiteral("前往更新 ↗"), "update:release", QStringLiteral("前往更新"));
         }
-        actionBlock(QRectF(body.right() - 210, body.top() + vertical(112), 210, vertical(46)), QStringLiteral("发布说明 ↗"),
-                    "update:release", QStringLiteral("发布说明"));
+        actionBlock(QRectF(body.right() - 210, body.top() + vertical(112), 210, vertical(46)),
+                    QStringLiteral("发布说明 ↗"), "update:release", QStringLiteral("发布说明"));
         text(QStringLiteral("更新将打开 GitHub 发布页面，请在浏览器中下载并安装。"), body.left(),
              body.top() + vertical(176), SettingNoteSize, "regular", 0, muted);
         return;
@@ -696,12 +713,29 @@ void NativeHud::refreshStorageUsage() {
             return;
         }
         owner->storageUsage = QStringLiteral("结构化磁盘缓存暂不可用");
+        owner->audioCacheUsage = QStringLiteral("本地音频缓存暂不可用");
         for (const auto &item : items) {
             const auto result = item.toObject();
             if (result["category"] == "cache.sqlite" && result["status"] == "available") {
                 owner->storageUsage = QStringLiteral("结构化缓存占用 %1 MiB")
                                           .arg(result["fileBytes"].toDouble() / 1048576., 0, 'f', 1);
-                break;
+            } else if (result["category"] == "audio.cache" && result["status"] == "available") {
+                const auto count = result["entryCount"].toInteger();
+                const auto bytes = result["totalBytes"].toInteger();
+                const auto limit = result["limitMiB"].toInteger(AudioCacheStore::DefaultLimitMiB);
+                if (limit == 0) {
+                    owner->audioCacheUsage = QStringLiteral("已关闭自动缓存 · 现有 %1 首（%2）")
+                                                 .arg(count)
+                                                 .arg(AudioCacheCard::formatBytes(bytes));
+                } else if (count == 0) {
+                    owner->audioCacheUsage =
+                        QStringLiteral("暂无已缓存曲目 · 上限 ") + AudioCacheCard::formatLimit(limit);
+                } else {
+                    owner->audioCacheUsage = QStringLiteral("已缓存 %1 首 · 共 %2 / 上限 %3")
+                                                 .arg(count)
+                                                 .arg(AudioCacheCard::formatBytes(bytes))
+                                                 .arg(AudioCacheCard::formatLimit(limit));
+                }
             }
         }
         owner->m_host->invalidate();

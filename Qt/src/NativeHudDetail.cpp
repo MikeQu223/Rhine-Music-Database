@@ -133,8 +133,7 @@ void NativeHud::detail(double width, double opacity) {
     if (badgeId.isEmpty() && (quality == "sq" || quality == "hq" || quality == "hires")) {
         badgeId = quality;
     }
-    card.badgeKey =
-        badgeId.isEmpty() ? QString() : "quality:" + music.provider + ":" + badgeId;
+    card.badgeKey = badgeId.isEmpty() ? QString() : "quality:" + music.provider + ":" + badgeId;
     const auto badge = quality.isEmpty() || card.badgeKey.isEmpty() ? QImage() : m_host->image(card.badgeKey);
     if (!badge.isNull()) {
         card.badgeWidth = std::min(22.0 * badge.width() / badge.height(), (usable - gap) / 2 - 12);
@@ -143,11 +142,13 @@ void NativeHud::detail(double width, double opacity) {
         auto title = qualityInfo["title"].toString();
         if (title.isEmpty()) {
             title = ProviderRegistry::instance().qualityLabel(
-                music.provider, quality, quality == "standard" ? QStringLiteral("标准")
-                                                               : QStringLiteral("高品质"));
+                music.provider, quality,
+                quality == "standard" ? QStringLiteral("标准") : QStringLiteral("高品质"));
         }
         card.quality = title;
+        card.qualityTextWidth = m_glyphs->widthAtSize(title, 15 * textScale(), QStringLiteral("regular"));
     }
+    card.cached = isCurrent && !music.isLocal() && player.cachedPlayback;
     card.primaryActions = {{"▶ 播放歌曲", "music:play"}, {}, {}};
     const auto playlist = openedPlaylistContext();
     const bool hasPlaylistFeedback = m_playlistFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
@@ -386,8 +387,7 @@ void NativeHud::lyricsPanel(double x, double width) {
         for (int rowIndex = 0; rowIndex < row.translation.size(); ++rowIndex) {
             if (future) {
                 blurText(row.translation.at(rowIndex), x,
-                         y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color,
-                         1.4);
+                         y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color, 1.4);
             } else {
                 text(row.translation.at(rowIndex), x,
                      y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color);

@@ -9,6 +9,7 @@
 #import <CoreAudio/CoreAudio.h>
 #endif
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonObject>
 #include <QUrl>
@@ -107,6 +108,8 @@ struct AppleAudioPlayer::Session {
     bool paused = true;
     std::shared_ptr<std::atomic_bool> prerolled;
     bool tempoWasRestored = false;
+    bool initialAnchorApplied = false;
+    QElapsedTimer readyClock;
 
     double toSourceMs(double playbackMs) const {
         return transitionAudio ? transitionAudio->sourceMs(playbackMs) : playbackMs;
@@ -197,6 +200,15 @@ AppleAudioPlayer::Status AppleAudioPlayer::status() const {
     }
     if (session->item.status != AVPlayerItemStatusReadyToPlay) {
         return Status::Loading;
+    }
+    if (session->isRemote && !session->transitionAudio && !session->initialAnchorApplied) {
+        if (!session->readyClock.isValid()) {
+            session->readyClock.start();
+        }
+        // 远程或本地代理流首播前等待前段缓冲就绪，避免 AVPlayer 在未出声阶段提前推进时钟。
+        if (!session->item.playbackLikelyToKeepUp && session->readyClock.elapsed() < 2500) {
+            return Status::Loading;
+        }
     }
     const auto currentTime = session->player.currentTime;
     // 在线 FLAC 也可能在音频缓冲耗尽后继续推进时钟，不能依赖迟到的结束通知。
@@ -290,6 +302,15 @@ void AppleAudioPlayer::setPaused(bool paused) {
             return;
         }
 #endif
+        if (session->isRemote && !session->transitionAudio && !session->initialAnchorApplied) {
+            session->initialAnchorApplied = true;
+            // 首播前用零容差归零锚定 timebase，防止流式起播产生随机时间偏移。
+            if (CMTimeCompare(session->player.currentTime, kCMTimeZero) == 0) {
+                [session->player seekToTime:kCMTimeZero
+                            toleranceBefore:kCMTimeZero
+                             toleranceAfter:kCMTimeZero];
+            }
+        }
         [session->player play];
     }
 }
