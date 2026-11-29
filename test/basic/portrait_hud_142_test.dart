@@ -62,7 +62,191 @@ List<String> _listBandRows(List<HudCommand> commands) => <String>[
           '${command.value}@${command.y}',
     ];
 
+/// 40 行 + 语义 lane 的状态：`ready=false` 时 [BasicViewState.currentLaneItems] 恒空。
+///
+/// 行数必须够多，惯性用例才能越过拖动落点还不夹边。
+BasicViewState _libraryLane({required bool ready, double? listPosition}) {
+  const int rows = 40;
+  return BasicViewState(
+    phase: BasicPhase.library,
+    songs: <SirenSong>[for (int i = 0; i < rows; i++) _song('s$i', '第 $i 首')],
+    catalogLoaded: true,
+    dark: true,
+    listPosition: listPosition,
+    laneItems: <List<BasicListItem>>[
+      const <BasicListItem>[],
+      const <BasicListItem>[],
+      const <BasicListItem>[],
+      <BasicListItem>[
+        for (int i = 0; i < rows; i++)
+          BasicListItem(title: '第 $i 首', kind: 'song', index: i, id: 's$i', artist: '塞壬唱片'),
+      ],
+      const <BasicListItem>[],
+    ],
+    laneOffsets: const <int>[0, 0, 0, 0, 0],
+    laneIndexReady: ready,
+    selectedLaneIndex: 0,
+  );
+}
+
+/// pending 帧的列表行文字：`basicLibraryItems` 在 lane 就绪时也逐条画同一批行，
+/// 因此只靠行文字分不出 pending —— 分界靠「可交互 vs 不可交互」，见下面的输入断言。
+Widget _laneSurface(BasicViewState state, {
+  required List<double> updates,
+  required List<double> commits,
+}) =>
+    BasicHudSurface(
+      state: state,
+      ports: _ports(),
+      onAction: (String _) {},
+      onLibraryScrollUpdate: updates.add,
+      onLibraryScroll: commits.add,
+      geometry: const StageGeometry(logicalWidth: 1920, logicalHeight: 1080),
+      stage: const HudStage(scale: 1, width: 1920, height: 1080),
+    );
+
 void main() {
+  testWidgets('pending 索引：拖动全程零回调、抬手零提交 onLibraryScroll',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<double> updates = <double>[];
+    final List<double> commits = <double>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _laneSurface(_libraryLane(ready: false), updates: updates, commits: commits),
+      ),
+    ));
+    await tester.pump();
+
+    final Rect list = basicLibraryListStageRect(portrait: false, width: 1920);
+    final Offset start = Offset(list.center.dx, list.top + 120);
+
+    final TestGesture gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 4; i++) {
+      await gesture.moveBy(const Offset(0, -40), timeStamp: Duration(milliseconds: 16 * (i + 1)));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    // pending 的起手位置没有语义（currentLaneItems 恒空）：起点回调、每次 move 的
+    // 小数位置、抬手落点一个都不能发，否则 3D 会按旧代次的行号跳一下。
+    expect(updates, isEmpty, reason: 'pending 期间不许发连续位置');
+    expect(commits, isEmpty, reason: 'pending 期间不许提交落点');
+
+    await gesture.up();
+    await tester.pump();
+    expect(commits, isEmpty, reason: 'pending 抬手不得提交 onLibraryScroll');
+    expect(updates, isEmpty);
+  });
+
+  testWidgets('拖动中途转 pending：当场取消拖动，后续 move/抬手都不提交',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<double> updates = <double>[];
+    final List<double> commits = <double>[];
+    late StateSetter rebuild;
+    BasicViewState state = _libraryLane(ready: true);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (BuildContext context, StateSetter setState) {
+          rebuild = setState;
+          return _laneSurface(state, updates: updates, commits: commits);
+        }),
+      ),
+    ));
+    await tester.pump();
+
+    final Rect list = basicLibraryListStageRect(portrait: false, width: 1920);
+    final Offset start = Offset(list.center.dx, list.top + 120);
+    final TestGesture gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 3; i++) {
+      await gesture.moveBy(const Offset(0, -40), timeStamp: Duration(milliseconds: 16 * (i + 1)));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(updates, isNotEmpty, reason: '就绪时先真的拖起来，才能验证中途转 pending');
+    final int readyUpdates = updates.length;
+    final int readyCommits = commits.length;
+
+    // 拖动第 2 段：controller 的下一批 lane 还没到，就绪位翻成 false。
+    rebuild(() => state = _libraryLane(ready: false));
+    await tester.pump();
+    for (var i = 0; i < 2; i++) {
+      await gesture.moveBy(const Offset(0, -40), timeStamp: Duration(milliseconds: 16 * (i + 5)));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(updates.length, readyUpdates, reason: '转 pending 后不再发连续位置');
+    expect(commits.length, readyCommits, reason: '转 pending 后不发落点');
+
+    await gesture.up();
+    await tester.pump();
+    expect(commits.length, readyCommits, reason: 'pending 中的抬手不得提交');
+  });
+
+  testWidgets('惯性途中转 pending：立即停住且永不提交吸附行',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<double> updates = <double>[];
+    final List<double> commits = <double>[];
+    late StateSetter rebuild;
+    BasicViewState state = _libraryLane(ready: true);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (BuildContext context, StateSetter setState) {
+          rebuild = setState;
+          return _laneSurface(state, updates: updates, commits: commits);
+        }),
+      ),
+    ));
+    await tester.pump();
+
+    final Rect list = basicLibraryListStageRect(portrait: false, width: 1920);
+    final Offset start = Offset(list.center.dx, list.top + 400);
+    Duration stamp = const Duration(milliseconds: 32);
+    final TestGesture gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 32));
+    for (var i = 0; i < 5; i++) {
+      stamp += const Duration(milliseconds: 32);
+      await gesture.moveBy(const Offset(0, -20), timeStamp: stamp);
+      await tester.pump(const Duration(milliseconds: 32));
+    }
+    stamp += const Duration(milliseconds: 32);
+    await gesture.up(timeStamp: stamp);
+    await tester.pump();
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(commits, isEmpty, reason: '滑行途中不能提交');
+    final int coastingUpdates = updates.length;
+
+    // 惯性还没停就翻代次：滑行/吸行必须当场收尾，绝不能在 pending 里落一次提交。
+    rebuild(() => state = _libraryLane(ready: false));
+    await tester.pump();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(updates.length, coastingUpdates, reason: '转 pending 后滑行必须停住，不再发位置');
+    expect(commits, isEmpty, reason: 'pending 收尾不得提交吸附行');
+
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 16),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 10),
+    );
+    expect(commits, isEmpty, reason: 'pending 收尾后也不得补交');
+  });
+
   testWidgets('横屏列表拖动：抬手前连续发 ENTRY 位置，抬手才提交 onLibraryScroll',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1920, 1080);

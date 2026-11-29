@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
@@ -121,9 +122,43 @@ bool basicIsSirenPlatform(bool isSirenProvider, String providerName) {
   return name.contains('塞壬');
 }
 
+/// 索引代次 pending（worker 结果还没到）时的列表空态文案。
+///
+/// 这一列**暂时**没有行，既不是空列（[basicLaneEmptyNotice] 的「暂无…」）
+/// 也不是错误：滚动与行点击在这期间被闸住，文案必须如实说「还在更新」。
+const String basicLaneIndexPendingNotice = '正在更新…';
+
+/// 惰性行视图：`[]` 时才把源条目投影成页面行（[ListBase] 的其余成员都走这两条）。
+///
+/// 资料库一列可能有上千行，而一屏只画 4–5 行；先把整列 map 成页面行等于每帧
+/// 重建上千个临时对象。这里只让真正被 `rows[i]` 读到的行付出投影成本，
+/// `length` 仍是完整计数（`PortraitArchive.total` / 「共 N 首」都读它）。
+///
+/// 只读：写操作一律抛错，避免某处「顺手改一行」把源列表与视图分叉。
+final class _MappedReadOnlyList<S, T> extends ListBase<T> {
+  _MappedReadOnlyList(this.source, this.project);
+
+  final List<S> source;
+  final T Function(S item) project;
+
+  @override
+  int get length => source.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only projection');
+
+  @override
+  T operator [](int index) => project(source[index]);
+
+  @override
+  void operator []=(int index, T value) =>
+      throw UnsupportedError('read-only projection');
+}
+
 /// 一帧的扁平命令流 + 命中集合。绘制（HudStagePainter）与命中（HitLayer）
 /// 消费同一份，禁止各自再推导坐标。
 class BasicHudFrame {
+
   BasicHudFrame({
     required this.generation,
     required this.commands,
@@ -854,20 +889,30 @@ class BasicHudFrame {
       ),
       dark: dark,
     );
-    final List<BasicListItem> items = basicLibraryItems(state);
-    final int selected = _selectedRow(state, items);
+    final List<BasicListItem> items = state.currentLaneItems;
+    // 索引还没就绪（worker 结果没到）：整列按下标 0 呈现，行数视为未知——
+    // 行点击在这期间一律不可用（见 `_buildPortraitFrame` 的 rows 构造）。
+    final int selected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex.clamp(0, math.max(0, items.length - 1)).toInt()
+            : _selectedRow(state, items));
     final player.PlayerBarState bar = _playerState(state, musicVideo: mvAvailable);
     // 空列/未接入的诚实文案：端口没接上本地集合时不能说「这里本来是空的」。
+    // 索引 pending 是**暂时**没有行（worker 结果在飞），既不是空列也不是错误：
+    // 说「正在更新…」而不是「暂无曲目」，滚动/行点击同时被闸住。
     final String emptyNotice = state.error.isNotEmpty
         ? state.error
         : (state.status.isNotEmpty
             ? state.status
-            : basicLaneEmptyNotice(
-                state.selectedLane,
-                localCollectionsAvailable: state.localCollectionsAvailable,
-                unresolvedLikedIds: state.localUnresolvedLikedIds,
-                remote: state.searchRemote,
-              ));
+            : (!state.laneIndexReady
+                ? basicLaneIndexPendingNotice
+                : basicLaneEmptyNotice(
+                    state.selectedLane,
+                    localCollectionsAvailable: state.localCollectionsAvailable,
+                    unresolvedLikedIds: state.localUnresolvedLikedIds,
+                    remote: state.searchRemote,
+                  )));
     final SirenSong? song = state.song;
     final BasicDirectory? directory = state.directory;
     // `songPage = m_song && modal.isEmpty() && !lyric && !comments`：
@@ -1280,9 +1325,10 @@ class BasicHudFrame {
         // 目录封面是真实 URL（siren.mjs:209），像素由 BasicCoverImages 解码；
         // 拿不到就留空槽，不编假图。
         cover: directory.cover,
-        rows: <(String, String, String, String)>[
-          for (final BasicListItem item in items) (item.title, item.artist, '', item.kind),
-        ],
+        rows: _MappedReadOnlyList<BasicListItem, (String, String, String, String)>(
+          items,
+          (BasicListItem item) => (item.title, item.artist, '', item.kind),
+        ),
         index: selected,
         canPlayAll: items.isNotEmpty,
         emptyNotice: emptyNotice,
@@ -1309,10 +1355,10 @@ class BasicHudFrame {
           tabs: tabs,
           selectedLane: state.selectedLane,
           title: basicLibraryTitle(state, providerName: providerName),
-          rows: <PortraitRow>[
-            for (final BasicListItem item in items)
-              PortraitRow(title: item.title, kind: item.kind),
-          ],
+          rows: _MappedReadOnlyList<BasicListItem, PortraitRow>(
+            items,
+            (BasicListItem item) => PortraitRow(title: item.title, kind: item.kind),
+          ),
           index: selected,
           directory: false,
           canPlayAll: items.isNotEmpty,
@@ -2098,8 +2144,14 @@ class BasicHudFrame {
     bool localPlatform = false,
   }) {
     final bool sirenPlatform = basicIsSirenPlatform(isSirenProvider, providerName);
-    final List<BasicListItem> items = basicLibraryItems(state);
-    final int rawSelected = basicSelectedItemIndex(state, items);
+    // 横屏与竖屏共用同一份列表真值：[BasicViewState.currentLaneItems]。索引未就绪
+    // 时它恒空，于是这一帧画「正在更新…」空态而不是上一代次的行。
+    final List<BasicListItem> items = state.currentLaneItems;
+    final int rawSelected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex
+            : basicSelectedItemIndex(state, items));
     final int selected = items.isEmpty ? 0 : rawSelected.clamp(0, items.length - 1).toInt();
     final String currentId = items.isEmpty ? '' : _currentId(state, items[selected]);
     final String currentTitle = items.isEmpty ? '' : items[selected].title;
@@ -3094,11 +3146,19 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   /// Tab Mode：翻转右栏形式。Qt 侧等价的守卫是 supportsTrackList()（当前条目
   /// 必须是曲目），命中矩形只在满足它时才画出来，这里再判一次防外来回调穿透。
   void _toggleTrackListMode() {
-    final List<BasicListItem> items = basicLibraryItems(widget.state);
+    // 行命中路径只读语义 lane（pending 时恒空 = 按钮此时也不该有），
+    // 不在这里重建整列投影。
+    final BasicViewState state = widget.state;
+    if (!state.laneIndexReady) {
+      return;
+    }
+    final List<BasicListItem> items = state.currentLaneItems;
     if (items.isEmpty) {
       return;
     }
-    final int index = basicSelectedItemIndex(widget.state, items);
+    final int index = state.selectedLaneIndex >= 0
+        ? state.selectedLaneIndex.clamp(0, items.length - 1).toInt()
+        : basicSelectedItemIndex(state, items);
     if (items[index].kind != 'song') {
       return;
     }
@@ -3726,6 +3786,15 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       });
       return;
     }
+    // 索引 pending（worker 结果还没到）时整条资料库列表不可交互：起手位置没有
+    // 语义（[BasicViewState.currentLaneItems] 恒空），起点回调会把 3D/原生层按
+    // 旧代次的行号推一下。这里既不建窗口也不发起点位置——只把还在跑的动量停掉，
+    // 手势随后被 `allows`/move/抬手三道闸全部吞掉。
+    if (!state.laneIndexReady) {
+      setState(_abortScrollMomentum);
+      _dragPosition = null;
+      return;
+    }
     // 新手势立即接管：正在跑的滑行/吸行当场停下，并从**当前显示位置**起手（
     // 中途按住不会再跳回 state.listPosition）。
     final double start = _dragPosition ?? _windowOf(state);
@@ -3749,8 +3818,18 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (explicit != null) {
       return explicit;
     }
-    final List<BasicListItem> items = basicLibraryItems(state);
-    return items.isEmpty ? 0 : basicSelectedItemIndex(state, items).toDouble();
+    // 窗口跟随语义 lane 的选中行（`selectedLaneIndex` 是 O(1) 身份索引的结果，
+    // 只有 legacy 状态才回落扫描）。
+    final List<BasicListItem> items = state.currentLaneItems;
+    if (items.isEmpty) {
+      return 0;
+    }
+    final int selected = !state.laneIndexReady
+        ? 0
+        : (state.selectedLaneIndex >= 0
+            ? state.selectedLaneIndex.clamp(0, items.length - 1).toInt()
+            : basicSelectedItemIndex(state, items));
+    return selected.toDouble();
   }
 
   /// 竖屏发现页的内容总高（网格单位，估算）：拖动上界与绘制用同一套排法。
@@ -4045,7 +4124,19 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       setState(() => _dragPosition = next < 0 ? 0 : (next > max ? max : next));
       return;
     }
-    final int count = basicLibraryItems(widget.state).length;
+    // 拖动途中索引翻代次（pending）：当场取消这条手势——清窗口、停动量、不发位置。
+    // 之后同一串指针的 move 与抬手都走这道闸，绝不会补交落点。
+    if (!widget.state.laneIndexReady) {
+      if (_dragPosition != null) {
+        setState(() {
+          _abortScrollMomentum();
+          _dragPosition = null;
+        });
+        _scrollSamples.clear();
+      }
+      return;
+    }
+    final int count = widget.state.currentLaneItems.length;
     if (count == 0) {
       return;
     }
@@ -4103,12 +4194,19 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
       _scrollSamples.clear();
       return;
     }
-    final int count = basicLibraryItems(widget.state).length;
+    // 计数源是语义 lane（[BasicViewState.currentLaneItems]）：pending 时为 0，
+    // 于是这条收尾路径不会把一个旧代次的行号提交出去。
+    final int count = widget.state.currentLaneItems.length;
     final double velocity =
         details == null ? 0 : _scrollVelocityAtRelease(releaseStamp);
     _scrollSamples.clear();
     _scrollLastMotionMs = -1e100;
     _scrollLastDelta = 0;
+    if (!widget.state.laneIndexReady) {
+      // 索引代次在拖动途中翻掉：当场收尾（清窗口、不发连续位置、不提交）。
+      setState(() => _abortScrollMomentum());
+      return;
+    }
     if (count == 0 || velocity.abs() < _scrollCoastStart) {
       setState(() => _dragPosition = null);
       // 落点只**选中**：不播放、不换队列（Qt 的 archive 选中无播放副作用）。
@@ -4359,7 +4457,13 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
   /// 到 0.6 以下就用当时的预测位置定目标并转入吸行；吸行阶段用临界阻尼率为 10 的
   /// 弹簧逼近目标，位置与速度都进容差才停稳。全程只发 fractional 位置，停稳才提交。
   void _stepScroll(double dt) {
-    final int count = basicLibraryItems(widget.state).length;
+    // 惯性途中索引翻代次（pending）：滑行/吸行当场停下，且**不提交**落行——
+    // pending 里的行号属于旧代次，提交出去会让 3D 跳到不存在的行。
+    if (!widget.state.laneIndexReady) {
+      _finishScroll(commit: false);
+      return;
+    }
+    final int count = widget.state.currentLaneItems.length;
     if (count == 0) {
       // 条目被清空/消息窗口退化：直接收尾，不提交一个不存在的行。
       _finishScroll(commit: false);
@@ -4485,7 +4589,9 @@ class _BasicHudSurfaceState extends State<BasicHudSurface>
     if (track == null) {
       return -1;
     }
-    final List<BasicListItem> items = basicLibraryItems(state);
+    // 在播行必须在**当前代次**的 lane 里找：pending 时整列不可见，返回 -1
+    // 让调用方走「先选中再发动作」的分支，而不是命中一个旧代次的行号。
+    final List<BasicListItem> items = state.currentLaneItems;
     for (int index = 0; index < items.length; index++) {
       if (items[index].kind == 'song' && items[index].id == track.id) {
         return index;
