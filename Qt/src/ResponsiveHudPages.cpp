@@ -782,45 +782,55 @@ double ResponsiveHudLayout::queue(ResponsiveHudCanvas &c, bool newScope, const Q
                     409. + std::max(0, int(m_queue.tracks.size()) - 1) * 68. + c.contentBottom - 158);
 }
 
-/** 移动端本地音频缓存管理页：延续播放队列布局，支持查看大小、音质与多选删除。 */
+/** 移动端本地音频缓存管理页：延续播放队列布局，支持查看大小、音质、上限步进与多选删除。 */
 double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
     double y = 158 - m_scroll;
-    c.fill({20, y, 353, 106}, c.surface);
-    c.border({20, y, 353, 106}, c.line);
-    c.fill({20, y, 2, 106}, c.amber);
-    c.text("LOCAL AUDIO CACHE / 占用概览", 34, y + 14, 9, 325, "regular", c.muted);
+    c.fill({20, y, 353, 102}, c.surface);
+    c.border({20, y, 353, 102}, c.line);
+    c.fill({20, y, 2, 102}, c.amber);
+    c.text("LOCAL AUDIO CACHE / 本地缓存", 37, y + 14, 9, 319, "regular", c.muted);
     c.text(AudioCacheCard::formatBytes(m_audioCache.totalBytes) + "  /  " +
                AudioCacheCard::formatLimit(m_audioCache.limitMiB),
-           34, y + 34, 18, 325, "demibold");
-    c.fill({34, y + 66, 325, 3}, c.line);
+           37, y + 34, 18, 319, "demibold");
+    c.fill({37, y + 64, 319, 2}, c.line);
     if (m_audioCache.limitMiB > 0 && m_audioCache.totalBytes > 0) {
         const double ratio = std::clamp(
             double(m_audioCache.totalBytes) / (double(m_audioCache.limitMiB) * 1024.0 * 1024.0), 0.0, 1.0);
-        c.fill({34, y + 66, std::max(3.0, 325.0 * ratio), 3}, c.amber);
+        c.fill({37, y + 64, std::max(3.0, 319.0 * ratio), 2}, c.amber);
     } else if (m_audioCache.limitMiB < 0 && m_audioCache.totalBytes > 0) {
-        c.fill({34, y + 66, 325, 3}, c.amber);
+        c.fill({37, y + 64, 319, 2}, c.amber);
     }
     const QString summaryNote =
         m_audioCache.limitMiB == 0
             ? QStringLiteral("已关闭自动缓存 · 仍可管理已有缓存")
             : QStringLiteral("已缓存 %1 首 · 命中时优先本地离线播放").arg(m_audioCache.entries.size());
-    c.text(summaryNote, 34, y + 78, 10, 325, "regular", c.muted);
-    y += 124;
+    c.text(summaryNote, 37, y + 74, 10, 319, "regular", c.muted);
+    y += 120;
 
-    c.text("CACHE LIMIT / 缓存上限", 20, y, 9, 353, "regular", c.muted);
-    y += 22;
-    const QVector<QPair<qint64, QString>> limits{
-        {0, QStringLiteral("关闭")},     {512, QStringLiteral("512 MiB")}, {1024, QStringLiteral("1 GiB")},
-        {2048, QStringLiteral("2 GiB")}, {4096, QStringLiteral("4 GiB")},  {-1, QStringLiteral("不限制")},
+    // 缓存上限设置行：与设置页 Stepper 行保持一致，避免铺开占用多行空间。
+    const QVector<qint64> limitSteps{0, 512, 1024, 2048, 4096, 8192, -1};
+    auto effectiveOrder = [](qint64 limitMiB) {
+        return limitMiB < 0 ? std::numeric_limits<qint64>::max() : limitMiB;
     };
-    for (int index = 0; index < limits.size(); ++index) {
-        const double chipX = 20 + (index % 3) * 121.;
-        const double chipY = y + (index / 3) * 44.;
-        c.chip({chipX, chipY, 111, 36}, limits[index].second,
-               "audio-cache:limit:" + QString::number(limits[index].first),
-               m_audioCache.limitMiB == limits[index].first);
+    const qint64 currentOrder = effectiveOrder(m_audioCache.limitMiB);
+    std::optional<qint64> prevLimit;
+    std::optional<qint64> nextLimit;
+    for (const qint64 step : limitSteps) {
+        const qint64 stepOrder = effectiveOrder(step);
+        if (stepOrder < currentOrder) {
+            prevLimit = step;
+        } else if (stepOrder > currentOrder && !nextLimit.has_value()) {
+            nextLimit = step;
+        }
     }
-    y += 96;
+    c.text("缓存上限", 20, y + 19, 12, 170);
+    c.text(AudioCacheCard::formatLimit(m_audioCache.limitMiB), 201, y + 19, 11, 70, "regular", c.muted);
+    c.button({279, y + 4, 44, 44}, "−",
+             prevLimit ? QStringLiteral("audio-cache:limit:%1").arg(*prevLimit) : QString());
+    c.button({329, y + 4, 44, 44}, "+",
+             nextLimit ? QStringLiteral("audio-cache:limit:%1").arg(*nextLimit) : QString());
+    c.fill({20, y + 55, 353, .6}, c.line);
+    y += 72;
 
     int selectedCount = 0;
     qint64 selectedBytes = 0;
@@ -836,43 +846,44 @@ double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
                                          .arg(selectedCount)
                                          .arg(AudioCacheCard::formatBytes(selectedBytes))
                                    : QStringLiteral("已缓存曲目  %1").arg(m_audioCache.entries.size()));
-    y += 42;
     if (!m_audioCache.entries.isEmpty()) {
+        c.text(allSelected ? "取消" : "全选", 252, y + 4, 12, 48, "regular", c.muted);
+        c.hit({242, y - 5, 58, 44}, "audio-cache:select-all", allSelected ? "取消全选" : "全选");
+        c.text("清空缓存", 310, y + 4, 12, 63, "regular", c.muted);
+        c.hit({300, y - 5, 73, 44}, "audio-cache:clear", "清空缓存");
+    }
+    y += 45;
+    if (selectedCount > 0) {
         c.button({20, y, 110, 44}, allSelected ? "取消全选" : "全选", "audio-cache:select-all");
-        c.button({138, y, 132, 44},
-                 selectedCount > 0 ? QStringLiteral("删除选中 (%1)").arg(selectedCount)
-                                   : QStringLiteral("删除选中"),
-                 selectedCount > 0 ? QStringLiteral("audio-cache:delete-selected") : QString(),
-                 selectedCount > 0);
+        c.button({138, y, 132, 44}, QStringLiteral("删除选中 (%1)").arg(selectedCount),
+                 QStringLiteral("audio-cache:delete-selected"), true);
         c.button({278, y, 95, 44}, "清空", "audio-cache:clear");
         y += 56;
     }
 
-    const auto [first, last] = c.visibleRows(y, 72, int(m_audioCache.entries.size()));
+    const auto [first, last] = c.visibleRows(y, 68, int(m_audioCache.entries.size()));
     for (int index = first; index < last; ++index) {
         const auto entry = m_audioCache.entries.at(index).toObject();
         const auto cacheKey = entry["cacheKey"].toString();
         const bool selected = m_audioCache.selectedKeys.contains(cacheKey);
-        const double top = y + index * 72.;
+        const double top = y + index * 68.;
         if (selected) {
             c.fill({20, top, 353, 68}, c.raised);
-            c.fill({20, top, 3, 68}, c.amber);
-        }
-        const QRectF checkRect(28, top + 25, 18, 18);
-        if (selected) {
-            c.fill(checkRect, c.ink);
-            c.centered("✓", checkRect.center().x(), checkRect.center().y(), 11, "demibold", c.paper);
-        } else {
-            c.border(checkRect, c.muted);
+            c.fill({20, top, 2, 68}, c.amber);
         }
         const auto coverUrl = entry["cover"].toString();
         const auto cover = m_audioCache.image ? m_audioCache.image(coverUrl) : coverUrl;
-        const QRectF art(56, top + 12, 44, 44);
-        c.fill(art, c.raised);
+        const QRectF art(20, top + 12, 44, 44);
+        c.fill(art, c.surface);
         if (!cover.isEmpty()) {
             c.image(cover, art);
         }
         c.border(art, c.line);
+        if (selected) {
+            const QRectF checkRect(48, top + 12, 16, 16);
+            c.fill(checkRect, c.ink);
+            c.centered("✓", checkRect.center().x(), checkRect.center().y(), 10, "demibold", c.paper);
+        }
         const auto provider = entry["provider"].toString();
         const auto qualityId = entry["quality"].toString();
         auto qualityName =
@@ -884,16 +895,23 @@ double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
         const auto title = entry["title"].toString("未知曲目");
         const auto artist = entry["artist"].toString();
         const auto sizeText = AudioCacheCard::formatBytes(entry["sizeBytes"].toInteger());
-        c.text(title, 110, top + 12, 14, 214, selected ? "demibold" : "regular");
-        c.text(artist + " · " + qualityName, 110, top + 36, 10, 152, "regular", c.muted);
-        c.rightText(sizeText, 326, top + 36, 10, "regular", c.ink);
-        c.hit({20, top, 308, 68}, "audio-cache:toggle:" + QString::number(index),
-              (selected ? "取消选择 " : "选择 ") + title);
-        c.centered("×", 351, top + 34, 15, "regular", c.muted);
+        QStringList metaParts;
+        if (!artist.isEmpty()) {
+            metaParts.append(artist);
+        }
+        if (!qualityName.isEmpty()) {
+            metaParts.append(qualityName);
+        }
+        metaParts.append(sizeText);
+        c.text(title, 74, top + 12, 14, 248, "demibold");
+        c.text(metaParts.join(QStringLiteral(" · ")), 74, top + 36, 11, 248, "regular", c.muted);
+        c.icon("close", 342, top + 25, 16);
         c.hit({329, top + 12, 44, 44}, "audio-cache:delete:" + QString::number(index), "删除缓存 " + title);
-        c.fill({20, top + 71, 353, .6}, c.line);
+        c.fill({20, top + 67, 353, .6}, c.line);
+        c.hit({20, top, 305, 67}, "audio-cache:toggle:" + QString::number(index),
+              (selected ? "取消选择 " : "选择 ") + title);
     }
-    y += m_audioCache.entries.size() * 72.;
+    y += m_audioCache.entries.size() * 68.;
     if (m_audioCache.loading && m_audioCache.entries.isEmpty()) {
         c.text("正在读取本地音频缓存…", 20, y + 20, 15, 353);
         y += 60;

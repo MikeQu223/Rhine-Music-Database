@@ -682,6 +682,8 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
                 discoverPanel(0, 0, width);
             } else if (modal == "settings") {
                 settingsPanel(0, 0, width);
+            } else if (modal == "audio-cache") {
+                audioCachePanel(0, 0, width);
             } else if (!modal.isEmpty() && modal != "search" && modal != "saved" && modal != "provider" &&
                        modal != "plugins" && modal != "plugin-detail") {
                 m_responsive.setAuxiliary(auxiliaryContent());
