@@ -24,6 +24,9 @@ class ResponsiveHudLayout {
     bool compact() const {
         return m_compact;
     }
+    bool savedOverview() const {
+        return m_savedOverview;
+    }
     bool showsSongPage() const {
         return m_fields.value("songPanelTop").isDouble();
     }

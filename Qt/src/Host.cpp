@@ -745,6 +745,8 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
     if (stopped) {
         return;
     }
+    // 跳过缓存标记只作用于宿主层，不在缓存键和下游插件参数中透传。
+    const bool bypassCache = values.take(QStringLiteral("_bypassCache")).toBool();
     if (provider == "local" && route != "/local/lyrics" &&
         !(route.startsWith("/native/") &&
           QStringList{"search", "lyrics", "songs"}.contains(route.section('/', 3, 3)))) {
@@ -829,12 +831,16 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
         }
     }
     Waiter waiter{std::move(callback), epoch};
-    if (cached && cache.contains(key) && cache[key].expiry > QDateTime::currentMSecsSinceEpoch()) {
+    if (!bypassCache && cached && cache.contains(key) &&
+        cache[key].expiry > QDateTime::currentMSecsSinceEpoch()) {
         auto body = cache[key].body;
         QTimer::singleShot(0, this, [=, this] { respond(waiter, {{"body", body}}, {}); });
         return;
     }
     if (flights.contains(key)) {
+        if (bypassCache) {
+            flights[key].bypassCache = true;
+        }
         flights[key].waiters.append(waiter);
         return;
     }
@@ -854,15 +860,16 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
                          {waiter},
                          diskKey,
                          diskGeneration,
-                         metadataRevision});
-    if (diskKey) {
+                         metadataRevision,
+                         bypassCache});
+    if (diskKey && !bypassCache) {
         m_cacheManager->lookup(*diskKey, diskGeneration, [this, key](std::optional<QJsonObject> hit) {
             if (stopped || !flights.contains(key)) {
                 return;
             }
             const auto &flight = flights[key];
-            if (hit && flight.cacheRevision == metadataRevision && !flight.waiters.isEmpty() &&
-                flight.waiters.first().epoch == epoch) {
+            if (hit && !flight.bypassCache && flight.cacheRevision == metadataRevision &&
+                !flight.waiters.isEmpty() && flight.waiters.first().epoch == epoch) {
                 const auto work = flights.take(key);
                 for (const auto &waiting : work.waiters) {
                     respond(waiting, {{"body", *hit}}, {});

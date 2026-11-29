@@ -9,6 +9,7 @@
 #include <memory>
 
 class MusicDiscover;
+class QTimer;
 class RenderCacheStorage;
 
 struct MusicDirectory {
@@ -83,6 +84,9 @@ class MusicLibrary : public QObject {
     void next(int direction);
     void loadMoreSource(int lane);
     void refreshPersonal(int lane);
+    void schedulePersonalRefresh(int lane);
+    void cancelPersonalRefresh();
+    int personalRefreshDelayMs = 2000;
     void loadTrackPage(int start);
     void sameAlbum();
     void loadSongWiki();
@@ -285,7 +289,12 @@ class MusicLibrary : public QObject {
     MusicApi::Valid valid(quint64 token, const quint64 *counter);
     void loadCover(const QJsonObject &value);
     void loadLikedIDs(int lane, quint64 token, QString user);
+    void replaceSourceList(int lane, QJsonArray nextItems);
+    void refreshPersonalInPlace(int lane);
     void completePersonal(int lane, QString error = {});
+    QTimer *m_stayRefreshTimer = nullptr;
+    int m_stayRefreshLane = -1;
+    quint64 m_stayRefreshGeneration = 0;
     int m_pendingLane = -1;
     bool m_playLiked = false;
     struct SourcePlayback {

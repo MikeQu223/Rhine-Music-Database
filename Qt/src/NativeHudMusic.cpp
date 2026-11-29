@@ -286,8 +286,11 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
         musicCollection = last;
         listOffset = 0;
         resetResultViews();
-        if (music.lists[last].isEmpty()) {
+        if (music.lists[last].isEmpty() && music.hasMore[last]) {
+            music.cancelPersonalRefresh();
             music.loadMoreSource(last);
+        } else {
+            music.schedulePersonalRefresh(last);
         }
     } else if (name == "more") {
         if (last >= 0 && last < 5) {

@@ -256,11 +256,18 @@ void NativeHud::openModal(QString kind, bool returning) {
                 }
             }
         }
-        if (m_music->lists[musicCollection].isEmpty()) {
+        if (m_music->lists[musicCollection].isEmpty() && m_music->hasMore[musicCollection]) {
+            m_music->cancelPersonalRefresh();
             m_music->loadMoreSource(musicCollection);
+        } else if (!m_responsive.compact() || !m_responsive.savedOverview()) {
+            m_music->schedulePersonalRefresh(musicCollection);
+        } else {
+            m_music->cancelPersonalRefresh();
         }
         // 首屏不足一屏时继续补页，滚动列表不再依赖翻页按钮。
         ensureSavedFilled();
+    } else {
+        m_music->cancelPersonalRefresh();
     }
     if (kind == "search") {
         query = m_music->keyword;
@@ -291,6 +298,9 @@ void NativeHud::closeModal() {
     ++m_searchGeneration;
     if (modal == "login") {
         m_music->cancelLogin();
+    }
+    if (modal == "saved") {
+        m_music->cancelPersonalRefresh();
     }
     editingSettingId.clear();
     editingSettingText.clear();
@@ -976,6 +986,9 @@ void NativeHud::action(QString value) {
         return;
     }
     if (m_responsive.handleAction(value)) {
+        if (value == "mobile:mine") {
+            m_music->cancelPersonalRefresh();
+        }
         return;
     }
     if (m_responsive.compact() && (value == "mobile:history" || value == "mobile:artists")) {

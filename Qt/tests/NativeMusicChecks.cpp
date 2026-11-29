@@ -228,6 +228,243 @@ bool checkSubscriptionPlaybackLikes(const QString &root, const QString &provider
     return true;
 }
 
+/** 验证第三方平台打开歌单时绕过缓存刷新，以及资源库首页个人列表停留 2 秒后再刷新的逻辑。 */
+bool checkThirdPartyRefreshLogic(const QString &root, const QString &providerId) {
+    QFile file(root + "/slots.json");
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const auto slotsContent = QJsonDocument::fromJson(file.readAll()).object();
+    Host host(root, true);
+    MusicLibrary library(&host, slotsContent);
+    library.switchProvider(providerId);
+    library.uid = "42";
+
+    if (library.personalRefreshDelayMs != 2000) {
+        qCritical() << "Default personal dwell refresh delay should be 2000ms";
+        return false;
+    }
+    library.personalRefreshDelayMs = 80;
+
+    int detailHits = 0;
+    int likedHits = 0;
+    int playlistHits = 0;
+    int albumHits = 0;
+    bool leakedBypassFlag = false;
+    int detailVersion = 1;
+    int likedVersion = 1;
+    int playlistVersion = 1;
+    int albumVersion = 1;
+    const bool supportsLikedAlbums =
+        ProviderRegistry::instance().capability(providerId, "likedAlbums", false);
+
+    host.fixture = [&](QString route, QJsonObject parameters) {
+        if (parameters.contains("_bypassCache")) {
+            leakedBypassFlag = true;
+        }
+        const auto args = parameters.value("args").toArray();
+        QJsonValue value;
+        if (route.endsWith("/detail")) {
+            ++detailHits;
+            auto playlist = MusicData::item("playlist", "liked-pl", "我喜欢的音乐", "本地账号", providerId);
+            playlist["special"] = true;
+            const QJsonArray songs =
+                detailVersion == 1 ? QJsonArray{song("1", "旧歌曲")}
+                                   : QJsonArray{song("1", "旧歌曲"), song("2", "新加入歌曲")};
+            const QJsonArray ids = detailVersion == 1 ? QJsonArray{"1"} : QJsonArray{"1", "2"};
+            playlist["trackCount"] = int(ids.size());
+            value = QJsonArray{playlist, songs, ids};
+        } else if (route.endsWith("/likedIDs")) {
+            ++likedHits;
+            if (likedVersion == 1) {
+                value = QJsonArray{"1"};
+            } else if (likedVersion == 2) {
+                // 在顶部插入新歌，验证选中槽位与 current 按稳定 key 同步重映射。
+                value = QJsonArray{"0", "1"};
+            } else {
+                value = QJsonArray{"00", "0", "1"};
+            }
+        } else if (route.endsWith("/likedSongs")) {
+            ++likedHits;
+            QJsonArray items;
+            if (likedVersion == 1) {
+                items = QJsonArray{song("1", "旧喜欢")};
+            } else if (likedVersion == 2) {
+                items = QJsonArray{song("0", "顶部新喜欢"), song("1", "旧喜欢")};
+            } else {
+                items = QJsonArray{song("00", "最新喜欢"), song("0", "顶部新喜欢"), song("1", "旧喜欢")};
+            }
+            value = QJsonObject{{"items", items},
+                                {"rawCount", int(items.size())},
+                                {"total", int(items.size())},
+                                {"more", false}};
+        } else if (route.endsWith("/songs")) {
+            QJsonArray songs;
+            for (const auto &id : args.at(0).toArray()) {
+                songs.append(song(id.toString(), id == "2" ? "新歌曲" : "歌曲 " + id.toString()));
+            }
+            value = songs;
+        } else if (route.endsWith("/userPlaylists")) {
+            ++playlistHits;
+            auto owned0 = MusicData::item("playlist", "pl-0", "顶部新歌单", "本地账号", providerId);
+            owned0["creatorID"] = "42";
+            auto owned1 = MusicData::item("playlist", "pl-1", "我的歌单 1", "本地账号", providerId);
+            owned1["creatorID"] = "42";
+            QJsonArray items;
+            if (playlistVersion == 1) {
+                items = QJsonArray{owned1};
+            } else if (playlistVersion == 2) {
+                items = QJsonArray{owned0, owned1};
+            } else {
+                items = QJsonArray{owned0};
+            }
+            value = QJsonObject{{"items", items}, {"rawCount", int(items.size())}, {"more", false}};
+        } else if (route.endsWith("/likedAlbums")) {
+            ++albumHits;
+            auto album1 = MusicData::item("album", "al-1", "收藏专辑 1", "歌手", providerId);
+            auto album2 = MusicData::item("album", "al-2", "收藏专辑 2", "歌手", providerId);
+            const QJsonArray items = albumVersion == 1 ? QJsonArray{album1} : QJsonArray{album1, album2};
+            value = QJsonObject{{"items", items},
+                                {"rawCount", int(items.size())},
+                                {"total", int(items.size())},
+                                {"more", false}};
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", value}}}};
+    };
+
+    // 1. 每次打开歌单都绕过缓存更新数据。
+    auto playlist = MusicData::item("playlist", "liked-pl", "我喜欢的音乐", "本地账号", providerId);
+    playlist["special"] = true;
+    library.enterDirectory(playlist);
+    if (!waitFor([&] { return !library.directoryLoading; }) || !library.directory ||
+        library.directory->songs.size() != 1 || detailHits != 1) {
+        qCritical() << "Initial playlist open failed";
+        return false;
+    }
+    library.leaveDirectory(true);
+    detailVersion = 2;
+    library.enterDirectory(playlist);
+    if (!waitFor([&] { return !library.directoryLoading; }) || !library.directory ||
+        library.directory->songs.size() != 2 || detailHits != 2) {
+        qCritical() << "Reopening playlist did not bypass cache to refresh tracks";
+        return false;
+    }
+    library.leaveDirectory(false);
+
+    // 2. 首次进入各个人列表立即加载，随后快速切换不触发刷新，停留 2 秒（测试缩为 80ms）后才刷新。
+    library.showSource(1);
+    if (!waitFor([&] { return !library.personalLoading; }) || library.lists[1].size() != 1 ||
+        likedHits != 1) {
+        qCritical() << "Initial liked songs load failed";
+        return false;
+    }
+    library.showSource(2);
+    if (!waitFor([&] { return !library.personalLoading; }) || library.lists[2].size() != 1 ||
+        playlistHits != 1) {
+        qCritical() << "Initial playlists load failed";
+        return false;
+    }
+    if (supportsLikedAlbums) {
+        library.showSource(4);
+        if (!waitFor([&] { return !library.personalLoading; }) || library.lists[4].size() != 1 ||
+            albumHits != 1) {
+            qCritical() << "Initial liked albums load failed";
+            return false;
+        }
+    }
+
+    likedVersion = 2;
+    playlistVersion = 2;
+    albumVersion = 2;
+
+    // 快速切换 lane 1 -> lane 2（每次停留远短于 80ms），不应立即刷新 lane 1。
+    library.showSource(1);
+    QElapsedTimer brief;
+    brief.start();
+    while (brief.elapsed() < 25) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    if (likedHits != 1) {
+        qCritical() << "Liked list refreshed immediately instead of waiting for dwell delay";
+        return false;
+    }
+    library.showSource(2);
+    if (!waitFor([&] { return playlistHits == 2 && !library.personalLoading; }, 1000)) {
+        qCritical() << "Playlist list did not refresh after staying on the list";
+        return false;
+    }
+    if (likedHits != 1 || library.lists[2].size() != 2 || library.current.value("id") != "pl-1" ||
+        library.libraryIndex() != 1 || library.rowMemory[2] != 1 ||
+        library.selectedPhysical != library.physicalSlots[2].value(1)) {
+        qCritical() << "Playlist top-insertion refresh did not remap selection to existing playlist";
+        return false;
+    }
+
+    // 当当前选中的歌单在远端被移除时，应回退到有效条目而非保留旧 current。
+    playlistVersion = 3;
+    library.showSource(0);
+    library.showSource(2);
+    if (!waitFor([&] { return playlistHits == 3 && !library.personalLoading; }, 1000) ||
+        library.lists[2].size() != 1 || library.current.value("id") != "pl-0" ||
+        library.libraryIndex() != 0 || library.selectedPhysical != library.physicalSlots[2].value(0)) {
+        qCritical() << "Playlist removal refresh did not re-select remaining item";
+        return false;
+    }
+
+    // 切回我喜欢并停留，顶部插入新歌后应保持选中旧歌且槽位同步移到索引 1。
+    library.showSource(1);
+    if (!waitFor([&] { return likedHits == 2 && !library.personalLoading; }, 1000) ||
+        library.lists[1].size() != 2 || library.current.value("id") != "1" ||
+        library.libraryIndex() != 1 || library.rowMemory[1] != 1 ||
+        library.selectedPhysical != library.physicalSlots[1].value(1)) {
+        qCritical() << "Liked list top-insertion refresh did not remap selection to existing song";
+        return false;
+    }
+
+    // 分组视图下顶部插入新歌时，应按稳定 key 重建 groupIndices 并保持当前分组条目选中。
+    library.setGroupView(QStringLiteral("测试分组"), {1}, 1);
+    likedVersion = 3;
+    if (!waitFor([&] { return likedHits == 3 && !library.personalLoading; }, 1000) ||
+        library.groupLane != 1 || library.groupIndices != QVector<int>{2} ||
+        library.sourceItems(1).size() != 1 || library.current.value("id") != "1" ||
+        library.libraryIndex() != 0) {
+        qCritical() << "Grouped liked list refresh did not rebuild groupIndices consistently";
+        return false;
+    }
+    library.setGroupView({}, {}, 1);
+
+    if (supportsLikedAlbums) {
+        library.showSource(4);
+        if (!waitFor([&] { return albumHits == 2 && !library.personalLoading; }, 1000) ||
+            library.lists[4].size() != 2) {
+            qCritical() << "Album list did not refresh after staying on the list";
+            return false;
+        }
+    }
+
+    // 在停留计时期间切到搜索结果，应取消刷新。
+    const int likedHitsBeforeCancel = likedHits;
+    library.showSource(1);
+    library.showSource(0);
+    brief.restart();
+    while (brief.elapsed() < 130) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    if (likedHits != likedHitsBeforeCancel) {
+        qCritical() << "Dwell refresh was not cancelled when switching to search lane";
+        return false;
+    }
+
+    if (leakedBypassFlag) {
+        qCritical() << "_bypassCache internal flag leaked to downstream request parameters";
+        return false;
+    }
+    host.shutdown();
+    return true;
+}
+
 }
 
 bool runNativeSessionChecks(const QString &root, const QString &audioURL);
@@ -538,6 +775,7 @@ bool runNativeMusicChecks(const QString &root) {
 
     library.player.stop();
     ok &= checkPlaybackLikes(root, testProvider);
+    ok &= checkThirdPartyRefreshLogic(root, testProvider);
     for (const auto &id : remoteProviders) {
         if (ProviderRegistry::instance()
                 .descriptor(id)["operations"]

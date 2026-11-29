@@ -160,6 +160,7 @@ void MusicLibrary::restoreAccount(Completion done) {
                 const auto values = result.value.toObject();
                 const auto accountID = values["uid"].toString();
                 if (uid != accountID) {
+                    cancelPersonalRefresh();
                     ++m_accountGeneration;
                     resetLikeState();
                 }
@@ -227,6 +228,7 @@ void MusicLibrary::switchProvider(QString source, QString variant, Completion do
         }
         return;
     }
+    cancelPersonalRefresh();
     cancelLogin();
     ++m_generation;
     ++m_accountGeneration;
@@ -695,6 +697,7 @@ void MusicLibrary::logout() {
     groupLane = -1;
     groupName.clear();
     groupIndices.clear();
+    cancelPersonalRefresh();
     cancelLogin();
     ++m_accountGeneration;
     restoringAccount = false;

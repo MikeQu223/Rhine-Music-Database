@@ -100,6 +100,7 @@ void MusicLibrary::enterDirectory(QJsonObject value, bool playWhenLoaded) {
         choose(value);
         return;
     }
+    cancelPersonalRefresh();
     if (directory) {
         directory->playArtistWhenLoaded = false;
     }
@@ -165,6 +166,8 @@ void MusicLibrary::enterDirectory(QJsonObject value, bool playWhenLoaded) {
         }
         return;
     }
+    // 第三方音乐平台每次打开歌单都绕过缓存拉取最新曲目数据。
+    const bool bypassCache = !isLocal() && !isSiren() && value["kind"] == "playlist";
     api.call(
         "detail", {value},
         [this, next, value](MusicReply result) {
@@ -200,7 +203,7 @@ void MusicLibrary::enterDirectory(QJsonObject value, bool playWhenLoaded) {
                 changed();
             }
         },
-        valid(token, &m_directoryGeneration));
+        valid(token, &m_directoryGeneration), bypassCache);
 }
 
 /**
@@ -210,6 +213,7 @@ bool MusicLibrary::openDaily() {
     if (!discover) {
         return false;
     }
+    cancelPersonalRefresh();
     m_sourcePlayback.reset();
     m_playLiked = false;
     QJsonArray songs;
@@ -573,6 +577,14 @@ void MusicLibrary::leaveDirectory(bool restore) {
             emit musicIdentityRequested(current.value("key").toString());
             loadCover(current);
         }
+        // 返回资源库首页后，按当前个人栏目重新启动停留刷新计时。
+        if (selectedLane >= 1 && selectedLane < 5) {
+            schedulePersonalRefresh(selectedLane);
+        } else {
+            cancelPersonalRefresh();
+        }
+    } else {
+        cancelPersonalRefresh();
     }
     status = QStringLiteral("已返回：") + columns.value(selectedLane);
     changed();

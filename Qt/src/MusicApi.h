@@ -19,7 +19,8 @@ class MusicApi : public QObject {
     using Valid = std::function<bool()>;
     explicit MusicApi(Host *host, QObject *parent = nullptr);
     QString provider;
-    void call(QString operation, QJsonArray arguments, Reply callback, Valid valid = [] { return true; });
+    void call(QString operation, QJsonArray arguments, Reply callback, Valid valid = [] { return true; },
+              bool bypassCache = false);
     static QString providerName(const QString &provider);
     static QJsonObject safeFailure(const QJsonObject &body, bool includePrevious = true);
 
