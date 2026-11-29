@@ -4352,12 +4352,12 @@ class BasicController extends ChangeNotifier
         index: index,
       );
     }
-    final List<List<BasicListItem>> pending = _pendingLaneTable();
-    final int selected = _selectedLane;
-    final BasicLaneIndex? index = selected >= 0 && selected < pending.length
-        ? BasicLaneIndex(items: pending[selected])
-        : null;
-    return (items: pending, index: index);
+    // pending 只是「几何兜底」：旧列行表原样借用，**不**再为选中列现造一份
+    // `BasicLaneIndex(items: pending[selected])`。那份构造会整列复制并全量扫
+    // `(kind,id)`，而这张行表恰恰标着「不可信」（`laneIndexReady=false`），
+    // 每帧白算一次索引毫无意义。索引随之为 null，发布态也不再回落 legacy 扫描
+    // （见 `_publish`：pending 的 `selectedLaneIndex` 恒为 -1）。
+    return (items: _pendingLaneTable(), index: null);
   }
 
   /// 快照未就绪（新代次在飞/失败）时对外发布的五列兜底。
@@ -4852,6 +4852,7 @@ class BasicController extends ChangeNotifier
     _ensureLaneIndex();
     final BasicLibraryIndexPool? pool = _indexPool;
     final bool laneReady = pool != null && _laneReadyForCurrentSource();
+    final bool laneIndexReady = pool == null || laneReady;
     final ({List<List<BasicListItem>> items, BasicLaneIndex? index}) lanes =
         _publishedLaneProjection(ready: laneReady);
     _state = BasicViewState(
@@ -4870,10 +4871,15 @@ class BasicController extends ChangeNotifier
       listPosition: _listPosition,
       selectedLane: _selectedLane,
       laneItems: lanes.items,
-      laneIndexReady: pool == null || laneReady,
+      laneIndexReady: laneIndexReady,
       laneItemsGeneration:
           (pool != null && laneReady) ? _laneSnapshot!.generation : 0,
-      selectedLaneIndex: _selectedLaneIndexOf(lanes.index),
+      // pending（池已注入但快照不可信）时不发布选中行：`_selectedLaneIndexOf` 在
+      // index 为 null 时会回落 legacy 扫描/目录 index，而那张行表是旧源的几何兜底，
+      // 算出来的行号只会是 stale selection。HUD 虽按 `laneIndexReady` 兜底，但让
+      // 发布态本身就是诚实的 -1 更不容易漏判。就绪/无池路径语义不变。
+      selectedLaneIndex:
+          laneIndexReady ? _selectedLaneIndexOf(lanes.index) : -1,
       laneOffsets: List<int>.unmodifiable(_laneOffsets),
       playing: playerState['playing'] == true,
       buffering: _audio.state.buffering,
