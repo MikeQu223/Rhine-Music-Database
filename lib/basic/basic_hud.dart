@@ -193,6 +193,50 @@ class BasicPrefetchDirection {
   }
 }
 
+/// 一帧内相邻行预热的收集器：painter 算完可见行后把「相邻一行」的封面 key
+/// 交进来，帧合成完成后 [flush] 一次性交给 [BasicGlyphPorts.primeImages]。
+///
+/// 为什么不是 painter 直接 prime：绘制期间 ports 还在被读（`imageFor` 定可见
+/// 优先级），先排预热会让同一 URL 的可见请求与预热请求抢排队位置。收集到帧尾
+/// 再排，可见的那批已经以 visible 下单，预热只补真正的邻居。
+///
+/// 去重做在这一层：同一帧里首图与列表可能给出同一张封面，多列/多面板也可能
+/// 重复；同一 URL 一帧只排一次（`BasicCoverImages.prime` 自己还会再拦一道）。
+class BasicHudPrefetch {
+  final Set<String> _keys = <String>{};
+  final BasicPrefetchDirection _direction = BasicPrefetchDirection();
+
+  /// 这一帧的相邻行 key（只读，供测试与诊断）。
+  Iterable<String> get keys => _keys;
+
+  /// 本帧的滚动方向（-1/0/1）；[identity] 变化时按新的一页重新落种。
+  int sample({required String identity, required double scroll}) =>
+      _direction.sample(identity: identity, scroll: scroll);
+
+  /// 记下一个相邻行封面 key；空串/重复直接忽略。
+  void add(String key) {
+    final String trimmed = key.trim();
+    if (trimmed.isNotEmpty) {
+      _keys.add(trimmed);
+    }
+  }
+
+  /// 把本帧收集到的 key 交给 [ports] 排进 prefetch 队列，并清空待发集合。
+  void flush(BasicGlyphPorts ports) {
+    if (_keys.isEmpty) {
+      return;
+    }
+    ports.primeImages(_keys);
+    _keys.clear();
+  }
+
+  /// 丢掉方向与待发集合（离开这一页/回到初始态时用）。
+  void reset() {
+    _keys.clear();
+    _direction.reset();
+  }
+}
+
 class BasicHudFrame {
 
   BasicHudFrame({

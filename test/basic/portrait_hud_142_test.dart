@@ -337,6 +337,49 @@ void main() {
         reason: 'reset 之后同样要重新落种');
   });
 
+  test('帧内预热收集器：同一帧重复 key 只排一次，flush 后清空', () async {
+    final _RecordingArtWorker worker = _RecordingArtWorker();
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => '/nonexistent/basic_art',
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    final BasicGlyphPorts ports = BasicGlyphPorts(
+      glyphs: GlyphFontSet.empty,
+      text: GlyphText.resourceOnly(GlyphFontSet.empty),
+      covers: covers,
+    );
+    final BasicHudPrefetch prefetch = BasicHudPrefetch();
+
+    // 首图与列表行可能指向同一张封面；多面板也可能给同一 key。
+    prefetch
+      ..add('https://a/1.jpg')
+      ..add('https://a/2.jpg')
+      ..add('https://a/1.jpg')
+      ..add('  ');
+    expect(prefetch.keys, <String>['https://a/1.jpg', 'https://a/2.jpg'],
+        reason: '同帧重复（含空串）在收集层就该合并');
+
+    prefetch.flush(ports);
+    await _settleArtQueue();
+    expect(worker.requests, <String>['https://a/1.jpg', 'https://a/2.jpg']);
+    expect(prefetch.keys, isEmpty, reason: 'flush 之后待发集合必须清空，否则下一帧会重复排');
+
+    // 下一帧再收集同样两张：primeImages 自己会挡住在飞，这里只验证不会重复下单。
+    prefetch
+      ..add('https://a/1.jpg')
+      ..add('https://a/2.jpg')
+      ..flush(ports);
+    await _settleArtQueue();
+    expect(worker.requests, <String>['https://a/1.jpg', 'https://a/2.jpg'],
+        reason: '跨帧重复同样不得重复下单');
+
+    prefetch.reset();
+    expect(prefetch.keys, isEmpty);
+    covers.dispose();
+    await cache.close();
+  });
+
   test('primeImages 用 prefetch 排队，同一批/跨帧重复的 URL 只排一次', () async {
     final _RecordingArtWorker worker = _RecordingArtWorker();
     final BasicArtCache cache = BasicArtCache(
