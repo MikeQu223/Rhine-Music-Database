@@ -125,6 +125,39 @@ class _ImmediateWorker implements BasicArtCacheWorker {
   }
 }
 
+/// 前 N 次返回 null、之后给出一个不存在的路径的 worker：
+/// 模拟"prefetch 被队列挤出返回 null"以及随后的重试。
+class _FlakyWorker implements BasicArtCacheWorker {
+  _FlakyWorker(this.nullResults);
+
+  final int nullResults;
+  int localPathCalls = 0;
+  final List<BasicArtRequestPriority> priorities = <BasicArtRequestPriority>[];
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) async {
+    localPathCalls += 1;
+    priorities.add(priority);
+    if (localPathCalls <= nullResults) {
+      return null;
+    }
+    return '/nonexistent/basic_art/cover.img';
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) async => null;
+
+  @override
+  void promote(String url) {}
+
+  @override
+  Future<void> close() async {}
+}
+
 /// 计数式 worker 工厂：证明并发冷启动只启动一次 worker。
 class _CountingWorkerFactory {
   _CountingWorkerFactory(this.worker);
@@ -400,6 +433,109 @@ void main() {
     await cache.close();
     expect(await prefetch, isNull);
     expect(await visible, isNull);
+  });
+
+  test('prefetch 被挤出得到 null 之后，用户滚回来必须还能重试', () async {
+    final _FlakyWorker worker = _FlakyWorker(1);
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    addTearDown(() async {
+      covers.dispose();
+      await cache.close();
+    });
+    const String url = 'https://cover.test/evicted-prefetch.png';
+
+    covers.prime(<String>[url]);
+    await _settle();
+    expect(worker.localPathCalls, 1);
+    expect(worker.priorities.single, BasicArtRequestPriority.prefetch);
+
+    // 逐出后返回 null：这一帧仍然画空槽，但**不能**被永久记成"没有封面"。
+    expect(covers.imageFor(url), isNull);
+    await _settle();
+    expect(worker.localPathCalls, 2,
+        reason: 'null 不是永久结论：可见请求必须重新发起一次加载');
+    expect(worker.priorities.last, BasicArtRequestPriority.visible,
+        reason: '重试必须是 visible 优先级');
+  });
+
+  test('重试有上限：连续 null 到上限后不再重复抓取', () async {
+    final _FlakyWorker worker = _FlakyWorker(1000);
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    addTearDown(() async {
+      covers.dispose();
+      await cache.close();
+    });
+    const String url = 'https://cover.test/always-null.png';
+    covers.prime(<String>[url]);
+    await _settle();
+    for (int i = 0; i < 10; i += 1) {
+      expect(covers.imageFor(url), isNull);
+      await _settle();
+    }
+    expect(worker.localPathCalls, kBasicCoverImageMaxFailures,
+        reason: '失败重试必须有上限，不能让每一帧都重新抓一次');
+  });
+
+  test('worker isolate 意外退出：pending waiters 以 null 结算，不永久挂起', () async {
+    final BasicArtIsolateProxy proxy = await BasicArtIsolateProxy.start(
+      maxEntries: kBasicArtMaxEntries,
+      maxTotalBytes: kBasicArtMaxTotalBytes,
+      maxEntryBytes: kBasicArtMaxEntryBytes,
+      timeout: const Duration(seconds: 12),
+      // 第一个请求正常跑完（404），第二个请求发出后 isolate 立刻自杀。
+      debugExitAfterRequests: 2,
+    );
+    addTearDown(proxy.close);
+    expect(await proxy.localPath(urlFor('missing.jpg'),
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible),
+        isNull,
+        reason: '404 过 worker 如实返回 null');
+    final Future<String?> blockedPath = proxy.localPath(urlFor('crash.jpg'),
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    expect(await blockedPath.timeout(const Duration(seconds: 3)), isNull,
+        reason: 'isolate 死了，挂起的 path 请求必须以 null 结算，不能永久挂起');
+    expect(
+        await proxy
+            .readBytes('${tempDir.path}/basic_art/nothing.img')
+            .timeout(const Duration(seconds: 3)),
+        isNull,
+        reason: '挂起的 readBytes 同样必须结算');
+    expect(
+        await proxy
+            .localPath(urlFor('after-crash.jpg'),
+                baseDirectory: tempDir.path,
+                priority: BasicArtRequestPriority.visible)
+            .timeout(const Duration(seconds: 3)),
+        isNull,
+        reason: '代理已随 isolate 一起失效：必须立刻失败，而不是把请求发给死端口');
+  });
+
+  test('worker isolate 意外退出之后，门面下一次请求重新懒启动并恢复取封面', () async {
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      // 第一个请求发出后 worker 自杀：门面必须把它结算成 null 并回收。
+      debugExitAfterRequests: 1,
+    );
+    addTearDown(cache.close);
+    expect(await cache.localPath(urlFor('cover.jpg')).timeout(const Duration(seconds: 3)),
+        isNull,
+        reason: '崩溃时挂起的请求以 null 结算，不能抛也不能永久挂起');
+    final String? recovered =
+        await cache.localPath(urlFor('cover-again.jpg')).timeout(const Duration(seconds: 5));
+    expect(recovered, isNotNull, reason: '下一次请求必须重新启动 worker 并真的抓到封面');
+    expect(File(recovered!).existsSync(), isTrue);
+    final TransferableTypedData? transferred =
+        await cache.readBytes(recovered).timeout(const Duration(seconds: 3));
+    expect(transferred, isNotNull);
+    expect(transferred!.materialize().asUint8List(), bytes);
   });
 
   test('worker 不可达（基目录不可写）时 facade 不抛', () async {

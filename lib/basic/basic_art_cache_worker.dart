@@ -440,15 +440,20 @@ class BasicArtCacheWorkerCore implements BasicArtCacheWorker {
       request.headers.set(HttpHeaders.userAgentHeader, kBasicArtUserAgent);
       final HttpClientResponse response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
+        // 失败状态不需要响应体：取消订阅立刻释放连接与 active 槽。
+        // 旧实现 `await response.drain()` 会一直等响应体读完——半开/慢速 CDN
+        // 能让 4 个 active 槽全部被 404 永久占住，后续封面再也排不上。
+        await _discard(response);
         return null;
       }
       final int declared = response.contentLength;
       if (declared > maxEntryBytes) {
-        await response.drain<void>();
+        await _discard(response);
         return null;
       }
-      final Uint8List bytes = await _readBounded(response).timeout(timeout);
+      // 有界读自己带超时并在超时/超限/错误时取消订阅：
+      // `.timeout()` 只结束结果 Future，底层流会继续被读（半开流永不结束）。
+      final Uint8List bytes = await _readBounded(response);
       if (bytes.isEmpty) {
         return null;
       }
@@ -476,19 +481,76 @@ class BasicArtCacheWorkerCore implements BasicArtCacheWorker {
     }
   }
 
-  Future<Uint8List> _readBounded(HttpClientResponse response) async {
+  /// 立刻放弃一个不需要的响应体：取消订阅即关闭连接（不等待 EOF）。
+  static Future<void> _discard(HttpClientResponse response) async {
+    try {
+      final StreamSubscription<List<int>> subscription =
+          response.listen(null, onError: (Object _) {});
+      await subscription.cancel();
+    } on Object {
+      // 连接可能已经断了：放弃响应体本来就没有可失败的结论。
+    }
+  }
+
+  /// 有界读取响应体：显式订阅 + 定时器，超时/超限/出错都必须取消底层订阅。
+  ///
+  /// 只把 `.timeout()` 套在 `await for` 上是不够的：Future 被超时结束之后，
+  /// 那个 `await for` 的 subscription 仍然挂在流上，半开响应会一直占着连接
+  /// 和调度槽；而且 `HttpClientResponse` 只有在订阅被取消时才会真正关闭。
+  Future<Uint8List> _readBounded(HttpClientResponse response) {
+    final Completer<Uint8List> done = Completer<Uint8List>();
     final BytesBuilder builder = BytesBuilder(copy: false);
-    await for (final List<int> chunk in response) {
-      builder.add(chunk);
-      if (builder.length > maxEntryBytes) {
-        // 声明长度不可信时用实际字节兜底，防止被大文件拖垮。
-        break;
+    StreamSubscription<List<int>>? subscription;
+    Timer? timer;
+    bool finished = false;
+
+    void finish(Uint8List bytes) {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      timer?.cancel();
+      timer = null;
+      final StreamSubscription<List<int>>? current = subscription;
+      subscription = null;
+      if (current != null) {
+        unawaited(current.cancel().catchError((Object _) {}));
+      }
+      if (!done.isCompleted) {
+        done.complete(bytes);
       }
     }
-    if (builder.length > maxEntryBytes) {
-      return Uint8List(0);
+
+    timer = Timer(timeout, () => finish(Uint8List(0)));
+    try {
+      subscription = response.listen(
+        (List<int> chunk) {
+          if (finished) {
+            return;
+          }
+          builder.add(chunk);
+          if (builder.length > maxEntryBytes) {
+            // 声明长度不可信时用实际字节兜底：超限就立刻停止读。
+            finish(Uint8List(0));
+          }
+        },
+        onError: (Object _) => finish(Uint8List(0)),
+        onDone: () {
+          if (finished) {
+            return;
+          }
+          if (builder.length > maxEntryBytes) {
+            finish(Uint8List(0));
+            return;
+          }
+          finish(builder.takeBytes());
+        },
+        cancelOnError: true,
+      );
+    } on Object {
+      finish(Uint8List(0));
     }
-    return builder.takeBytes();
+    return done.future;
   }
 
   /// 按最后使用时间淘汰：条目数超限或总量超限时从最旧的开始删。

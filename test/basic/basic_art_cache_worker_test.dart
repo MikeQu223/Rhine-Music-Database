@@ -349,6 +349,63 @@ void main() {
     expect(_imgFiles(tempDir), isEmpty);
   });
 
+  test('非 200 的半开响应必须按 timeout 回收 active 槽，后续请求仍能跑', () async {
+    final _FakeClient client = _FakeClient();
+    final BasicArtCacheWorkerCore core =
+        makeCore(client: client, timeout: const Duration(milliseconds: 60));
+    final List<String> stuckUrls = <String>[
+      for (int i = 0; i < 4; i += 1) 'https://cover.test/half$i.png',
+    ];
+    final List<Future<String?>> stuck = <Future<String?>>[
+      for (final String url in stuckUrls)
+        core.localPath(url,
+            baseDirectory: tempDir.path,
+            priority: BasicArtRequestPriority.visible),
+    ];
+    await _settle();
+    expect(client.requested.length, 4);
+    for (final String url in stuckUrls) {
+      // 404 + 永不结束的响应体：旧实现 `await response.drain()` 会永远卡住。
+      (await _gateFor(client, url)).complete(
+        const _FakeReply(<int>[1, 2, 3], statusCode: 404, halfOpen: true),
+      );
+    }
+    await _settle();
+    // 后续请求：一旦被调度就自动回包，避免和它自己的 60ms 超时赛跑；
+    // 这里只观察"它有没有可能开始"。
+    const String nextUrl = 'https://cover.test/after-half-open.png';
+    client.autoReply[nextUrl] = const _FakeReply(<int>[4]);
+    final Future<String?> next = core.localPath(nextUrl,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    for (int i = 0; i < 300 && !client.requested.contains(nextUrl); i += 1) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.requested.contains(nextUrl), isTrue,
+        reason: '半开 404 必须在 timeout 后释放 active 槽，否则队列永久停摆');
+    final String? nextPath = await next;
+    expect(nextPath, isNotNull, reason: '槽回收之后后续请求必须能正常抓取');
+    expect(stuck.length, 4);
+    expect(await stuck[0], isNull, reason: '半开 404 的结论是没有封面');
+  });
+
+  test('_readBounded 超时必须取消底层 subscription，半开流不再被读', () async {
+    final _FakeClient client = _FakeClient();
+    final BasicArtCacheWorkerCore core =
+        makeCore(client: client, timeout: const Duration(milliseconds: 60));
+    const String url = 'https://cover.test/half-read.png';
+    final Future<String?> pending = core.localPath(url,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    (await _gateFor(client, url)).complete(
+      const _FakeReply(<int>[1, 2], halfOpen: true),
+    );
+    expect(await pending, isNull);
+    await _settle();
+    final _FakeResponse response = client.responsesFor(url).single;
+    expect(response.cancelCount, greaterThanOrEqualTo(1),
+        reason: '超时返回 null 之前必须 cancel，而不是把 subscription 留在流上');
+    expect(_imgFiles(tempDir), isEmpty);
+  });
+
   test('成功落盘是原子的：只有 .img、没有 .part，内容是原字节', () async {
     final _FakeClient client = _FakeClient();
     final BasicArtCacheWorkerCore core = makeCore(client: client);
@@ -406,6 +463,51 @@ void main() {
         reason: '已落盘的封面直接命中，不再发第二次请求');
   });
 
+  test('被挤出队列的 prefetch 返回 null 之后，同 URL 再问必须重新抓取', () async {
+    final _FakeClient client = _FakeClient();
+    final BasicArtCacheWorkerCore core =
+        makeCore(client: client, maxActive: 4, maxQueued: 2);
+    // 先把 4 个 active 槽占满，后面两条 prefetch 才真的排队。
+    for (int i = 0; i < 4; i += 1) {
+      core.localPath('https://cover.test/evict-block$i.png',
+          baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    }
+    const String victim = 'https://cover.test/evicted-retry.png';
+    final Future<String?> evicted = core.localPath(victim,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.prefetch);
+    core.localPath('https://cover.test/evicted-other.png',
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.prefetch);
+    // 队列满了，新来的 visible 请求会挤掉最旧的 prefetch（就是 victim）。
+    core.localPath('https://cover.test/evicted-visible.png',
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    await _settle();
+    expect(await evicted, isNull, reason: '被挤出队列的 prefetch 以 null 收尾');
+    expect(client.requested.where((String item) => item == victim), isEmpty,
+        reason: '被挤出的那条从未发出请求');
+    // 用户滚回来了：同 URL 再问必须重新排队/抓取，不能被旧的 null 结论挡住。
+    final Future<String?> retry = core.localPath(victim,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    await _settle();
+    expect(core.queuedCount + core.waitingCount, greaterThan(0),
+        reason: '重试请求必须真实存在，而不是立刻拿到缓存里的 null');
+    // 放掉全部 blocker，让排队中的重试能真正跑起来。
+    for (int i = 0; i < 4; i += 1) {
+      (await _gateFor(client, 'https://cover.test/evict-block$i.png'))
+          .complete(const _FakeReply(<int>[1]));
+    }
+    for (int i = 0;
+        i < 300 && client.requested.where((String item) => item == victim).isEmpty;
+        i += 1) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.requested.where((String item) => item == victim).length, 1,
+        reason: '重试必须真的重新发起抓取');
+    (await _gateFor(client, victim)).complete(const _FakeReply(<int>[7, 7]));
+    final String? path = await retry;
+    expect(path, isNotNull);
+    expect(File(path!).readAsBytesSync(), <int>[7, 7]);
+  });
+
   test('可见与预取共享同一份在飞结果（预取不会重复抓取）', () async {
     final _FakeClient client = _FakeClient();
     final BasicArtCacheWorkerCore core = makeCore(client: client);
@@ -427,11 +529,15 @@ void main() {
 // ---------------------------------------------------------------------------
 
 class _FakeReply {
-  const _FakeReply(this.body, {this.statusCode = 200, this.declaredLength});
+  const _FakeReply(this.body,
+      {this.statusCode = 200, this.declaredLength, this.halfOpen = false});
 
   final List<int> body;
   final int statusCode;
   final int? declaredLength;
+
+  /// 半开响应：先投递 body 的字节，然后既不结束也不出错（真实的 CDN 卡死形态）。
+  final bool halfOpen;
 }
 
 class _FakeHeaders implements HttpHeaders {
@@ -447,9 +553,10 @@ class _FakeHeaders implements HttpHeaders {
 }
 
 class _FakeRequest implements HttpClientRequest {
-  _FakeRequest(this.uri, this._gate);
+  _FakeRequest(this.uri, this._gate, this._onResponse);
 
   final Completer<_FakeReply> _gate;
+  final void Function(_FakeResponse response) _onResponse;
 
   @override
   final Uri uri;
@@ -458,8 +565,11 @@ class _FakeRequest implements HttpClientRequest {
   final HttpHeaders headers = _FakeHeaders();
 
   @override
-  Future<HttpClientResponse> close() async =>
-      _FakeResponse(await _gate.future);
+  Future<HttpClientResponse> close() async {
+    final _FakeResponse response = _FakeResponse(await _gate.future);
+    _onResponse(response);
+    return response;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -470,6 +580,9 @@ class _FakeResponse implements HttpClientResponse {
 
   final _FakeReply _reply;
 
+  /// subscription 被取消的次数：超时后是否真的停止读流。
+  int cancelCount = 0;
+
   @override
   int get statusCode => _reply.statusCode;
 
@@ -479,12 +592,28 @@ class _FakeResponse implements HttpClientResponse {
   @override
   StreamSubscription<List<int>> listen(void Function(List<int>)? onData,
       {Function? onError, void Function()? onDone, bool? cancelOnError}) {
-    return Stream<List<int>>.value(_reply.body).listen(onData,
+    if (!_reply.halfOpen) {
+      return Stream<List<int>>.value(_reply.body).listen(onData,
+          onError: onError, onDone: onDone, cancelOnError: cancelOnError);
+    }
+    final StreamController<List<int>> open = StreamController<List<int>>();
+    open.onCancel = () {
+      cancelCount += 1;
+    };
+    open.add(_reply.body);
+    return open.stream.listen(onData,
         onError: onError, onDone: onDone, cancelOnError: cancelOnError);
   }
 
   @override
-  Future<E> drain<E>([E? futureValue]) async => futureValue as E;
+  Future<E> drain<E>([E? futureValue]) {
+    // 真实 HttpClient 的 drain 会等整个响应体读完；半开响应永远不结束，
+    // 所以这里也永不完成——这正是"drain 占住 active 槽"的复现。
+    if (_reply.halfOpen) {
+      return Completer<E>().future;
+    }
+    return Future<E>.value(futureValue as E);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -502,13 +631,26 @@ class _FakeClient implements HttpClient {
   @override
   Duration? connectionTimeout;
 
+  final Map<String, List<_FakeResponse>> _responses =
+      <String, List<_FakeResponse>>{};
+
+  /// 命中即自动回包的 URL：把"请求何时开始"和"测试何时回包"解耦。
+  final Map<String, _FakeReply> autoReply = <String, _FakeReply>{};
+
+  List<_FakeResponse> responsesFor(String url) =>
+      _responses.putIfAbsent(url, () => <_FakeResponse>[]);
+
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     final String key = url.toString();
     requested.add(key);
     final Completer<_FakeReply> gate = Completer<_FakeReply>();
     gatesFor(key).add(gate);
-    return _FakeRequest(url, gate);
+    final _FakeReply? auto = autoReply[key];
+    if (auto != null) {
+      gate.complete(auto);
+    }
+    return _FakeRequest(url, gate, (response) => responsesFor(key).add(response));
   }
 
   @override
