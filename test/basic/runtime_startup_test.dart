@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,6 +10,7 @@ import 'package:rhine_music_database/app/consent_gate.dart';
 import 'package:rhine_music_database/basic/basic_app.dart';
 import 'package:rhine_music_database/basic/basic_hud.dart';
 import 'package:rhine_music_database/basic/basic_hud_resources.dart';
+import 'package:rhine_music_database/basic/basic_index_worker.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
 import 'package:rhine_music_database/hud/scale/hud_scale.dart';
 import 'package:rhine_music_database/basic/platform_playback.dart';
@@ -66,7 +69,8 @@ class _FakeAudio implements BasicAudioPort {
 /// controller 替身：**不调** super.boot()，所以不会真的起 100ms ticker，
 /// 也不会真的去读网络曲库；只数调用次数。
 class _TrackingController extends BasicController {
-  _TrackingController({required _FakeAudio audio}) : super(audio: audio);
+  _TrackingController({required _FakeAudio audio, super.indexPool})
+      : super(audio: audio);
 
   int bootCalls = 0;
   int retryCalls = 0;
@@ -272,6 +276,110 @@ class _PendingBundle extends AssetBundle {
   @override
   Future<ByteData> load(String key) => _pending.future;
 }
+
+/// 确定性索引池：不启动 isolate（`.testBatch` 在进程内执行）。widget 测试里
+/// 等真实 isolate 会拖慢并引入时序抖动，所以一律用它。
+///
+/// [builds] 记录池被派发的 build 代次：池"被真正用上"的唯一证据。
+BasicLibraryIndexPool _testIndexPool(List<int> builds) =>
+    BasicLibraryIndexPool.testBatch(
+      maxWorkers: 1,
+      executor: (BasicLaneIndexBatchRequest request) async {
+        builds.add(request.generation);
+        return request.build();
+      },
+    );
+
+/// 假 HttpClient：`/api/songs` 与 `/api/albums` 都回空 data。
+///
+/// 走 curl 真网络会让 `catalogLoaded` 停在失败态，`_ensureLaneIndex()` 就永远不调度
+/// ——那没法证明池被用上。全空曲库仍然是一次**成功**的加载（catalogLoaded=true）。
+class _EmptyCatalogOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => _EmptyCatalogClient();
+}
+
+class _EmptyCatalogClient implements HttpClient {
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _EmptyCatalogRequest(url);
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _EmptyCatalogRequest implements HttpClientRequest {
+  _EmptyCatalogRequest(this.uri);
+
+  @override
+  final Uri uri;
+
+  @override
+  final HttpHeaders headers = _EmptyCatalogHeaders();
+
+  @override
+  Future<HttpClientResponse> close() async => _EmptyCatalogResponse();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _EmptyCatalogHeaders implements HttpHeaders {
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _EmptyCatalogResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  static final List<int> _body = utf8.encode(
+    jsonEncode(<String, Object?>{'code': 0, 'data': <Object?>[]}),
+  );
+
+  @override
+  int get statusCode => 200;
+
+  @override
+  int get contentLength => _body.length;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      Stream<List<int>>.value(_body).listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// 池是否已关闭：关闭后的池对任何 build 立即回 `null`（不再派发 job），
+/// 未关闭的池即使给空 lanes 也会回一份非空快照。
+///
+/// 代次用 `generation + 1`：被 controller 用过的池代次已经推进，拿更旧的代次
+/// 无论开关都会回 `null`，那样测不出关闭。
+Future<bool> _poolIsClosed(BasicLibraryIndexPool pool) async =>
+    await pool.build(
+      BasicLibraryIndexInput(
+        generation: pool.generation + 1,
+        lanes: const <BasicLibraryLaneState>[],
+      ),
+    ) ==
+    null;
 
 class _FakeConsentPorts implements ConsentPorts {
   ConsentRecord record = const ConsentRecord.empty();
@@ -590,6 +698,94 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(audio.disposes, 0);
     });
+
+    testWidgets(
+        'self-owned controller builds library index off a basic pool and closes it on unmount',
+        (WidgetTester tester) async {
+      // 生产装配：controller 由 widget 自建，索引池也必须由它自建并交给
+      // BasicController（否则资料库五列永远走同步兼容路径，worker isolate 白起）。
+      // 注入确定性池：widget 测试里等真实 isolate 会拖慢并引入时序抖动。
+      final _FakeAudio audio = _FakeAudio();
+      final List<int> builds = <int>[];
+      final BasicLibraryIndexPool pool = _testIndexPool(builds);
+      final HttpOverrides? previous = HttpOverrides.current;
+      HttpOverrides.global = _EmptyCatalogOverrides();
+      addTearDown(() => HttpOverrides.global = previous);
+
+      await tester.pumpWidget(BasicApp(
+        audio: audio,
+        bundle: _BrokenBundle(),
+        indexPool: pool,
+      ));
+      // 曲库是空表，但那是一次**成功**的加载（catalogLoaded=true）——索引池
+      // 只在这之后才被调度，所以必须把那条异步链路走完再断言。
+      for (var round = 0; round < 12 && builds.isEmpty; round += 1) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+
+      // boot 落地曲库（即使是空曲库）后必须真的把一次 build 派给这个池。
+      expect(builds, isNotEmpty, reason: '自建 controller 必须把索引 build 派给自建池');
+      expect(await _poolIsClosed(pool), isFalse,
+          reason: 'widget 还挂着时池必须可用');
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+
+      // 自建池的生命周期随 widget：卸载必须 close（幂等），否则留下 worker 池。
+      expect(await _poolIsClosed(pool), isTrue, reason: '卸载必须关闭自建索引池');
+      expect(tester.takeException(), isNull);
+      expect(audio.disposes, 0);
+    });
+
+    testWidgets(
+        'injected controller owns its pool: app neither allocates nor disposes one',
+        (WidgetTester tester) async {
+      // 注入 controller 时池归注入方：BasicApp 不许自建（会多起一份 worker isolate），
+      // 更不许关掉 injection 给的池（那会把别人的中途索引打断）。
+      final _FakeAudio audio = _FakeAudio();
+      final List<int> builds = <int>[];
+      final BasicLibraryIndexPool pool = _testIndexPool(builds);
+      final _TrackingController controller =
+          _TrackingController(audio: audio, indexPool: pool);
+
+      await tester.pumpWidget(BasicApp(
+        controller: controller,
+        audio: audio,
+        bundle: _StubGlyphBundle(),
+      ));
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+
+      expect(await _poolIsClosed(pool), isFalse,
+          reason: '注入 controller 时池的生命周期归注入方，BasicApp 不许关');
+      expect(controller.disposeCalls, 0);
+      expect(audio.disposes, 0);
+    });
+  });
+
+  testWidgets('injected controller together with an indexPool is rejected',
+      (WidgetTester tester) async {
+    // 同一份池只能有一个所有者：注入 controller 时池属于注入方，外壳再收一份就
+    // 说不清谁该 close（结论：构造期 assert 直接炸，而不是悄悄忽略这份参数）。
+    final _FakeAudio audio = _FakeAudio();
+    final BasicLibraryIndexPool pool = _testIndexPool(<int>[]);
+    final _TrackingController controller = _TrackingController(audio: audio);
+    addTearDown(() async {
+      controller.dispose();
+      await pool.close();
+    });
+
+    expect(
+      () => BasicApp(
+        controller: controller,
+        audio: audio,
+        bundle: _StubGlyphBundle(),
+        indexPool: pool,
+      ),
+      throwsAssertionError,
+    );
   });
 
   group('entry actions', () {

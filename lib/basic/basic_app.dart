@@ -80,6 +80,7 @@ import 'basic_hud_resources.dart';
 import 'basic_models.dart';
 import 'basic_mv_mapper.dart';
 import 'basic_mv_player.dart';
+import 'basic_index_worker.dart';
 import 'basic_player_preferences.dart';
 import 'basic_projection_cache.dart';
 import 'basic_render_guard.dart';
@@ -258,7 +259,12 @@ class BasicApp extends StatefulWidget {
     this.bundle,
     this.mediaSessionPort,
     this.settingsPort,
-  });
+    this.indexPool,
+  }) : assert(
+         indexPool == null || controller == null,
+         'BasicApp.indexPool 只在自建 controller 时可用：'
+         '注入 controller 时那份池属于注入方，本 widget 不新建、不使用、不关闭。',
+       );
 
   /// 外部注入的 controller；注入方持有所有权（本 widget 不 dispose）。
   final BasicController? controller;
@@ -284,6 +290,18 @@ class BasicApp extends StatefulWidget {
   /// 面板偏好的真实端口（SharedPreferences）。生产留空 = 走平台通道
   /// [SharedPreferencesBasicSettingsPort]；widget 测试注入 [MemoryBasicSettingsPort]。
   final BasicSettingsPort? settingsPort;
+
+  /// 资料库列索引池（`BasicLibraryIndexPool`）。**只在自建 controller 时可用**：
+  /// 池的所有权随 controller 移交（`BasicController.dispose` 会关掉它的 worker），
+  /// 本 widget 不再持有第二份所有权。
+  ///
+  /// 注入 controller 时传它是编程错误（构造器 `assert` 直接炸）：那份池属于注入方，
+  /// 本 widget 既不新建、也不使用、更不关闭。
+  ///
+  /// 留空时只有「controller 与 audio 都自建」的完整生产装配才默认建一份真池
+  /// （同 [mediaSessionPort] 的取向：测试/桌面预览注入任一端就退回同步兼容路径，
+  /// 不在 widget 测试里起 worker isolate）。测试要验装配就显式注入确定性池。
+  final BasicLibraryIndexPool? indexPool;
 
   @override
   State<BasicApp> createState() => _BasicAppState();
@@ -335,6 +353,11 @@ class _BasicAppState extends State<BasicApp> {
     _ownsAudio = widget.audio == null;
     _ownsController = widget.controller == null;
     _audio = widget.audio ?? MethodChannelBasicAudio();
+    // 默认只在完整生产装配（controller 与 audio 都自建）里建真池：测试/桌面预览
+    // 注入任一端就退回同步兼容路径，不在 widget 测试里起 worker isolate。
+    final BasicLibraryIndexPool? indexPool =
+        widget.indexPool ??
+        (_ownsController && _ownsAudio ? BasicLibraryIndexPool() : null);
     // 系统媒体控件端口：显式注入优先；否则只在"自己造 controller + 自己造 audio"
     // 的生产装配里接平台通道（widget 测试一律注入依赖，因此不会碰通道）。
     final MediaSessionPort? mediaPort =
@@ -347,6 +370,7 @@ class _BasicAppState extends State<BasicApp> {
         BasicController(
           audio: _audio,
           mediaSessionPort: mediaPort,
+          indexPool: indexPool,
           // 播放器的窄偏好（play-history / play-mode）与设置页共用 `panel/` 键空间：
           // 这里的端口在 [_attachPlayerPreferences] 里灌入已存值，之后同步内存镜像
           // + 异步落盘（MusicPlayer 的 PreferencePort 是同步契约）。
@@ -439,6 +463,10 @@ class _BasicAppState extends State<BasicApp> {
     assert(
       (oldWidget.controller == null) == (widget.controller == null),
       'BasicApp.controller 的所有权形态不能在重建时改变（注入 ↔ 自建）。',
+    );
+    assert(
+      (oldWidget.indexPool == null) == (widget.indexPool == null),
+      'BasicApp.indexPool 的所有权形态不能在重建时改变（注入 ↔ 自建）。',
     );
   }
 
