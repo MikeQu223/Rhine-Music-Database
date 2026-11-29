@@ -81,6 +81,7 @@ import 'basic_models.dart';
 import 'basic_mv_mapper.dart';
 import 'basic_mv_player.dart';
 import 'basic_player_preferences.dart';
+import 'basic_projection_cache.dart';
 import 'basic_render_guard.dart';
 import 'basic_settings.dart';
 import 'basic_settings_runtime.dart';
@@ -1346,6 +1347,26 @@ class _BasicShellState extends State<_BasicShell>
 
   int _savedLane = 1;
 
+  /// 活跃页投影缓存（计划 Task 4 Step 4）。
+  ///
+  /// 滚动一次就是一次 `setState`，而「我的音乐」的行/格模型是从 controller 的大
+  /// 列表逐条投影出来的。这里按**源列表对象 identity** 缓存，滚动帧直接复用上次
+  /// 的不可变列表，不重跑投影循环。喜欢/歌单/gallery 各一份；gallery 的 lane 3
+  /// （收藏歌单）与 lane 4（收藏专辑）动作串编码了不同 lane，**必须各一个实例**，
+  /// 即使两边源列表都是同一个空常量。
+  final IdentityProjectionCache<List<SirenSong>, List<PortraitLikesRow>>
+      _likedRowCache =
+      IdentityProjectionCache<List<SirenSong>, List<PortraitLikesRow>>();
+  final IdentityProjectionCache<List<BasicLocalPlaylist>, List<PortraitPlaylistRow>>
+      _playlistRowCache = IdentityProjectionCache<List<BasicLocalPlaylist>,
+          List<PortraitPlaylistRow>>();
+  final IdentityProjectionCache<List<BasicLocalPlaylist>,
+      List<PortraitGalleryTile>> _collectedPlaylistTileCache =
+      IdentityProjectionCache<List<BasicLocalPlaylist>, List<PortraitGalleryTile>>();
+  final IdentityProjectionCache<List<SirenAlbum>, List<PortraitGalleryTile>>
+      _albumTileCache =
+      IdentityProjectionCache<List<SirenAlbum>, List<PortraitGalleryTile>>();
+
   /// 收藏列是否停在「我的音乐」总览（Qt `m_savedOverview`）。
   ///
   /// 初值与 Qt 一致：`saved` 动作打开的就是总览（`ResponsiveHudLayout.cpp:461-463`
@@ -1581,35 +1602,49 @@ class _BasicShellState extends State<_BasicShell>
   }
 
   /// 喜欢列的行（真数据：控制器里 likedIDs 解析出的曲目，空 = 还没读到）。
+  ///
+  /// 源列表按对象 identity 走 [_likedRowCache]：滚动 setState 时源列表没换对象
+  /// 就复用上次的不可变投影，不重跑逐曲映射。
   List<PortraitLikesRow> _likedRows() {
     // 插件平台读服务端收藏（`refreshServerLiked` 拉回来的行），本地平台读本机集合。
     final List<SirenSong> songs = controller.remoteSearchActive
         ? controller.serverLikedSongs
         : controller.likedSongs;
-    return <PortraitLikesRow>[
-      for (final SirenSong song in songs)
-        (
-          song.title,
-          song.artist,
-          song.durationMs > 0 ? _mmss(song.durationMs.round()) : '',
-        ),
-    ];
+    return _likedRowCache.project(
+      songs,
+      (List<SirenSong> rows) => List<PortraitLikesRow>.unmodifiable(<PortraitLikesRow>[
+        for (final SirenSong song in rows)
+          (
+            song.title,
+            song.artist,
+            song.durationMs > 0 ? _mmss(song.durationMs.round()) : '',
+          ),
+      ]),
+    );
   }
 
   /// 我的歌单列的行（真数据：本机集合存储里的歌单）。
-  List<PortraitPlaylistRow> _playlistRows() => <PortraitPlaylistRow>[
+  ///
+  /// 源列表按对象 identity 走 [_playlistRowCache]，理由同 [_likedRows]。
+  List<PortraitPlaylistRow> _playlistRows() {
     // 插件平台的歌单来自服务端 `userPlaylists(uid)`（Qt lane 2 的 lists[2]），
     // 塞壬/本地平台才读本机集合。
-    for (final BasicLocalPlaylist playlist
-        in controller.remoteSearchActive
-            ? controller.serverPlaylists
-            : controller.localPlaylists)
-      PortraitPlaylistRow(
-        id: playlist.id,
-        title: playlist.title,
-        trackCount: playlist.trackCount,
-      ),
-  ];
+    final List<BasicLocalPlaylist> playlists = controller.remoteSearchActive
+        ? controller.serverPlaylists
+        : controller.localPlaylists;
+    return _playlistRowCache.project(
+      playlists,
+      (List<BasicLocalPlaylist> rows) =>
+          List<PortraitPlaylistRow>.unmodifiable(<PortraitPlaylistRow>[
+        for (final BasicLocalPlaylist playlist in rows)
+          PortraitPlaylistRow(
+            id: playlist.id,
+            title: playlist.title,
+            trackCount: playlist.trackCount,
+          ),
+      ]),
+    );
+  }
 
   /// 收藏列（lane≥3）的封面网格卡片。
   ///
@@ -1618,39 +1653,49 @@ class _BasicShellState extends State<_BasicShell>
   /// "playlist"`），lane 4 是「收藏专辑」（`likedAlbums`，`kind == "album"`）。
   /// 卡片动作写成 `music:result:<lane>:<index>`，与 Qt `MusicData::item` 的
   /// `entry["action"]` 同形，`_openResult` 按 lane 分派。
+  ///
+  /// lane 3/4 各用一份 identity 缓存（动作串编码了 lane，不能共用一次投影）。
   List<PortraitGalleryTile> _savedGalleryTiles() {
     final BasicViewState state = controller.state;
     if (_savedLane == 3) {
       final List<BasicLocalPlaylist> rows = controller.remoteSearchActive
           ? controller.serverCollectedPlaylists
           : controller.localPlaylists;
-      return <PortraitGalleryTile>[
-        for (int index = 0; index < rows.length; index += 1)
-          PortraitGalleryTile(
-            title: rows[index].title.isEmpty ? '未命名歌单' : rows[index].title,
-            subtitle: rows[index].trackCount > 0
-                ? '${rows[index].trackCount} 首'
-                : '歌单',
-            cover: rows[index].cover,
-            action: 'music:result:3:$index',
-            isPlaylist: true,
-            playAction: 'mobile:play-collection:3:$index',
-          ),
-      ];
+      return _collectedPlaylistTileCache.project(
+        rows,
+        (List<BasicLocalPlaylist> source) =>
+            List<PortraitGalleryTile>.unmodifiable(<PortraitGalleryTile>[
+          for (int index = 0; index < source.length; index += 1)
+            PortraitGalleryTile(
+              title: source[index].title.isEmpty ? '未命名歌单' : source[index].title,
+              subtitle: source[index].trackCount > 0
+                  ? '${source[index].trackCount} 首'
+                  : '歌单',
+              cover: source[index].cover,
+              action: 'music:result:3:$index',
+              isPlaylist: true,
+              playAction: 'mobile:play-collection:3:$index',
+            ),
+        ]),
+      );
     }
     if (_savedLane == 4) {
       final List<SirenAlbum> rows = controller.remoteSearchActive
           ? controller.serverAlbums
           : state.albums;
-      return <PortraitGalleryTile>[
-        for (int index = 0; index < rows.length; index += 1)
-          PortraitGalleryTile(
-            title: rows[index].name.isEmpty ? '未命名专辑' : rows[index].name,
-            subtitle: rows[index].artist,
-            cover: rows[index].cover,
-            action: 'music:result:4:$index',
-          ),
-      ];
+      return _albumTileCache.project(
+        rows,
+        (List<SirenAlbum> source) =>
+            List<PortraitGalleryTile>.unmodifiable(<PortraitGalleryTile>[
+          for (int index = 0; index < source.length; index += 1)
+            PortraitGalleryTile(
+              title: source[index].name.isEmpty ? '未命名专辑' : source[index].name,
+              subtitle: source[index].artist,
+              cover: source[index].cover,
+              action: 'music:result:4:$index',
+            ),
+        ]),
+      );
     }
     return const <PortraitGalleryTile>[];
   }
@@ -2368,6 +2413,24 @@ class _BasicShellState extends State<_BasicShell>
         stage: stage,
       );
     }
+    // 「我的音乐」只投影**当前真正上屏的那一列**（计划 Task 4 Step 4）。
+    //
+    // 拖动一次就是一次 setState；若三列都无条件投影，每帧都会把整份大列表映射
+    // 一遍（identity 缓存只能救「源列表没换对象」这一种情形，救不了没上屏的列）。
+    // 总览与别的弹层一律给空表：宿主仍按原字段名接收，形状与动作串格式不变。
+    final bool savedActive = _modal == 'saved';
+    final bool likesActive =
+        savedActive && !_savedOverview && _savedLane == 1;
+    final bool playlistsActive =
+        savedActive && !_savedOverview && _savedLane == 2;
+    final bool galleryActive =
+        savedActive && !_savedOverview && _savedLane >= 3;
+    final List<PortraitLikesRow> likedRows =
+        likesActive ? _likedRows() : const <PortraitLikesRow>[];
+    final List<PortraitPlaylistRow> playlistRows =
+        playlistsActive ? _playlistRows() : const <PortraitPlaylistRow>[];
+    final List<PortraitGalleryTile> savedGalleryTiles =
+        galleryActive ? _savedGalleryTiles() : const <PortraitGalleryTile>[];
     final Widget hud = BasicHudSurface(
       state: state,
       ports: widget.resources.ports,
@@ -2545,8 +2608,8 @@ class _BasicShellState extends State<_BasicShell>
       savedLane: _savedLane,
       aux: _auxPages(),
       savedOverview: _savedOverview,
-      likedRows: _likedRows(),
-      playlistRows: _playlistRows(),
+      likedRows: likedRows,
+      playlistRows: playlistRows,
       pickerPlaylists: _pickerPlaylists(),
       pickerNotice: _playlistPickerNotice,
       pickerScroll: _pickerScroll,
@@ -2569,7 +2632,7 @@ class _BasicShellState extends State<_BasicShell>
       savedTitle: _savedLane >= 0 && _savedLane < columns.length
           ? columns[_savedLane]
           : '我的音乐',
-      savedGalleryTiles: _savedGalleryTiles(),
+      savedGalleryTiles: savedGalleryTiles,
       galleryScroll: _galleryScroll,
       onGalleryScrollChanged: (double value) {
         if (!mounted) {
