@@ -28,6 +28,14 @@ const int kBasicCoverImageMaxEntries = 24;
 /// 512 足够清晰又不会让每张图占掉几 MiB。
 const int kBasicCoverImageDecodeSize = 512;
 
+/// 同一条 URL 允许的失败次数。
+///
+/// 不能"失败一次就永久拉黑"：worker 侧排队的 prefetch 被挤出队列时返回 null
+/// （这不是失败，只是"这次没轮到"），若把它记进 [_failed]，用户滚回这一行
+/// 就永远拿不到封面。也不能无限重试：连续失败（404/超时/不是图片）到上限后
+/// 停手，避免每一帧都重新跨 isolate 抓一次。
+const int kBasicCoverImageMaxFailures = 3;
+
 /// 封面 URL → `ui.Image` 的异步缓存。
 class BasicCoverImages {
   BasicCoverImages({
@@ -56,7 +64,9 @@ class BasicCoverImages {
   final List<ui.Image> _retired = <ui.Image>[];
   final List<String> _order = <String>[];
   final Set<String> _loading = <String>{};
-  final Set<String> _failed = <String>{};
+
+  /// 连续失败计数：达到 [kBasicCoverImageMaxFailures] 才真正拉黑。
+  final Map<String, int> _failures = <String, int>{};
   bool _disposed = false;
 
   /// 退场图的安全期：远大于一帧（最坏单帧约 460ms，见 [_retire]）。
@@ -84,7 +94,8 @@ class BasicCoverImages {
       _cache.promote(url);
       return null;
     }
-    if (_failed.contains(url)) {
+    if (_failures[url] != null &&
+        _failures[url]! >= kBasicCoverImageMaxFailures) {
       return null;
     }
     _loading.add(url);
@@ -102,7 +113,8 @@ class BasicCoverImages {
       if (_disposed || trimmed.isEmpty) {
         continue;
       }
-      if (_images.containsKey(trimmed) || _failed.contains(trimmed)) {
+      if (_images.containsKey(trimmed) ||
+          (_failures[trimmed] ?? 0) >= kBasicCoverImageMaxFailures) {
         continue;
       }
       if (_loading.contains(trimmed)) {
@@ -141,9 +153,10 @@ class BasicCoverImages {
     }
     if (image == null) {
       debugPrint('[cover] decode failed $url');
-      _failed.add(url);
+      _failures[url] = (_failures[url] ?? 0) + 1;
       return;
     }
+    _failures.remove(url);
     _images[url] = image;
     _touch(url);
     _evict();
@@ -224,6 +237,6 @@ class BasicCoverImages {
     _images.clear();
     _order.clear();
     _loading.clear();
-    _failed.clear();
+    _failures.clear();
   }
 }
