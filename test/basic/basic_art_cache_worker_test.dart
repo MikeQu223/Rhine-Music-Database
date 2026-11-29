@@ -463,6 +463,51 @@ void main() {
         reason: '已落盘的封面直接命中，不再发第二次请求');
   });
 
+  test('被挤出队列的 prefetch 返回 null 之后，同 URL 再问必须重新抓取', () async {
+    final _FakeClient client = _FakeClient();
+    final BasicArtCacheWorkerCore core =
+        makeCore(client: client, maxActive: 4, maxQueued: 2);
+    // 先把 4 个 active 槽占满，后面两条 prefetch 才真的排队。
+    for (int i = 0; i < 4; i += 1) {
+      core.localPath('https://cover.test/evict-block$i.png',
+          baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    }
+    const String victim = 'https://cover.test/evicted-retry.png';
+    final Future<String?> evicted = core.localPath(victim,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.prefetch);
+    core.localPath('https://cover.test/evicted-other.png',
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.prefetch);
+    // 队列满了，新来的 visible 请求会挤掉最旧的 prefetch（就是 victim）。
+    core.localPath('https://cover.test/evicted-visible.png',
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    await _settle();
+    expect(await evicted, isNull, reason: '被挤出队列的 prefetch 以 null 收尾');
+    expect(client.requested.where((String item) => item == victim), isEmpty,
+        reason: '被挤出的那条从未发出请求');
+    // 用户滚回来了：同 URL 再问必须重新排队/抓取，不能被旧的 null 结论挡住。
+    final Future<String?> retry = core.localPath(victim,
+        baseDirectory: tempDir.path, priority: BasicArtRequestPriority.visible);
+    await _settle();
+    expect(core.queuedCount + core.waitingCount, greaterThan(0),
+        reason: '重试请求必须真实存在，而不是立刻拿到缓存里的 null');
+    // 放掉全部 blocker，让排队中的重试能真正跑起来。
+    for (int i = 0; i < 4; i += 1) {
+      (await _gateFor(client, 'https://cover.test/evict-block$i.png'))
+          .complete(const _FakeReply(<int>[1]));
+    }
+    for (int i = 0;
+        i < 300 && client.requested.where((String item) => item == victim).isEmpty;
+        i += 1) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.requested.where((String item) => item == victim).length, 1,
+        reason: '重试必须真的重新发起抓取');
+    (await _gateFor(client, victim)).complete(const _FakeReply(<int>[7, 7]));
+    final String? path = await retry;
+    expect(path, isNotNull);
+    expect(File(path!).readAsBytesSync(), <int>[7, 7]);
+  });
+
   test('可见与预取共享同一份在飞结果（预取不会重复抓取）', () async {
     final _FakeClient client = _FakeClient();
     final BasicArtCacheWorkerCore core = makeCore(client: client);
