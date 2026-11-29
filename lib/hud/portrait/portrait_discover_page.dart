@@ -82,6 +82,13 @@ double paintPortraitDiscoverPage(
   bool more = false,
   bool loadingMore = false,
   double scroll = 0,
+  /// 相邻一行封面预热方向：`>0` 取可见区间之后一行、`<0` 取之前一行、`0` 不预热。
+  ///
+  /// 只读取**同一份可见行区间**之外的那一行来预告封面 key，不新增任何绘制命令
+  /// 或命中（屏幕外画图等于白做）；`0` 保持旧行为，宿主未接线时逐字不变。
+  int scrollDirection = 0,
+  /// 收集相邻行封面 key 的回调；`null` 时完全不做预热。
+  void Function(String key)? onPrefetchImage,
   /// 回存本帧算出的滚动上界（网格单位，口径 `max(0, end - contentBottom)`）。
   ///
   /// Qt 统一在 `arrange()` 收尾夹取（`ResponsiveHudLayout.cpp:224`）。宿主原先用
@@ -186,6 +193,18 @@ double paintPortraitDiscoverPage(
     final int tileRows =
         entries.length <= 1 ? 0 : ((entries.length - 1 + columns - 1) ~/ columns);
     final (int firstRow, int lastRow) = c.visibleRows(y, tileStride, tileRows);
+    // 相邻一行预热：只取可见行区间**之外**的那一行，按列序读现有的格子；
+    // 越界（首屏向上/到底向下）直接跳过，最多读一行的列数，不整表扫描。
+    final int? prefetchRow = _adjacentRow(scrollDirection, firstRow, lastRow, tileRows);
+    if (prefetchRow != null && onPrefetchImage != null) {
+      final Set<String> seen = <String>{};
+      for (int column = 0; column < columns; column += 1) {
+        final int entryOffset = 1 + prefetchRow * columns + column;
+        if (entryOffset >= entries.length) break;
+        final String key = entries[entryOffset].image;
+        if (key.isNotEmpty && seen.add(key)) onPrefetchImage(key);
+      }
+    }
     final double playWidth = c.measure('▶ 全部', 9);
     for (int row = firstRow; row < lastRow; row += 1) {
       for (int column = 0; column < columns; column += 1) {
@@ -243,6 +262,12 @@ double paintPortraitDiscoverPage(
     // 行表同样先只算可见区间再取条目：`row()` 里的 `icon('close')` 不受裁剪线
     // 保护（见 `PortraitCanvas.icon`），整表遍历等于把千行的叉号都排进命令流。
     final (int first, int last) = c.visibleRows(y, 68, entries.length);
+    // 行表一行只有一格：相邻行预热同样只读区间之外的那一行。
+    final int? prefetchIndex = _adjacentRow(scrollDirection, first, last, entries.length);
+    if (prefetchIndex != null && onPrefetchImage != null) {
+      final String key = entries[prefetchIndex].image;
+      if (key.isNotEmpty) onPrefetchImage(key);
+    }
     for (int index = first; index < last; index += 1) {
       final PortraitDiscoverEntry entry = entries[index];
       c.row(
@@ -280,6 +305,23 @@ double paintPortraitDiscoverPage(
   final double end = y + scroll + 20;
   onLayout?.call(math.max(0.0, end - c.contentBottom));
   return end;
+}
+
+/// 相邻一行预热的目标行：可见区间是半开 `[firstRow, lastRow)`。
+///
+/// 正方向取 `lastRow`、负方向取 `firstRow - 1`、`0` 或越界（`<0`、`>=count`）
+/// 返回 `null`。只算一行，绝不回扫整表。
+int? _adjacentRow(int direction, int firstRow, int lastRow, int count) {
+  // 区间被夹成空（宿主给的 scroll 超出上界时 `visibleRows` 会夹到 count）：
+  // 此时「相邻行」不再与屏幕相邻，直接不预热，避免报出一条远处行的封面。
+  if (lastRow <= firstRow) return null;
+  if (direction > 0) {
+    return lastRow < count ? lastRow : null;
+  }
+  if (direction < 0) {
+    return firstRow > 0 ? firstRow - 1 : null;
+  }
+  return null;
 }
 
 /// 两个矩形的交集（无交集返回 null）；`dart:ui` 没有现成的 intersection 方法。

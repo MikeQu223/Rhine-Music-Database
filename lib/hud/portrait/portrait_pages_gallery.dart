@@ -91,6 +91,12 @@ void paintPortraitGalleryPage(
   required bool loading,
   required String notice,
   double scroll = 0,
+  /// 相邻一行封面预热方向：`>0` 取可见区间之后一行、`<0` 取之前一行、`0` 不预热。
+  ///
+  /// 与发现页同口径：只读可见行区间之外的那一行，不新增任何绘制命令或命中。
+  int scrollDirection = 0,
+  /// 收集相邻行封面 key 的回调；`null` 时完全不做预热。
+  void Function(String key)? onPrefetchImage,
   void Function(double maximumScroll)? onLayout,
 }) {
   final double w = c.gridWidth;
@@ -147,6 +153,17 @@ void paintPortraitGalleryPage(
     // 旧写法整表遍历再 `continue` 判裁剪，千格收藏列会把整张表读一遍。
     final int tileRows = (tiles.length + columns - 1) ~/ columns;
     final (int first, int last) = c.visibleRows(y, stride, tileRows);
+    // 相邻一行预热：只取可见区间之外那一行的现存格子，最多一行，不整表扫描。
+    final int? prefetchRow = _adjacentRow(scrollDirection, first, last, tileRows);
+    if (prefetchRow != null && onPrefetchImage != null) {
+      final Set<String> seen = <String>{};
+      for (int column = 0; column < columns; column += 1) {
+        final int index = prefetchRow * columns + column;
+        if (index >= tiles.length) break;
+        final String key = tiles[index].cover;
+        if (key.isNotEmpty && seen.add(key)) onPrefetchImage(key);
+      }
+    }
     for (int row = first; row < last; row += 1) {
       for (int column = 0; column < columns; column += 1) {
         final int index = row * columns + column;
@@ -194,4 +211,19 @@ void paintPortraitGalleryPage(
   c.contentBottom = previousBottom;
   c.finish();
   onLayout?.call(maximum);
+}
+
+/// 相邻一行预热的目标行（半开区间 `[first, last)`）。
+///
+/// 正方向取 `last`、负方向取 `first - 1`、`0` 或越界返回 `null`；区间被夹成空
+/// （scroll 超出上界）时同样返回 `null`，避免报出一条远离屏幕的封面。
+int? _adjacentRow(int direction, int first, int last, int count) {
+  if (last <= first) return null;
+  if (direction > 0) {
+    return last < count ? last : null;
+  }
+  if (direction < 0) {
+    return first > 0 ? first - 1 : null;
+  }
+  return null;
 }

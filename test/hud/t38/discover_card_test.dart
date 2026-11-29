@@ -420,6 +420,66 @@ void main() {
     });
   });
 
+
+  group('adjacentIndices: 相邻一行预热 (scrollDirection)', () {
+    final Rect bounds = _stageBounds(1920);
+
+    test('方向 0 或空列表不预热', () {
+      expect(DiscoverCard.adjacentIndices(bounds, 100, 0, 0), <int>[]);
+      expect(DiscoverCard.adjacentIndices(bounds, 0, 0, 1), <int>[]);
+      expect(DiscoverCard.adjacentIndices(bounds, 1, 0, 1), <int>[],
+          reason: '只有首行特殊卡时向下也没有常规行');
+      expect(DiscoverCard.adjacentIndices(bounds, 2, 0, 1), <int>[],
+          reason: '两张特殊卡就是全部内容');
+    });
+
+    test('首屏向下：候选是第一常规行（不重复 active 行）', () {
+      // 首屏可见 [0..6]（两张特殊卡 + 第一常规行），下一条就是 row1。
+      expect(DiscoverCard.adjacentIndices(bounds, 12, 0, 1), <int>[7, 8, 9, 10, 11]);
+      final Set<int> visible = DiscoverCard.visibleIndices(bounds, 12, 0).toSet();
+      expect(
+        DiscoverCard.adjacentIndices(bounds, 12, 0, 1).toSet().intersection(visible),
+        isEmpty,
+        reason: '已经可见的行不得二次预热',
+      );
+    });
+
+    test('特殊行与第一常规行同屏时，向下是第二常规行（不二次预热）', () {
+      // count 4：特殊卡 + 2 张档案，首屏整表可见，向下没有行。
+      expect(DiscoverCard.visibleIndices(bounds, 4, 0), <int>[0, 1, 2, 3]);
+      expect(DiscoverCard.adjacentIndices(bounds, 4, 0, 1), <int>[]);
+      // 只有特殊行可见的唯一情形是内容不足（count<=2），已在上面断言为空。
+    });
+
+    test('向上：常规首行之上是特殊行，特殊行可见时为不预热', () {
+      // 首屏两张特殊卡都在画，上一行不存在，必须为空。
+      expect(DiscoverCard.adjacentIndices(bounds, 12, 0, -1), <int>[]);
+      // 滚到 300：特殊卡已离屏，常规 row0/row1 可见，向上就是特殊行 [0,1]。
+      expect(DiscoverCard.adjacentIndices(bounds, 14, 300, -1), <int>[0, 1]);
+      expect(DiscoverCard.adjacentIndices(bounds, 14, 300, 1), <int>[12, 13],
+          reason: '向下取部分末行时按 count 截断');
+    });
+
+    test('到底：向下没有下一行，向上可回到相邻一格', () {
+      final double maximum = DiscoverCard.layout(bounds, 12).maximumScroll;
+      expect(DiscoverCard.adjacentIndices(bounds, 12, maximum, 1), <int>[]);
+      expect(DiscoverCard.adjacentIndices(bounds, 12, maximum, -1), <int>[0, 1],
+          reason: '特殊卡已经滚出视口，向上匀速补读它们');
+    });
+
+    test('部分末行：存在即返回现存下标，不存在就是空', () {
+      // count 13 的末行只有 index 12 一格；滚到底时它已经可见，向下无行。
+      final double maximum = DiscoverCard.layout(bounds, 13).maximumScroll;
+      expect(DiscoverCard.visibleIndices(bounds, 13, maximum).contains(12), isTrue);
+      expect(DiscoverCard.adjacentIndices(bounds, 13, maximum, 1), <int>[]);
+      // 同样的末行在更早的滚动位置尚未可见，向下预热恰好给出那一格。
+      final List<int> partial = DiscoverCard.adjacentIndices(bounds, 13, 300, 1);
+      expect(partial, isNotEmpty);
+      expect(partial, everyElement(lessThan(13)));
+      expect(partial, <int>[12], reason: '13 条的末行只有一格');
+    });
+  });
+
   group('paint: panel chrome (Qt/src/DiscoverMusicCard.cpp:67-166)', () {
     test('paper covers the whole panel, then a 3px ink top rule', () {
       final _Recorder recorder = _paint(_model());
