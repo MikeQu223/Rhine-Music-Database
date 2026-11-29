@@ -383,6 +383,109 @@ class DiscoverCard {
     _Painter(model, canvas).paint();
   }
 
+  /// 可见行区间之外的**相邻一行**下标（封面预热用，`scrollDirection` >0 向下、<0 向上）。
+  ///
+  /// 行几何与 [visibleIndices] 同源：特殊卡 0/1 共处同一首行，常规行自 `index = 2`
+  /// 起按五列排。向下取最后一个可见行之后的行——只有特殊行可见时即第一常规行；
+  /// 向上取第一个可见行之前的行——特殊行本身可见时没有上一行。返回值一律落在
+  /// `[0, count)` 内、按列序截断部分末行、与可见行不重叠，且不产生任何绘制命令
+  /// 或命中（屏幕外画图没有意义）。
+  ///
+  /// 与 Qt 的 `int((viewportTop + offset - 526) / rowStride)` 同口径，用 `toInt()`
+  /// 保持向零截断。只走一遍可见行的边界扫描，不整表遍历。
+  static List<int> adjacentIndices(
+    Rect bounds,
+    int count,
+    double scroll,
+    int scrollDirection,
+  ) {
+    if (count <= 0 || scrollDirection == 0) {
+      return <int>[];
+    }
+    final DiscoverLayout geometry = layout(bounds, count);
+    final double offset = scroll.clamp(0.0, geometry.maximumScroll).toDouble();
+    final List<int> indices = <int>[];
+    final int special = math.min(2, count);
+    bool specialVisible = false;
+    for (int index = 0; index < special; index++) {
+      if (_intersects(entryBounds(bounds, index).translate(0, -offset), geometry.viewport)) {
+        specialVisible = true;
+      }
+    }
+
+    final int rows = (math.max(0, count - 2) + archiveColumns - 1) ~/ archiveColumns;
+    final int firstRow = math.max(0, ((viewportTop + offset - 526) / geometry.rowStride).toInt());
+    final int lastRow = math.max(0, ((viewportBottom + offset - 526) / geometry.rowStride).toInt());
+    int? firstVisibleRow;
+    int? lastVisibleRow;
+    for (int row = firstRow; row <= lastRow && row < rows; row++) {
+      if (_rowIntersects(bounds, count, row, offset, geometry.viewport)) {
+        firstVisibleRow ??= row;
+        lastVisibleRow = row;
+      }
+    }
+
+    if (scrollDirection > 0) {
+      // 向下：紧接最后一个可见行。可见行全是特殊卡时，下一行就是第一常规行。
+      final int? nextRow = lastVisibleRow != null
+          ? (lastVisibleRow + 1 < rows ? lastVisibleRow + 1 : null)
+          : (specialVisible && rows > 0 ? 0 : (firstRow < rows ? firstRow : null));
+      if (nextRow == null) return <int>[];
+      _addRegularRow(indices, nextRow, count);
+      return indices;
+    }
+
+    // 向上：紧接第一个可见行。特殊行本身可见时它就是首行，没有上一行。
+    if (specialVisible) return <int>[];
+    if (firstVisibleRow == null) {
+      // 常规行一个都没相交（视口落在特殊行与档案之间）：退回第一常规行之前。
+      if (rows > 0) _addSpecialRow(indices, count);
+      return indices;
+    }
+    if (firstVisibleRow == 0) {
+      _addSpecialRow(indices, count);
+      return indices;
+    }
+    _addRegularRow(indices, firstVisibleRow - 1, count);
+    return indices;
+  }
+
+  /// 常规行 [row] 的现存下标（按列序，截断到 [count]）。
+  static void _addRegularRow(List<int> indices, int row, int count) {
+    final int start = 2 + row * archiveColumns;
+    if (start >= count) return;
+    final int end = math.min(count, start + archiveColumns);
+    for (int index = start; index < end; index++) {
+      indices.add(index);
+    }
+  }
+
+  /// 两张特殊卡的下标（`count` 不足两项时截断）。
+  static void _addSpecialRow(List<int> indices, int count) {
+    final int special = math.min(2, count);
+    for (int index = 0; index < special; index++) {
+      indices.add(index);
+    }
+  }
+
+  /// 常规行 [row] 的任一格是否与视口相交（上移 offset 之后）。
+  static bool _rowIntersects(
+    Rect bounds,
+    int count,
+    int row,
+    double offset,
+    Rect viewport,
+  ) {
+    final int start = 2 + row * archiveColumns;
+    final int end = math.min(count, start + archiveColumns);
+    for (int index = start; index < end; index++) {
+      if (_intersects(entryBounds(bounds, index).translate(0, -offset), viewport)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Qt QRectF::intersects：严格不等号（贴边不算相交）。
   static bool _intersects(Rect a, Rect b) =>
       math.max(a.left, b.left) < math.min(a.right, b.right) &&
