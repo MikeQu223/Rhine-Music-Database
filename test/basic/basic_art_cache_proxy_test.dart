@@ -125,6 +125,39 @@ class _ImmediateWorker implements BasicArtCacheWorker {
   }
 }
 
+/// 前 N 次返回 null、之后给出一个不存在的路径的 worker：
+/// 模拟"prefetch 被队列挤出返回 null"以及随后的重试。
+class _FlakyWorker implements BasicArtCacheWorker {
+  _FlakyWorker(this.nullResults);
+
+  final int nullResults;
+  int localPathCalls = 0;
+  final List<BasicArtRequestPriority> priorities = <BasicArtRequestPriority>[];
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) async {
+    localPathCalls += 1;
+    priorities.add(priority);
+    if (localPathCalls <= nullResults) {
+      return null;
+    }
+    return '/nonexistent/basic_art/cover.img';
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) async => null;
+
+  @override
+  void promote(String url) {}
+
+  @override
+  Future<void> close() async {}
+}
+
 /// 计数式 worker 工厂：证明并发冷启动只启动一次 worker。
 class _CountingWorkerFactory {
   _CountingWorkerFactory(this.worker);
@@ -400,6 +433,55 @@ void main() {
     await cache.close();
     expect(await prefetch, isNull);
     expect(await visible, isNull);
+  });
+
+  test('prefetch 被挤出得到 null 之后，用户滚回来必须还能重试', () async {
+    final _FlakyWorker worker = _FlakyWorker(1);
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    addTearDown(() async {
+      covers.dispose();
+      await cache.close();
+    });
+    const String url = 'https://cover.test/evicted-prefetch.png';
+
+    covers.prime(<String>[url]);
+    await _settle();
+    expect(worker.localPathCalls, 1);
+    expect(worker.priorities.single, BasicArtRequestPriority.prefetch);
+
+    // 逐出后返回 null：这一帧仍然画空槽，但**不能**被永久记成"没有封面"。
+    expect(covers.imageFor(url), isNull);
+    await _settle();
+    expect(worker.localPathCalls, 2,
+        reason: 'null 不是永久结论：可见请求必须重新发起一次加载');
+    expect(worker.priorities.last, BasicArtRequestPriority.visible,
+        reason: '重试必须是 visible 优先级');
+  });
+
+  test('重试有上限：连续 null 到上限后不再重复抓取', () async {
+    final _FlakyWorker worker = _FlakyWorker(1000);
+    final BasicArtCache cache = BasicArtCache(
+      directory: () async => tempDir.path,
+      worker: worker,
+    );
+    final BasicCoverImages covers = BasicCoverImages(cache: cache);
+    addTearDown(() async {
+      covers.dispose();
+      await cache.close();
+    });
+    const String url = 'https://cover.test/always-null.png';
+    covers.prime(<String>[url]);
+    await _settle();
+    for (int i = 0; i < 10; i += 1) {
+      expect(covers.imageFor(url), isNull);
+      await _settle();
+    }
+    expect(worker.localPathCalls, kBasicCoverImageMaxFailures,
+        reason: '失败重试必须有上限，不能让每一帧都重新抓一次');
   });
 
   test('worker 不可达（基目录不可写）时 facade 不抛', () async {
