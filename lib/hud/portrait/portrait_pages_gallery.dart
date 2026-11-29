@@ -143,45 +143,50 @@ void paintPortraitGalleryPage(
   if (tiles.isEmpty) {
     c.text(loading ? '正在读取…' : notice, 20, y + 8, size: 12, width: w - 40, color: c.muted);
   } else {
-    for (int i = 0; i < tiles.length; i += 1) {
-      final PortraitGalleryTile tile = tiles[i];
-      final double x = 20 + (i % columns) * columnStep;
-      final double tileTop = y + (i ~/ columns) * stride;
-      if (tileTop + stride < top || tileTop > bottom) {
-        continue;
-      }
-      // Qt `cover()` 对任何 key 都先画一块 surface 底、再贴图（ResponsiveHudCanvas.cpp
-      // 的 `cover`）。这里必须先铺底：封面像素是**异步**解码的（`BasicCoverImages`
-      // 首帧返回 null），只画 image 并等它到位会让整页头几帧是纯纸色，
-      // 实机上就是「封面网格一片空白」（收藏歌单尤其明显，本机无缓存）。
-      c.fill(Rect.fromLTWH(x, tileTop, cardWidth, cardWidth), c.surface);
-      if (tile.cover.isNotEmpty) {
-        c.image(tile.cover, Rect.fromLTWH(x, tileTop, cardWidth, cardWidth));
-      }
-      // 标题宽度：歌单格要让出右侧的 `▶ 全部`（Qt 的 104 就是这么来的：
-      // 169 - 65），专辑格吃满卡宽。
-      final double textWidth = tile.isPlaylist
-          ? math.max(48.0, cardWidth - 65)
-          : cardWidth;
-      c.text(tile.title, x, tileTop + titleDy + cardWidth, size: 13,
-          width: textWidth, weight: 'demibold');
-      c.text(tile.subtitle, x, tileTop + artistDy + cardWidth, size: 10,
-          width: cardWidth, color: c.muted);
-      c.hit(
-        Rect.fromLTWH(x, tileTop, cardWidth, cardWidth + hitHeight),
-        tile.action,
-        tile.title,
-      );
-      if (tile.isPlaylist && tile.playAction.isNotEmpty) {
-        final double playWidth = c.measure('▶ 全部', 9);
-        // Qt 把 `▶ 全部` 钉在卡片右缘（x+114 起的 55 宽），不是 `▶` 图标位置估算。
-        c.text('▶ 全部', x + cardWidth - playWidth - 2, tileTop + cardWidth + 11,
-            size: 9, width: playWidth + 2);
+    // 行数按**完整格数**算（内容总高/滚动上界口径不变），但只索引可见行：
+    // 旧写法整表遍历再 `continue` 判裁剪，千格收藏列会把整张表读一遍。
+    final int tileRows = (tiles.length + columns - 1) ~/ columns;
+    final (int first, int last) = c.visibleRows(y, stride, tileRows);
+    for (int row = first; row < last; row += 1) {
+      for (int column = 0; column < columns; column += 1) {
+        final int index = row * columns + column;
+        if (index >= tiles.length) break;
+        final PortraitGalleryTile tile = tiles[index];
+        final double x = 20 + column * columnStep;
+        final double tileTop = y + row * stride;
+        // Qt `cover()` 对任何 key 都先画一块 surface 底、再贴图（ResponsiveHudCanvas.cpp
+        // 的 `cover`）。这里必须先铺底：封面像素是**异步**解码的（`BasicCoverImages`
+        // 首帧返回 null），只画 image 并等它到位会让整页头几帧是纯纸色，
+        // 实机上就是「封面网格一片空白」（收藏歌单尤其明显，本机无缓存）。
+        c.fill(Rect.fromLTWH(x, tileTop, cardWidth, cardWidth), c.surface);
+        if (tile.cover.isNotEmpty) {
+          c.image(tile.cover, Rect.fromLTWH(x, tileTop, cardWidth, cardWidth));
+        }
+        // 标题宽度：歌单格要让出右侧的 `▶ 全部`（Qt 的 104 就是这么来的：
+        // 169 - 65），专辑格吃满卡宽。
+        final double textWidth = tile.isPlaylist
+            ? math.max(48.0, cardWidth - 65)
+            : cardWidth;
+        c.text(tile.title, x, tileTop + titleDy + cardWidth, size: 13,
+            width: textWidth, weight: 'demibold');
+        c.text(tile.subtitle, x, tileTop + artistDy + cardWidth, size: 10,
+            width: cardWidth, color: c.muted);
         c.hit(
-          Rect.fromLTWH(x + cardWidth - playWidth - 6, tileTop + cardWidth, playWidth + 6, 44),
-          tile.playAction,
-          '播放全部',
+          Rect.fromLTWH(x, tileTop, cardWidth, cardWidth + hitHeight),
+          tile.action,
+          tile.title,
         );
+        if (tile.isPlaylist && tile.playAction.isNotEmpty) {
+          final double playWidth = c.measure('▶ 全部', 9);
+          // Qt 把 `▶ 全部` 钉在卡片右缘（x+114 起的 55 宽），不是 `▶` 图标位置估算。
+          c.text('▶ 全部', x + cardWidth - playWidth - 2, tileTop + cardWidth + 11,
+              size: 9, width: playWidth + 2);
+          c.hit(
+            Rect.fromLTWH(x + cardWidth - playWidth - 6, tileTop + cardWidth, playWidth + 6, 44),
+            tile.playAction,
+            '播放全部',
+          );
+        }
       }
     }
   }

@@ -7,6 +7,8 @@
 /// 歌单格才有 `▶ 全部`、空态给状态串、滚动上界由页面自报且内容装得下时为 0。
 library;
 
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/hud/portrait/portrait_canvas.dart';
 import 'package:rhine_music_database/hud/portrait/portrait_layout.dart'
@@ -51,6 +53,29 @@ PortraitGalleryTile _tile(
   isPlaylist: isPlaylist,
   playAction: isPlaylist ? 'mobile:play-collection:4:0' : '',
 );
+
+/// 计数用的定长列表：`operator []` 每读一次 +1，写入一律抛错（测试只读）。
+class _CountingList<E> extends ListBase<E> {
+  _CountingList(this.values);
+  final List<E> values;
+  int reads = 0;
+
+  @override
+  int get length => values.length;
+
+  @override
+  E operator [](int index) {
+    reads += 1;
+    return values[index];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('fixed test list');
+
+  @override
+  void operator []=(int index, E value) =>
+      throw UnsupportedError('fixed test list');
+}
 
 void main() {
   test('lane≥3 的 chip 行只列 lane 2 起的列，选中项高亮', () {
@@ -240,5 +265,58 @@ void main() {
     );
     expect(_texts(c).contains('专辑 29'), isTrue);
     expect(_texts(c).contains('专辑 0'), isFalse);
+  });
+
+  test('1,000 格滚到末尾：只读可见行，命中保留全局 index，首格不再命中', () {
+    final _CountingList<PortraitGalleryTile> tiles =
+        _CountingList<PortraitGalleryTile>(<PortraitGalleryTile>[
+      for (int i = 0; i < 1000; i += 1)
+        PortraitGalleryTile(
+          title: '专辑 $i',
+          subtitle: '艺人 $i',
+          cover: 'cover-$i',
+          action: 'music:result:4:$i',
+          playAction: '',
+        ),
+    ]);
+    // 先画一帧拿到真实上界，再按上界滚到底：只有滚到末尾才能看到第 999 格。
+    double maximum = 0;
+    paintPortraitGalleryPage(
+      _canvas(height: 700),
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: tiles,
+      loading: false,
+      notice: '',
+      scroll: 99999,
+      onLayout: (double value) => maximum = value,
+    );
+    expect(maximum, greaterThan(0), reason: '滚动上界仍由完整格数推出');
+
+    final PortraitCanvas c = _canvas(height: 700);
+    paintPortraitGalleryPage(
+      c,
+      title: '收藏专辑',
+      chips: const <(String, String, int)>[],
+      selectedLane: 4,
+      tiles: tiles,
+      loading: false,
+      notice: '',
+      scroll: maximum,
+      onLayout: (double _) {},
+    );
+    expect(tiles.reads, greaterThan(0));
+    expect(tiles.reads, lessThan(80),
+        reason: '1,000 格时整表 indexed 一遍就是全量读取；只允许可见行');
+    final Set<String> actions = _actions(c);
+    expect(actions.contains('music:result:4:999'), isTrue,
+        reason: '底部可见格必须保留全局 index 999');
+    expect(actions.contains('music:result:4:0'), isFalse,
+        reason: '滚走的首格不该再发命中');
+    final int images = c.commands
+        .where((List<Object?> command) => command[0] == 'image')
+        .length;
+    expect(images, lessThan(40), reason: '封面命令同样只覆盖可见行');
   });
 }
