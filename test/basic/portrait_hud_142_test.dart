@@ -65,7 +65,11 @@ List<String> _listBandRows(List<HudCommand> commands) => <String>[
 /// 40 行 + 语义 lane 的状态：`ready=false` 时 [BasicViewState.currentLaneItems] 恒空。
 ///
 /// 行数必须够多，惯性用例才能越过拖动落点还不夹边。
-BasicViewState _libraryLane({required bool ready, double? listPosition}) {
+BasicViewState _libraryLane({
+  required bool ready,
+  double? listPosition,
+  int generation = 0,
+}) {
   const int rows = 40;
   return BasicViewState(
     phase: BasicPhase.library,
@@ -85,6 +89,7 @@ BasicViewState _libraryLane({required bool ready, double? listPosition}) {
     ],
     laneOffsets: const <int>[0, 0, 0, 0, 0],
     laneIndexReady: ready,
+    laneItemsGeneration: generation,
     selectedLaneIndex: 0,
   );
 }
@@ -245,6 +250,66 @@ void main() {
       const Duration(seconds: 10),
     );
     expect(commits, isEmpty, reason: 'pending 收尾后也不得补交');
+  });
+
+  testWidgets('就绪→pending→就绪（中途无 move）：抬手不得提交陈旧窗口，新代次按新位置起手',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<double> updates = <double>[];
+    final List<double> commits = <double>[];
+    late StateSetter rebuild;
+    BasicViewState state = _libraryLane(ready: true);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (BuildContext context, StateSetter setState) {
+          rebuild = setState;
+          return _laneSurface(state, updates: updates, commits: commits);
+        }),
+      ),
+    ));
+    await tester.pump();
+
+    final Rect list = basicLibraryListStageRect(portrait: false, width: 1920);
+    final Offset start = Offset(list.center.dx, list.top + 120);
+    final TestGesture gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.moveBy(const Offset(0, -60), timeStamp: const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(updates, isNotEmpty, reason: '就绪时先真的拖起来');
+
+    // 拖动中途翻成 pending（无任何 move），再在下一批索引到达时翻回就绪——
+    // 这就是 controller 换 lane 代次的真实时序。
+    rebuild(() => state = _libraryLane(ready: false));
+    await tester.pump();
+    rebuild(() => state = _libraryLane(ready: true, generation: 1, listPosition: 12.0));
+    await tester.pump();
+
+    // 中途没有 move，抬手是唯一的"落点候选"。陈旧窗口若没被清掉，这里会提交它。
+    final int commitsBefore = commits.length;
+    final int updatesBefore = updates.length;
+    await gesture.up();
+    await tester.pump();
+    expect(commits.length, commitsBefore,
+        reason: '没有一次 move 落在这个代次里：抬手不得把旧窗口提交成新代次的行号');
+    expect(updates.length, updatesBefore, reason: '被取消的手势不该补发位置');
+
+    // 下一次拖动必须从新代次给出的窗口（12.0）起手，而不是残留的旧窗口。
+    updates.clear();
+    final TestGesture next = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 16));
+    await next.moveBy(const Offset(0, -60), timeStamp: const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(updates, isNotEmpty);
+    expect(updates.first, closeTo(12.0, 1e-9),
+        reason: '新就绪帧的窗口由 listPosition=12.0 决定，陈旧 _dragPosition 会遮住它');
+    expect(updates.first, isNot(closeTo(0.0, 1e-9)),
+        reason: '旧窗口从 0 起手；起点必须已换成新代次的 12.0');
+    await next.up();
+    await tester.pump();
   });
 
   testWidgets('横屏列表拖动：抬手前连续发 ENTRY 位置，抬手才提交 onLibraryScroll',
