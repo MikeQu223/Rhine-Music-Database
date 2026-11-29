@@ -47,4 +47,6 @@ Future<void> main() async {
     clarityConfig: config,
   ))),
   );
+  // TODO: Remove this line after sending the first sample event to sentry.
+  await Sentry.captureException(Exception('This is a sample exception.'));
 }
