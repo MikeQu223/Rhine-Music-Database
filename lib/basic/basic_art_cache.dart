@@ -1,15 +1,28 @@
-/// 通知栏/锁屏封面的**本地真实资源**缓存。
+/// 通知栏/锁屏封面的**本地真实资源**缓存（主 isolate 门面）。
 ///
 /// 为什么需要这一层：系统媒体通知的封面必须是本地文件路径
 /// （`MediaSessionHost` 用 `BitmapFactory.decodeFile` 读），而 Siren 的
 /// `SirenSong.cover` 是远端 URL。直接把 URL 塞进 `coverPath` 只会得到空封面，
 /// 所以封面要在这里落成应用私有目录里的真实图片文件。
 ///
-/// 三条硬约束（MUST）：
+/// 本文件现在只剩**门面**：URL 校验、代次、平台目录解析、在飞合并，以及
+/// [promote]/[readBytes]/[close] 三个转发入口。真正的 HTTP/磁盘工作已经被搬进
+/// [BasicArtCacheWorker]（见 `basic_art_cache_worker.dart`）：
+///
+///  * 生产默认构造**懒启动**一个长期存活的 worker isolate：第一次请求才
+///    `Isolate.spawn`，之后所有封面共用这一个 isolate，rolling 时不再新建/销毁；
+///  * 平台目录回调 [_directory] 留在主 isolate（`Application.cacheDir` 是平台
+///    channel），解析成功后把**已解析的路径**过线给 worker，worker 自己建
+///    `basic_art` 子目录并做全部同步文件操作；
+///  * 读缓存字节走 [readBytes]，以 `TransferableTypedData` 零拷贝过线，
+///    `ui.Image` 解码留在主 isolate 的 `BasicCoverImages`。
+///
+/// 三条硬约束（MUST，与改版前一致）：
 ///  1. **资源-only**：只抓封面字节、只写自己的目录；不新建播放器/后端/队列副本，
 ///     也不碰播放状态——它是"取一张图"的工具，不是第二个播放链路。
 ///  2. **有界**：条目数、单条字节、总量、超时都有上限；超限时按最后使用时间淘汰
 ///     最旧的条目，绝不无限增长（缓存目录是 rebuildable 的，删掉只影响一次加载）。
+///     上限常量见 [kBasicArtMaxEntries]/[kBasicArtMaxTotalBytes]/[kBasicArtMaxEntryBytes]。
 ///  3. **不串台**：文件名只由 URL 派生，A 与 B 的图各自独立落地；调用方再用
 ///     playing generation 校验"这次结果仍属于当前曲目"，因此旧曲目 A 的迟到结果
 ///     不可能覆盖 B 的封面。
@@ -19,54 +32,58 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
+import 'dart:isolate';
 
+import 'basic_art_cache_worker.dart';
 
-/// 封面缓存的默认上限：16 条 / 16 MiB / 单条 4 MiB。
-const int kBasicArtMaxEntries = 16;
-const int kBasicArtMaxTotalBytes = 16 * 1024 * 1024;
-const int kBasicArtMaxEntryBytes = 4 * 1024 * 1024;
-
-/// 封面抓取的 UA。不能留空让 HttpClient 用默认的 `Dart/x.y (dart:io)`：
-/// 网易云 `p1/p3.music.126.net` 对那个 UA 一律 403（同 URL 换成任意自定义 UA 即 200）。
-const String kBasicArtUserAgent = 'RhineMusicDatabase/1.0 (Android)';
+export 'basic_art_cache_worker.dart'
+    show
+        BasicArtCacheWorker,
+        BasicArtCacheWorkerCore,
+        BasicArtRequestPriority,
+        kBasicArtMaxActiveRequests,
+        kBasicArtMaxEntries,
+        kBasicArtMaxEntryBytes,
+        kBasicArtMaxQueuedRequests,
+        kBasicArtMaxTotalBytes,
+        kBasicArtUserAgent;
 
 /// 把远端封面 URL 落成本地可解码文件的最小缓存。
 class BasicArtCache {
   BasicArtCache({
     required this._directory,
-    this._client,
+    BasicArtCacheWorker? worker,
     this.maxEntries = kBasicArtMaxEntries,
     this.maxTotalBytes = kBasicArtMaxTotalBytes,
     this.maxEntryBytes = kBasicArtMaxEntryBytes,
     this.timeout = const Duration(seconds: 12),
-  });
+  }) : _worker = worker; // ignore: prefer_initializing_formals
 
   /// 平台缓存目录的来源（Application.cacheDir）。返回 null 表示这一平台没有可写
   /// 目录，此时所有请求都如实返回 null。
   final Future<String?> Function() _directory;
 
-  /// 注入点：默认自建 HttpClient，测试可注入假实现（不触网）。
-  final HttpClient? _client;
+  /// 注入点：默认懒启动一个长期存活的 worker isolate；测试可注入
+  /// [BasicArtCacheWorkerCore]（进程内直跑）或替身。
+  final BasicArtCacheWorker? _worker;
 
   final int maxEntries;
   final int maxTotalBytes;
   final int maxEntryBytes;
   final Duration timeout;
 
-  HttpClient? _ownClient;
+  BasicArtCacheWorker? _startedWorker;
   bool _closed = false;
   int _generation = 0;
 
   /// 同一 URL 的并发请求只发一次：滚动/重绘会短时间内重复问同一张图。
+  /// worker 内核自己也会按 URL 合并，这里合并是为了让主 isolate 少一次跨 isolate
+  /// 往返，也保证 facade 的 `promote` 知道"这个 URL 还在排队"。
   final Map<String, Future<String?>> _inflight = <String, Future<String?>>{};
 
-  /// 递增的"使用代次"。每次 [localPath] 命中或写入都算一次使用，
-  /// 淘汰时用它保证**正在被本次流程使用**的条目最后才被考虑删除。
-  int _useCounter = 0;
-  final Map<String, int> _lastUse = <String, int>{};
+  /// 已经在飞且已经被提成 visible 的 URL：避免每帧重绘都把同一条提权消息
+  /// 重复发过 isolate 边界（内核侧重复提权是 no-op，但没必要发）。
+  final Set<String> _raisedVisibles = <String>{};
 
   /// 当前缓存目录；用于测试与诊断，不代表持久证据。
   String? get activeDirectory => _activeDirectory;
@@ -76,7 +93,10 @@ class BasicArtCache {
   int get generation => _generation;
 
   /// 取本地路径，不存在就抓一次。永远不抛：失败返回 null。
-  Future<String?> localPath(String url) {
+  Future<String?> localPath(
+    String url, {
+    BasicArtRequestPriority priority = BasicArtRequestPriority.visible,
+  }) {
     final String normalized = url.trim();
     if (_closed || normalized.isEmpty) {
       return Future<String?>.value(null);
@@ -85,29 +105,59 @@ class BasicArtCache {
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       return Future<String?>.value(null);
     }
-    final String key = _keyOf(normalized);
-    // `_cachedPath` 摸的是真实文件系统（existsSync/lengthSync/setLastModifiedSync），
-    // 这些同步调用在任何 I/O 错误上都会抛；本方法承诺"永不抛"，所以在调用点收敛，
-    // 不让一个坏目录把异常漏给调用方，也不让它顺带跳过真正的抓取。
-    String? cached;
-    try {
-      cached = _cachedPath(key);
-    } on FileSystemException {
-      cached = null;
-    }
-    if (cached != null) {
-      _lastUse[key] = ++_useCounter;
-      return Future<String?>.value(cached);
-    }
-    final Future<String?>? pending = _inflight[key];
+    final Future<String?>? pending = _inflight[normalized];
     if (pending != null) {
+      // 同一 URL 还在飞/排队：升级优先级即可，绝不重复抓取。
+      if (priority == BasicArtRequestPriority.visible) {
+        promote(normalized);
+      }
       return pending;
     }
-    final Future<String?> started = _fetch(normalized, key);
-    _inflight[key] = started;
-    return started.whenComplete(() {
-      _inflight.remove(key);
+    final Future<String?> started = _resolve(normalized, priority);
+    // 注意：`whenComplete` 返回的是**另一个** future，登记进 `_inflight` 的必须是
+    // 它（调用方拿到的那个），否则收尾时的 identity 比较永远不成立，失败的 URL
+    // 会永久留下一条已完成的 null 结果，后续重试全部被它挡住。
+    late final Future<String?> tracked;
+    tracked = started.whenComplete(() {
+      if (identical(_inflight[normalized], tracked)) {
+        _inflight.remove(normalized);
+      }
+      _raisedVisibles.remove(normalized);
     });
+    _inflight[normalized] = tracked;
+    return tracked;
+  }
+
+  /// 把排队中的同 URL 请求提成 visible（相邻行预热用的 prefetch 让位给真在显示的）。
+  ///
+  /// 幂等：同一条 URL 只跨 isolate 发一次提权消息，重复调用不产生额外流量。
+  void promote(String url) {
+    final String normalized = url.trim();
+    if (_closed || normalized.isEmpty) {
+      return;
+    }
+    final bool stillInflight = _inflight.containsKey(normalized);
+    if (stillInflight && !_raisedVisibles.add(normalized)) {
+      return;
+    }
+    final BasicArtCacheWorker? worker = _startedWorker ?? _worker;
+    worker?.promote(normalized);
+  }
+
+  /// 读缓存文件的原始字节（`TransferableTypedData`），解码留给主 isolate。
+  Future<TransferableTypedData?> readBytes(String path) async {
+    if (_closed) {
+      return null;
+    }
+    final BasicArtCacheWorker? worker = _startedWorker ?? _worker;
+    if (worker == null) {
+      return null;
+    }
+    try {
+      return await worker.readBytes(path);
+    } on Object {
+      return null;
+    }
   }
 
   /// 曲目变化时推进代次；调用方拿旧代次的结果去发布时必须丢弃。
@@ -116,112 +166,77 @@ class BasicArtCache {
   }
 
   Future<void> close() async {
+    if (_closed) {
+      return;
+    }
     _closed = true;
     _inflight.clear();
-    _ownClient?.close(force: true);
-    _ownClient = null;
+    _raisedVisibles.clear();
+    final BasicArtCacheWorker? worker = _startedWorker ?? _worker;
+    _startedWorker = null;
+    if (worker != null) {
+      // 这个 worker 归缓存用：关闭时把挂起的等待者一并以 null 收尾。
+      await worker.close();
+    }
   }
 
-  // ---------------------------------------------------------------- internals
-
-  String? _cachedPath(String key) {
-    final String? dir = _activeDirectory;
-    if (dir == null) {
+  Future<String?> _resolve(String url, BasicArtRequestPriority priority) async {
+    final BasicArtCacheWorker? worker = await _ensureWorker();
+    if (worker == null) {
       return null;
     }
-    final String path = _pathOf(dir, key);
-    final File file = File(path);
-    if (!file.existsSync()) {
-      return null;
-    }
-    if (file.lengthSync() <= 0) {
-      // 上次写到一半就断了：删掉重来，别把 0 字节当封面。
-      try {
-        file.deleteSync();
-      } on FileSystemException {
-        // 删不掉也无所谓：下面会重新抓。
-      }
+    final String? base = await _resolveDirectory();
+    if (_closed || base == null) {
       return null;
     }
     try {
-      file.setLastModifiedSync(DateTime.now());
-    } on FileSystemException {
-      // 时间戳更新失败只影响淘汰顺序，不影响正确性。
-    }
-    return path;
-  }
-
-  Future<String?> _fetch(String url, String key) async {
-    final String? dir = await _resolveDirectory();
-    if (dir == null) {
+      return await worker.localPath(
+        url,
+        baseDirectory: base,
+        priority: priority,
+      );
+    } on Object {
+      // worker 侧任何传输/解析问题都不能把异常漏给调用方。
       return null;
     }
-    final String path = _pathOf(dir, key);
-    final String tempPath = '$path.part';
-    HttpClient? client;
+  }
+
+  /// 懒启动：第一次请求才 spawn，之后所有封面共用一个长期存活的 isolate。
+  Future<BasicArtCacheWorker?> _ensureWorker() async {
+    if (_closed) {
+      return null;
+    }
+    final BasicArtCacheWorker? injected = _worker;
+    if (injected != null) {
+      return injected;
+    }
+    final BasicArtCacheWorker? existing = _startedWorker;
+    if (existing != null) {
+      return existing;
+    }
+    final BasicArtCacheWorker? booted = await _startIsolateWorker();
+    if (_closed) {
+      await booted?.close();
+      return null;
+    }
+    _startedWorker = booted;
+    return booted;
+  }
+
+  Future<BasicArtCacheWorker?> _startIsolateWorker() async {
     try {
-      client = _client ?? (_ownClient ??= HttpClient());
-      client.connectionTimeout = timeout;
-      final HttpClientRequest request =
-          await client.getUrl(Uri.parse(url)).timeout(timeout);
-      request.headers.set(HttpHeaders.acceptHeader, 'image/*');
-      // 网易云 CDN 对 `Dart/x.y (dart:io)` 这个默认 UA 直接回 403
-      // （实测同一张图带默认 UA 是 403/146 字节，换成任意自定义 UA 就是 200），
-      // 而 Dart 的 HttpClient 默认就带它 ⇒ 必须显式覆盖，否则封面全被拒。
-      request.headers.set(HttpHeaders.userAgentHeader, kBasicArtUserAgent);
-      final HttpClientResponse response =
-          await request.close().timeout(timeout);
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
-        return null;
-      }
-      final int declared = response.contentLength;
-      if (declared > maxEntryBytes) {
-        await response.drain<void>();
-        return null;
-      }
-      final Uint8List bytes = await _readBounded(response).timeout(timeout);
-      if (bytes.isEmpty) {
-        return null;
-      }
-      // 原子落盘：先写 .part 再 rename，任何时刻都不会有"半个封面"被读到。
-      final File temp = File(tempPath);
-      await temp.writeAsBytes(bytes, flush: true);
-      await temp.rename(path);
-      _lastUse[key] = ++_useCounter;
-      try {
-        await _prune(keep: path);
-      } catch (_) {
-        // 淘汰是**容量维护**，不是这次抓取的一部分：文件已经原子落好盘，
-        // 淘汰自己抛错（目录被并发删除/条目刚好消失）不能把封面结论改成"没有"。
-      }
-      return path;
-    } catch (_) {
-      try {
-        final File temp = File(tempPath);
-        if (temp.existsSync()) {
-          temp.deleteSync();
-        }
-      } on FileSystemException {
-        // 清临时文件失败不该改变"这次没有封面"的结论。
-      }
+      return await BasicArtIsolateProxy.start(
+        maxEntries: maxEntries,
+        maxTotalBytes: maxTotalBytes,
+        maxEntryBytes: maxEntryBytes,
+        timeout: timeout,
+        maxActiveRequests: kBasicArtMaxActiveRequests,
+        maxQueuedRequests: kBasicArtMaxQueuedRequests,
+      );
+    } on Object {
+      // 平台不允许 spawn（某些测试/受限宿主）：退化成没有封面，但不抛。
       return null;
     }
-  }
-
-  Future<Uint8List> _readBounded(HttpClientResponse response) async {
-    final BytesBuilder builder = BytesBuilder(copy: false);
-    await for (final List<int> chunk in response) {
-      builder.add(chunk);
-      if (builder.length > maxEntryBytes) {
-        // 声明长度不可信时用实际字节兜底，防止被大文件拖垮。
-        break;
-      }
-    }
-    if (builder.length > maxEntryBytes) {
-      return Uint8List(0);
-    }
-    return builder.takeBytes();
   }
 
   Future<String?> _resolveDirectory() async {
@@ -231,124 +246,271 @@ class BasicArtCache {
     String? base;
     try {
       base = await _directory();
-    } catch (_) {
+    } on Object {
       return null;
     }
     if (base == null || base.trim().isEmpty) {
       return null;
     }
-    final Directory artDir = Directory(_join(base.trim(), 'basic_art'));
-    try {
-      if (!artDir.existsSync()) {
-        artDir.createSync(recursive: true);
-      }
-    } on FileSystemException {
-      return null;
-    }
-    _activeDirectory = artDir.path;
+    // 目录的真实存在性与 `basic_art` 子目录由 worker 侧负责建/校验：
+    // 主 isolate 只解析平台路径，不摸文件系统。
+    _activeDirectory = base.trim();
     return _activeDirectory;
   }
+}
 
-  /// 按最后使用时间淘汰：条目数超限或总量超限时从最旧的开始删。
-  /// [keep] 是刚写入的那条，任何情况下都不删。
-  Future<void> _prune({String? keep}) async {
-    final String? dir = _activeDirectory;
-    if (dir == null) {
+// ---------------------------------------------------------------------------
+// worker isolate 协议：主 isolate 与工人之间只传请求 ID、字符串、整数、
+// 结果/错误字段与 TransferableTypedData；绝不传 HttpClient、File、Flutter 状态。
+// ---------------------------------------------------------------------------
+
+/// 主 isolate 侧的长活 worker 代理。
+///
+/// 不是 Flutter 组件，没有定时器；`close()` 之后所有未决请求都以 null 收尾。
+class BasicArtIsolateProxy implements BasicArtCacheWorker {
+  BasicArtIsolateProxy._(this._fromWorker) {
+    _fromWorker.listen(_onMessage);
+  }
+
+  /// 启动一个 worker isolate（第一次封面请求时调用一次）。
+  static Future<BasicArtIsolateProxy> start({
+    required int maxEntries,
+    required int maxTotalBytes,
+    required int maxEntryBytes,
+    required Duration timeout,
+    int maxActiveRequests = kBasicArtMaxActiveRequests,
+    int maxQueuedRequests = kBasicArtMaxQueuedRequests,
+  }) async {
+    final ReceivePort fromWorker = ReceivePort('basic_art_worker_rx');
+    final BasicArtIsolateProxy proxy = BasicArtIsolateProxy._(fromWorker);
+    final Isolate isolate = await Isolate.spawn(
+      _basicArtCacheWorkerIsolateMain,
+      _ArtWorkerBoot(
+        toMain: fromWorker.sendPort,
+        maxEntries: maxEntries,
+        maxTotalBytes: maxTotalBytes,
+        maxEntryBytes: maxEntryBytes,
+        timeoutMs: timeout.inMilliseconds,
+        maxActiveRequests: maxActiveRequests,
+        maxQueuedRequests: maxQueuedRequests,
+      ),
+      debugName: 'basic_art_cache_worker',
+    );
+    proxy._bootIsolate = isolate;
+    final SendPort port = await proxy._readyPort.future.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => throw StateError('封面 worker 启动超时'),
+    );
+    proxy._toWorkerValue = port;
+    return proxy;
+  }
+
+  Isolate? _bootIsolate;
+  /// 启动握手：worker 第一件事是把它自己的 SendPort 发回来。
+  final Completer<SendPort> _readyPort = Completer<SendPort>();
+  SendPort? _toWorkerValue;
+  final ReceivePort _fromWorker;
+  SendPort? get _toWorker => _toWorkerValue;
+
+  int _nextId = 0;
+  final Map<int, Completer<String?>> _pathWaiters = <int, Completer<String?>>{};
+  final Map<int, Completer<TransferableTypedData?>> _bytesWaiters =
+      <int, Completer<TransferableTypedData?>>{};
+  bool _closed = false;
+
+  @override
+  Future<String?> localPath(
+    String url, {
+    required String? baseDirectory,
+    required BasicArtRequestPriority priority,
+  }) {
+    if (_closed || _toWorker == null) {
+      return Future<String?>.value(null);
+    }
+    final int id = _nextId++;
+    final Completer<String?> waiter = Completer<String?>();
+    _pathWaiters[id] = waiter;
+    _toWorker!.send(<Object?>[
+      _ArtWorkerOp.localPath,
+      id,
+      url,
+      baseDirectory,
+      priority == BasicArtRequestPriority.visible ? 1 : 0,
+    ]);
+    return waiter.future;
+  }
+
+  @override
+  Future<TransferableTypedData?> readBytes(String path) {
+    if (_closed || _toWorker == null) {
+      return Future<TransferableTypedData?>.value(null);
+    }
+    final int id = _nextId++;
+    final Completer<TransferableTypedData?> waiter =
+        Completer<TransferableTypedData?>();
+    _bytesWaiters[id] = waiter;
+    _toWorker!.send(<Object?>[_ArtWorkerOp.readBytes, id, path]);
+    return waiter.future;
+  }
+
+  @override
+  void promote(String url) {
+    final SendPort? port = _toWorker;
+    if (_closed || port == null) {
       return;
     }
-    final List<FileSystemEntity> entries;
-    try {
-      entries = Directory(dir).listSync();
-    } on FileSystemException {
+    port.send(<Object?>[_ArtWorkerOp.promote, -1, url]);
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) {
       return;
     }
-    final List<File> files = <File>[];
-    for (final FileSystemEntity entity in entries) {
-      if (entity is File && entity.path.endsWith('.img')) {
-        files.add(entity);
+    _closed = true;
+    for (final Completer<String?> waiter in _pathWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.complete(null);
       }
     }
-    if (files.length <= maxEntries) {
-      int total = 0;
-      for (final File file in files) {
-        total += _sizeOf(file);
-      }
-      if (total <= maxTotalBytes) {
-        return;
+    for (final Completer<TransferableTypedData?> waiter in _bytesWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.complete(null);
       }
     }
-    files.sort((File a, File b) {
-      final int byTime = _modifiedOf(a).compareTo(_modifiedOf(b));
-      if (byTime != 0) {
-        return byTime;
-      }
-      return a.path.compareTo(b.path);
-    });
-    int total = 0;
-    for (final File file in files) {
-      total += _sizeOf(file);
-    }
-    int count = files.length;
-    for (final File file in files) {
-      if (count <= maxEntries && total <= maxTotalBytes) {
-        break;
-      }
-      if (keep != null && file.path == keep) {
-        continue;
-      }
-      final int size = _sizeOf(file);
-      try {
-        file.deleteSync();
-        count--;
-        total -= size;
-      } on FileSystemException {
-        // 删不掉就跳过，下一次再试，不因此丢掉刚拿到的封面。
-      }
-    }
-  }
-
-  /// 条目大小：读不到的条目按 0 计（它要么刚被并发删掉，要么无权访问——
-  /// 这两种情况下"少算一个字节"都比让整个淘汰流程抛错更接近真相）。
-  static int _sizeOf(File file) {
+    _pathWaiters.clear();
+    _bytesWaiters.clear();
     try {
-      return file.lengthSync();
-    } on FileSystemException {
-      return 0;
+      _toWorker?.send(<Object?>[_ArtWorkerOp.close, -1]);
+    } on Object {
+      // worker 已经不在了：下面直接关端口。
     }
+    _fromWorker.close();
+    final Isolate? isolate = _bootIsolate;
+    _bootIsolate = null;
+    isolate?.kill(priority: Isolate.immediate);
+    _toWorkerValue = null;
   }
 
-  /// 条目时间戳：读不到就给 epoch，排序时自然排在最前（=最先被淘汰）。
-  static DateTime _modifiedOf(File file) {
-    try {
-      return file.lastModifiedSync();
-    } on FileSystemException {
-      return DateTime.fromMillisecondsSinceEpoch(0);
+  void _onMessage(Object? message) {
+    if (message is SendPort) {
+      if (!_readyPort.isCompleted) {
+        _readyPort.complete(message);
+      }
+      return;
+    }
+    if (message is! List<Object?> || message.length < 2) {
+      return;
+    }
+    final Object? op = message[0];
+    final Object? idValue = message[1];
+    if (idValue is! int) {
+      return;
+    }
+    if (op == _ArtWorkerOp.pathResult) {
+      final Completer<String?>? waiter = _pathWaiters.remove(idValue);
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete(message.length > 2 ? message[2] as String? : null);
+      }
+      return;
+    }
+    if (op == _ArtWorkerOp.bytesResult) {
+      final Completer<TransferableTypedData?>? waiter =
+          _bytesWaiters.remove(idValue);
+      if (waiter != null && !waiter.isCompleted) {
+        final Object? payload = message.length > 2 ? message[2] : null;
+        waiter.complete(payload is TransferableTypedData ? payload : null);
+      }
+      return;
+    }
+    if (op == _ArtWorkerOp.shutdown) {
+      _closed = true;
     }
   }
+}
 
-  String _pathOf(String dir, String key) => _join(dir, '$key.img');
+class _ArtWorkerBoot {
+  const _ArtWorkerBoot({
+    required this.toMain,
+    required this.maxEntries,
+    required this.maxTotalBytes,
+    required this.maxEntryBytes,
+    required this.timeoutMs,
+    required this.maxActiveRequests,
+    required this.maxQueuedRequests,
+  });
 
-  static String _join(String base, String leaf) {
-    if (base.isEmpty) {
-      return leaf;
+  final SendPort toMain;
+  final int maxEntries;
+  final int maxTotalBytes;
+  final int maxEntryBytes;
+  final int timeoutMs;
+  final int maxActiveRequests;
+  final int maxQueuedRequests;
+}
+
+/// worker isolate 的入口：建内核、收请求、回结果。只碰纯 Dart 类型。
+void _basicArtCacheWorkerIsolateMain(_ArtWorkerBoot boot) {
+  final BasicArtCacheWorkerCore core = BasicArtCacheWorkerCore(
+    maxEntries: boot.maxEntries,
+    maxTotalBytes: boot.maxTotalBytes,
+    maxEntryBytes: boot.maxEntryBytes,
+    timeout: Duration(milliseconds: boot.timeoutMs),
+    maxActiveRequests: boot.maxActiveRequests,
+    maxQueuedRequests: boot.maxQueuedRequests,
+  );
+  final ReceivePort port = ReceivePort('basic_art_worker');
+  boot.toMain.send(port.sendPort);
+  port.listen((Object? message) async {
+    if (message is! List<Object?> || message.length < 3) {
+      return;
     }
-    final String trimmed =
-        base.endsWith(Platform.pathSeparator) || base.endsWith('/')
-            ? base.substring(0, base.length - 1)
-            : base;
-    return '$trimmed${Platform.pathSeparator}$leaf';
-  }
-
-  /// 文件名只由 URL 派生（FNV-1a 64），不引入 crypto 依赖，也不需要跨平台稳定
-  /// 的 Dart hashCode（后者只保证进程内一致）。
-  static String _keyOf(String url) {
-    final List<int> bytes = utf8.encode(url);
-    int hash = 0xcbf29ce484222325;
-    for (final int byte in bytes) {
-      hash ^= byte;
-      hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+    final Object? op = message[0];
+    final Object? idValue = message[1];
+    if (op == _ArtWorkerOp.close) {
+      await core.close();
+      port.close();
+      return;
     }
-    final String hex = hash.toRadixString(16);
-    return 'art-${hex.padLeft(16, '0')}';
-  }
+    if (op == _ArtWorkerOp.promote) {
+      final Object? url = message[2];
+      if (url is String) {
+        core.promote(url);
+      }
+      return;
+    }
+    if (idValue is! int) {
+      return;
+    }
+    if (op == _ArtWorkerOp.localPath) {
+      final String url = message[2] as String;
+      final String? base = message.length > 3 ? message[3] as String? : null;
+      final BasicArtRequestPriority priority = (message.length > 4 && message[4] == 1)
+          ? BasicArtRequestPriority.visible
+          : BasicArtRequestPriority.prefetch;
+      final String? path = await core.localPath(
+        url,
+        baseDirectory: base,
+        priority: priority,
+      );
+      boot.toMain.send(<Object?>[_ArtWorkerOp.pathResult, idValue, path]);
+      return;
+    }
+    if (op == _ArtWorkerOp.readBytes) {
+      final String path = message[2] as String;
+      final TransferableTypedData? bytes = await core.readBytes(path);
+      boot.toMain.send(<Object?>[_ArtWorkerOp.bytesResult, idValue, bytes]);
+    }
+  });
+}
+
+/// 跨 isolate 的消息标签（整数常量，不过线任何对象）。
+abstract final class _ArtWorkerOp {
+  static const int localPath = 1;
+  static const int readBytes = 2;
+  static const int promote = 3;
+  static const int close = 4;
+  static const int pathResult = 11;
+  static const int bytesResult = 12;
+  static const int shutdown = 13;
 }

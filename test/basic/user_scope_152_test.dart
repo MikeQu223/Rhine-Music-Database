@@ -529,7 +529,7 @@ void main() {
       server = _Server();
       cache = BasicArtCache(
         directory: () async => tempDir.path,
-        client: client,
+        worker: BasicArtCacheWorkerCore(client: client),
       );
       controller = BasicController(
         audio: audio,
