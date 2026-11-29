@@ -17,7 +17,7 @@
  * 统一远程音频边下边播会话（支持多读端、稀疏块 Range 调度、后台缺口补全与完整原子落盘）。
  * 同时服务于 FFmpeg（AudioCacheDevice）与 Apple AVPlayer（LocalAudioCacheProxy）。
  */
-class AudioCacheSession : public QObject, public std::enable_shared_from_this<AudioCacheSession> {
+class AudioCacheSession : public QObject {
     Q_OBJECT
   public:
     using AllowsUrl = std::function<bool(const QUrl &)>;
@@ -45,7 +45,6 @@ class AudioCacheSession : public QObject, public std::enable_shared_from_this<Au
     bool isCancelled() const;
     bool isComplete() const;
     qint64 totalSize() const;
-    qint64 receivedBytes() const;
     QString contentType() const;
     QString detectedExtension() const;
     QString committedBlobPath() const;
@@ -82,6 +81,8 @@ class AudioCacheSession : public QObject, public std::enable_shared_from_this<Au
     void transportChanged();
     /** 不可恢复失败时发出。 */
     void failed();
+    /** 主动取消时发出（用于唤醒非阻塞代理连接）。 */
+    void cancelled();
     /** 本地暂存文件打开或写入失败时发出（由播放器回退到无缓存流式播放）。 */
     void storageFailed();
     /** 100% 下载并原子提交为正式本地缓存后发出。 */
@@ -93,10 +94,12 @@ class AudioCacheSession : public QObject, public std::enable_shared_from_this<Au
 
     qint64 readFromActiveFile(qint64 offset, char *buffer, qint64 maximum, const QString &path,
                               quint64 generation) const;
+    void scheduleFetchLocked(qint64 start, qint64 end, bool &needsAux, bool &needsReposition);
     void notifyReady();
     void notifyData();
     void notifyTransport();
     void notifyFailed();
+    void notifyCancelled();
     void notifyStorageFailed();
     void notifyCommitted(AudioCacheEntry entry);
 

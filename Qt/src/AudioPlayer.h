@@ -57,7 +57,6 @@ class AudioPlayer {
     void setOutputPolicy(AudioOutputFormat::Policy policy);
     std::function<void(QJsonArray)> spectrumChanged;
     std::function<void(const QString &, const QJsonObject &)> diagnosticEvent;
-    std::function<void(AudioCacheEntry)> audioCacheCommitted;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     bool prepareAppleTransition(const QUrl &next, bool offline, bool alternative, const QString &provider,
                                 CacheOptions nextCacheOptions = {});
@@ -166,6 +165,10 @@ class AudioPlayer {
     std::unique_ptr<AppleTransition> appleTransition;
     AudioOutputFormat::SystemFormat appleSystemFormat;
     void closeApplePlayback();
+#ifndef Q_OS_WIN
+    QUrl startAppleCachedSession(const QUrl &source, const CacheOptions &cacheOptions, bool forTransition,
+                                 std::shared_ptr<AudioCacheSession> &outSession, QString &outProxyToken);
+#endif
     bool startApplePlayback(const QUrl &source, bool paused, CacheOptions cacheOptions = {});
     void checkApplePlayback();
     bool isApplePlaybackStoppedAtEnd() const;

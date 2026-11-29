@@ -72,9 +72,6 @@ class AudioCachePin {
     bool valid() const {
         return !m_cacheKey.isEmpty() && !m_filePath.isEmpty();
     }
-    const QString &cacheKey() const {
-        return m_cacheKey;
-    }
     const QString &filePath() const {
         return m_filePath;
     }
@@ -123,9 +120,6 @@ class AudioCacheStore : public std::enable_shared_from_this<AudioCacheStore> {
     /** 查找同一曲目已缓存的最高优先级条目（按音质体积/最近访问优先，用于离线回退）。 */
     std::optional<AudioCacheEntry> lookupBest(const QString &provider, const QString &trackId,
                                               bool alternative);
-
-    /** 判断某曲目是否至少存在一条可用本地缓存。 */
-    bool hasAnyEntry(const QString &provider, const QString &trackId) const;
 
     /** 钉住缓存文件，防止播放/代理/过渡分析期间物理文件被提前删除。 */
     AudioCachePin pin(const QString &cacheKey, const QString &filePath);

@@ -115,7 +115,6 @@ class Host : public QObject {
     void forgetPreference(const QString &key);
     CacheManager *cacheManager() const;
     std::shared_ptr<AudioCacheStore> audioCacheStore() const;
-    LocalAudioCacheProxy *audioCacheProxy() const;
     QJsonObject audioCacheList() const;
     QJsonObject audioCacheDelete(const QStringList &keys);
     QJsonObject audioCacheClear();
@@ -171,7 +170,6 @@ class Host : public QObject {
     void appleTransitionCommitted();
 #endif
     void audioSpectrumChanged(QJsonArray levels);
-    void audioCacheChanged();
     void playbackDiagnostic(QString event, QJsonObject values);
     void invalidated();
     void pluginsReloaded();

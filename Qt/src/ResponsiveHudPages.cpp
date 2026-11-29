@@ -897,6 +897,9 @@ double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
     if (m_audioCache.loading && m_audioCache.entries.isEmpty()) {
         c.text("正在读取本地音频缓存…", 20, y + 20, 15, 353);
         y += 60;
+    } else if (!m_audioCache.available) {
+        c.text("本地音频缓存暂不可用", 20, y + 20, 16, 353, "demibold");
+        y = c.paragraph("请检查本地存储目录权限或重启后重试。", 20, y + 50, 12, 353, c.muted) + 20;
     } else if (m_audioCache.entries.isEmpty()) {
         c.text("暂无本地音频缓存", 20, y + 20, 16, 353, "demibold");
         y = c.paragraph("播放远程歌曲时会自动边下边播并缓存到本地。", 20, y + 50, 12, 353, c.muted) + 20;

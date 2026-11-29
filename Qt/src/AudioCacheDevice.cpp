@@ -59,7 +59,7 @@ qint64 AudioCacheDevice::bytesAvailable() const {
     }
     const auto total = m_session->totalSize();
     if (total >= 0) {
-        return std::max<qint64>(0, total - m_cursor) + QIODevice::bytesAvailable();
+        return std::max<qint64>(0, total - m_cursor);
     }
     return QIODevice::bytesAvailable();
 }

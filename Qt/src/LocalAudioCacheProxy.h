@@ -18,8 +18,6 @@ class LocalAudioCacheProxy : public QObject {
     explicit LocalAudioCacheProxy(QObject *parent = nullptr);
     ~LocalAudioCacheProxy() override;
 
-    /** 按需启动本地回环监听。 */
-    bool ensureStarted();
     quint16 port() const;
 
     /** 注册一个边下边播会话并返回带随机 Token 与扩展名的本地代理 URL。 */
@@ -34,6 +32,7 @@ class LocalAudioCacheProxy : public QObject {
 
   private:
     class ClientConnection;
+    bool ensureStarted();
     void acceptConnections();
 
     QTcpServer m_server;

@@ -384,18 +384,29 @@ class AudioCacheSession::Worker : public QObject {
         });
     }
 
-    void abortAux() {
+    void abortAux(bool fallbackToMain = false) {
         ++m_auxGeneration;
+        qint64 pendingStart = -1;
+        bool shouldFallback = false;
         {
             QMutexLocker lock(&m_shared.mutex);
+            pendingStart = m_shared.auxInFlightStart;
             m_shared.auxInFlightStart = -1;
             m_shared.auxInFlightEnd = -1;
+            if (fallbackToMain && pendingStart >= 0 && !m_shared.cancelled && !m_shared.broken &&
+                !m_shared.complete && m_shared.available(pendingStart) == 0) {
+                m_shared.wanted = pendingStart;
+                shouldFallback = true;
+            }
         }
         if (m_auxReply) {
             QObject::disconnect(m_auxReply, nullptr, this, nullptr);
             m_auxReply->abort();
             m_auxReply->deleteLater();
             m_auxReply = nullptr;
+        }
+        if (shouldFallback) {
+            reposition();
         }
     }
 
@@ -408,7 +419,7 @@ class AudioCacheSession::Worker : public QObject {
             return;
         }
         if (status != 206) {
-            abortAux();
+            abortAux(true);
             return;
         }
         bool hasLength = false;
@@ -484,10 +495,20 @@ class AudioCacheSession::Worker : public QObject {
 
     void finishAux() {
         consumeAux();
+        const bool failedProbe =
+            m_auxReply && (m_auxReply->error() != QNetworkReply::NoError || !m_auxHeadersAccepted);
+        qint64 pendingStart = -1;
+        bool shouldFallback = false;
         {
             QMutexLocker lock(&m_shared.mutex);
+            pendingStart = m_shared.auxInFlightStart;
             m_shared.auxInFlightStart = -1;
             m_shared.auxInFlightEnd = -1;
+            if (failedProbe && pendingStart >= 0 && !m_shared.cancelled && !m_shared.broken &&
+                !m_shared.complete && m_shared.available(pendingStart) == 0) {
+                m_shared.wanted = pendingStart;
+                shouldFallback = true;
+            }
         }
         if (!m_auxReply) {
             return;
@@ -495,6 +516,9 @@ class AudioCacheSession::Worker : public QObject {
         m_auxReply->deleteLater();
         m_auxReply = nullptr;
         tryCommitIfComplete();
+        if (shouldFallback) {
+            reposition();
+        }
     }
 
     void acceptHeaders() {
@@ -510,7 +534,7 @@ class AudioCacheSession::Worker : public QObject {
             return;
         }
         if (status != 200 && status != 206) {
-            if (status >= 400) {
+            if (status >= 400 && status < 500) {
                 fail();
             }
             return;
@@ -668,6 +692,16 @@ class AudioCacheSession::Worker : public QObject {
             store = m_owner->m_options.store;
             meta = m_owner->m_options.meta;
             extension = m_shared.detectedExtension;
+        }
+        if (m_reply) {
+            ++m_generation;
+            QObject::disconnect(m_reply, nullptr, this, nullptr);
+            m_reply->abort();
+            m_reply->deleteLater();
+            m_reply = nullptr;
+        }
+        if (m_auxReply) {
+            abortAux();
         }
         if (m_writer.isOpen()) {
             m_writer.flush();
@@ -880,6 +914,7 @@ void AudioCacheSession::cancel() {
     if (m_worker && m_networkThread.isRunning()) {
         QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->stop(); }, Qt::QueuedConnection);
     }
+    notifyCancelled();
 }
 
 bool AudioCacheSession::isReady() const {
@@ -905,11 +940,6 @@ bool AudioCacheSession::isComplete() const {
 qint64 AudioCacheSession::totalSize() const {
     QMutexLocker lock(&m_state->mutex);
     return m_state->total;
-}
-
-qint64 AudioCacheSession::receivedBytes() const {
-    QMutexLocker lock(&m_state->mutex);
-    return m_state->received;
 }
 
 QString AudioCacheSession::contentType() const {
@@ -947,6 +977,26 @@ void AudioCacheSession::requestOffset(qint64 offset) {
     requestRange(offset, -1);
 }
 
+void AudioCacheSession::scheduleFetchLocked(qint64 start, qint64 end, bool &needsAux, bool &needsReposition) {
+    if (m_state->transferring && start >= m_state->activeStart &&
+        start <= m_state->activeEnd + SeekAheadBytes) {
+        return;
+    }
+    const bool smallBoundedProbe = end >= start && (end - start + 1) <= AuxProbeMaxBytes;
+    if (smallBoundedProbe && m_state->transferring) {
+        const bool alreadyInFlight = m_state->auxInFlightStart >= 0 && start >= m_state->auxInFlightStart &&
+                                     end <= m_state->auxInFlightEnd;
+        if (!alreadyInFlight) {
+            m_state->auxStart = start;
+            m_state->auxEnd = end;
+            needsAux = true;
+        }
+    } else {
+        m_state->wanted = start;
+        needsReposition = true;
+    }
+}
+
 void AudioCacheSession::requestRange(qint64 start, qint64 end) {
     if (start < 0) {
         return;
@@ -961,23 +1011,7 @@ void AudioCacheSession::requestRange(qint64 start, qint64 end) {
         if (m_state->available(start) > 0) {
             return;
         }
-        if (m_state->transferring && start >= m_state->activeStart &&
-            start <= m_state->activeEnd + SeekAheadBytes) {
-            return;
-        }
-        const bool smallBoundedProbe = end >= start && (end - start + 1) <= AuxProbeMaxBytes;
-        if (smallBoundedProbe && m_state->transferring) {
-            const bool alreadyInFlight = m_state->auxInFlightStart >= 0 &&
-                                         start >= m_state->auxInFlightStart && end <= m_state->auxInFlightEnd;
-            if (!alreadyInFlight) {
-                m_state->auxStart = start;
-                m_state->auxEnd = end;
-                needsAux = true;
-            }
-        } else {
-            m_state->wanted = start;
-            needsReposition = true;
-        }
+        scheduleFetchLocked(start, end, needsAux, needsReposition);
     }
     if (needsAux && m_worker && m_networkThread.isRunning()) {
         QMetaObject::invokeMethod(
@@ -1095,22 +1129,8 @@ qint64 AudioCacheSession::tryRead(qint64 offset, char *buffer, qint64 maximum, q
             fileGen = m_state->fileGeneration;
         } else if (m_state->total >= 0 && offset >= m_state->total) {
             return 0;
-        } else if (!m_state->transferring || offset < m_state->activeStart ||
-                   offset > m_state->activeEnd + SeekAheadBytes) {
-            const bool smallBoundedProbe = rangeEnd >= offset && (rangeEnd - offset + 1) <= AuxProbeMaxBytes;
-            if (smallBoundedProbe && m_state->transferring) {
-                const bool alreadyInFlight = m_state->auxInFlightStart >= 0 &&
-                                             offset >= m_state->auxInFlightStart &&
-                                             rangeEnd <= m_state->auxInFlightEnd;
-                if (!alreadyInFlight) {
-                    m_state->auxStart = offset;
-                    m_state->auxEnd = rangeEnd;
-                    needsAux = true;
-                }
-            } else {
-                m_state->wanted = offset;
-                needsReposition = true;
-            }
+        } else {
+            scheduleFetchLocked(offset, rangeEnd, needsAux, needsReposition);
         }
     }
     if (toRead > 0) {
@@ -1186,6 +1206,17 @@ void AudioCacheSession::notifyFailed() {
         [guard = QPointer(this)] {
             if (guard && !guard->isCancelled()) {
                 emit guard->failed();
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+void AudioCacheSession::notifyCancelled() {
+    QMetaObject::invokeMethod(
+        this,
+        [guard = QPointer(this)] {
+            if (guard) {
+                emit guard->cancelled();
             }
         },
         Qt::QueuedConnection);

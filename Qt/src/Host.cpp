@@ -1729,7 +1729,6 @@ void Host::ensureAudioPlayer() {
     }
     audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
     audio->setAudioCache(m_audioCacheStore, m_audioCacheProxy.get());
-    audio->audioCacheCommitted = [this](AudioCacheEntry) { emit audioCacheChanged(); };
     audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
         recordPlaybackDiagnostic(event, values);
     };
@@ -2218,10 +2217,6 @@ std::shared_ptr<AudioCacheStore> Host::audioCacheStore() const {
     return m_audioCacheStore;
 }
 
-LocalAudioCacheProxy *Host::audioCacheProxy() const {
-    return m_audioCacheProxy.get();
-}
-
 QJsonObject Host::audioCacheList() const {
     if (!m_audioCacheStore) {
         return {{"available", false},
@@ -2247,7 +2242,6 @@ QJsonObject Host::audioCacheDelete(const QStringList &keys) {
         return {{"available", false}, {"removedCount", 0}, {"freedBytes", 0}};
     }
     const auto removal = m_audioCacheStore->removeKeys(keys);
-    emit audioCacheChanged();
     auto result = removal.toJson();
     result.insert(QStringLiteral("available"), m_audioCacheStore->isAvailable());
     result.insert(QStringLiteral("limitMiB"), double(m_audioCacheStore->limitMiB()));
@@ -2259,7 +2253,6 @@ QJsonObject Host::audioCacheClear() {
         return {{"available", false}, {"removedCount", 0}, {"freedBytes", 0}};
     }
     const auto removal = m_audioCacheStore->clearAll();
-    emit audioCacheChanged();
     auto result = removal.toJson();
     result.insert(QStringLiteral("available"), m_audioCacheStore->isAvailable());
     result.insert(QStringLiteral("limitMiB"), double(m_audioCacheStore->limitMiB()));
@@ -2273,7 +2266,6 @@ QJsonObject Host::audioCacheSetLimit(qint64 limitMiB) {
         return {{"available", false}, {"limitMiB", double(clamped)}};
     }
     const auto stats = m_audioCacheStore->setLimitMiB(clamped);
-    emit audioCacheChanged();
     auto result = stats.toJson();
     result.insert(QStringLiteral("available"), stats.available);
     return result;

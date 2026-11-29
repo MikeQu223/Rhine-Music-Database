@@ -570,22 +570,6 @@ std::optional<AudioCacheEntry> AudioCacheStore::lookupBest(const QString &provid
     return *it;
 }
 
-bool AudioCacheStore::hasAnyEntry(const QString &provider, const QString &trackId) const {
-    QMutexLocker locker(&m_mutex);
-    if (!m_available || provider.isEmpty() || trackId.isEmpty()) {
-        return false;
-    }
-    const auto normalizedProvider = provider.trimmed().toLower();
-    const auto normalizedTrackId = trackId.trimmed();
-    for (auto it = m_entries.cbegin(); it != m_entries.cend(); ++it) {
-        if (it->meta.provider.trimmed().toLower() == normalizedProvider &&
-            it->meta.trackId.trimmed() == normalizedTrackId) {
-            return true;
-        }
-    }
-    return false;
-}
-
 AudioCachePin AudioCacheStore::pin(const QString &cacheKey, const QString &filePath) {
     if (cacheKey.isEmpty() || filePath.isEmpty()) {
         return {};
@@ -839,7 +823,7 @@ bool AudioCacheStore::persistDeleteLocked(const QStringList &keys) {
             query.prepare(QStringLiteral("DELETE FROM audio_cache_entry WHERE cache_key=?"));
             bool ok = true;
             for (const auto &key : keys) {
-                query.addBindValue(nonNullText(key));
+                query.bindValue(0, nonNullText(key));
                 if (!query.exec()) {
                     ok = false;
                     break;

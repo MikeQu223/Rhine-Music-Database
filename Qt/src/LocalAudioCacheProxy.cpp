@@ -110,6 +110,7 @@ class LocalAudioCacheProxy::ClientConnection : public QObject {
         connect(m_session.get(), &AudioCacheSession::dataAvailable, this,
                 [this] { trySendHeadersAndPump(); });
         connect(m_session.get(), &AudioCacheSession::failed, this, [this] { trySendHeadersAndPump(); });
+        connect(m_session.get(), &AudioCacheSession::cancelled, this, [this] { trySendHeadersAndPump(); });
         trySendHeadersAndPump();
     }
 
@@ -208,8 +209,6 @@ class LocalAudioCacheProxy::ClientConnection : public QObject {
             }
             if (m_hasRange) {
                 m_session->requestRange(m_cursor, m_end);
-            } else if (m_cursor > 0) {
-                m_session->requestRange(m_cursor, -1);
             }
         }
         pump();

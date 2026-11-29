@@ -147,9 +147,9 @@ void testStoreLruAndPin() {
     auto store = std::make_shared<AudioCacheStore>(root, 2); // 2 MiB 上限
     expect(store->open(), "AudioCacheStore opens cleanly");
 
-    const auto commitTrack = [&](const QString &id, const QString &quality, int bytes,
-                                 AudioCachePin *outPin = nullptr) {
-        const auto staging = store->allocateStagingPath(id + quality);
+    const auto commitTrack = [&](const std::shared_ptr<AudioCacheStore> &targetStore, const QString &id,
+                                 const QString &quality, int bytes, AudioCachePin *outPin = nullptr) {
+        const auto staging = targetStore->allocateStagingPath(id + quality);
         QFile file(staging);
         expect(file.open(QIODevice::WriteOnly), "staging file opens");
         file.write(makeFakeFlacPayload(bytes));
@@ -162,19 +162,20 @@ void testStoreLruAndPin() {
         meta.quality = quality;
         meta.format = QStringLiteral("flac");
         meta.bitrate = 900000;
-        return store->commitStaging(staging, QStringLiteral("flac"), meta, outPin);
+        return targetStore->commitStaging(staging, QStringLiteral("flac"), meta, outPin);
     };
 
     AudioCachePin firstPin;
-    const auto first = commitTrack(QStringLiteral("1001"), QStringLiteral("lossless"), 900 * 1024, &firstPin);
+    const auto first =
+        commitTrack(store, QStringLiteral("1001"), QStringLiteral("lossless"), 900 * 1024, &firstPin);
     expect(first.has_value() && firstPin.valid(), "first track commits with atomic pin");
     QThread::msleep(15);
-    const auto second = commitTrack(QStringLiteral("1002"), QStringLiteral("lossless"), 900 * 1024);
+    const auto second = commitTrack(store, QStringLiteral("1002"), QStringLiteral("lossless"), 900 * 1024);
     expect(second.has_value(), "second track commits");
 
     // 钉住第一首后写入第三首超配额：应淘汰未钉住的第二首，保留钉住的第一首。
     QThread::msleep(15);
-    const auto third = commitTrack(QStringLiteral("1003"), QStringLiteral("lossless"), 900 * 1024);
+    const auto third = commitTrack(store, QStringLiteral("1003"), QStringLiteral("lossless"), 900 * 1024);
     expect(third.has_value(), "third track commits");
     expect(store->lookup(QStringLiteral("netease"), QStringLiteral("1001"), QStringLiteral("lossless"), false)
                .has_value(),
@@ -206,6 +207,21 @@ void testStoreLruAndPin() {
         reopened->lookup(QStringLiteral("netease"), QStringLiteral("1003"), QStringLiteral("lossless"), false)
             .has_value(),
         "committed track persists across reopen");
+
+    // 批量删除 >= 2 条记录后重开仓库，验证 SQLite 批量 DELETE 绑定正常且无幽灵记录残留。
+    const auto fourth = commitTrack(reopened, QStringLiteral("1004"), QStringLiteral("lossless"), 500 * 1024);
+    expect(fourth.has_value(), "fourth track commits");
+    const auto thirdEntry = reopened->lookup(QStringLiteral("netease"), QStringLiteral("1003"),
+                                             QStringLiteral("lossless"), false);
+    expect(thirdEntry.has_value(), "third track present before batch delete");
+    const auto batchRemoval = reopened->removeKeys({thirdEntry->cacheKey, fourth->cacheKey});
+    expect(batchRemoval.removedCount == 2, "batch removeKeys removes both entries");
+    reopened.reset();
+
+    auto reopenedAfterBatchDelete = std::make_shared<AudioCacheStore>(root, 2);
+    expect(reopenedAfterBatchDelete->open(), "reopen after batch delete succeeds");
+    expect(reopenedAfterBatchDelete->listEntries().isEmpty(),
+           "no ghost SQLite entries remain after multi-key delete");
 }
 
 void testSessionDeviceSeekAndGapFill() {

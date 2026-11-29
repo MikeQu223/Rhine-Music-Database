@@ -70,13 +70,10 @@ std::unique_ptr<WindowsTransitionPlayer> WindowsTransitionPlayer::borrow(AudioPl
 std::unique_ptr<WindowsTransitionPlayer>
 WindowsTransitionPlayer::open(const QUrl &source, std::shared_ptr<const AppleTransitionAudio> prepared,
                               QString provider, bool alternative, std::shared_ptr<AudioCacheStore> cacheStore,
-                              LocalAudioCacheProxy *cacheProxy, bool allowCache,
-                              const AudioCacheMeta &cacheMeta, AudioCachePin cachePin,
-                              std::function<void(AudioCacheEntry)> onCacheCommitted) {
+                              bool allowCache, const AudioCacheMeta &cacheMeta, AudioCachePin cachePin) {
     auto result = std::unique_ptr<WindowsTransitionPlayer>(new WindowsTransitionPlayer);
     result->prepared = std::move(prepared);
-    result->audio->setAudioCache(std::move(cacheStore), cacheProxy);
-    result->audio->audioCacheCommitted = std::move(onCacheCommitted);
+    result->audio->setAudioCache(std::move(cacheStore), nullptr);
     const auto url = result->prepared ? result->prepared->playbackSource() : source;
     AudioPlayer::CacheOptions options;
     options.allowCache = allowCache && !result->prepared;
@@ -87,6 +84,10 @@ WindowsTransitionPlayer::open(const QUrl &source, std::shared_ptr<const AppleTra
         return {};
     }
     return result;
+}
+
+bool WindowsTransitionPlayer::isStreamingCacheActive() const {
+    return audio && audio->isStreamingCacheActive();
 }
 
 WindowsTransitionPlayer::Status WindowsTransitionPlayer::status() const {
