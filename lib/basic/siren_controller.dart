@@ -42,6 +42,7 @@ import '../domain/search/remote_search.dart';
 import '../provider/plugin_gateway.dart' show ProviderRequestError;
 import '../provider/provider_gateway.dart';
 import 'basic_art_cache.dart';
+import 'basic_index_worker.dart';
 import 'basic_media_session.dart';
 import 'basic_models.dart';
 import '../platform/media_session.dart';
@@ -117,6 +118,7 @@ class BasicController extends ChangeNotifier
     MediaSessionPort? mediaSessionPort,
     BasicArtCache? artCache,
     PreferencePort? preferences,
+    this._indexPool,
   }) : _preferencesPort = preferences,
        _repository = repository ?? SirenRepository(),
        _ownsRepository = repository == null,
@@ -276,8 +278,19 @@ class BasicController extends ChangeNotifier
   /// 已展开分组的标题（Qt `MusicLibrary::groupView` 的键）；空串 = 未展开。
   String _searchGroupKey = '';
 
-  /// [searchOutcome] 的签名缓存（见该方法的失效规则）。
-  String _searchOutcomeSignature = '';
+  /// [searchOutcome] 的缓存键：只认「源身份」——曲库代次、词、分类、本机集合
+  /// 可用位，加三份列表的**引用身份**。
+  ///
+  /// 用字段逐一 `identical` 比较，**不**用 `identityHashCode` 拼签名字符串：
+  /// 哈希碰撞会让两份不同的源误命中缓存（拿旧结果上屏），而同长度替换（新实例）
+  /// 必须被识别为新源。引用比较零逐行成本，936 首也不会退化成 O(n)。
+  int _searchOutcomeCatalogGeneration = -1;
+  String _searchOutcomeQuery = '';
+  String _searchOutcomeKind = '';
+  bool _searchOutcomeLocalAvailable = false;
+  List<SirenSong>? _searchOutcomeSongs;
+  List<SirenAlbum>? _searchOutcomeAlbums;
+  List<BasicLocalPlaylist>? _searchOutcomePlaylists;
 
   /// 远端（插件平台）检索网关；null = 当前平台用本地塞壬索引。
   ///
@@ -362,9 +375,67 @@ class BasicController extends ChangeNotifier
   /// 冷启动曲库的自动重试上限：一次瞬时失败不该让首页永远停在空列表。
   static const int maxCatalogRetries = 3;
 
-  /// [_laneItemTable] 的签名缓存（见该方法的失效规则）。
-  String _laneItemsSignature = '';
+  /// 资料库列索引池；`null` = 同步兼容路径（进程内直接算，供直接构造 controller
+  /// 的 widget/controller 测试与未接线宿主使用）。
+  ///
+  /// 非 null 时由本 controller 持有并**负责关闭**：`dispose()` 会等这一份池结算完
+  /// 排队 job 后释放它的 worker isolate。宿主不要自己再 close 第二次（`close()`
+  /// 幂等，但所有权在本类）。
+  BasicLibraryIndexPool? _indexPool;
+
+  /// [_laneItemTable] 的源身份缓存键（见该方法的失效规则）。
+  BasicLibrarySourceKey? _laneItemsCacheKey;
   List<List<BasicListItem>>? _laneItemsCache;
+
+  /// 与 [_laneItemsCache] 同一代次的 `(kind,id)` 反向索引（O(1) 查行）。
+  List<BasicLaneIndex>? _laneIndexCache;
+
+  /// 「搜索结果」列的投影缓存（catalog 代次 + 检索词 + 分类 + 两份曲库列表身份）。
+  ///
+  /// 只在真正走检索过滤的分支里算一次：`filterSirenSongs` 是 O(曲库)，
+  /// 每帧/每次 tick 重算会把 936 首的过滤成本压到 UI isolate 上。命中时返回
+  /// **同一个不可变列表实例**，`_publish()` 之间 `state.songs` 的 identity 不变。
+  int _projectionCatalogGeneration = -1;
+  List<SirenSong> _projectionCatalogSongs = const <SirenSong>[];
+  List<SirenAlbum> _projectionCatalogAlbums = const <SirenAlbum>[];
+  String _projectionQuery = '';
+  String _projectionKind = '';
+  List<SirenSong> _projectionSongs = const <SirenSong>[];
+  List<SirenAlbum> _projectionAlbums = const <SirenAlbum>[];
+
+  /// 已安装的 lane 索引快照与它对应的源身份（两者必须成对，缺一即「未就绪」）。
+  BasicLibraryIndexSnapshot? _laneSnapshot;
+  BasicLibrarySourceKey? _laneSnapshotKey;
+
+  /// 正在飞（或已被取代）的请求源身份：同一份源不重复提交。
+  BasicLibrarySourceKey? _requestedLaneKey;
+
+  /// 最近一次失败/被取代的源身份：**同一份源**不逐帧重试，换源才重来。
+  BasicLibrarySourceKey? _failedLaneKey;
+
+  /// 池以 `null` 收尾（容量拒绝/被取消/池关闭）的源身份。
+  ///
+  /// 与 [_failedLaneKey] 分开：`null` 不代表「这份索引坏了」，源变化或显式
+  /// [retry] 时仍要能重新排队；但它也**绝不能**在安装回调里用同一份源立刻重提
+  /// （池同步返回 `null` 时那会变成微任务级的无限重提交）。这里只做「同一份源
+  /// 不再自动重试」的记账，不参与「失败」语义。
+  BasicLibrarySourceKey? _rejectedLaneKey;
+
+  /// 索引请求代次（只增）。安装时与池返回的快照代次、当前源身份双检。
+  int _laneBuildGeneration = 0;
+
+  /// 检索结束后应当选中结果列第一行，但那一代的索引还在飞。
+  ///
+  /// `setQuery` 的「重新选中首行」依赖已经装好的行表；池路径下新源刚提交时
+  /// `_currentLaneItems()` 是空表，直接 `_selectRow(items,0)` 会越界。这里把
+  /// 「该选还没选」记下来，等这一代快照安装成功后在安装回调里补一次。
+  bool _pendingRowZeroSelection = false;
+
+  /// 请求「下一次 `_publish()` 无视 `_failedLaneKey` 重试同一份源」。
+  ///
+  /// 只有显式 [retry] 会置位：失败/容量拒绝后的同一份源默认不得逐帧重试，
+  /// 但用户按「重试」就必须真的再提交一次。
+  bool _forceLaneRebuild = false;
 
   /// 当前资料库列（Qt `MusicLibrary::selectedLane`，Qt/src/MusicLibrary.cpp:167 起）：
   /// 根页列表只承载这一列，←/→ 按 [basicSirenSourceOrder] 循环换列。
@@ -420,6 +491,9 @@ class BasicController extends ChangeNotifier
     if (_disposed) {
       return;
     }
+    // 显式重试：同一份源也要重新提交索引（失败/容量拒绝的源否则会一直卡在
+    // 「不逐帧重试」的静默态，用户看到的 retry 就什么也没发生）。
+    _forceLaneRebuild = true;
     if (!_catalogLoaded) {
       _phase = BasicPhase.boot;
       await _loadCatalog();
@@ -488,10 +562,27 @@ class BasicController extends ChangeNotifier
     if (count > 0) {
       // Qt 的 showSource(0) 会 observe 该列的第一格（只选中，不播放）。
       final String status = _status;
-      _selectRow(basicLibraryItems(_probeState()), 0);
+      _selectFirstLaneRow();
       _status = status;
+    } else {
+      _pendingRowZeroSelection = false;
     }
     _publish();
+  }
+
+  /// 「检索/换列后选中当前列第一行」：行表已就绪就当场选；还在飞就记账。
+  ///
+  /// 池路径下新源的第一次 `_currentLaneItems()` 是空表（快照未安装），此时
+  /// 强行选中会越界；记账后由 [_installLaneSnapshot] 在安装成功时补做，
+  /// 语义仍是「结果列第一格被 observe 过」。
+  void _selectFirstLaneRow() {
+    final List<BasicListItem> items = _currentLaneItems();
+    if (items.isEmpty) {
+      _pendingRowZeroSelection = true;
+      return;
+    }
+    _pendingRowZeroSelection = false;
+    _selectRow(items, 0);
   }
 
   /// 本机是否已接上收藏存储（`LocalCollectionStore`）。
@@ -2022,14 +2113,17 @@ class BasicController extends ChangeNotifier
   }
 
   SearchOutcome searchOutcome() {
-    final String signature = <Object?>[
-      _catalogGeneration,
-      _query,
-      _searchKind,
-      _collectionsDigest(),
-    ].join('|');
     final SearchOutcome? cache = _searchOutcomeCache;
-    if (cache != null && signature == _searchOutcomeSignature) {
+    if (cache != null &&
+        _searchOutcomeCacheValid(
+          catalogGeneration: _catalogGeneration,
+          query: _query,
+          kind: _searchKind,
+          localAvailable: _localCollectionsAvailable,
+          songs: _catalogSongs,
+          albums: _catalogAlbums,
+          playlists: _localPlaylists,
+        )) {
       return cache;
     }
     final CatalogSearchIndex index = CatalogSearchIndex(
@@ -2040,9 +2134,37 @@ class BasicController extends ChangeNotifier
       kind: _searchKind,
       query: _query,
     );
-    _searchOutcomeSignature = signature;
+    _captureSearchOutcomeSource();
     _searchOutcomeCache = outcome;
     return outcome;
+  }
+
+  /// 缓存是否仍属于「当前源」：五个标量逐字段比，三份列表逐引用比。
+  bool _searchOutcomeCacheValid({
+    required int catalogGeneration,
+    required String query,
+    required String kind,
+    required bool localAvailable,
+    required List<SirenSong> songs,
+    required List<SirenAlbum> albums,
+    required List<BasicLocalPlaylist> playlists,
+  }) =>
+      _searchOutcomeCatalogGeneration == catalogGeneration &&
+      _searchOutcomeQuery == query &&
+      _searchOutcomeKind == kind &&
+      _searchOutcomeLocalAvailable == localAvailable &&
+      identical(_searchOutcomeSongs, songs) &&
+      identical(_searchOutcomeAlbums, albums) &&
+      identical(_searchOutcomePlaylists, playlists);
+
+  void _captureSearchOutcomeSource() {
+    _searchOutcomeCatalogGeneration = _catalogGeneration;
+    _searchOutcomeQuery = _query;
+    _searchOutcomeKind = _searchKind;
+    _searchOutcomeLocalAvailable = _localCollectionsAvailable;
+    _searchOutcomeSongs = _catalogSongs;
+    _searchOutcomeAlbums = _catalogAlbums;
+    _searchOutcomePlaylists = _localPlaylists;
   }
 
   /// 分组的成员列表（Qt `MusicLibrary::groupTitles` / `groupIndices` 的收窄投影）。
@@ -2532,12 +2654,12 @@ class BasicController extends ChangeNotifier
     if (_disposed) {
       return;
     }
-    final List<BasicListItem> items = basicLibraryItems(_state);
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       return;
     }
     final int index = row < 0 || row >= items.length
-        ? basicSelectedItemIndex(_state, items)
+        ? _selectedLaneIndexOf(_currentLaneIndexOrNull())
         : row;
     _selectRow(items, index);
     _publish();
@@ -2556,7 +2678,7 @@ class BasicController extends ChangeNotifier
       _navigateDirectoryBy(direction);
       return;
     }
-    final List<BasicListItem> items = basicLibraryItems(_state);
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       return;
     }
@@ -2590,7 +2712,7 @@ class BasicController extends ChangeNotifier
 
   /// 拖动结束：滚动窗口落到最近一行（[position] 单位是条目），只选中不播放。
   Future<void> commitLibraryScroll(double position) async {
-    final List<BasicListItem> items = basicLibraryItems(_state);
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       return;
     }
@@ -2636,7 +2758,7 @@ class BasicController extends ChangeNotifier
   /// 拖动中途的「越过即进入」：窗口保持小数（列表跟手），选中立刻落到最近一行。
   /// 与 [_selectRow] 的差别是不重算页偏移、不刷选中提示，且写回时还原小数位置。
   void _observeWindow(double position) {
-    final List<BasicListItem> items = basicLibraryItems(_state);
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       _listPosition = position;
       _publish();
@@ -2647,7 +2769,8 @@ class BasicController extends ChangeNotifier
     if (_phase == BasicPhase.library) {
       final int row = clamped.round();
       final bool needsSelection =
-          _selection == null || row != basicSelectedItemIndex(_state, items);
+          _selection == null ||
+          row != _selectedLaneIndexOf(_currentLaneIndexOrNull());
       if (needsSelection) {
         _selectRow(items, row, recordWindow: false, announce: false);
       }
@@ -2801,7 +2924,6 @@ class BasicController extends ChangeNotifier
     _searchGroup = 'none';
     _searchGroupKey = '';
     _searchOutcomeCache = null;
-    _searchOutcomeSignature = '';
     _listPosition = 0;
     _selection = null;
     // 同样是定长表：逐槽写零，列数变化时不重建（越界由 `_laneColumns.length` 守卫挡住）。
@@ -2891,7 +3013,7 @@ class BasicController extends ChangeNotifier
       return;
     }
     _selectedLane = lane;
-    final List<BasicListItem> items = basicLibraryItems(_probeState());
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       _selection = null;
       _song = null;
@@ -2981,9 +3103,10 @@ class BasicController extends ChangeNotifier
 
   /// 当前选中身份对应的列表行号（探针状态只为复用同一份列表真值）。
   int _rowOfSelection(BasicSelection? selection) {
-    final BasicViewState probe = _probeState(selection: selection);
-    final List<BasicListItem> items = basicLibraryItems(probe);
-    return basicSelectedItemIndex(probe, items);
+    return _selectedLaneIndexOf(
+      _currentLaneIndexOrNull(),
+      selection: selection,
+    );
   }
 
   /// 打开歌词页（没有当前曲目时不打开）。歌词无需播放就能看，
@@ -3471,6 +3594,15 @@ class BasicController extends ChangeNotifier
     if (_ownsRepository) {
       _repository.close();
     }
+    // 索引池归本 controller 所有（见字段注释）：不在这里关的话，注入
+    // （生产 `BasicApp` 会注入）的池会留下 maxWorkers 个持久 isolate。
+    // `close()` 幂等且以 `null` 结束等待中的 build；安装回调有 `_disposed` 早退，
+    // 关闭过程中的结算不会再改状态。
+    final BasicLibraryIndexPool? indexPool = _indexPool;
+    _indexPool = null;
+    if (indexPool != null) {
+      unawaited(indexPool.close());
+    }
     super.dispose();
   }
 
@@ -3533,7 +3665,7 @@ class BasicController extends ChangeNotifier
   ///
   /// 只在「曲库刚到位且还没有选中」时调用，不覆盖用户已有选中，也不播放。
   void _selectInitialRow() {
-    final List<BasicListItem> items = basicLibraryItems(_state);
+    final List<BasicListItem> items = _currentLaneItems();
     if (items.isEmpty) {
       return;
     }
@@ -3821,6 +3953,42 @@ class BasicController extends ChangeNotifier
     return null;
   }
 
+  /// 检索投影是否仍与「源身份 + 检索词 + 分类」一致。
+  bool _searchProjectionValid() =>
+      _projectionCatalogGeneration == _catalogGeneration &&
+      identical(_projectionCatalogSongs, _catalogSongs) &&
+      identical(_projectionCatalogAlbums, _catalogAlbums) &&
+      _projectionQuery == _query &&
+      _projectionKind == _searchKind;
+
+  void _captureSearchProjectionSource() {
+    _projectionCatalogGeneration = _catalogGeneration;
+    _projectionCatalogSongs = _catalogSongs;
+    _projectionCatalogAlbums = _catalogAlbums;
+    _projectionQuery = _query;
+    _projectionKind = _searchKind;
+  }
+
+  /// 「搜索结果」列的曲目投影（同一源内复用同一实例，滚动/tick 不重过滤）。
+  List<SirenSong> _searchProjectionSongs() {
+    if (_searchProjectionValid()) {
+      return _projectionSongs;
+    }
+    _captureSearchProjectionSource();
+    _projectionSongs = filterSirenSongs(_catalogSongs, _query);
+    return _projectionSongs;
+  }
+
+  /// 「搜索结果」列的专辑投影（与曲目投影共用同一份源身份快照）。
+  List<SirenAlbum> _searchProjectionAlbums() {
+    if (_searchProjectionValid()) {
+      return _projectionAlbums;
+    }
+    _captureSearchProjectionSource();
+    _projectionAlbums = filterSirenAlbums(_catalogAlbums, _query);
+    return _projectionAlbums;
+  }
+
   List<SirenSong> _visibleSongs({int? lane}) {
     final int selected = lane ?? _selectedLane;
     final BasicDirectory? directory = _directory;
@@ -3839,7 +4007,9 @@ class BasicController extends ChangeNotifier
       if (_searchKind != catalogSearchKinds.first) {
         return const <SirenSong>[];
       }
-      return filterSirenSongs(_catalogSongs, _query);
+      // 过滤是 O(曲库)：只在真走检索分支时算一次，按源身份
+      // （曲库/专辑列表实例 + catalog 代次）+ 检索词 + 分类缓存。
+      return _searchProjectionSongs();
     }
     if (selected == 1) {
       // 「喜欢的歌曲」列：本机 likedIDs 经曲库解析出的曲目（Qt lists[1]）。
@@ -3879,7 +4049,7 @@ class BasicController extends ChangeNotifier
       if (_searchKind != 'album') {
         return const <SirenAlbum>[];
       }
-      return filterSirenAlbums(_catalogAlbums, _query);
+      return _searchProjectionAlbums();
     }
     if (_remoteSearch != null) {
       // 插件平台不投影塞壬曲库的专辑；lane 4 改由服务端收藏专辑供给
@@ -3890,72 +4060,472 @@ class BasicController extends ChangeNotifier
     return _catalogAlbums;
   }
 
-  /// 五列的条目表（Qt 40 格语义槽位的来源），带签名缓存。
+  /// 按 lane 分支裁窄的 worker 输入（避免 5 个 lane 各拷一份完整曲库）。
   ///
-  /// 拖动时每帧都会 _publish，而整库有 936 首；每次重建 5 列列表会拖垮帧率。
-  /// 这里按「会影响列内容的东西」缓存：曲库代际、检索词、目录身份、页面、专辑、列。
-  /// 收藏/歌单的**内容**签名。
-  ///
-  /// 只数长度抓不到「同长度替换」（一首收藏换另一首、歌单里换一首歌但 trackCount 不变），
-  /// 那样 [_laneItemTable] 会命中旧缓存，把旧行对象继续发出去，场景身份/epoch 也就不会
-  /// 因真实内容变化而递增（ 的 apiAsks.for152_noSourceWritesBy153[0]）。
-  String _collectionsDigest() {
-    final StringBuffer buffer = StringBuffer();
-    for (final SirenSong song in _likedSongs) {
-      buffer
-        ..write(song.id)
-        ..write(',');
+  /// `basicLibraryItems` 每个分支只读很少几份列表（见 `basic_models.dart` 的分支
+  /// 顺序），这里就把该分支**不会读**的列表置空：塞壬 lane 3 只带 songs、lane 4
+  /// 只带 Albums、lane 2 只带歌单…。曲库 936 首时这一项把每个 job 的 payload
+  /// 从「整库 × 5」降到「整库 × 1 + 少量专辑表」。
+  BasicLibraryLaneState _laneWorkerState(int lane) {
+    const List<SirenSong> noSongs = <SirenSong>[];
+    const List<SirenAlbum> noAlbums = <SirenAlbum>[];
+    const List<BasicLocalPlaylist> noPlaylists = <BasicLocalPlaylist>[];
+    final bool remote = _remoteSearch != null;
+    final BasicDirectory? directory = _directory;
+    if (directory != null) {
+      // 目录分支在 `basicLibraryItems` 里**优先于**列分支：五列都只看
+      // `state.directory` + `state.songs`，所以每一列都必须拿到同一份目录与
+      // `directory.songs`，否则 isolate 里算出来的行会和主 isolate 的不等价。
+      return BasicLibraryLaneState(
+        phase: _phase,
+        selectedLane: lane,
+        query: _query,
+        songs: directory.songs,
+        albums: noAlbums,
+        album: null,
+        directory: directory,
+        searchRemote: remote,
+        localCollectionsAvailable: _localCollectionsAvailable,
+        localPlaylists: noPlaylists,
+        serverPlaylists: noPlaylists,
+        serverCollectedPlaylists: noPlaylists,
+        serverAlbums: noAlbums,
+      );
     }
-    buffer.write('|');
-    for (final BasicLocalPlaylist playlist in _localPlaylists) {
-      buffer
-        ..write(playlist.id)
-        ..write(':')
-        ..write(playlist.title)
-        ..write(':')
-        ..write(playlist.trackCount)
-        ..write(',');
+    List<SirenSong> songs = noSongs;
+    List<SirenAlbum> albums = noAlbums;
+    List<BasicLocalPlaylist> localPlaylists = noPlaylists;
+    List<BasicLocalPlaylist> serverPlaylists = noPlaylists;
+    List<BasicLocalPlaylist> serverCollectedPlaylists = noPlaylists;
+    List<SirenAlbum> serverAlbums = noAlbums;
+    if (lane == basicSearchLane) {
+      // 搜索结果列 = 专辑行 + 曲目行（空词时两段都空；分支本身仍会读这两份）。
+      // `basicLibraryItems` 在空词时对该列**直接早退成空表**，因此这里也不下发
+      // 列表：否则 936 首曲库会被白拷进 isolate，算出来的行却一行都不用。
+      if (_query.trim().isNotEmpty) {
+        songs = _visibleSongs(lane: lane);
+        albums = _visibleAlbums(lane: lane);
+      }
+    } else if (lane == 1) {
+      songs = _visibleSongs(lane: lane);
+    } else if (lane == 2) {
+      if (remote) {
+        serverPlaylists = _serverPlaylists;
+      } else {
+        localPlaylists = _localPlaylists;
+      }
+    } else if (lane == 3) {
+      if (remote) {
+        serverCollectedPlaylists = _serverCollectedPlaylists;
+      } else {
+        songs = _visibleSongs(lane: lane);
+      }
+    } else if (lane == 4) {
+      if (remote) {
+        serverAlbums = _serverAlbums;
+      } else {
+        albums = _visibleAlbums(lane: lane);
+      }
     }
-    return _fnv1a64(buffer.toString());
+    return BasicLibraryLaneState(
+      phase: _phase,
+      selectedLane: lane,
+      query: _query,
+      songs: songs,
+      albums: albums,
+      // 目录已在上面的分支整体返回；这里没有目录，只详情相位可能带专辑。
+      album: _album,
+      directory: null,
+      searchRemote: remote,
+      localCollectionsAvailable: _localCollectionsAvailable,
+      localPlaylists: localPlaylists,
+      serverPlaylists: serverPlaylists,
+      serverCollectedPlaylists: serverCollectedPlaylists,
+      serverAlbums: serverAlbums,
+    );
   }
 
-  /// FNV-1a 64：只用来给缓存签名做稳定的短摘要，不参与任何真值判断。
-  static String _fnv1a64(String value) {
-    int hash = 0xcbf29ce484222325;
-    for (final int unit in value.codeUnits) {
-      hash = (hash ^ unit) * 0x100000001b3;
-      hash &= 0xFFFFFFFFFFFFFFFF;
+  /// 源一变就为当前源提交一次索引请求；同一份源不重复提交，失败不逐帧重试。
+  ///
+  /// `_publish()` 每帧都会调到这里（播放器 tick / 拖动 / 选中），但真正的
+  /// `pool.build` 只在源身份变化时发生一次。
+  void _ensureLaneIndex() {
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool == null || _disposed) {
+      return;
     }
-    return hash.toRadixString(16).padLeft(16, '0');
+    final BasicLibrarySourceKey key = _laneSourceKey();
+    final BasicLibrarySourceKey? snapshotKey = _laneSnapshotKey;
+    if (snapshotKey != null && snapshotKey.sameAs(key)) {
+      return;
+    }
+    // 显式 retry 置位的强制重建：越过「同一份源不重复提交」与「失败不重试」
+    // 两道闸门（否则用户按重试时什么都不会发生）。仍在飞的请求不重复发。
+    final bool forced = _forceLaneRebuild;
+    final BasicLibrarySourceKey? requested = _requestedLaneKey;
+    if (requested != null && requested.sameAs(key)) {
+      return;
+    }
+    final BasicLibrarySourceKey? failed = _failedLaneKey;
+    if (!forced && failed != null && failed.sameAs(key)) {
+      return;
+    }
+    // 容量拒绝/被取消/池关闭（池以 `null` 收尾）过的同一份源不得自动重提：
+    // 池是**同步** `complete(null)` 的，这里若放行就会变成微任务级无限重提交。
+    // 源一变或用户显式 [retry]（forced）才重新排队。
+    final BasicLibrarySourceKey? rejected = _rejectedLaneKey;
+    if (!forced && rejected != null && rejected.sameAs(key)) {
+      return;
+    }
+    // 首份曲库还没落地时不调度：那时的五列都是空壳，索引毫无意义，
+    // 还会白白占掉一格代次（插件平台本来就没有本地整库，直接放行）。
+    // 注意这里**不能**消费 `_forceLaneRebuild`：retry 会先走 `_loadCatalog()`，
+    // 它开头那次 publish 正好落在这个早退分支上，提前清掉会让「换源之后再重试
+    // 同一份源」失效。
+    if (!_catalogLoaded && _remoteSearch == null) {
+      return;
+    }
+    _forceLaneRebuild = false;
+    final int generation = ++_laneBuildGeneration;
+    _requestedLaneKey = key;
+    final BasicLibraryIndexInput input = BasicLibraryIndexInput(
+      generation: generation,
+      lanes: <BasicLibraryLaneState>[
+        for (int lane = 0; lane < _laneColumns.length; lane += 1)
+          _laneWorkerState(lane),
+      ],
+    );
+    unawaited(pool.build(input).then(
+      (BasicLibraryIndexSnapshot? snapshot) =>
+          _installLaneSnapshot(generation, key, snapshot),
+      // 真正的执行失败（lane 抛错）以 Future error 收尾：这是「这份索引坏了」，
+      // 与容量拒绝/被取代/关闭的 `null` 语义不同，必须分开处理。
+      onError: (Object error, StackTrace stackTrace) =>
+          _installLaneFailure(generation, key),
+    ));
   }
 
-  List<List<BasicListItem>> _laneItemTable() {
-    final String signature = <Object?>[
-      _catalogGeneration,
-      _query,
-      _directory?.id ?? '',
-      _phase.name,
-      _album?.id ?? '',
-      _collectionsDigest(),
-      _localCollectionsAvailable,
-      // 插件平台的服务端歌单/喜欢来自网络：它们不参与 `_collectionsDigest()`，
-      // 必须单独进签名，否则 lane 2 会一直命中上一份空表缓存。
-      _serverPlaylists.length,
-      // 收藏歌单/收藏专辑同理：它们由 lane 3/4 直接投影，不进 `_collectionsDigest()`，
-      // 不单独进签名的话切列会命中上一份（通常是空的）列表缓存。
-      _serverCollectedPlaylists.length,
-      _serverAlbums.length,
-      _serverLikedSongs.length,
-    ].join('|');
-    if (signature == _laneItemsSignature && _laneItemsCache != null) {
-      return _laneItemsCache!;
+  /// 安装 worker 的**真实失败**（lane 抛错），与 `null` 收尾区分开。
+  ///
+  /// `null` 只表示「这次没排上/这份过期了/池关了」——不能永久标失败，也不能在
+  /// 安装回调里立刻递归重提。真实失败则把这份源记进 [_failedLaneKey]：同一份源
+  /// 不再逐帧重试，只有源变化或显式 [retry]（`_forceLaneRebuild`）才会重新排队。
+  void _installLaneFailure(int generation, BasicLibrarySourceKey key) {
+    if (_disposed) {
+      return;
+    }
+    if (!key.sameAs(_laneSourceKey()) || generation != _laneBuildGeneration) {
+      // 过期/被取代的失败没有意义：当前源不背这份错误。
+      return;
+    }
+    _requestedLaneKey = null;
+    _failedLaneKey = key;
+    // 这里只会发布「未就绪」态：`_ensureLaneIndex()` 见到 failed == 当前源会早退，
+    // 因此不会在安装回调里递归重提。
+    _publish();
+  }
+
+  /// 安装 worker 结果：代次 + 源身份**双检**通过才原子替换，否则整份丢弃。
+  void _installLaneSnapshot(
+    int generation,
+    BasicLibrarySourceKey key,
+    BasicLibraryIndexSnapshot? snapshot,
+  ) {
+    if (_disposed) {
+      return;
+    }
+    if (!key.sameAs(_laneSourceKey())) {
+      // 源已经变了：这份结果属于上一代次，丢弃（并且不把当前源标成失败）。
+      if (generation == _laneBuildGeneration) {
+        _requestedLaneKey = null;
+        _failedLaneKey = key;
+      }
+      return;
+    }
+    if (generation != _laneBuildGeneration) {
+      // 被更新的代次取代：什么都不做，最新代次自己会装。
+      return;
+    }
+    if (snapshot == null) {
+      // 池以 `null` 收尾：容量拒绝 / 代次被取代 / 池已关闭。**不是**失败，因此
+      // 不写 [_failedLaneKey]（源变化或显式 retry 必须还能重新排队）；但同一份源
+      // 也不能自动重提——先记 [_rejectedLaneKey]，随后的 `_publish()` 里
+      // `_ensureLaneIndex()` 会被这道闸门挡住，不会形成微任务级重提交循环。
+      _requestedLaneKey = null;
+      _rejectedLaneKey = key;
+      _publish();
+      return;
+    }
+    _requestedLaneKey = null;
+    _failedLaneKey = null;
+    _rejectedLaneKey = null;
+    _laneSnapshot = snapshot;
+    _laneSnapshotKey = key;
+    _laneIndexCache = null;
+    _laneItemsCacheKey = null;
+    _laneItemsCache = null;
+    // 冷启动默认选中只能等到首份快照**装好**再做：`_loadCatalog()` 到位那一刻五列
+    // 还在池里算，`_currentLaneItems()` 拿到的是空表，`_selectInitialRow()` 会提前
+    // return，导致首帧永远没有选中（Qt 一进库 current 就有值，3D 靠它拿 current 才
+    // loadCover）。这里快照已属于当前源（`_laneSnapshotKey == key`），再做选择不会
+    // 重新提交 build；已有选中（用户点选/恢复）不覆盖，非曲库相位不做。
+    final bool coldStartSelection =
+        _selection == null && _phase == BasicPhase.library;
+    // `setQuery` 期间行表还没装好时记下的「选中结果列第一行」，在这里补做：
+    // 这一代快照已经属于当前源，选中不会重新提交 build。
+    final bool deferredRowZeroSelection =
+        _pendingRowZeroSelection && !coldStartSelection;
+    _pendingRowZeroSelection = false;
+    _publish();
+    if (coldStartSelection && _selection == null) {
+      _selectInitialRow();
+    } else if (deferredRowZeroSelection) {
+      // 与 `setQuery` 同语义：选中动作会覆盖状态行，选完恢复检索结果文案。
+      final String status = _status;
+      _selectFirstLaneRow();
+      _status = status;
+      _publish();
+    }
+  }
+
+  /// 资料库列索引的**源身份**（什么变了才需要重建五列行投影）。
+  ///
+  /// 只认「源」不认「视图」：目录 `index`/`anchor`、选中行、滚动位置、播放器 tick
+  /// 都不进这份键，因此拖动/换行/播放一律复用已装快照；列表一律按**引用身份**
+  /// 比较，同长度替换同样算新源（长度从来不是判据）。
+  BasicLibrarySourceKey _laneSourceKey() => BasicLibrarySourceKey(
+        catalogGeneration: _catalogGeneration,
+        catalogSongs: _catalogSongs,
+        catalogAlbums: _catalogAlbums,
+        query: _query,
+        searchKind: _searchKind,
+        phase: _phase,
+        searchRemote: _remoteSearch != null,
+        // 目录：id/key + songs 列表身份就够了。index/anchor 是选中/滚动状态，
+        // 不进源身份（dir.copyWith(index:) 不换 songs 实例 → 不重建）。
+        directoryId: _directory?.id,
+        directoryKey: _directory?.key,
+        directorySongs: _directory?.songs,
+        albumId: _album?.id,
+        albumSongs: _album?.songs,
+        remoteProvider: _remoteSearch,
+        remoteProviderId: _remoteProviderId,
+        likedSongs: _likedSongs,
+        localPlaylists: _localPlaylists,
+        serverPlaylists: _serverPlaylists,
+        serverCollectedPlaylists: _serverCollectedPlaylists,
+        serverAlbums: _serverAlbums,
+        serverLikedSongs: _serverLikedSongs,
+        localCollectionsAvailable: _localCollectionsAvailable,
+      );
+
+  /// 发布态的列投影与当前列身份索引。
+  ///
+  /// 未注入池（同步兼容路径）：五列由 `_laneItemTable()` 现算/缓存，行为与旧版一致。
+  /// 注入池但快照未就绪（新源在飞/失败）：`items` 保留**上一份完整五列**——3D 场景
+  /// 仍按旧几何画，不能因为索引在飞就整块变空；就绪标记才是「行还不可信」的信号
+  /// （`currentLaneItems` 此时为空）。快照就绪：直接发布快照里的五列。
+  ({
+    List<List<BasicListItem>> items,
+    BasicLaneIndex? index,
+  }) _publishedLaneProjection({required bool ready}) {
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool == null) {
+      final List<List<BasicListItem>> table = _laneItemTable();
+      final int selected = _selectedLane;
+      final BasicLaneIndex? index = selected >= 0 && selected < _laneIndexCache!.length
+          ? _laneIndexCache![selected]
+          : null;
+      return (items: table, index: index);
+    }
+    if (ready) {
+      final BasicLibraryIndexSnapshot snapshot = _laneSnapshot!;
+      final int selected = _selectedLane;
+      final BasicLaneIndex? index =
+          selected >= 0 && selected < snapshot.lanes.length
+              ? snapshot.lanes[selected]
+              : null;
+      return (
+        items: <List<BasicListItem>>[
+          for (final BasicLaneIndex lane in snapshot.lanes) lane.items,
+        ],
+        index: index,
+      );
+    }
+    final List<List<BasicListItem>> pending = _pendingLaneTable();
+    final int selected = _selectedLane;
+    final BasicLaneIndex? index = selected >= 0 && selected < pending.length
+        ? BasicLaneIndex(items: pending[selected])
+        : null;
+    return (items: pending, index: index);
+  }
+
+  /// 快照未就绪（新代次在飞/失败）时对外发布的五列兜底。
+  ///
+  /// - 已经装过一份旧快照：沿用**旧源**的完整五列（3D 场景继续按旧几何画；
+  ///   新 generation 在途时既不能整块变空，也不能提前暴露新源的行）。
+  /// - 一次都还没装过（首份 generation pending）：交出**固定 N 列**的空表
+  ///   （N = `_laneColumns.length`），而不是零列——`laneItems.length` 是 HUD 5×8
+  ///   语义槽位的几何契约，零列会让每列下标都越界。
+  ///
+  /// 两种情况都只保证「形状」；行是否可信由 `laneIndexReady=false` 表达，
+  /// `BasicViewState.currentLaneItems` 在该标记为 false 时仍然返回空表。
+  List<List<BasicListItem>> _pendingLaneTable() {
+    final BasicLibraryIndexSnapshot? snapshot = _laneSnapshot;
+    if (snapshot != null) {
+      return <List<BasicListItem>>[
+        for (final BasicLaneIndex lane in snapshot.lanes) lane.items,
+      ];
+    }
+    return List<List<BasicListItem>>.unmodifiable(
+      List<List<BasicListItem>>.filled(
+        _laneColumns.length,
+        const <BasicListItem>[],
+      ),
+    );
+  }
+
+  /// 当前列的身份索引（无池/未就绪时返回 null，调用方回落旧扫描）。
+  BasicLaneIndex? _currentLaneIndexOrNull() {
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool != null) {
+      final BasicLibraryIndexSnapshot? snapshot = _laneSnapshot;
+      if (snapshot == null || !_laneReadyForCurrentSource()) {
+        return null;
+      }
+      final int selected = _selectedLane;
+      return selected >= 0 && selected < snapshot.lanes.length
+          ? snapshot.lanes[selected]
+          : null;
+    }
+    final int selected = _selectedLane;
+    final List<BasicLaneIndex>? table = _laneIndexCache;
+    if (table == null || selected < 0 || selected >= table.length) {
+      return null;
+    }
+    return table[selected];
+  }
+
+  /// 已安装的快照是否仍然属于**当前**源（发布态用）。
+  bool _laneReadyForCurrentSource() {
+    final BasicLibraryIndexSnapshot? snapshot = _laneSnapshot;
+    final BasicLibrarySourceKey? key = _laneSnapshotKey;
+    if (snapshot == null || key == null) {
+      return false;
+    }
+    return key.sameAs(_laneSourceKey());
+  }
+
+  /// 当前选中行号（`(kind,id)` 身份查表 O(1)，找不到才回落旧扫描）。
+  ///
+  /// 与 [basicSelectedItemIndex] 的分工：身份索引负责「有索引时一次哈希定位」，
+  /// 旧扫描只在 legacy（无 laneItems/无快照）或身份确实不在表里时兜底。
+  int _selectedLaneIndexOf(
+    BasicLaneIndex? laneIndex, {
+    BasicSelection? selection,
+  }) {
+    if (_selectedLane < 0 || _selectedLane >= _laneColumns.length) {
+      return -1;
+    }
+    final BasicDirectory? directory = _directory;
+    if (directory != null) {
+      // 目录分支：选中行就是 directory.index（basicSelectedItemIndex 也这么取）。
+      final int index = directory.index;
+      return index < 0 ? -1 : index;
+    }
+    if (laneIndex != null) {
+      final BasicSelection? target = selection ?? _selection;
+      if (target != null && target.id.isNotEmpty) {
+        final int byIdentity = laneIndex.indexOf(target.kind, target.id);
+        if (byIdentity >= 0) {
+          return byIdentity;
+        }
+      }
+      final SirenSong? song = _song;
+      if (song != null && song.id.isNotEmpty) {
+        final int bySong = laneIndex.indexOf('song', song.id);
+        if (bySong >= 0) {
+          return bySong;
+        }
+      }
+      final SirenAlbum? album = _album;
+      if (album != null && album.id.isNotEmpty) {
+        final int byAlbum = laneIndex.indexOf('album', album.id);
+        if (byAlbum >= 0) {
+          return byAlbum;
+        }
+      }
+    }
+    // 身份索引里确实找不到：才回落旧扫描（目录/legacy/搜索列下标错位都走这里）。
+    final BasicViewState probe = _probeState(selection: selection);
+    return basicSelectedItemIndex(probe, _currentLaneItems(selection: selection));
+  }
+
+  /// 当前列的行投影（**唯一**读法：HUD、滚动/选中、场景都从这里取）。
+  ///
+  /// - 注入索引池且快照就绪：直接返回对应 lane 的不可变行表（O(1)）。
+  /// - 池已注入但快照未就绪（新代次在飞/失败）：返回空表，不暴露上一代次的行。
+  /// - 未注入池（同步兼容路径）：按键缓存一次 [basicLibraryItems]，源不变就复用。
+  List<BasicListItem> _currentLaneItems({int? lane, BasicSelection? selection}) {
+    final int selected = lane ?? _selectedLane;
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool != null) {
+      final BasicLibraryIndexSnapshot? snapshot = _laneSnapshot;
+      final BasicLibrarySourceKey? snapshotKey = _laneSnapshotKey;
+      if (snapshot == null || snapshotKey == null) {
+        return const <BasicListItem>[];
+      }
+      // 双检：快照必须仍然属于**当前**源。源一变（曲库换份、换目录、换检索…）
+      // 旧快照立即失效，不能把上一代次的行再发出去。
+      if (!snapshotKey.sameAs(_laneSourceKey())) {
+        return const <BasicListItem>[];
+      }
+      if (selected < 0 || selected >= snapshot.lanes.length) {
+        return const <BasicListItem>[];
+      }
+      return snapshot.lanes[selected].items;
+    }
+    final List<List<BasicListItem>> table =
+        _laneItemTable(selection: selection);
+    if (selected < 0 || selected >= table.length) {
+      return const <BasicListItem>[];
+    }
+    return table[selected];
+  }
+
+  /// 五列条目表（同步兼容路径的缓存实现）。
+  ///
+  /// 缓存键是 [_laneSourceKey]：曲库代次/检索词与分类/相位/目录身份/专辑身份/
+  /// 服务端三份收藏与本机集合的**列表身份**。播放器 tick/滚动/选中不改键，
+  /// 所以拖动时每帧 `_publish()` 不会重建 936 首的列投影。
+  List<List<BasicListItem>> _laneItemTable({BasicSelection? selection}) {
+    final BasicLibraryIndexPool? pool = _indexPool;
+    if (pool != null) {
+      final BasicLibraryIndexSnapshot? snapshot = _laneSnapshot;
+      if (snapshot != null && _laneReadyForCurrentSource()) {
+        return <List<BasicListItem>>[
+          for (final BasicLaneIndex lane in snapshot.lanes) lane.items,
+        ];
+      }
+      // 未就绪：返回上一份完整五列（不要把池路径变成每帧同步重建）。
+      final List<List<BasicListItem>>? previous = _laneItemsCache;
+      return previous ?? const <List<BasicListItem>>[];
+    }
+    final BasicLibrarySourceKey key = _laneSourceKey();
+    final BasicLibrarySourceKey? cachedKey = _laneItemsCacheKey;
+    final List<List<BasicListItem>>? cached = _laneItemsCache;
+    if (cached != null && cachedKey != null && key.sameAs(cachedKey)) {
+      return cached;
     }
     final List<List<BasicListItem>> table = <List<BasicListItem>>[
-      for (int lane = 0; lane < basicSirenColumns.length; lane++)
-        basicLibraryItems(_probeState(lane: lane)),
+      for (int lane = 0; lane < _laneColumns.length; lane++)
+        basicLibraryItems(_probeState(lane: lane, selection: selection)),
     ];
-    _laneItemsSignature = signature;
+    _laneItemsCacheKey = key;
     _laneItemsCache = table;
+    _laneIndexCache = <BasicLaneIndex>[
+      for (final List<BasicListItem> items in table) BasicLaneIndex(items: items),
+    ];
     return table;
   }
 
@@ -4277,6 +4847,13 @@ class BasicController extends ChangeNotifier
     // 预览态 = 面板上挂着某首**未播放**曲目的歌词；播放曲目自己的歌词走 _lyricDoc。
     final bool previewing =
         _previewLyricId.isNotEmpty && _playingTrackOf()?.id != _previewLyricId;
+    // 发布前先保证「当前源」有一份索引在飞（或已有）：同一份源在这里不会重复
+    // 提交，所以播放器 tick / 拖动帧都不会重建五列。
+    _ensureLaneIndex();
+    final BasicLibraryIndexPool? pool = _indexPool;
+    final bool laneReady = pool != null && _laneReadyForCurrentSource();
+    final ({List<List<BasicListItem>> items, BasicLaneIndex? index}) lanes =
+        _publishedLaneProjection(ready: laneReady);
     _state = BasicViewState(
       phase: _phase,
       loading: _loading,
@@ -4292,7 +4869,11 @@ class BasicController extends ChangeNotifier
       playingTrack: _playingTrackOf(),
       listPosition: _listPosition,
       selectedLane: _selectedLane,
-      laneItems: _laneItemTable(),
+      laneItems: lanes.items,
+      laneIndexReady: pool == null || laneReady,
+      laneItemsGeneration:
+          (pool != null && laneReady) ? _laneSnapshot!.generation : 0,
+      selectedLaneIndex: _selectedLaneIndexOf(lanes.index),
       laneOffsets: List<int>.unmodifiable(_laneOffsets),
       playing: playerState['playing'] == true,
       buffering: _audio.state.buffering,
