@@ -62,7 +62,9 @@ class BasicArtCache {
     this.maxTotalBytes = kBasicArtMaxTotalBytes,
     this.maxEntryBytes = kBasicArtMaxEntryBytes,
     this.timeout = const Duration(seconds: 12),
-  })  : _worker = worker, // ignore: prefer_initializing_formals
+    int? debugExitAfterRequests,
+  })  : _debugExitAfterRequests = debugExitAfterRequests, // ignore: prefer_initializing_formals
+        _worker = worker, // ignore: prefer_initializing_formals
         // 公开名 `workerFactory` 与私有字段 `_workerFactory` 不同名，只能这样赋值。
         _workerFactory = workerFactory; // ignore: prefer_initializing_formals
 
@@ -81,6 +83,14 @@ class BasicArtCache {
   final int maxTotalBytes;
   final int maxEntryBytes;
   final Duration timeout;
+
+  /// 仅测试用：worker 收到第 N 个请求后杀掉自己，模拟 isolate 意外退出。
+  /// 生产路径永远是 null（真崩溃由 isolate 自己决定，不靠这条开关）。
+  final int? _debugExitAfterRequests;
+
+  /// 只崩一次：崩溃过的门面不再把开关传给重启出来的 worker，
+  /// 否则"崩溃→重启"会立刻再崩，恢复能力本身没法验证。
+  bool _debugExitConsumed = false;
 
   BasicArtCacheWorker? _startedWorker;
 
@@ -264,8 +274,13 @@ class BasicArtCache {
       await booted?.close();
       return null;
     }
-    _startedWorker = booted;
-    return booted;
+    final BasicArtCacheWorker? worker = booted;
+    if (worker is BasicArtIsolateProxy) {
+      // 意外退出必须回到"下次请求重新懒启动"，而不是把会话钉死在死代理上。
+      worker.onWorkerExit = _onWorkerDied;
+    }
+    _startedWorker = worker;
+    return worker;
   }
 
   Future<BasicArtCacheWorker?> _startIsolateWorker() async {
@@ -285,11 +300,26 @@ class BasicArtCache {
         timeout: timeout,
         maxActiveRequests: kBasicArtMaxActiveRequests,
         maxQueuedRequests: kBasicArtMaxQueuedRequests,
+        debugExitAfterRequests:
+            _debugExitConsumed ? null : _debugExitAfterRequests,
       );
     } on Object {
       // 平台不允许 spawn（某些测试/受限宿主）：退化成没有封面，但不抛。
       return null;
     }
+  }
+
+  /// worker isolate 意外退出：丢掉旧代理与启动闸门，下一次请求重新懒启动。
+  ///
+  /// 已经发出去的请求已由代理以 null 结算；这里只负责让缓存**可恢复**，
+  /// 而不是把整个会话钉在"没有封面"上。
+  void _onWorkerDied() {
+    if (_closed) {
+      return;
+    }
+    _debugExitConsumed = true;
+    _startedWorker = null;
+    _startedFuture = null;
   }
 
   /// 目录解析同样单飞：并发冷启动只回调一次平台 channel。
@@ -346,9 +376,18 @@ class BasicArtCache {
 ///
 /// 不是 Flutter 组件，没有定时器；`close()` 之后所有未决请求都以 null 收尾。
 class BasicArtIsolateProxy implements BasicArtCacheWorker {
-  BasicArtIsolateProxy._(this._fromWorker) {
+  BasicArtIsolateProxy._(this._fromWorker, this._exitWatcher,
+      this._errorWatcher) {
     _fromWorker.listen(_onMessage);
+    // isolate 意外死亡时不会有任何响应消息：必须靠 onExit/onError 端口把它
+    // 变成"一次性结算 + 通知上层重启"，否则 pending waiters 永远挂着。
+    _exitWatcher.listen((Object? _) => _onWorkerGone());
+    _errorWatcher.listen((Object? _) => _onWorkerGone());
   }
+
+  /// isolate 意外退出后的回调（门面用它丢弃旧 worker，下次请求重新启动）。
+  /// 由门面在拿到代理后挂上：`start()` 本身不知道谁在管这个 worker。
+  void Function()? onWorkerExit;
 
   /// 启动一个 worker isolate（第一次封面请求时调用一次）。
   static Future<BasicArtIsolateProxy> start({
@@ -358,9 +397,14 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
     required Duration timeout,
     int maxActiveRequests = kBasicArtMaxActiveRequests,
     int maxQueuedRequests = kBasicArtMaxQueuedRequests,
+    int? debugExitAfterRequests,
   }) async {
     final ReceivePort fromWorker = ReceivePort('basic_art_worker_rx');
-    final BasicArtIsolateProxy proxy = BasicArtIsolateProxy._(fromWorker);
+    final ReceivePort exitWatcher = ReceivePort('basic_art_worker_exit');
+    final ReceivePort errorWatcher = ReceivePort('basic_art_worker_error');
+    final BasicArtIsolateProxy proxy =
+        BasicArtIsolateProxy._(fromWorker, exitWatcher, errorWatcher);
+    proxy._debugExitAfterRequests = debugExitAfterRequests;
     final Isolate isolate = await Isolate.spawn(
       _basicArtCacheWorkerIsolateMain,
       _ArtWorkerBoot(
@@ -373,6 +417,8 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
         maxQueuedRequests: maxQueuedRequests,
       ),
       debugName: 'basic_art_cache_worker',
+      onExit: exitWatcher.sendPort,
+      onError: errorWatcher.sendPort,
     );
     proxy._bootIsolate = isolate;
     final SendPort port = await proxy._readyPort.future.timeout(
@@ -388,9 +434,17 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
   final Completer<SendPort> _readyPort = Completer<SendPort>();
   SendPort? _toWorkerValue;
   final ReceivePort _fromWorker;
+  final ReceivePort _exitWatcher;
+  final ReceivePort _errorWatcher;
   SendPort? get _toWorker => _toWorkerValue;
 
   int _nextId = 0;
+
+  /// 仅测试用：收到第 N 个请求后立刻杀掉自己的 isolate，模拟"意外退出"。
+  /// 生产路径永远是 null。
+  int? _debugExitAfterRequests;
+  int _receivedRequests = 0;
+
   final Map<int, Completer<String?>> _pathWaiters = <int, Completer<String?>>{};
   final Map<int, Completer<TransferableTypedData?>> _bytesWaiters =
       <int, Completer<TransferableTypedData?>>{};
@@ -406,6 +460,7 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
       return Future<String?>.value(null);
     }
     final int id = _nextId++;
+    _debugMaybeExit();
     final Completer<String?> waiter = Completer<String?>();
     _pathWaiters[id] = waiter;
     _toWorker!.send(<Object?>[
@@ -424,6 +479,7 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
       return Future<TransferableTypedData?>.value(null);
     }
     final int id = _nextId++;
+    _debugMaybeExit();
     final Completer<TransferableTypedData?> waiter =
         Completer<TransferableTypedData?>();
     _bytesWaiters[id] = waiter;
@@ -445,6 +501,36 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
     if (_closed) {
       return;
     }
+    _settleWaiters();
+    try {
+      _toWorker?.send(<Object?>[_ArtWorkerOp.close, -1]);
+    } on Object {
+      // worker 已经不在了：下面直接关端口。
+    }
+    _closePorts();
+    final Isolate? isolate = _bootIsolate;
+    _bootIsolate = null;
+    isolate?.kill(priority: Isolate.immediate);
+    _toWorkerValue = null;
+  }
+
+  /// worker 意外退出（onExit/onError，或它自己报了 shutdown）：
+  /// 一次性清空所有等待者，让调用方拿到 null（而不是永久挂起），
+  /// 并通知门面"这个代理已死，下次请求重新启动"。
+  void _onWorkerGone() {
+    if (_closed) {
+      return;
+    }
+    _settleWaiters();
+    _closePorts();
+    _bootIsolate = null;
+    _toWorkerValue = null;
+    onWorkerExit?.call();
+  }
+
+  /// 把所有未决请求以 null 收尾，并标记关闭：关闭之后不再发送新请求。
+  /// 幂等——正常 close 与意外退出可能同时发生。
+  void _settleWaiters() {
     _closed = true;
     for (final Completer<String?> waiter in _pathWaiters.values) {
       if (!waiter.isCompleted) {
@@ -458,16 +544,24 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
     }
     _pathWaiters.clear();
     _bytesWaiters.clear();
-    try {
-      _toWorker?.send(<Object?>[_ArtWorkerOp.close, -1]);
-    } on Object {
-      // worker 已经不在了：下面直接关端口。
-    }
+  }
+
+  void _closePorts() {
     _fromWorker.close();
-    final Isolate? isolate = _bootIsolate;
-    _bootIsolate = null;
-    isolate?.kill(priority: Isolate.immediate);
-    _toWorkerValue = null;
+    _exitWatcher.close();
+    _errorWatcher.close();
+  }
+
+  /// 测试钩子：到达阈值时直接 kill isolate（不经过正常 close 通道）。
+  void _debugMaybeExit() {
+    final int? limit = _debugExitAfterRequests;
+    if (limit == null) {
+      return;
+    }
+    _receivedRequests += 1;
+    if (_receivedRequests == limit) {
+      _bootIsolate?.kill(priority: Isolate.immediate);
+    }
   }
 
   void _onMessage(Object? message) {
@@ -502,7 +596,7 @@ class BasicArtIsolateProxy implements BasicArtCacheWorker {
       return;
     }
     if (op == _ArtWorkerOp.shutdown) {
-      _closed = true;
+      _onWorkerGone();
     }
   }
 }
