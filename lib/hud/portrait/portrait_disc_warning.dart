@@ -170,11 +170,12 @@ PortraitDiscWarningLayout portraitDiscWarningLayout(PortraitCanvas c) {
   // 保证按钮完整可见（不会像绝对坐标版那样掉到页脚里去）。
   final double panelTop =
       math.max(0, math.min(portraitDiscWarningHeaderHeight, availableBottom - needed));
-  // 面板高度由内容决定（最后一段正文 + 按钮 + 底部内边距），不铺到页脚，
-  // 短内容不会在面板里留一大片空白。
-  // 极短屏兜底：内容放不进可用高时，面板铺到可用下沿，按钮再被下面的 clamp 钉在
-  // 页脚之上，不会掉进播放条/底栏。
-  final double panelBottom = math.min(availableBottom, panelTop + needed);
+  // 面板铺到可用下沿（播放条 + 底栏 + 手势区之上），与 Qt 的弹层一致：
+  // NativeHudModal.cpp 里外壳面板是固定 836 高的一整张，不是贴着内容的窄条。
+  // 若按内容高度收口，面板下方会露出一条被遮罩压暗的设置行，正文与它们互相
+  // 叠印、读起来糊成一片。极短屏时 availableBottom 本身就在内容之上，
+  // 按钮由下面的 clamp 钉在页脚之上，不会掉进播放条/底栏。
+  final double panelBottom = math.max(panelTop, availableBottom);
 
   final double leadY = panelTop + portraitDiscWarningBodyTop;
   final List<double> bodyYs = <double>[];

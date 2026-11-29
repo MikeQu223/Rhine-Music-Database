@@ -204,12 +204,18 @@ class _BasicPortraitSettingsPageState extends State<BasicPortraitSettingsPage> {
                   right: 0,
                   top: basicPortraitSettingsContentTop,
                   bottom: 0,
-                  child: SingleChildScrollView(
-                    controller: _scroll,
-                    padding: EdgeInsets.zero,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: _content(ink),
+                  // 内容带必须自带纸色：本页是叠在 HUD 画面之上的一层 widget，
+                  // 行与行之间的空隙、分区尾的留白如果不铺底，下层画面（档案列表的行）
+                  // 会从缝里透出来，滚动时尤甚。
+                  child: ColoredBox(
+                    color: ink.paper,
+                    child: SingleChildScrollView(
+                      controller: _scroll,
+                      padding: EdgeInsets.zero,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: _content(ink),
+                      ),
                     ),
                   ),
                 ),
