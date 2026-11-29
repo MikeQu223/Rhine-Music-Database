@@ -4,6 +4,7 @@
 library;
 
 
+import 'dart:collection';
 import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/hud/portrait/portrait_canvas.dart';
@@ -59,6 +60,52 @@ List<HudHit> _paintTiles(double gridWidth) {
 HudHit _tileHit(List<HudHit> hits, int index) => hits.firstWhere(
   (HudHit hit) => hit.action == '$portraitDiscoverItemPrefix$index',
 );
+
+/// 计数用的定长列表：`operator []` 每读一次 +1，写入一律抛错（测试只读）。
+///
+/// 发现页有 1,000 条时，旧实现先 `skip(1)`/整表遍历再按矩形裁剪，等于把整张表
+/// 都 indexed 一遍；这里把「读取次数」变成可断言的上界。
+class _CountingList<E> extends ListBase<E> {
+  _CountingList(this.values);
+  final List<E> values;
+  int reads = 0;
+
+  @override
+  int get length => values.length;
+
+  @override
+  E operator [](int index) {
+    reads += 1;
+    return values[index];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('fixed test list');
+
+  @override
+  void operator []=(int index, E value) =>
+      throw UnsupportedError('fixed test list');
+}
+
+List<PortraitDiscoverEntry> _largeEntries(int count) => <PortraitDiscoverEntry>[
+  for (int i = 0; i < count; i += 1)
+    PortraitDiscoverEntry(
+      index: i,
+      title: '条目 $i',
+      artist: '艺人 $i',
+      kind: i.isOdd ? 'playlist' : 'song',
+      image: 'cover-$i',
+    ),
+];
+
+List<HudHit> _itemHits(PortraitCanvas c) => <HudHit>[
+  for (final HudHit hit in c.hits)
+    if (hit.action.startsWith(portraitDiscoverItemPrefix)) hit,
+];
+
+int _imageCommands(PortraitCanvas c) => c.commands
+    .where((List<Object?> command) => command[0] == 'image')
+    .length;
 
 void main() {
   test('列数按可用宽度除以单卡最大宽度 150，夹在 2..6', () {
@@ -119,6 +166,96 @@ void main() {
         );
       }
     }
+  });
+
+  test('1,000 条瓦片：只索引可见行，读取与图片命令有界，底部命中仍是全局 999', () {
+    final _CountingList<PortraitDiscoverEntry> entries =
+        _CountingList<PortraitDiscoverEntry>(_largeEntries(1000));
+    final PortraitCanvas c = _canvas(gridWidth: 586, height: 1400);
+    double maximum = 0;
+    paintPortraitDiscoverPage(
+      c,
+      tabs: const <PortraitDiscoverChip>[
+        PortraitDiscoverChip(
+          label: '推荐歌单',
+          action: '${portraitDiscoverTabPrefix}playlists',
+          selected: true,
+        ),
+      ],
+      tab: 'playlists',
+      entries: entries,
+      onLayout: (double value) => maximum = value,
+    );
+    expect(entries.reads, lessThan(80),
+        reason: '1,000 条时整表 indexed 一遍就是全量读取；只允许可见行');
+    expect(_itemHits(c).length, lessThan(40), reason: '命中按可见行裁剪，不该有 999 个');
+    expect(_imageCommands(c), lessThan(40), reason: '封面命令同样按可见行有界');
+    expect(maximum, greaterThan(0), reason: '滚动上界必须来自完整 1,000 条');
+    expect(_tileHit(_itemHits(c), 1).x, 20, reason: '首屏第一条仍在第一列');
+
+    // 滚到接近末尾：仍然只读可见行，且底部那条用的是全局 index 999。
+    final _CountingList<PortraitDiscoverEntry> tailEntries =
+        _CountingList<PortraitDiscoverEntry>(_largeEntries(1000));
+    final PortraitCanvas bottom = _canvas(gridWidth: 586, height: 1400);
+    paintPortraitDiscoverPage(
+      bottom,
+      tabs: const <PortraitDiscoverChip>[
+        PortraitDiscoverChip(
+          label: '推荐歌单',
+          action: '${portraitDiscoverTabPrefix}playlists',
+          selected: true,
+        ),
+      ],
+      tab: 'playlists',
+      entries: tailEntries,
+      scroll: maximum,
+      onLayout: (double _) {},
+    );
+    expect(tailEntries.reads, lessThan(80));
+    final List<HudHit> bottomHits = _itemHits(bottom);
+    expect(bottomHits, isNotEmpty, reason: '滚到底仍要有可见瓦片');
+    expect(
+      bottomHits.map((HudHit hit) => hit.action),
+      contains('${portraitDiscoverItemPrefix}999'),
+      reason: '底部可见瓦片必须保留全局 index 999',
+    );
+    final HudHit last = bottomHits.firstWhere(
+      (HudHit hit) => hit.action == '${portraitDiscoverItemPrefix}999',
+    );
+    expect(last.y, greaterThan(0));
+  });
+
+  test('1,000 条行表：按 68 步进只索引可见行，命中保留全局 index', () {
+    final _CountingList<PortraitDiscoverEntry> entries =
+        _CountingList<PortraitDiscoverEntry>(_largeEntries(1000));
+    final PortraitCanvas c = _canvas(gridWidth: 586, height: 1400);
+    paintPortraitDiscoverPage(
+      c,
+      tabs: const <PortraitDiscoverChip>[
+        PortraitDiscoverChip(
+          label: '新歌速递',
+          action: '${portraitDiscoverTabPrefix}charts',
+          selected: true,
+        ),
+      ],
+      tab: 'charts',
+      entries: entries,
+      scroll: 500 * 68,
+    );
+    expect(entries.reads, lessThan(80),
+        reason: '行表滚到第 500 行时不该把 1,000 行全读一遍');
+    final List<HudHit> hits = _itemHits(c);
+    expect(hits.length, lessThan(20));
+    expect(
+      hits.map((HudHit hit) => hit.action),
+      contains('${portraitDiscoverItemPrefix}500'),
+      reason: '第 500 行必须可见且带全局 index',
+    );
+    expect(
+      hits.map((HudHit hit) => hit.action),
+      isNot(contains('${portraitDiscoverItemPrefix}0')),
+      reason: '已经滚走的行不该还被画出来',
+    );
   });
 
 /// 「▶ 全部」贴整张卡片右缘；只对齐封面右侧会把长标题截成「二次元小…」。

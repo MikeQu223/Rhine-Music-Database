@@ -573,13 +573,21 @@ class _Painter {
       final double aspect = math.max(0.1, entry.imageAspect);
       final double imageWidth = math.min(available, height * aspect);
       final double imageHeight = imageWidth / aspect;
-      canvas.image(
-        entry.image,
-        left + (available - imageWidth) / 2,
-        y + top + (height - imageHeight) / 2,
+      final double imageLeft = left + (available - imageWidth) / 2;
+      final double imageTop = y + top + (height - imageHeight) / 2;
+      // 封面自己也可能整块落在视口外：只出命中、不出图片命令（否则可见索引
+      // 之外的封面仍会发 I/O）。命令坐标要减去内容层 translate 的 scroll。
+      final Rect viewport = DiscoverCard.layout(model.bounds, model.loadedCount).viewport;
+      final Rect imageInViewport = Rect.fromLTWH(
+        imageLeft,
+        imageTop,
         imageWidth,
         imageHeight,
-      );
+      ).translate(0, -model.scroll);
+      if (!DiscoverCard._isEmpty(
+          DiscoverCard._intersected(imageInViewport, viewport))) {
+        canvas.image(entry.image, imageLeft, imageTop, imageWidth, imageHeight);
+      }
     } else {
       label(kindOf(entry), left + 14, top + 13, 10, available - 28, 'regular',
           darkTile ? DiscoverCard.white : muted);
