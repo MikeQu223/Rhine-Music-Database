@@ -181,43 +181,53 @@ double paintPortraitDiscoverPage(
     final double cardWidth = tileStep - 15;
     final double coverSize = math.max(72, cardWidth - 25);
     final double tileStride = coverSize + 52;
-    for (final PortraitDiscoverEntry tile in entries.skip(1)) {
-      final int i = tile.index;
-      final int col = (i - 1) % columns;
-      final int row = (i - 1) ~/ columns;
-      final double x = 20 + col * tileStep;
-      final double top = y + row * tileStride;
-      c.fill(Rect.fromLTWH(x, top, cardWidth, coverSize), c.surface);
-      if (tile.image.isNotEmpty) {
-        c.image(tile.image, Rect.fromLTWH(x, top, coverSize, coverSize));
-      }
-      c.text(_pad(i + 1), x + coverSize + 6, top + 8, size: 8, width: 19, color: c.muted);
-      // 「▶ 全部」贴**整张卡片的右缘**（不是封面右缘）：原先把按钮压在封面宽度以内，
-      // 标题可用宽只有 `coverSize - 40`，长标题一律截成「二次元小…」；卡片右侧那
-      // 25 宽的编号竖条本来就是空的，把按钮挪过去的同一行既对齐又给文字让位。
-      final double playWidth = c.measure('▶ 全部', 9);
-      final double playRight = x + cardWidth;
-      final double playLeft = playRight - playWidth;
-      final double titleLimit = math.max(48, playLeft - 6 - x);
-      c.text(tile.title, x, top + coverSize + 9, size: 12,
-          width: titleLimit, weight: 'demibold');
-      c.text(tile.artist, x, top + coverSize + 29, size: 9, width: cardWidth, color: c.muted);
-      final Rect tileRect = Rect.fromLTWH(x, top, cardWidth, coverSize + 42);
-      final Rect? visible = _intersect(tileRect, Rect.fromLTWH(20, 130, w - 40, contentBottom - 130));
-      if (visible != null && visible.height >= 8) {
-        c.hit(visible, '$portraitDiscoverItemPrefix$i', tile.title);
-        if (tile.isPlaylist) {
-          c.text('▶ 全部', playLeft, top + coverSize + 10, size: 9, width: playWidth + 2);
-          c.hit(
-            Rect.fromLTWH(playLeft - 4, top + coverSize, playWidth + 4, 42),
-            '$portraitPlayDiscoverPrefix$i',
-            '播放全部',
-          );
+    // 先按**完整长度**算行数（几何/滚动上界口径不变），再只索引可见行：
+    // 千条列表时旧写法 `entries.skip(1)` 会把整表走一遍，逐条算矩形再裁剪。
+    final int tileRows =
+        entries.length <= 1 ? 0 : ((entries.length - 1 + columns - 1) ~/ columns);
+    final (int firstRow, int lastRow) = c.visibleRows(y, tileStride, tileRows);
+    final double playWidth = c.measure('▶ 全部', 9);
+    for (int row = firstRow; row < lastRow; row += 1) {
+      for (int column = 0; column < columns; column += 1) {
+        final int entryOffset = 1 + row * columns + column;
+        if (entryOffset >= entries.length) break;
+        final PortraitDiscoverEntry tile = entries[entryOffset];
+        final int actionIndex = tile.index;
+        final double x = 20 + column * tileStep;
+        final double top = y + row * tileStride;
+        c.fill(Rect.fromLTWH(x, top, cardWidth, coverSize), c.surface);
+        if (tile.image.isNotEmpty) {
+          c.image(tile.image, Rect.fromLTWH(x, top, coverSize, coverSize));
+        }
+        c.text(_pad(actionIndex + 1), x + coverSize + 6, top + 8,
+            size: 8, width: 19, color: c.muted);
+        // 「▶ 全部」贴**整张卡片的右缘**（不是封面右缘）：原先把按钮压在封面宽度以内，
+        // 标题可用宽只有 `coverSize - 40`，长标题一律截成「二次元小…」；卡片右侧那
+        // 25 宽的编号竖条本来就是空的，把按钮挪过去的同一行既对齐又给文字让位。
+        final double playRight = x + cardWidth;
+        final double playLeft = playRight - playWidth;
+        final double titleLimit = math.max(48, playLeft - 6 - x);
+        c.text(tile.title, x, top + coverSize + 9, size: 12,
+            width: titleLimit, weight: 'demibold');
+        c.text(tile.artist, x, top + coverSize + 29,
+            size: 9, width: cardWidth, color: c.muted);
+        final Rect tileRect = Rect.fromLTWH(x, top, cardWidth, coverSize + 42);
+        final Rect? visible =
+            _intersect(tileRect, Rect.fromLTWH(20, 130, w - 40, contentBottom - 130));
+        if (visible != null && visible.height >= 8) {
+          c.hit(visible, '$portraitDiscoverItemPrefix$actionIndex', tile.title);
+          if (tile.isPlaylist) {
+            c.text('▶ 全部', playLeft, top + coverSize + 10,
+                size: 9, width: playWidth + 2);
+            c.hit(
+              Rect.fromLTWH(playLeft - 4, top + coverSize, playWidth + 4, 42),
+              '$portraitPlayDiscoverPrefix$actionIndex',
+              '播放全部',
+            );
+          }
         }
       }
     }
-    final int tileRows =
-        entries.length <= 1 ? 0 : ((entries.length - 1 + columns - 1) ~/ columns);
     y += tileRows * tileStride;
   } else {
     final double toolStep = (w - 40) / 2;
@@ -230,9 +240,13 @@ double paintPortraitDiscoverPage(
       );
     }
     if (tools.isNotEmpty) y += ((tools.length + 1) ~/ 2) * 44 + 12;
-    for (final PortraitDiscoverEntry entry in entries) {
+    // 行表同样先只算可见区间再取条目：`row()` 里的 `icon('close')` 不受裁剪线
+    // 保护（见 `PortraitCanvas.icon`），整表遍历等于把千行的叉号都排进命令流。
+    final (int first, int last) = c.visibleRows(y, 68, entries.length);
+    for (int index = first; index < last; index += 1) {
+      final PortraitDiscoverEntry entry = entries[index];
       c.row(
-        y + entry.index * 68,
+        y + index * 68,
         title: entry.title,
         artist: entry.artist,
         stamp: '',
