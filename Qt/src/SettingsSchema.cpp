@@ -327,21 +327,36 @@ QString archiveMaskLabel(const SettingsContext &, const SettingsValue &value) {
     return value.integer == 0 ? QStringLiteral("0 · 关闭") : QString::number(value.integer) + "%";
 }
 
+/**
+ * 渲染分辨率标签 = 「设定值 + 超采样倍数 + 平台折扣」三段的拼接。
+ *
+ * 折扣来自 RenderModePolicy.h::AndroidRenderTargetDiscount：Android 的实际离屏目标恒为
+ * 设定值的 0.9 倍，所以 100 档在 Android 上不是原生像素，标签不能再写「原生」。
+ * 三段分开写而不是各分支复制，是因为超采样档（`N% · 2×`）同样吃折扣，漏标就会让
+ * 设置页出现两种口径。用户要求性能面板仍显示设定值，所以 value.integer 本身不改。
+ */
 QString renderScaleLabel(const SettingsContext &context, const SettingsValue &value) {
     const int factor = supersample(context);
+    const bool supersampled = factor > 1 && RhineRender::supersamplingEnabled(value.integer, factor);
+    const double discount = RhineRender::renderTargetDiscount(
+        RhineRender::androidRenderTargetDiscountActive());
+    QString label;
     if (factor > 1) {
-        const auto label = QStringLiteral("%1% · %2×").arg(value.integer).arg(factor);
-        return RhineRender::supersamplingEnabled(value.integer, factor)
-                   ? label + QStringLiteral(" 超采样")
-                   : label;
+        label = QStringLiteral("%1% · %2×").arg(value.integer).arg(factor);
+    } else if (value.integer == 100 && discount >= 1.) {
+        label = QStringLiteral("100% · 原生");
+    } else if (value.integer > 100) {
+        label = QString::number(value.integer) + QStringLiteral("% · 超采样");
+    } else {
+        label = QString::number(value.integer) + QLatin1Char('%');
     }
-    if (value.integer == 100) {
-        return QStringLiteral("100% · 原生");
+    if (supersampled) {
+        label += QStringLiteral(" 超采样");
     }
-    if (value.integer > 100) {
-        return QString::number(value.integer) + QStringLiteral("% · 超采样");
+    if (discount < 1.) {
+        label += QStringLiteral(" · %1×").arg(QString::number(discount, 'g', 3));
     }
-    return QString::number(value.integer) + "%";
+    return label;
 }
 
 QString percentLabel(const SettingsContext &, const SettingsValue &value) {
@@ -836,7 +851,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 130,
              .titleEn = "RENDER SCALE",
              .titleZh = "渲染分辨率",
-             // 与 applyRenderScaleSetting() 共用同一个默认值：Android 90%，其它平台 100%。
+             // 与 applyRenderScaleSetting() 共用同一个默认值：Android 75%，其它平台 100%。
+             // Android 的实际像素在 ScenePostProcess 里再乘 0.9（见 renderScaleLabel）。
              .defaultValue = QString::number(RhineRender::androidDefaultRenderScale()),
              .steps = {50, 60, 75, 90, 100, 125, 150, 200},
              .label = renderScaleLabel});

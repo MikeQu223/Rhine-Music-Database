@@ -67,8 +67,6 @@ void ScenePostProcess::probe(const char *path, const char *detail) {
 QSize ScenePostProcess::renderSize(QSize display) const {
     const auto renderMode = effectiveMode();
     const auto mode = renderMode.aaMode;
-    const int supersample = renderMode.supersample;
-    const double scale = renderMode.renderPercent / 100.;
     const double aaScale =
         mode == "ssaa" ? qBound(1., qEnvironmentVariableIntValue("RHINE_AA_SCALE") / 100., 2.) : 1.;
     double divisor = 1.;
@@ -84,10 +82,11 @@ QSize ScenePostProcess::renderSize(QSize display) const {
             divisor = 1.5;
         }
     }
-    // 渲染分辨率允许超过 100%（超采样）；与 SSAA 倍率、超采样倍数相乘后总倍率封顶 2×，
-    // 避免 4K 屏上叠加出 16 倍像素的离屏目标。
-    const double factor = qMin(2., supersample * scale * aaScale / divisor);
-    return {qMax(1, qRound(display.width() * factor)), qMax(1, qRound(display.height() * factor))};
+    // 倍率换算收在 RenderModePolicy.h：允许超过 100%（超采样）、与 SSAA / 超采样倍数相乘后
+    // 总倍率封顶 2×（4K 屏上叠加出 16 倍像素），最后由 renderTargetDiscount() 决定 Android
+    // 是否在设定值之上再打 0.9 折扣。放在策略里的原因是它是 header-only 纯逻辑，
+    // RenderChecks 在不碰 GPU 的情况下就能断言"设定 100% → 实际 0.9 倍"。
+    return renderTargetSize(display, renderMode, aaScale, divisor, androidRenderTargetDiscountActive());
 }
 int ScenePostProcess::samples() const {
     if (effectiveMode().aaMode != "msaa") {

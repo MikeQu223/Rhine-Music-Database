@@ -2444,8 +2444,16 @@ String settingsThemeLabel(SettingsPreferenceContext context, SettingsPreferenceV
 String settingsArchiveMaskLabel(SettingsPreferenceContext context, SettingsPreferenceValue value) =>
     value.integer == 0 ? '0 · 关闭' : '${value.integer}%';
 
-String settingsRenderScaleLabel(SettingsPreferenceContext context, SettingsPreferenceValue value) =>
-    value.integer == 100 ? '100% · 原生' : '${value.integer}%';
+/// Android 的 3D 离屏目标在设定值之上恒乘 0.9（Qt/src/render/RenderModePolicy.h 的
+/// `AndroidRenderTargetDiscount`），所以 100 档在 Android 上不是原生像素，标签不能写
+/// 「原生」。桌面 / iOS 的 renderSize 不带该折扣，保持原口径。
+/// 用户在设置页看到的数字仍是设定值本身（性能面板同理），折扣只在标签里注明。
+String settingsRenderScaleLabel(SettingsPreferenceContext context, SettingsPreferenceValue value) {
+  if (context.operatingSystem == SettingsOperatingSystem.android) {
+    return '${value.integer}% · 0.9×';
+  }
+  return value.integer == 100 ? '100% · 原生' : '${value.integer}%';
+}
 
 String settingsPercentLabel(SettingsPreferenceContext context, SettingsPreferenceValue value) =>
     '${value.integer}%';
@@ -3017,16 +3025,16 @@ String settingsRestartHint(SettingsDescriptor descriptor, SettingsPreferenceCont
 
 /// render-scale 的默认值随平台，唯一真值在 Qt：
 ///
-/// Qt/src/SettingsSchema.cpp:555-568 的 .defaultValue =
+/// Qt/src/SettingsSchema.cpp 的 render-scale 描述符 .defaultValue =
 /// QString::number(RhineRender::androidDefaultRenderScale())；
-/// Qt/src/render/AndroidRenderPolicy.h:95-116 的 androidDefaultRenderScale() 在
+/// Qt/src/render/AndroidRenderPolicy.h::androidDefaultRenderScale() 在
 /// Q_OS_ANDROID 下：总开关关闭（RHINE_ANDROID_RENDER_TUNING=0）→ 100；
 /// RHINE_ANDROID_RENDER_SCALE 落在 50..100 → 该值；否则 → 75。非 Android 恒为 100。
-/// 所以 Android 的有效默认是 75，不是 90。
+/// 所以 Android 的有效默认是 75。
 ///
-/// 两处「90%」注释都是 75 之前的残留、不是取值依据：SettingsSchema.cpp:565
-/// （「Android 90%，其它平台 100%」）与 Qt/src/main.cpp:805-806
-/// （「Android 取 90%」，:807-808 取的是同一个函数）。
+/// 与默认值无关、但同样只作用于 Android 的一条：实际离屏目标还要在设定值之上再乘 0.9
+/// （Qt/src/render/RenderModePolicy.h::AndroidRenderTargetDiscount）。它不改这里的默认值，
+/// 也不再往设置值里揉——性能面板与 CSV 仍报设定值，只在标签里注明 `N% · 0.9×`。
 ///
 /// Dart 宿主目前没有 RHINE_ANDROID_RENDER_TUNING / RHINE_ANDROID_RENDER_SCALE 的注入缝，
 /// 因此这里只编码「无运行时覆盖」时的默认值，不伪造环境变量读取或平台通道。

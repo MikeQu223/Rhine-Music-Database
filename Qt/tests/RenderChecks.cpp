@@ -77,6 +77,59 @@ bool renderModePolicy() {
 }
 
 /**
+ * 离屏目标倍率：Android 在设置值之上打 0.9 折扣，其它平台保持原值。
+ *
+ * 这组数值是"用户看得见的像素"，写错的后果不是崩溃而是画面突然变软/变锐，只有用例拦得住。
+ * 注意断言的粒度是像素尺寸而不是倍率：round 之后 100% 在 1920×1080 上就是 1728×972，
+ * 单独比 double 会放过取整差异。
+ */
+bool renderTargetDiscount() {
+    const QSize display(1920, 1080);
+    const auto native = RhineRender::resolveRenderMode(100, 1, QStringLiteral("off"), false);
+    const auto androidNative =
+        RhineRender::renderTargetSize(display, native, 1., 1., true);
+    bool ok = check(androidNative == QSize(1728, 972),
+                    QStringLiteral("Android 设定 100% 时离屏目标为 0.9 倍"),
+                    QStringLiteral("1728×972"),
+                    QStringLiteral("%1×%2").arg(androidNative.width()).arg(androidNative.height()));
+    const auto desktopNative = RhineRender::renderTargetSize(display, native, 1., 1., false);
+    ok &= check(desktopNative == display, QStringLiteral("桌面设定 100% 时离屏目标仍是原生像素"),
+                QStringLiteral("1920×1080"),
+                QStringLiteral("%1×%2").arg(desktopNative.width()).arg(desktopNative.height()));
+    // 折扣是叠加在"设定值"上的常量，不是新的默认值：75% 档在 Android 上应得 67.5% → 1296×729。
+    const auto low = RhineRender::resolveRenderMode(75, 1, QStringLiteral("off"), false);
+    const auto androidLow = RhineRender::renderTargetSize(display, low, 1., 1., true);
+    ok &= check(androidLow == QSize(1296, 729),
+                QStringLiteral("Android 设定 75% 时再乘 0.9"),
+                QStringLiteral("1296×729"),
+                QStringLiteral("%1×%2").arg(androidLow.width()).arg(androidLow.height()));
+    // 封顶先于折扣：200% 封顶 2× 再乘 0.9 = 1.8×，不能变成 2×（否则折扣被吃掉了）。
+    const auto high = RhineRender::resolveRenderMode(200, 1, QStringLiteral("off"), false);
+    const auto androidHigh = RhineRender::renderTargetSize(display, high, 1., 1., true);
+    ok &= check(androidHigh == QSize(3456, 1944),
+                QStringLiteral("Android 200% 封顶 2× 之后再打 0.9（1.8 倍）"),
+                QStringLiteral("3456×1944"),
+                QStringLiteral("%1×%2").arg(androidHigh.width()).arg(androidHigh.height()));
+    const auto desktopHigh = RhineRender::renderTargetSize(display, high, 1., 1., false);
+    ok &= check(desktopHigh == QSize(3840, 2160), QStringLiteral("桌面 200% 保持 2× 封顶"),
+                QStringLiteral("3840×2160"),
+                QStringLiteral("%1×%2").arg(desktopHigh.width()).arg(desktopHigh.height()));
+    // FSR 的除数是"先缩后放大"，与折扣互相独立：performance(2×) 在 Android = 0.5×0.9 = 0.45 倍。
+    const auto fsr = RhineRender::resolveRenderMode(100, 1, QStringLiteral("fsr"), false);
+    const auto androidFsr = RhineRender::renderTargetSize(display, fsr, 1., 2., true);
+    ok &= check(androidFsr == QSize(864, 486),
+                QStringLiteral("Android FSR performance(除数 2×) 同样吃 0.9 折扣"),
+                QStringLiteral("864×486"),
+                QStringLiteral("%1×%2").arg(androidFsr.width()).arg(androidFsr.height()));
+    ok &= check(RhineRender::renderTargetDiscount(false) == 1.0 && RhineRender::renderTargetDiscount(true) == 0.9,
+                QStringLiteral("折扣函数：Android 0.9 / 其它平台 1.0"), QStringLiteral("0.9/1.0"),
+                QStringLiteral("%1/%2")
+                    .arg(RhineRender::renderTargetDiscount(true))
+                    .arg(RhineRender::renderTargetDiscount(false)));
+    return ok;
+}
+
+/**
  * 四态真值表：(能力, 是否请求, 是否有 >0 样本) → 状态。
  *
  * 面板上的 "0.000 ms" 有三种互不相同的含义，混成一种就回答不了"GPU 到底占多少"。
@@ -372,6 +425,7 @@ int main()
 {
     bool ok = true;
     ok &= renderModePolicy();
+    ok &= renderTargetDiscount();
     ok &= timingTruthTable();
     ok &= timingStatusNames();
     ok &= motionModeTable();

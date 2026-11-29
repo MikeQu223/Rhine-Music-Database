@@ -345,10 +345,14 @@ Android 的 3D 走 `RhiScene`（`QQuickRhiItem`）加 `QRhi::OpenGLES2`（GLES 3
 
 渲染分辨率默认 75%。`AndroidRenderPolicy.h::androidDefaultRenderScale()` 返回 75，内部渲染目标与全屏合成的像素数降到约 56%（0.75²），是 GLES 上最直接的 GPU 杠杆。这个默认值有两个消费点，必须一致，否则设置页显示与实际生效值会打架：
 
-- `Qt/src/main.cpp::applyRenderScaleSetting()` 把它作为 `panel/render-scale` 的缺省值，非 100 时写入 `RHINE_RENDER_SCALE`；`Qt/src/render/ScenePostProcess.cpp::renderSize()` 读这个环境变量并按 `qBound(.5, percent/100., 1.)` 换算内部渲染尺寸。
+- `Qt/src/main.cpp::applyRenderScaleSetting()` 把它作为 `panel/render-scale` 的缺省值，非 100 时写入 `RHINE_RENDER_SCALE`；`Qt/src/render/ScenePostProcess.cpp::renderSize()` 读这个环境变量，再交给 `RenderModePolicy.h::renderTargetSize()` 换算内部渲染尺寸。
 - `Qt/src/SettingsSchema.cpp` 的 `render-scale` 描述符 `.defaultValue` 用同一个函数，档位仍是 `{50, 60, 75, 90, 100}`。
 
-优先级：显式 `RHINE_RENDER_SCALE` 环境变量 > 用户在设置页存下的 preference > 默认 75。`RHINE_ANDROID_RENDER_SCALE=50..100` 可以只改默认值，`RHINE_ANDROID_RENDER_TUNING=0` 退回 100。桌面与 iOS 恒为 100，`applyRenderScaleSetting()` 在它们身上的分支逐值不变。
+**Android 在实际渲染目标上再乘 0.9。** 设定值（`RHINE_RENDER_SCALE` 的数值口径，也是设置页与性能面板显示的数字）不变，但 `RenderModePolicy.h::AndroidRenderTargetDiscount = 0.9` 会在 `renderTargetFactor()` 里落到最终像素：先按 2× 封顶、再乘折扣，所以 100 档实际是 0.9 倍（不是原生像素），200 档实际是 1.8 倍。折扣乘在消费点而不是默认值上，因此用户改过设置后仍然成立；`renderTargetDiscount()` 只在 `Q_OS_ANDROID` 且 `RHINE_ANDROID_RENDER_TUNING != 0` 时返回 0.9，桌面与 iOS 恒为 1.0。HUD/UI 是独立的 QML item，不吃这条折扣，文字仍是满分辨率（见 4.5）。
+
+优先级：显式 `RHINE_RENDER_SCALE` 环境变量 > 用户在设置页存下的 preference > 默认 75。`RHINE_ANDROID_RENDER_SCALE=50..100` 可以只改默认值，`RHINE_ANDROID_RENDER_TUNING=0` 退回 100 并同时关掉 0.9 折扣。桌面与 iOS 恒为 100，`applyRenderScaleSetting()` 在它们身上的分支逐值不变。
+
+折扣的回归用例在 `Qt/tests/RenderChecks.cpp::renderTargetDiscount()`：固定 1920×1080 窗口，断言 Android 设定 100 → 1728×972、75 → 1296×729、200 → 3456×1944，桌面三种设置分别是 1920×1080、1440×810、3840×2160。
 
 合成 9→4 折叠由 `CMakeLists.txt` 的 `if(ANDROID)` 块控制。`option(RHINE_ANDROID_QUAD_FOLD ... ON)` 给 `RHINE_OPTICAL_SHADER_DEFINES` 追加 `RHINE_OPTICAL_QUAD_FOLD=1`。`Qt/shaders/enhancement/opticalFinalFragment.frag` 在宏下新增一条 `k≈1` 分支，用 `v_uv ± 0.5 texel` 的四个对角双线性采样求和乘 4。线性采样器把它们展开后正是 `[1 2 1; 2 4 2; 1 2 1]`，末尾统一 `/16`，与原九点加权和等价。`k>1`（焦点外柔化半径放大）时走 `else` 的九点分支；宏未定义时整块只有九点路径。
 
@@ -361,9 +365,9 @@ Android 的 3D 走 `RhiScene`（`QQuickRhiItem`）加 `QRhi::OpenGLES2`（GLES 3
 回退与 A/B：
 
 - 无损项单项：`RHINE_VK_COMPACT_INSTANCES`、`RHINE_VK_DISCARD_UNUSED_DEPTH`、`RHINE_VK_SKIP_IDLE_MOTION`、`RHINE_VK_DIFF_GLOBALS` 写 `=0` 即关，也可写 `=1` 在桌面强制开做对照；`RHINE_VK_UNIFORM_ARENA` 仍默认关。显式设置永远优先。
-- 渲染分辨率：`RHINE_RENDER_SCALE=100` 或设置页改回 100 即恢复原生；`RHINE_ANDROID_RENDER_SCALE=100` 只改默认值。
+- 渲染分辨率：`RHINE_RENDER_SCALE=100` 或设置页改回 100 即回到「0.9 倍」（折扣仍在）；要真正原生像素得 `RHINE_ANDROID_RENDER_TUNING=0` 同时关掉默认值与折扣。`RHINE_ANDROID_RENDER_SCALE=100` 只改默认值、不改折扣。
 - 合成折叠：`-DRHINE_ANDROID_QUAD_FOLD=OFF` 重新配置 Android 构建树即可关掉，不改源码、不动其他平台。
-- 总开关：`RHINE_ANDROID_RENDER_TUNING=0` 把 Android 的全部默认值（含 GLES 实例池与 75% 分辨率）整体退回改动前。它管不到 CMake 的 `RHINE_ANDROID_QUAD_FOLD`，那个要用上面的 `-D...=OFF`。
+- 总开关：`RHINE_ANDROID_RENDER_TUNING=0` 把 Android 的全部默认值（含 GLES 实例池与 75% 分辨率）以及 0.9 折扣整体退回改动前。它管不到 CMake 的 `RHINE_ANDROID_QUAD_FOLD`，那个要用上面的 `-D...=OFF`。
 - `Renderer::vulkanConfig()` 分别上报请求值、生效值、回退原因，可据此确认实际命中；紧凑实例还有 `compactInstancesAllowed()` 兜底，开了 TAA、FSR 或 warp 探针时存在运动矢量消费者，会自动回到 144 B。
 
 A/B 观测入口：`RHINE_STEP_PROBE`、`RHINE_POST_PROBE`、`RHINE_DRAW_PROBE` 分别记 CPU 分段、全屏 pass 数、draw 数。逐像素对照可用 `RhiScene::renderReference()`：Android 上以 `OpenGLES 3.0` 加 `QRhi::OpenGLES2` 渲一帧并读回 `QImage`。比较 `RHINE_ANDROID_RENDER_SCALE=100` 加 `-DRHINE_ANDROID_QUAD_FOLD=OFF` 与默认配置，即可把两项观感差异单独量出来。运行期还可看 `Renderer` 上报的 `samples`、`renderSize`、`drawCalls` 与 GPU 分项，确认分辨率、采样与绘制次数的变化符合预期。
@@ -821,7 +825,7 @@ CMake 缓存漂移是这次真正修掉的不一致。`Qt/Android.cmake` 用 `se
 | 首次启动黑屏最多 3 秒                                                                                                          | 未同意、且本机只有私有地址时才会取公网出口地址（`GeoIp.TOTAL_TIMEOUT_MS`）；本机有公网 IPv4 或 IPv6 时直接查表、不等待。已同意后不再请求                                                                                                         |
 | 点「退出」后应用直接关闭                                                                                                       | 预期行为：未同意数据传输许可时 `finishAffinity()` 结束进程                                                                                                                                                                                       |
 | 国内用户没看到许可弹窗                                                                                                         | IP 判定失败（断网、端点超时或表未命中），按其他地区放行：照常启动界面与 Clarity，不弹窗、不启动 Bugly，下次启动会重新判定                                                                                                                        |
-| Android 画面比桌面略软                                                                                                         | 预期行为：Android 默认渲染分辨率 75%。要原生清晰度用设置页改回 100、`RHINE_RENDER_SCALE=100`，或 `RHINE_ANDROID_RENDER_TUNING=0` 整体回退                                                                                                        |
+| Android 画面比桌面略软                                                                                                         | 预期行为：默认渲染分辨率 75%，且实际离屏目标还要再乘 0.9（`RenderModePolicy.h::AndroidRenderTargetDiscount`），所以 100 档也不是原生像素。要完全原生清晰度用 `RHINE_ANDROID_RENDER_TUNING=0`；只想抬一档可用设置页 100 或 `RHINE_RENDER_SCALE=100`，此时仍是 0.9 倍                                                                                                      |
 | Android 想关掉合成 9→4 折叠做对照                                                                                              | 用 `-DRHINE_ANDROID_QUAD_FOLD=OFF` 重新配置 Android 构建树。这是 CMake 配置期开关，桌面与 iOS 本来就没有这个宏                                                                                                                                   |
 | 前台滑动时界面突然消失（无响应后退出）                                                                                         | ANR：`Input dispatching timed out`，系统按 `user request after error` 杀进程。根因是系统无障碍服务激活了 Qt 的可访问树遍历，见 2.7；默认已关闭该桥，`RHINE_ANDROID_ACCESSIBILITY=1` 可恢复                                                       |
 | logcat 出现 `No response to onStartJob` / `com.microsoft.clarity.jobs.UploadSessionJob`                                        | 不是 Clarity 崩溃，也不是本应用 native crash。`onStartJob` 跑在主线程，主线程被卡住时它的 8 秒 deadline 到期，系统据此判 ANR 并杀进程。该 job 每约 10 秒调度一次、跨进程存活，冷启动重试时最容易撞上。先按上一行修无障碍桥，再看冷启动是否仍超时 |

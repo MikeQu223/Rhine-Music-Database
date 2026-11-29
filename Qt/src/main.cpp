@@ -815,8 +815,9 @@ static void applyRenderScaleSetting() {
     if (!qEnvironmentVariableIsEmpty("RHINE_RENDER_SCALE")) {
         return;
     }
-    // 默认值与设置页描述符共用 AndroidRenderPolicy.h 里的同一个函数：Android 取 90%，
+    // 默认值与设置页描述符共用 AndroidRenderPolicy.h 里的同一个函数：Android 取 75%，
     // 其它平台仍是 100。用户显式设过 preference / 环境变量时这两条分支都不参与。
+    // 注意这里下发的是"设定值"，Android 实际像素还要再乘 renderTargetDiscount()（0.9）。
     const auto percent =
         graphicsSettings().value("panel/render-scale", RhineRender::androidDefaultRenderScale()).toInt();
     if (percent > 0 && percent != 100) {
