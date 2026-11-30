@@ -87,7 +87,9 @@ qlonglong MprisPlayerAdaptor::position() const {
 void MprisPlayerAdaptor::update(const QString &title, const QString &artist, const QString &album,
                                 const QVariantMap &state, const QString &coverPath) {
     const auto duration = state.value("duration").toDouble();
-    const bool hasTrack = !title.isEmpty() && duration > 0;
+    // 切歌瞬间服务先停旧音频、再解析新地址，这一拍时长还是 0；只要标题还在就仍算有曲目，
+    // 否则面板会闪一下“已停止”，playerctl 也会短暂拒绝 pause 之类的命令。
+    const bool hasTrack = !title.isEmpty();
     const auto status = !hasTrack               ? QStringLiteral("Stopped")
                         : state.value("playing").toBool() ? QStringLiteral("Playing")
                                                           : QStringLiteral("Paused");
@@ -101,7 +103,9 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
     if (hasTrack) {
         path = trackPath(title, artist, album);
         metadata.insert(QStringLiteral("mpris:trackid"), QVariant::fromValue(QDBusObjectPath(path)));
-        metadata.insert(QStringLiteral("mpris:length"), qlonglong(qRound64(duration * 1000.0)));
+        if (duration > 0) {
+            metadata.insert(QStringLiteral("mpris:length"), qlonglong(qRound64(duration * 1000.0)));
+        }
         metadata.insert(QStringLiteral("xesam:title"), title);
         if (!artist.isEmpty()) {
             metadata.insert(QStringLiteral("xesam:artist"), QStringList{artist});
