@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QPoint>
 #include <QRect>
+#include <QRectF>
 #include <QSizeF>
 #include <QString>
 #include <QStringList>
@@ -44,6 +45,13 @@ inline constexpr auto LineOutlineKey = "desktop-lyrics-line-outline";
 inline constexpr auto TranslationOutlineKey = "desktop-lyrics-translation-outline";
 inline constexpr auto LineOutlineColorKey = "desktop-lyrics-line-outline-color";
 inline constexpr auto TranslationOutlineColorKey = "desktop-lyrics-translation-outline-color";
+inline constexpr auto LockedKey = "desktop-lyrics-locked";
+inline constexpr auto PositionKey = "desktop-lyrics-position";
+
+// 角落锁按钮与水平预留边距，避免歌词正文与右上角按钮重叠。
+inline constexpr double LockButtonSize = 28.0;
+inline constexpr double LockButtonMargin = 8.0;
+inline constexpr double MinimumHorizontalPadding = 40.0;
 
 // 悬浮歌词显示内容
 struct Content {
@@ -114,6 +122,7 @@ struct Frame {
     QVector<Row> lineRows;
     QVector<Row> translationRows;
     QSizeF size;
+    bool isPlaceholder = false;
 };
 
 Frame buildFrame(const Content &content, const TextMetrics &metrics, double availableWidth,
@@ -121,6 +130,17 @@ Frame buildFrame(const Content &content, const TextMetrics &metrics, double avai
 // 按正文和译文字号分别计算行高、内边距与译文间距。
 Style styleFor(const Appearance &appearance);
 QPoint placeBottomCenter(const QSizeF &size, const QRect &available, const Style &style = {});
+// 按底部中心锚点定位窗口，并限制在目标屏幕可用区域内。
+QPoint placeAtAnchor(const QSizeF &size, const QPoint &anchorBottomCenter, const QRect &available);
+// 将窗口左上角限制在给定区域内，供拖拽过程和屏幕变更时复用。
+QPoint clampTopLeft(const QPoint &topLeft, const QSizeF &size, const QRect &bounds);
+// 从当前窗口左上角和尺寸推导底部中心锚点，保证多行歌词向上生长时底边稳定。
+QPoint anchorFromTopLeft(const QPoint &topLeft, const QSizeF &size);
+// 解析与序列化持久化位置（"x,y"）。
+std::optional<QPoint> parsePosition(const QString &value);
+QString formatPosition(const QPoint &anchorBottomCenter);
+// 计算右上角锁图标按钮的逻辑矩形；空帧返回空矩形。
+QRectF lockButtonRect(const QSizeF &frameSize);
 Frame emptyFrame(const Style &style = {});
 
 }

@@ -62,7 +62,8 @@ std::optional<Content> contentAt(const QJsonObject &document, int index) {
 Frame buildFrame(const Content &content, const TextMetrics &metrics, double availableWidth,
                  const Style &style) {
     const double width = std::max(1.0, std::min(style.maximumWidth, availableWidth - style.horizontalMargin));
-    const double textWidth = std::max(1.0, width - style.horizontalPadding * 2);
+    const double horizontalPadding = std::max(style.horizontalPadding, MinimumHorizontalPadding);
+    const double textWidth = std::max(1.0, width - horizontalPadding * 2);
     const auto lineRows =
         fitRows(metrics.wrap(content.text, textWidth, style.lineSize, style.lineWeight),
                 style.maximumLineRows, metrics, textWidth, style.lineSize, style.lineWeight);
@@ -82,6 +83,7 @@ Frame buildFrame(const Content &content, const TextMetrics &metrics, double avai
     if (!frame.translationRows.isEmpty()) {
         height += style.translationGap + frame.translationRows.size() * style.translationHeight;
     }
+    height = std::max(height, LockButtonMargin * 2 + LockButtonSize);
     frame.size = QSizeF(width, height);
     return frame;
 }
@@ -109,15 +111,70 @@ Style styleFor(const Appearance &appearance) {
     return style;
 }
 
+QPoint clampTopLeft(const QPoint &topLeft, const QSizeF &size, const QRect &bounds) {
+    const int width = std::max(1, qRound(size.width()));
+    const int height = std::max(1, qRound(size.height()));
+    // 窗口比目标区域大时贴住左上角，顺序保持先取上限再取下限。
+    const int x =
+        std::clamp(topLeft.x(), bounds.x(), std::max(bounds.x(), bounds.x() + bounds.width() - width));
+    const int y =
+        std::clamp(topLeft.y(), bounds.y(), std::max(bounds.y(), bounds.y() + bounds.height() - height));
+    return {x, y};
+}
+
 QPoint placeBottomCenter(const QSizeF &size, const QRect &available, const Style &style) {
     const int width = std::max(1, qRound(size.width()));
     const int height = std::max(1, qRound(size.height()));
-    int x = available.x() + (available.width() - width) / 2;
-    int y = available.y() + available.height() - qRound(style.bottomMargin) - height;
-    // 窗口比可用区域大时贴住左上角，顺序保持先取上限再取下限。
-    x = std::clamp(x, available.x(), std::max(available.x(), available.x() + available.width() - width));
-    y = std::clamp(y, available.y(), std::max(available.y(), available.y() + available.height() - height));
-    return {x, y};
+    const int x = available.x() + (available.width() - width) / 2;
+    const int y = available.y() + available.height() - qRound(style.bottomMargin) - height;
+    return clampTopLeft({x, y}, size, available);
+}
+
+QPoint placeAtAnchor(const QSizeF &size, const QPoint &anchorBottomCenter, const QRect &available) {
+    const int width = std::max(1, qRound(size.width()));
+    const int height = std::max(1, qRound(size.height()));
+    const int x = anchorBottomCenter.x() - width / 2;
+    const int y = anchorBottomCenter.y() - height;
+    return clampTopLeft({x, y}, size, available);
+}
+
+QPoint anchorFromTopLeft(const QPoint &topLeft, const QSizeF &size) {
+    const int width = std::max(1, qRound(size.width()));
+    const int height = std::max(1, qRound(size.height()));
+    return {topLeft.x() + width / 2, topLeft.y() + height};
+}
+
+std::optional<QPoint> parsePosition(const QString &value) {
+    const auto trimmed = value.trimmed();
+    if (trimmed.isEmpty()) {
+        return std::nullopt;
+    }
+    const auto parts = trimmed.split(',');
+    if (parts.size() != 2) {
+        return std::nullopt;
+    }
+    bool xOk = false;
+    bool yOk = false;
+    const int x = parts.at(0).trimmed().toInt(&xOk);
+    const int y = parts.at(1).trimmed().toInt(&yOk);
+    if (!xOk || !yOk) {
+        return std::nullopt;
+    }
+    return QPoint{x, y};
+}
+
+QString formatPosition(const QPoint &anchorBottomCenter) {
+    return QString::number(anchorBottomCenter.x()) + QLatin1Char(',') +
+           QString::number(anchorBottomCenter.y());
+}
+
+QRectF lockButtonRect(const QSizeF &frameSize) {
+    const double minimumExtent = LockButtonSize + LockButtonMargin * 2;
+    if (frameSize.width() < minimumExtent || frameSize.height() < minimumExtent) {
+        return {};
+    }
+    return QRectF(frameSize.width() - LockButtonMargin - LockButtonSize, LockButtonMargin, LockButtonSize,
+                  LockButtonSize);
 }
 
 Frame emptyFrame(const Style &style) {

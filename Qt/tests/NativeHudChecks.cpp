@@ -1,5 +1,6 @@
 #include <QEventLoop>
 #include "NativeHud.h"
+#include "DesktopLyricsLayout.h"
 #include "AppStorage.h"
 #include "ProviderRegistry.h"
 #include "PlatformFeatures.h"
@@ -3464,6 +3465,56 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             QDir(AppStorage::dataDirectory() + "/plugins/.backup-" + id).removeRecursively();
             host.reloadPlugins();
         }
+    }
+
+    {
+        // 验证桌面歌词锁按钮几何、位置锚点持久化与设置页动作。
+        const QRect available(0, 25, 1920, 1055);
+        const QSizeF singleLine(720, 84);
+        const QSizeF doubleLine(720, 148);
+        const QRectF emptyLock = DesktopLyrics::lockButtonRect(QSizeF(1, 1));
+        const QRectF normalLock = DesktopLyrics::lockButtonRect(singleLine);
+        const bool lockRectOk = emptyLock.isEmpty() && !normalLock.isEmpty() &&
+                                normalLock.right() <= singleLine.width() && normalLock.top() >= 0;
+
+        const QPoint savedAnchor(520, 600);
+        const auto parsedValid = DesktopLyrics::parsePosition(DesktopLyrics::formatPosition(savedAnchor));
+        const auto parsedNegative = DesktopLyrics::parsePosition(QStringLiteral("-300,480"));
+        const bool parseOk = parsedValid == savedAnchor && parsedNegative == QPoint(-300, 480) &&
+                             !DesktopLyrics::parsePosition(QString()).has_value() &&
+                             !DesktopLyrics::parsePosition(QStringLiteral("bad")).has_value() &&
+                             !DesktopLyrics::parsePosition(QStringLiteral("1,2,3")).has_value();
+
+        const QPoint placedSingle = DesktopLyrics::placeAtAnchor(singleLine, savedAnchor, available);
+        const QPoint placedDouble = DesktopLyrics::placeAtAnchor(doubleLine, savedAnchor, available);
+        const QPoint clamped = DesktopLyrics::placeAtAnchor(singleLine, QPoint(5000, -100), available);
+        const bool anchorOk =
+            DesktopLyrics::anchorFromTopLeft(placedSingle, singleLine) == savedAnchor &&
+            placedDouble.x() == placedSingle.x() &&
+            (placedDouble.y() + qRound(doubleLine.height())) ==
+                (placedSingle.y() + qRound(singleLine.height())) &&
+            clamped.x() == available.x() + available.width() - qRound(singleLine.width()) &&
+            clamped.y() == available.y();
+
+        const QString savedLocked = host.preference(QLatin1String(DesktopLyrics::LockedKey));
+        const QString savedPos = host.preference(QLatin1String(DesktopLyrics::PositionKey));
+        MusicLibrary desktopLyricsMusic(&host, QJsonObject{});
+        NativeHud desktopLyricsHud(&host, &glyphs, &desktopLyricsMusic, {});
+        host.setPreference(QLatin1String(DesktopLyrics::PositionKey),
+                           DesktopLyrics::formatPosition(savedAnchor));
+        desktopLyricsHud.action("desktop-lyrics:locked:off");
+        const bool unlockedPref =
+            host.preference(QLatin1String(DesktopLyrics::LockedKey)) == QLatin1String("off");
+        desktopLyricsHud.action("desktop-lyrics:locked:on");
+        const bool relockedPref =
+            host.preference(QLatin1String(DesktopLyrics::LockedKey)) == QLatin1String("on");
+        desktopLyricsHud.action("desktop-lyrics:reset-position");
+        const bool resetPosPref = host.preference(QLatin1String(DesktopLyrics::PositionKey)).isEmpty();
+        host.setPreference(QLatin1String(DesktopLyrics::LockedKey), savedLocked);
+        host.setPreference(QLatin1String(DesktopLyrics::PositionKey), savedPos);
+
+        ok &= record("desktop lyrics lock button, anchor placement and settings actions",
+                     lockRectOk && parseOk && anchorOk && unlockedPref && relockedPref && resetPosPref);
     }
 
     qInfo() << "Native HUD core functionality tests:" << testCount << (ok ? "passed" : "FAILED");

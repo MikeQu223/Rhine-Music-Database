@@ -2,6 +2,7 @@
 #include "DesktopLyricsLayout.h"
 #include <QMetaObject>
 #include <QObject>
+#include <QPoint>
 #include <QRect>
 #include <memory>
 #include <optional>
@@ -30,6 +31,9 @@ class DesktopLyricsController : public QObject {
     std::unique_ptr<DesktopLyricsWindow> m_window;
     bool m_preview = false;
     bool m_wasVisible = false;
+    bool m_lastLocked = true;
+    bool m_lastPlaceholder = false;
+    std::optional<QPoint> m_lastPosition;
     std::optional<DesktopLyrics::Content> m_lastContent;
     QRect m_lastAvailable;
     DesktopLyrics::Style m_lastStyle;

@@ -2,6 +2,8 @@
 #include "Glyphs.h"
 #include <QColor>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPen>
 #include <QPointF>
 #include <algorithm>
 #include <array>
@@ -46,6 +48,22 @@ void DesktopLyricsView::setFrame(const DesktopLyrics::Frame &frame) {
     update();
 }
 
+void DesktopLyricsView::setInteractionState(bool locked, bool hoveredLock, bool dragging) {
+    bool changed = false;
+    {
+        const QMutexLocker locker(&m_mutex);
+        if (m_locked != locked || m_hoveredLock != hoveredLock || m_dragging != dragging) {
+            m_locked = locked;
+            m_hoveredLock = hoveredLock;
+            m_dragging = dragging;
+            changed = true;
+        }
+    }
+    if (changed) {
+        update();
+    }
+}
+
 void DesktopLyricsView::paintRow(QPainter &painter, const QString &text, double x, double y, double size,
                                  const QString &weight, const QColor &color, double outline,
                                  const QColor &outlineColor) {
@@ -63,11 +81,73 @@ void DesktopLyricsView::paintRow(QPainter &painter, const QString &text, double 
     m_glyphs->text(painter, text, x, y, size, weight, 0, color);
 }
 
+void DesktopLyricsView::paintLockButton(QPainter &painter, const QRectF &rect, bool locked, bool hovered) {
+    painter.save();
+
+    QColor fillColor;
+    QColor borderColor;
+    QColor iconColor;
+    if (!locked) {
+        fillColor = hovered ? QColor(0xD5, 0xA3, 0x48, 72) : QColor(24, 26, 30, 175);
+        borderColor = QColor(0xD5, 0xA3, 0x48, hovered ? 245 : 190);
+        iconColor = QColor(0xE8, 0xBC, 0x67, 250);
+    } else if (hovered) {
+        fillColor = QColor(16, 18, 22, 195);
+        borderColor = QColor(0xF5, 0xF6, 0xF2, 170);
+        iconColor = QColor(0xF5, 0xF6, 0xF2, 245);
+    } else {
+        fillColor = QColor(16, 18, 22, 92);
+        borderColor = QColor(0xF5, 0xF6, 0xF2, 60);
+        iconColor = QColor(0xF5, 0xF6, 0xF2, 132);
+    }
+
+    painter.setBrush(fillColor);
+    painter.setPen(QPen(borderColor, 1.0));
+    painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7.0, 7.0);
+
+    const double cx = rect.center().x();
+    const double cy = rect.center().y();
+
+    // 绘制锁环：锁定时闭合在锁体上方，解锁时右侧抬起表示可拖拽。
+    QPen shacklePen(iconColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(shacklePen);
+    painter.setBrush(Qt::NoBrush);
+    QPainterPath shackle;
+    if (locked) {
+        shackle.moveTo(cx - 3.2, cy - 0.5);
+        shackle.lineTo(cx - 3.2, cy - 3.2);
+        shackle.arcTo(QRectF(cx - 3.2, cy - 6.4, 6.4, 6.4), 180.0, -180.0);
+        shackle.lineTo(cx + 3.2, cy - 0.5);
+    } else {
+        shackle.moveTo(cx - 3.2, cy - 0.5);
+        shackle.lineTo(cx - 3.2, cy - 3.8);
+        shackle.arcTo(QRectF(cx - 3.2, cy - 7.0, 6.4, 6.4), 180.0, -150.0);
+    }
+    painter.drawPath(shackle);
+
+    // 绘制锁体与中心锁孔。
+    const QRectF body(cx - 5.2, cy - 0.8, 10.4, 7.6);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(iconColor);
+    painter.drawRoundedRect(body, 2.0, 2.0);
+
+    painter.setBrush(fillColor.alpha() > 140 ? QColor(16, 18, 22, 230) : QColor(16, 18, 22, 180));
+    painter.drawEllipse(QPointF(cx, body.center().y()), 1.2, 1.2);
+
+    painter.restore();
+}
+
 void DesktopLyricsView::paint(QPainter *painter) {
     DesktopLyrics::Frame frame;
+    bool locked = true;
+    bool hoveredLock = false;
+    bool dragging = false;
     {
         const QMutexLocker locker(&m_mutex);
         frame = m_frame;
+        locked = m_locked;
+        hoveredLock = m_hoveredLock;
+        dragging = m_dragging;
     }
     if (frame.lineRows.isEmpty()) {
         return;
@@ -80,8 +160,22 @@ void DesktopLyricsView::paint(QPainter *painter) {
 
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setRenderHint(QPainter::TextAntialiasing);
+
+    // 解锁后绘制半透明容器与边框，提示当前区域可直接拖动调整位置。
+    if (!locked) {
+        painter->save();
+        const QRectF container(0.5, 0.5, std::max(0.0, frame.size.width() - 1.0),
+                               std::max(0.0, frame.size.height() - 1.0));
+        painter->setBrush(QColor(16, 18, 22, dragging ? 168 : 132));
+        const QColor borderColor = dragging ? QColor(0xD5, 0xA3, 0x48, 225) : QColor(0xF5, 0xF6, 0xF2, 72);
+        painter->setPen(QPen(borderColor, 1.0));
+        painter->drawRoundedRect(container, 12.0, 12.0);
+        painter->restore();
+    }
+
     painter->save();
-    painter->setOpacity(std::clamp(frame.style.opacity, 0.0, 1.0));
+    const double baseOpacity = std::clamp(frame.style.opacity, 0.0, 1.0);
+    painter->setOpacity(frame.isPlaceholder ? baseOpacity * 0.72 : baseOpacity);
     double y = frame.style.verticalPadding;
     for (const auto &row : frame.lineRows) {
         const double x = (frame.size.width() - row.width) / 2;
@@ -99,4 +193,9 @@ void DesktopLyricsView::paint(QPainter *painter) {
         }
     }
     painter->restore();
+
+    const QRectF lockRect = DesktopLyrics::lockButtonRect(frame.size);
+    if (!lockRect.isEmpty()) {
+        paintLockButton(*painter, lockRect, locked, hoveredLock);
+    }
 }

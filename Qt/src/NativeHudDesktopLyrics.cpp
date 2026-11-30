@@ -38,6 +38,7 @@ void NativeHud::refreshDesktopLyricsLayout() {
     model.viewport = viewport;
     model.scroll = desktopLyricsScroll;
     model.enabled = m_host->preference(QLatin1String(DesktopLyrics::EnabledKey)) == QLatin1String("on");
+    model.locked = m_host->preference(QLatin1String(DesktopLyrics::LockedKey)) != QLatin1String("off");
     model.appearance = desktopLyricsAppearance;
     model.offsetMs = m_music->player.lyrics.offsetMs;
     model.globalOffsetMs = m_music->player.lyrics.globalOffsetMs();
@@ -56,6 +57,7 @@ void NativeHud::desktopLyricsPanel(double x, double y, double width) {
     model.viewport = viewport;
     model.scroll = desktopLyricsScroll;
     model.enabled = m_host->preference(QLatin1String(DesktopLyrics::EnabledKey)) == QLatin1String("on");
+    model.locked = m_host->preference(QLatin1String(DesktopLyrics::LockedKey)) != QLatin1String("off");
     model.appearance = desktopLyricsAppearance;
     model.offsetMs = m_music->player.lyrics.offsetMs;
     model.globalOffsetMs = m_music->player.lyrics.globalOffsetMs();
@@ -180,6 +182,9 @@ void NativeHud::applyDesktopLyricsAction(const QString &value) {
     if (name == QLatin1String("enabled")) {
         write(DesktopLyrics::EnabledKey,
               argument == QLatin1String("on") ? QStringLiteral("on") : QStringLiteral("off"));
+    } else if (name == QLatin1String("locked")) {
+        write(DesktopLyrics::LockedKey,
+              argument == QLatin1String("off") ? QStringLiteral("off") : QStringLiteral("on"));
     } else if (name == QLatin1String("opacity")) {
         writeInteger(DesktopLyrics::OpacityKey, DesktopLyrics::MinimumOpacity, DesktopLyrics::MaximumOpacity);
     } else if (name == QLatin1String("line-size")) {
@@ -214,6 +219,8 @@ void NativeHud::applyDesktopLyricsAction(const QString &value) {
         m_music->player.lyrics.applyGlobalOffset();
     } else if (name == QLatin1String("reset-style")) {
         DesktopLyrics::resetAppearance(m_host);
+    } else if (name == QLatin1String("reset-position")) {
+        write(DesktopLyrics::PositionKey, QString());
     }
     desktopLyricsAppearanceLoaded = false;
     m_host->invalidate();

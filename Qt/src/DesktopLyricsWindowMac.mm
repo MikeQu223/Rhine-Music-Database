@@ -1,7 +1,11 @@
 #include "DesktopLyricsWindow.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include <QCoreApplication>
+#include <QCursor>
 #include <QDebug>
+#include <QEvent>
+#include <QPointer>
 #include <QWindow>
 #include <memory>
 
@@ -9,10 +13,16 @@ namespace {
 
 class MacDesktopLyricsPlatform final : public DesktopLyricsPlatform {
   public:
+    ~MacDesktopLyricsPlatform() override {
+        *m_alive = false;
+        removeMonitors();
+    }
+
     void attach(QWindow *window) override {
         if (!window) {
             return;
         }
+        m_window = window;
         NSView *view = (__bridge NSView *)(reinterpret_cast<void *>(window->winId()));
         NSWindow *panel = view.window;
         if (!panel) {
@@ -29,18 +39,100 @@ class MacDesktopLyricsPlatform final : public DesktopLyricsPlatform {
         panel.collectionBehavior =
             NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
             NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
-        panel.ignoresMouseEvents = YES;
         panel.hidesOnDeactivate = NO;
         panel.releasedWhenClosed = NO;
         panel.excludedFromWindowsMenu = YES;
         panel.movableByWindowBackground = NO;
         if ([panel isKindOfClass:[NSPanel class]]) {
             NSPanel *lyricsPanel = (NSPanel *)panel;
+            // 非激活面板允许点击锁图标或拖拽窗口时不抢占前台应用焦点。
+            lyricsPanel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
             lyricsPanel.becomesKeyOnlyIfNeeded = YES;
         }
         view.wantsLayer = YES;
         view.layer.opaque = NO;
+
+        installMonitors();
+        updateMousePassthrough();
     }
+
+    void setInteractionState(QWindow *window, bool locked, const QRectF &lockButtonRect) override {
+        m_window = window;
+        m_locked = locked;
+        m_lockButtonRect = lockButtonRect;
+        updateMousePassthrough();
+    }
+
+  private:
+    void installMonitors() {
+        if (m_globalMonitor || m_localMonitor) {
+            return;
+        }
+        std::weak_ptr<bool> alive = m_alive;
+        // 监听指针移动，在锁定状态下仅当光标移入锁图标区域时短暂关闭穿透以允许点击解锁。
+        m_globalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
+                                                                 handler:^(NSEvent *) {
+                                                                   if (!alive.expired()) {
+                                                                       updateMousePassthrough();
+                                                                   }
+                                                                 }];
+        m_localMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
+                                                               handler:^NSEvent *(NSEvent *event) {
+                                                                 if (!alive.expired()) {
+                                                                     updateMousePassthrough();
+                                                                 }
+                                                                 return event;
+                                                               }];
+    }
+
+    void removeMonitors() {
+        if (m_globalMonitor) {
+            [NSEvent removeMonitor:m_globalMonitor];
+            m_globalMonitor = nil;
+        }
+        if (m_localMonitor) {
+            [NSEvent removeMonitor:m_localMonitor];
+            m_localMonitor = nil;
+        }
+    }
+
+    void updateMousePassthrough() {
+        if (!m_window || !m_window->isVisible()) {
+            return;
+        }
+        NSView *view = (__bridge NSView *)(reinterpret_cast<void *>(m_window->winId()));
+        NSWindow *panel = view ? view.window : nil;
+        if (!panel) {
+            return;
+        }
+
+        BOOL shouldIgnore = NO;
+        if (m_locked) {
+            if (m_lockButtonRect.isEmpty()) {
+                shouldIgnore = YES;
+            } else {
+                const QPointF cursorPos(QCursor::pos());
+                const QRectF globalLockRect = m_lockButtonRect.translated(m_window->position());
+                shouldIgnore = globalLockRect.contains(cursorPos) ? NO : YES;
+            }
+        }
+
+        const BOOL wasIgnoring = panel.ignoresMouseEvents;
+        if (wasIgnoring != shouldIgnore) {
+            panel.ignoresMouseEvents = shouldIgnore;
+            // 从可交互恢复为穿透时，AppKit 不会补发离开事件，主动通知 Qt 清除悬停态。
+            if (!wasIgnoring && shouldIgnore) {
+                QCoreApplication::postEvent(m_window, new QEvent(QEvent::Leave));
+            }
+        }
+    }
+
+    QPointer<QWindow> m_window;
+    bool m_locked = true;
+    QRectF m_lockButtonRect;
+    id m_globalMonitor = nil;
+    id m_localMonitor = nil;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 }

@@ -39,6 +39,7 @@ class DesktopTray : public QObject {
     QAction *m_quit = nullptr;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     QAction *m_desktopLyrics = nullptr;
+    QAction *m_desktopLyricsLocked = nullptr;
 #endif
     bool m_quitting = false;
 };

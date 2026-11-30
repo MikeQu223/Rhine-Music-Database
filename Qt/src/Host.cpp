@@ -2095,6 +2095,8 @@ const QStringList &preferenceKeys() {
         "desktop-lyrics-translation-outline",
         "desktop-lyrics-line-outline-color",
         "desktop-lyrics-translation-outline-color",
+        "desktop-lyrics-locked",
+        "desktop-lyrics-position",
 #if defined(Q_OS_MACOS)
         "menu-bar-layout",
         MacMenuBar::EnabledPreference,

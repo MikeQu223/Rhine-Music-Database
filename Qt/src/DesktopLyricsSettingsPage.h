@@ -9,6 +9,7 @@ struct Model {
     QRectF viewport;
     double scroll = 0;
     bool enabled = false;
+    bool locked = true;
     DesktopLyrics::Appearance appearance;
     double offsetMs = 0;
     double globalOffsetMs = 0;

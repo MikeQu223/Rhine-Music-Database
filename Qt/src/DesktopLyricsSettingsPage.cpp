@@ -22,7 +22,7 @@ constexpr double OffsetHeight = 110;
 constexpr double ResetBlockHeight = 90;
 constexpr double BottomPad = 28;
 
-constexpr double DisplayHeight = HeaderHeight + RowStep * 2 + SectionGap;
+constexpr double DisplayHeight = HeaderHeight + RowStep * 3 + SectionGap;
 constexpr double LyricHeight = HeaderHeight + RowStep * 5 + SectionGap;
 constexpr double TranslationHeight = HeaderHeight + RowStep * 5 + SectionGap;
 constexpr double SyncHeight = HeaderHeight + OffsetHeight + SectionGap;
@@ -168,6 +168,14 @@ void paint(const Model &model, const SettingsCard::Colors &colors, const Setting
         segments(control, options, model.enabled ? QStringLiteral("on") : QStringLiteral("off"),
                  "desktop-lyrics:enabled:", QStringLiteral("显示桌面歌词"));
     });
+    row(QStringLiteral("LOCK"), QStringLiteral("锁定位置"), [&](const QRectF &control) {
+        const QVector<QPair<QString, QString>> options{
+            {QStringLiteral("on"), QStringLiteral("已锁定")},
+            {QStringLiteral("off"), QStringLiteral("可拖拽")},
+        };
+        segments(control, options, model.locked ? QStringLiteral("on") : QStringLiteral("off"),
+                 "desktop-lyrics:locked:", QStringLiteral("锁定位置"));
+    });
     row(QStringLiteral("OPACITY"), QStringLiteral("整体透明度"), [&](const QRectF &control) {
         const int current = model.appearance.opacity;
         stepper(
@@ -289,16 +297,27 @@ void paint(const Model &model, const SettingsCard::Colors &colors, const Setting
     y += SectionGap;
 
     section(QStringLiteral("RESET"), QStringLiteral("重置"));
-    const QRectF reset(left, y + 8, 300, 48);
-    canvas.fill(reset.left(), reset.top(), reset.width(), reset.height(), colors.soft);
-    canvas.stroke(reset, colors.line);
-    canvas.text(QStringLiteral("恢复默认样式"), reset.left() + 14, reset.top() + 15, 15, "regular", 0,
-                colors.ink);
-    canvas.hit(reset.left(), reset.top(), reset.width(), reset.height(),
+    const QRectF resetStyle(left, y + 8, 176, 48);
+    canvas.fill(resetStyle.left(), resetStyle.top(), resetStyle.width(), resetStyle.height(), colors.soft);
+    canvas.stroke(resetStyle, colors.line);
+    canvas.text(QStringLiteral("恢复默认样式"), resetStyle.left() + 14, resetStyle.top() + 15, 15, "regular",
+                0, colors.ink);
+    canvas.hit(resetStyle.left(), resetStyle.top(), resetStyle.width(), resetStyle.height(),
                QStringLiteral("desktop-lyrics:reset-style"), QStringLiteral("恢复默认样式"));
-    const auto resetNote = QStringLiteral("恢复字号、颜色、描边与透明度；开关和偏移保持不变。");
-    canvas.text(canvas.fit(resetNote, 15, std::max(60.0, width - 316), "regular"), left + 316, y + 20, 15,
-                "regular", 0, colors.muted);
+
+    const QRectF resetPosition(resetStyle.right() + 12, y + 8, 140, 48);
+    canvas.fill(resetPosition.left(), resetPosition.top(), resetPosition.width(), resetPosition.height(),
+                colors.soft);
+    canvas.stroke(resetPosition, colors.line);
+    canvas.text(QStringLiteral("重置位置"), resetPosition.left() + 14, resetPosition.top() + 15, 15,
+                "regular", 0, colors.ink);
+    canvas.hit(resetPosition.left(), resetPosition.top(), resetPosition.width(), resetPosition.height(),
+               QStringLiteral("desktop-lyrics:reset-position"), QStringLiteral("重置位置"));
+
+    const auto resetNote = QStringLiteral("恢复默认外观或重置歌词到底部居中；开关和偏移保持不变。");
+    const double noteLeft = resetPosition.right() + 16;
+    canvas.text(canvas.fit(resetNote, 15, std::max(60.0, left + width - noteLeft), "regular"), noteLeft,
+                y + 20, 15, "regular", 0, colors.muted);
     y += ResetBlockHeight;
     y += SectionGap;
 }

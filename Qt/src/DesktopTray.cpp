@@ -97,6 +97,19 @@ void DesktopTray::attachDesktopLyrics(DesktopLyricsSettings *settings) {
     });
     m_menu.insertAction(m_quit, action);
     m_desktopLyrics = action;
+
+    auto *lockAction = new QAction(QStringLiteral("锁定桌面歌词"), this);
+    lockAction->setCheckable(true);
+    lockAction->setChecked(settings->locked());
+    lockAction->setEnabled(settings->enabled());
+    connect(lockAction, &QAction::toggled, settings, &DesktopLyricsSettings::setLocked);
+    connect(settings, &DesktopLyricsSettings::lockedChanged, lockAction, [lockAction](bool locked) {
+        const QSignalBlocker blocker(lockAction);
+        lockAction->setChecked(locked);
+    });
+    connect(settings, &DesktopLyricsSettings::enabledChanged, lockAction, &QAction::setEnabled);
+    m_menu.insertAction(m_quit, lockAction);
+    m_desktopLyricsLocked = lockAction;
 }
 #endif
 
