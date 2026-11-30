@@ -31,18 +31,21 @@ QColor colorOr(const QString &value, const QColor &fallback) {
     return color.isValid() ? color : fallback;
 }
 
-void paintRow(QPainter &painter, Glyphs &glyphs, const DesktopLyrics::Row &row, double x, double y,
+void paintRow(QPainter &painter, Glyphs *glyphs, const DesktopLyrics::Row &row, double x, double y,
               double size, const QString &weight, const QColor &color, double outline,
               const QColor &outlineColor) {
+    if (!glyphs) {
+        return;
+    }
     if (outline > 0.01) {
         QColor stroke = outlineColor;
         stroke.setAlphaF(OutlineOpacity);
         for (const auto &direction : outlineDirections()) {
-            glyphs.text(painter, row.text, x + direction.x() * outline, y + direction.y() * outline, size,
-                        weight, 0, stroke);
+            glyphs->text(painter, row.text, x + direction.x() * outline, y + direction.y() * outline, size,
+                         weight, 0, stroke);
         }
     }
-    glyphs.text(painter, row.text, x, y, size, weight, 0, color);
+    glyphs->text(painter, row.text, x, y, size, weight, 0, color);
 }
 }
 
@@ -70,7 +73,7 @@ void DesktopLyricsView::paint(QPainter *painter) {
 }
 
 void DesktopLyrics::paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &frame) {
-    if (!glyphs || frame.lineRows.isEmpty()) {
+    if (frame.lineRows.isEmpty()) {
         return;
     }
 
@@ -79,14 +82,14 @@ void DesktopLyrics::paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &f
     const QColor lineOutline = colorOr(frame.style.lineOutlineColor, FallbackOutline);
     const QColor translationOutline = colorOr(frame.style.translationOutlineColor, FallbackOutline);
 
-    painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.save();
     painter.setOpacity(std::clamp(frame.style.opacity, 0.0, 1.0));
     double y = frame.style.verticalPadding;
     for (const auto &row : frame.lineRows) {
         const double x = (frame.size.width() - row.width) / 2;
-        paintRow(painter, *glyphs, row, x, y, frame.style.lineSize, frame.style.lineWeight, lineColor,
+        paintRow(painter, glyphs, row, x, y, frame.style.lineSize, frame.style.lineWeight, lineColor,
                  frame.style.lineOutline, lineOutline);
         y += frame.style.lineHeight;
     }
@@ -94,7 +97,7 @@ void DesktopLyrics::paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &f
         y += frame.style.translationGap;
         for (const auto &row : frame.translationRows) {
             const double x = (frame.size.width() - row.width) / 2;
-            paintRow(painter, *glyphs, row, x, y, frame.style.translationSize, frame.style.translationWeight,
+            paintRow(painter, glyphs, row, x, y, frame.style.translationSize, frame.style.translationWeight,
                      translationColor, frame.style.translationOutline, translationOutline);
             y += frame.style.translationHeight;
         }

@@ -5,6 +5,7 @@
 #include <QRasterWindow>
 #include <QSurfaceFormat>
 #else
+#include <QPointF>
 #include <QQuickWindow>
 #endif
 #include <QtGlobal>
@@ -55,16 +56,21 @@ void DesktopLyricsWindow::ensureCreated() {
     m_window = std::make_unique<DesktopLyricsRasterWindow>(m_glyphs);
 #else
     m_window = std::make_unique<QQuickWindow>();
-    // 在创建系统窗口之前请求透明表面。
-    m_window->setColor(Qt::transparent);
-    m_view = new DesktopLyricsView(m_glyphs, m_window->contentItem());
-    m_view->setSize(QSizeF(1, 1));
 #endif
     connect(m_window.get(), &QWindow::visibleChanged, this, &DesktopLyricsWindow::visibleChanged);
     m_window->setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
                        Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput |
                        Qt::NoDropShadowWindowHint);
+#ifndef Q_OS_WIN
+    // 透明必须在 show() 前设置；Qt 会据此把 surface format 的 alpha buffer 设为 8。
+    m_window->setColor(Qt::transparent);
+#endif
     m_window->resize(1, 1);
+#ifndef Q_OS_WIN
+    m_view = new DesktopLyricsView(m_glyphs, m_window->contentItem());
+    m_view->setPosition(QPointF(0, 0));
+    m_view->setSize(QSizeF(1, 1));
+#endif
 }
 
 void DesktopLyricsWindow::show() {
