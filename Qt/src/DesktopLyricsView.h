@@ -1,11 +1,14 @@
 #pragma once
 #include "DesktopLyricsLayout.h"
-#include <QColor>
 #include <QMutex>
 #include <QQuickPaintedItem>
 
 class Glyphs;
 class QPainter;
+
+namespace DesktopLyrics {
+void paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &frame);
+}
 
 // 绘制
 class DesktopLyricsView final : public QQuickPaintedItem {
@@ -15,9 +18,6 @@ class DesktopLyricsView final : public QQuickPaintedItem {
     void paint(QPainter *painter) override;
 
   private:
-    void paintRow(QPainter &painter, const QString &text, double x, double y, double size,
-                  const QString &weight, const QColor &color, double outline, const QColor &outlineColor);
-
     Glyphs *m_glyphs;
     mutable QMutex m_mutex;
     DesktopLyrics::Frame m_frame;

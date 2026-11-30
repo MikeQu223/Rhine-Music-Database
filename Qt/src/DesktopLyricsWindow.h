@@ -3,10 +3,14 @@
 #include <QObject>
 #include <memory>
 
-class DesktopLyricsView;
 class Glyphs;
-class QQuickWindow;
 class QWindow;
+#ifdef Q_OS_WIN
+class DesktopLyricsRasterWindow;
+#else
+class DesktopLyricsView;
+class QQuickWindow;
+#endif
 
 // 平台窗口属性
 class DesktopLyricsPlatform {
@@ -17,7 +21,7 @@ class DesktopLyricsPlatform {
 
 std::unique_ptr<DesktopLyricsPlatform> createDesktopLyricsPlatform();
 
-// 管理 QQuickWindow 的生命周期、几何和视图
+// 管理桌面歌词窗口的生命周期、几何和视图。
 class DesktopLyricsWindow : public QObject {
     Q_OBJECT
 
@@ -37,6 +41,10 @@ class DesktopLyricsWindow : public QObject {
 
     Glyphs *m_glyphs;
     std::unique_ptr<DesktopLyricsPlatform> m_platform;
+#ifdef Q_OS_WIN
+    std::unique_ptr<DesktopLyricsRasterWindow> m_window;
+#else
     std::unique_ptr<QQuickWindow> m_window;
     DesktopLyricsView *m_view = nullptr;
+#endif
 };
