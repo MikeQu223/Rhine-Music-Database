@@ -55,6 +55,7 @@ DesktopLyricsController::DesktopLyricsController(Engine *engine, DesktopLyricsSe
     connect(&player, &MusicPlayer::changed, this, [this] { refresh(); });
     connect(&player, &MusicPlayer::trackSelected, this, [this] { refresh(); });
     connect(&player.lyrics, &LyricsController::changed, this, [this] { refresh(); });
+    connect(&m_engine->lyricDisplay(), &LyricPronunciation::Display::changed, this, [this] { refresh(); });
     connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this] { rebindScreens(); });
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this] { rebindScreens(); });
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { rebindScreens(); });
@@ -129,6 +130,9 @@ void DesktopLyricsController::refresh() {
         useSavedPosition ? targetScreen->availableGeometry() : primaryScreen->availableGeometry();
 
     auto content = m_preview ? std::optional<DesktopLyrics::Content>(previewContent()) : currentContent();
+    if (m_preview && !m_engine->lyricDisplay().showTranslation()) {
+        content->translation.clear();
+    }
     bool isPlaceholder = false;
     if (!content) {
         if (locked) {
@@ -180,5 +184,8 @@ void DesktopLyricsController::presentEmpty(const QRect &available) {
 
 std::optional<DesktopLyrics::Content> DesktopLyricsController::currentContent() const {
     const auto &lyrics = m_engine->player().lyrics;
-    return DesktopLyrics::contentAt(lyrics.document(), lyrics.index);
+    auto &display = m_engine->lyricDisplay();
+    display.sync(lyrics.document());
+    return DesktopLyrics::contentAt(lyrics.document(), lyrics.index, display.annotations().at(lyrics.index),
+                                    display.showTranslation());
 }

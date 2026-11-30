@@ -107,6 +107,9 @@ class Engine : public QObject {
     MusicPlayer &player() {
         return app->music.player;
     }
+    LyricPronunciation::Display &lyricDisplay() {
+        return app->hud.lyricDisplay();
+    }
     QString root() const {
         return host.root;
     }

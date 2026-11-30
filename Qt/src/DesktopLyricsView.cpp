@@ -159,7 +159,7 @@ void DesktopLyricsView::paint(QPainter *painter) {
 
 void DesktopLyrics::paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &frame, bool locked,
                               bool hoveredWindow, bool hoveredLock, bool dragging) {
-    if (frame.lineRows.isEmpty()) {
+    if (frame.runs.isEmpty()) {
         return;
     }
 
@@ -184,23 +184,20 @@ void DesktopLyrics::paintFrame(QPainter &painter, Glyphs *glyphs, const Frame &f
     }
 
     painter.save();
-    const double baseOpacity = std::clamp(frame.style.opacity, 0.0, 1.0);
-    painter.setOpacity(frame.isPlaceholder ? baseOpacity * 0.72 : baseOpacity);
-    double y = frame.style.verticalPadding;
-    for (const auto &row : frame.lineRows) {
-        const double x = (frame.size.width() - row.width) / 2;
-        paintRow(painter, glyphs, row.text, x, y, frame.style.lineSize, frame.style.lineWeight, lineColor,
-                 frame.style.lineOutline, lineOutline);
-        y += frame.style.lineHeight;
-    }
-    if (!frame.translationRows.isEmpty()) {
-        y += frame.style.translationGap;
-        for (const auto &row : frame.translationRows) {
-            const double x = (frame.size.width() - row.width) / 2;
-            paintRow(painter, glyphs, row.text, x, y, frame.style.translationSize, frame.style.translationWeight,
-                     translationColor, frame.style.translationOutline, translationOutline);
-            y += frame.style.translationHeight;
-        }
+    const double baseOpacity = std::clamp(frame.style.opacity, 0.0, 1.0) * (frame.isPlaceholder ? 0.72 : 1.0);
+    for (const auto &run : frame.runs) {
+        using LyricPronunciation::Role;
+        const bool translated = run.role == Role::Translation;
+        const bool annotation = run.role == Role::Romaji || run.role == Role::Ruby;
+        const auto weight = translated   ? frame.style.translationWeight
+                            : annotation ? QStringLiteral("regular")
+                                         : frame.style.lineWeight;
+        const double outline =
+            translated ? frame.style.translationOutline : frame.style.lineOutline * (annotation ? .58 : 1.);
+        painter.setOpacity(baseOpacity * (annotation ? .82 : 1.));
+        paintRow(painter, glyphs, run.text, run.x, run.y, run.size, weight,
+                 translated ? translationColor : lineColor, outline,
+                 translated ? translationOutline : lineOutline);
     }
     painter.restore();
 

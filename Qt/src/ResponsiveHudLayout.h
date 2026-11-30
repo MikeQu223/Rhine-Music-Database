@@ -131,6 +131,8 @@ class ResponsiveHudLayout {
     // 歌词排版缓存：文档或可用宽度变化时才重新换行。
     QJsonObject m_lyricDocument;
     QJsonArray m_lyricAnnotations;
+    double m_lyricTextWidth = 0;
+    bool m_lyricTranslationVisible = true;
     int m_lyricLastIndex = -1;
     int m_lyricLineUpdates = 0;
     QVector<LyricPronunciation::Row> m_lyricRows;

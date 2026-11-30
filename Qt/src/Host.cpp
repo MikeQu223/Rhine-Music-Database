@@ -2066,6 +2066,7 @@ const QStringList &preferenceKeys() {
         "lyrics-cache",
         "lyrics-global-offset-ms",
         "lyrics-pronunciation",
+        "lyrics-translation",
         "audio-cache-limit-mib",
         "desktop-lyrics",
         "desktop-lyrics-size",

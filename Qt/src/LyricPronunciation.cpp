@@ -1,6 +1,8 @@
 #include "LyricPronunciation.h"
 #include "Glyphs.h"
+#include "Host.h"
 
+#include <QPointer>
 #include <QTextBoundaryFinder>
 #include <algorithm>
 #include <cmath>
@@ -74,10 +76,12 @@ struct Cell {
     bool breakAfter;
 };
 
-bool layoutRuby(Row &row, Glyphs &glyphs, const QString &base, const QJsonArray &annotations, double width,
-                const Style &style) {
-    if (annotations.isEmpty() || base.contains('\n') || base.contains('\r')) {
-        return false;
+}
+
+QVector<RubyRow> layoutRubyRows(const QString &base, const QJsonArray &annotations, double width,
+                                const RubyStyle &style, const MeasureText &measure, int maximumRows) {
+    if (annotations.isEmpty() || maximumRows == 0 || base.contains('\n') || base.contains('\r')) {
+        return {};
     }
     QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, base);
     QTextBoundaryFinder lineBreaks(QTextBoundaryFinder::Line, base);
@@ -98,8 +102,8 @@ bool layoutRuby(Row &row, Glyphs &glyphs, const QString &base, const QJsonArray 
                 graphemes.setPosition(start + length);
                 const auto reading = span["reading"].toString();
                 if (!reading.isEmpty() && reading.size() <= 64 && graphemes.isAtBoundary() &&
-                    glyphs.width(reading, style.rubySize) <= width &&
-                    glyphs.width(base.mid(start, length), style.baseSize, "bold") <= width) {
+                    measure(reading, style.rubySize, "regular") <= width &&
+                    measure(base.mid(start, length), style.baseSize, style.baseWeight) <= width) {
                     end = start + length;
                     ruby = reading;
                     hasRuby = true;
@@ -107,19 +111,19 @@ bool layoutRuby(Row &row, Glyphs &glyphs, const QString &base, const QJsonArray 
             }
         }
         const auto text = base.mid(start, end - start);
-        const auto baseWidth = glyphs.width(text, style.baseSize, "bold");
-        const auto rubyWidth = ruby.isEmpty() ? 0. : glyphs.width(ruby, style.rubySize);
+        const auto baseWidth = measure(text, style.baseSize, style.baseWeight);
+        const auto rubyWidth = ruby.isEmpty() ? 0. : measure(ruby, style.rubySize, "regular");
         lineBreaks.setPosition(end);
         cells.append(
             {text, ruby, baseWidth, rubyWidth, std::max(baseWidth, rubyWidth), lineBreaks.isAtBoundary()});
         start = end;
     }
     if (!hasRuby) {
-        return false;
+        return {};
     }
 
-    const auto scale = glyphs.textScale();
-    for (qsizetype first = 0; first < cells.size();) {
+    QVector<RubyRow> rows;
+    for (qsizetype first = 0; first < cells.size() && (maximumRows < 0 || rows.size() < maximumRows);) {
         qsizetype end = first;
         qsizetype lastBreak = first;
         double used = 0;
@@ -133,9 +137,22 @@ bool layoutRuby(Row &row, Glyphs &glyphs, const QString &base, const QJsonArray 
         if (end < cells.size() && lastBreak > first) {
             end = lastBreak;
         }
+        const bool truncated = rows.size() + 1 == maximumRows && end < cells.size();
+        double ellipsisWidth = 0;
+        if (truncated) {
+            ellipsisWidth = measure(QStringLiteral("…"), style.baseSize, style.baseWeight);
+            used = ellipsisWidth;
+            for (auto i = first; i < end; ++i) {
+                used += cells.at(i).width;
+            }
+            while (end > first && used > width) {
+                used -= cells.at(--end).width;
+            }
+        }
         const auto hasReading = std::any_of(cells.cbegin() + first, cells.cbegin() + end,
                                             [](const Cell &cell) { return !cell.ruby.isEmpty(); });
-        const double baseY = row.height + (hasReading ? style.rubyStep * scale : 0.);
+        RubyRow row;
+        const double baseY = hasReading ? style.rubyStep : 0.;
         double x = 0;
         for (auto i = first; i < end;) {
             const auto &cell = cells.at(i);
@@ -154,25 +171,29 @@ bool layoutRuby(Row &row, Glyphs &glyphs, const QString &base, const QJsonArray 
             row.runs.append(
                 {cell.base, x + (cell.width - cell.baseWidth) / 2, baseY, style.baseSize, Role::Original});
             row.runs.append(
-                {cell.ruby, x + (cell.width - cell.rubyWidth) / 2, row.height, style.rubySize, Role::Ruby});
+                {cell.ruby, x + (cell.width - cell.rubyWidth) / 2, 0, style.rubySize, Role::Ruby});
             x += cell.width;
             ++i;
         }
-        row.height = baseY + style.baseStep * scale;
+        if (truncated) {
+            row.runs.append({QStringLiteral("…"), x, baseY, style.baseSize, Role::Original});
+        }
+        row.width = x + ellipsisWidth;
+        row.height = baseY + style.baseStep;
+        rows.append(std::move(row));
         first = end;
     }
-    return true;
-}
+    return rows;
 }
 
-Mode readMode(const QString &preference) {
+Display::Mode Display::readMode(const QString &preference) {
     if (preference == "off") {
         return Mode::Off;
     }
     return preference == "furigana" ? Mode::Furigana : Mode::Romaji;
 }
 
-QString modePreference(Mode mode) {
+QString Display::modePreference(Mode mode) {
     switch (mode) {
     case Mode::Off:
         return "off";
@@ -180,18 +201,6 @@ QString modePreference(Mode mode) {
         return "romaji";
     case Mode::Furigana:
         return "furigana";
-    }
-    return {};
-}
-
-QString modeLabel(Mode mode) {
-    switch (mode) {
-    case Mode::Off:
-        return QStringLiteral("注音 · 关闭");
-    case Mode::Romaji:
-        return QStringLiteral("注音 · 罗马音");
-    case Mode::Furigana:
-        return QStringLiteral("注音 · 假名（实验）");
     }
     return {};
 }
@@ -223,11 +232,155 @@ QJsonArray alignRomaji(const QJsonObject &document) {
             }
         }
     }
+    if (std::all_of(matched.cbegin(), matched.cend(), [](const QString &text) { return text.isEmpty(); })) {
+        return {};
+    }
     return QJsonArray::fromStringList(matched);
 }
 
+Display::Display(Host *host) : m_host(host) {
+    if (Available) {
+        m_mode = readMode(host->preference(PreferenceKey));
+        m_showTranslation = host->preference(TranslationPreferenceKey) != "off";
+    }
+}
+
+Display::Mode Display::visibleMode() const {
+    if (m_mode == Mode::Furigana && m_canFurigana) {
+        return Mode::Furigana;
+    }
+    return m_mode != Mode::Off && !m_romaji.isEmpty() ? Mode::Romaji : Mode::Off;
+}
+
+QJsonArray Display::annotations() const {
+    switch (visibleMode()) {
+    case Mode::Off:
+        return {};
+    case Mode::Romaji:
+        return m_romaji;
+    case Mode::Furigana:
+        return m_furigana;
+    }
+    return {};
+}
+
+QJsonArray Display::controls() const {
+    QJsonArray result;
+    const auto mode = visibleMode();
+    if (m_canFurigana || !m_romaji.isEmpty()) {
+        const bool furigana = mode == Mode::Furigana;
+        QString label = furigana ? QStringLiteral("日语假名") : QStringLiteral("歌词注音");
+        if (furigana && m_furiganaState == FuriganaState::Loading) {
+            label = QStringLiteral("正在生成假名");
+        } else if (furigana && m_furiganaState == FuriganaState::Failed) {
+            label = QStringLiteral("暂时无法生成假名");
+        }
+        result.append(QJsonObject{{"glyph", furigana ? QStringLiteral("あ") : QStringLiteral("音")},
+                                  {"label", label},
+                                  {"action", "player:lyrics-pronunciation"},
+                                  {"selected", mode != Mode::Off}});
+    }
+    if (m_hasTranslation) {
+        result.append(QJsonObject{{"glyph", QStringLiteral("译")},
+                                  {"label", QStringLiteral("歌词译文")},
+                                  {"action", "player:lyrics-translation"},
+                                  {"selected", m_showTranslation}});
+    }
+    return result;
+}
+
+void Display::cyclePronunciation() {
+    if (m_romaji.isEmpty() && !m_canFurigana) {
+        return;
+    }
+    switch (visibleMode()) {
+    case Mode::Off:
+        m_mode = m_romaji.isEmpty() ? Mode::Furigana : Mode::Romaji;
+        break;
+    case Mode::Romaji:
+        m_mode = m_canFurigana ? Mode::Furigana : Mode::Off;
+        break;
+    case Mode::Furigana:
+        m_mode = Mode::Off;
+        break;
+    }
+    if (m_furiganaState == FuriganaState::Failed) {
+        m_furiganaState = FuriganaState::Idle;
+    }
+    m_host->setPreference(PreferenceKey, modePreference(m_mode));
+    emit changed();
+}
+
+void Display::toggleTranslation() {
+    if (m_hasTranslation) {
+        m_showTranslation = !m_showTranslation;
+        m_host->setPreference(TranslationPreferenceKey, m_showTranslation ? "on" : "off");
+        emit changed();
+    }
+}
+
+void Display::sync(const QJsonObject &document) {
+    if (!Available) {
+        return;
+    }
+    if (m_document != document) {
+        m_document = document;
+        m_romaji = alignRomaji(document);
+        m_furigana = {};
+        m_furiganaState = FuriganaState::Idle;
+        ++m_generation;
+
+        bool hasKana = false;
+        bool hasHan = false;
+        m_hasTranslation = false;
+        for (const auto &value : document["lines"].toArray()) {
+            const auto line = value.toObject();
+            m_hasTranslation = m_hasTranslation || !line["translation"].toString().trimmed().isEmpty();
+            if (!hasKana || !hasHan) {
+                const auto text = line["text"].toString();
+                for (const auto ch : text) {
+                    hasKana = hasKana || ch.script() == QChar::Script_Hiragana ||
+                              ch.script() == QChar::Script_Katakana;
+                    hasHan = hasHan || ch.script() == QChar::Script_Han;
+                }
+            }
+        }
+        m_canFurigana = hasKana && hasHan;
+    }
+
+    if (visibleMode() != Mode::Furigana || m_furiganaState != FuriganaState::Idle) {
+        return;
+    }
+    const auto lines = document["lines"].toArray();
+    QJsonArray input;
+    for (qsizetype index = 0; index < lines.size(); ++index) {
+        QJsonObject row{{"text", lines.at(index).toObject()["text"].toString()}};
+        const auto romaji = m_romaji.at(index).toString();
+        if (!romaji.isEmpty()) {
+            row["romaji"] = romaji;
+        }
+        input.append(row);
+    }
+    m_furiganaState = FuriganaState::Loading;
+    m_host->requestJson(
+        "/local/furigana", {{"lines", input}},
+        [owner = QPointer(this), generation = m_generation](QJsonObject reply, QString error) {
+            if (!owner || generation != owner->m_generation) {
+                return;
+            }
+            const auto body = reply["body"].toObject();
+            if (error.isEmpty() && body["code"].toInt() == 200 && body["value"].isArray()) {
+                owner->m_furigana = body["value"].toArray();
+                owner->m_furiganaState = FuriganaState::Complete;
+            } else {
+                owner->m_furiganaState = FuriganaState::Failed;
+            }
+            emit owner->changed();
+        });
+}
+
 Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotation, double width,
-              bool compact) {
+              bool compact, bool showTranslation) {
     constexpr Style Desktop{34, 47, 16, 21, 19, 26, 23, 30, 32};
     constexpr Style Compact{22, 30, 11, 15, 12, 18, 15, 20, 22};
     const auto &style = compact ? Compact : Desktop;
@@ -248,11 +401,28 @@ Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotat
             row.height += step * scale;
         }
     };
-    if (!layoutRuby(row, glyphs, text, annotation.toArray(), width, style)) {
+    const auto rubyRows = layoutRubyRows(
+        text, annotation.toArray(), width,
+        {style.baseSize, style.baseStep * scale, style.rubySize, style.rubyStep * scale, "bold"},
+        [&glyphs](const QString &value, double size, const QString &weight) {
+            return glyphs.width(value, size, weight);
+        });
+    if (rubyRows.isEmpty()) {
         append(text, style.baseSize, style.baseStep, Role::Original);
+    } else {
+        for (const auto &rubyRow : rubyRows) {
+            for (auto run : rubyRow.runs) {
+                run.y += row.height;
+                row.runs.append(std::move(run));
+            }
+            row.height += rubyRow.height;
+        }
     }
     append(annotation.toString(), style.romajiSize, style.romajiStep, Role::Romaji);
-    append(line["translation"].toString(), style.translationSize, style.translationStep, Role::Translation);
+    if (showTranslation) {
+        append(line["translation"].toString(), style.translationSize, style.translationStep,
+               Role::Translation);
+    }
     return row;
 }
 }

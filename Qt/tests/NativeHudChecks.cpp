@@ -2657,12 +2657,41 @@ bool checkLyricPronunciation(const QString &root, Glyphs &glyphs, const QJsonObj
             image.save(QDir(folder).filePath(name + ".png"));
         }
     };
+    const DesktopLyrics::TextMetrics desktopMetrics{
+        [&glyphs](const QString &text, double width, double size, const QString &weight) {
+            return glyphs.wrapAtSize(text, width, size, weight);
+        },
+        [&glyphs](const QString &text, double size, const QString &weight) {
+            return glyphs.widthAtSize(text, size, weight);
+        },
+    };
+    const auto desktopFrame = [&] {
+        const auto &display = hud.lyricDisplay();
+        const auto current =
+            DesktopLyrics::contentAt(document, 0, display.annotations().at(0), display.showTranslation());
+        return DesktopLyrics::buildFrame(current.value(), desktopMetrics, 1920);
+    };
+    const auto desktopY = [&](Role role) {
+        const auto desktop = desktopFrame();
+        for (const auto &run : desktop.runs) {
+            if (run.role == role) {
+                return run.y;
+            }
+        }
+        return -1.;
+    };
     hud.action("player:lyrics");
     hud.draw(frame, 1920, 20);
     const auto originalY = textY(first["text"].toString());
     const auto romajiY = textY(QStringLiteral("Kyō, nani o taberu?"));
-    if (requests != 0 || !hasAction(hud.hits, "player:lyrics-pronunciation") || originalY < 0 ||
-        romajiY <= originalY || textY(first["translation"].toString()) <= romajiY) {
+    const auto audioButton = getHit(hud.hits, "player:lyrics-pronunciation");
+    const auto translationButton = getHit(hud.hits, "player:lyrics-translation");
+    if (requests != 0 || audioButton.isEmpty() || translationButton.isEmpty() || originalY < 0 ||
+        audioButton["y"].toDouble() <= originalY ||
+        translationButton["y"].toDouble() <= audioButton["y"].toDouble() || romajiY <= originalY ||
+        textY(first["translation"].toString()) <= romajiY ||
+        desktopY(Role::Romaji) <= desktopY(Role::Original) ||
+        desktopY(Role::Translation) <= desktopY(Role::Romaji)) {
         qCritical() << "Default desktop lyric layout did not place the Romanization under the lyric";
         return false;
     }
@@ -2673,22 +2702,52 @@ bool checkLyricPronunciation(const QString &root, Glyphs &glyphs, const QJsonObj
     hud.draw(frame, 1920, 22);
     const auto readingY = textY(QStringLiteral("きょう"));
     if (requests != 1 || readingY < 0 || textY(QStringLiteral("今日")) <= readingY ||
-        textY(QStringLiteral("Kyō, nani o taberu?")) >= 0) {
+        textY(QStringLiteral("あ")) < 0 || textY(QStringLiteral("Kyō, nani o taberu?")) >= 0 ||
+        desktopY(Role::Ruby) < 0 || desktopY(Role::Ruby) >= desktopY(Role::Original) ||
+        desktopY(Role::Romaji) >= 0) {
         qCritical() << "Experimental desktop lyrics did not switch from Romanization to Ruby";
         return false;
     }
     capture("lyrics-furigana");
     hud.draw(frame, 393. * 1080 / 852, 23);
-    hud.action("mobile:song-options");
-    hud.draw(frame, 393. * 1080 / 852, 24);
-    if (!hasAction(hud.hits, "player:lyrics-pronunciation")) {
-        qCritical() << "Compact lyric options have no pronunciation control";
+    if (!hasAction(hud.hits, "player:lyrics-pronunciation") ||
+        !hasAction(hud.hits, "player:lyrics-translation")) {
+        qCritical() << "Compact lyrics lost one of the round display controls";
+        return false;
+    }
+    hud.action("player:lyrics-translation");
+    hud.draw(frame, 1920, 24);
+    if (textY(first["translation"].toString()) >= 0 || desktopY(Role::Translation) >= 0 ||
+        textY(QStringLiteral("きょう")) < 0 || desktopY(Role::Ruby) < 0) {
+        qCritical() << "Translation toggle did not update both lyric surfaces independently of Ruby";
         return false;
     }
     hud.action("player:lyrics-pronunciation");
     hud.draw(frame, 1920, 25);
-    return requests == 1 && textY(first["text"].toString()) >= 0 &&
-           textY(QStringLiteral("きょう")) < 0 && textY(QStringLiteral("Kyō, nani o taberu?")) < 0;
+    if (requests != 1 || textY(first["text"].toString()) < 0 || textY(QStringLiteral("きょう")) >= 0 ||
+        textY(QStringLiteral("Kyō, nani o taberu?")) >= 0 || desktopY(Role::Ruby) >= 0) {
+        return false;
+    }
+
+    const QJsonObject korean{
+        {"offsetMs", 0},
+        {"lines", QJsonArray{cue(1000, QStringLiteral("안녕"))}},
+        {"romanization",
+         QJsonObject{{"line", QJsonObject{{"offsetMs", 0}, {"lines", QJsonArray{cue(1000, "annyeong")}}}}}}};
+    music->player.lyrics.applyPlaybackSnapshot({{"document", korean}, {"index", 0}});
+    hud.draw(frame, 1920, 26);
+    if (!hasAction(hud.hits, "player:lyrics-pronunciation") ||
+        hasAction(hud.hits, "player:lyrics-translation")) {
+        return false;
+    }
+    hud.action("player:lyrics-pronunciation");
+    hud.draw(frame, 1920, 27);
+    if (textY("annyeong") < 0 || textY(QStringLiteral("あ")) >= 0) {
+        return false;
+    }
+    hud.action("player:lyrics-pronunciation");
+    hud.draw(frame, 1920, 28);
+    return textY("annyeong") < 0 && requests == 1;
 }
 
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {

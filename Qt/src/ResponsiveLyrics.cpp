@@ -6,7 +6,8 @@
 /** 歌词阅读：复用桌面歌词面板的字号、行距、强调与滚动曲线，只把宽度换成手机画布。 */
 double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const QJsonObject &source,
                                    double viewTop, double viewBottom) {
-    const double width = 353;
+    const auto controls = source["lyricControls"].toArray();
+    const double width = controls.isEmpty() ? 353. : 300.;
     const auto document = source["lyricDocument"].toObject();
     const auto lines = document["lines"].toArray();
     if (lines.isEmpty()) {
@@ -26,14 +27,18 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
         return y + m_scroll + 40;
     }
     const auto annotations = source["lyricAnnotations"].toArray();
-    if (document != m_lyricDocument || annotations != m_lyricAnnotations) {
+    const bool showTranslation = source["lyricTranslationVisible"].toBool(true);
+    if (document != m_lyricDocument || annotations != m_lyricAnnotations ||
+        showTranslation != m_lyricTranslationVisible || width != m_lyricTextWidth) {
         m_lyricDocument = document;
         m_lyricAnnotations = annotations;
+        m_lyricTranslationVisible = showTranslation;
+        m_lyricTextWidth = width;
         m_lyricRows.clear();
         double y = 0;
         for (qsizetype index = 0; index < lines.size(); ++index) {
             auto row = LyricPronunciation::layoutRow(glyphs, lines.at(index).toObject(),
-                                                     annotations.at(index), width, true);
+                                                     annotations.at(index), width, true, showTranslation);
             row.top = y;
             y += row.height + row.gap;
             m_lyricRows.append(std::move(row));
@@ -117,18 +122,39 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
             const double hitBottom = std::min(viewBottom, y + height + 14);
             if (hitBottom - hitTop > 8) {
                 const auto label = lines.at(index).toObject()["text"].toString();
-                c.hit({12, hitTop, 369, hitBottom - hitTop}, "player:lyric-line:" + QString::number(index),
-                      label.isEmpty() ? "间奏" : label);
+                c.hit({12, hitTop, width + 16, hitBottom - hitTop},
+                      "player:lyric-line:" + QString::number(index), label.isEmpty() ? "间奏" : label);
             }
         }
     }
+    const double bottom = std::min(viewBottom, m_height - BottomGestureInset) - 8;
     if (m_lyricsPage && !m_followLyrics && hasActive) {
         constexpr double buttonHeight = 44;
-        const double bottom = std::min(viewBottom, m_height - BottomGestureInset) - 8;
         if (bottom - buttonHeight >= viewTop) {
             // 固定在歌词区下缘，可在播放控件隐藏时继续返回当前句。
-            c.button({245, bottom - buttonHeight, 128, buttonHeight}, "回到当前句", "player:lyrics-follow");
+            c.button({20 + width - 128, bottom - buttonHeight, 128, buttonHeight}, "回到当前句",
+                     "player:lyrics-follow");
         }
+    }
+
+    constexpr double diameter = 40;
+    constexpr double buttonStep = 47;
+    double controlY = std::max(viewTop + 4, bottom - controls.size() * buttonStep + (buttonStep - diameter));
+    for (const auto &value : controls) {
+        const auto toggle = value.toObject();
+        const QRectF rect{333, controlY, diameter, diameter};
+        if (rect.bottom() > bottom) {
+            break;
+        }
+        const bool selected = toggle["selected"].toBool();
+        auto color = c.ink;
+        color[3] = selected ? 1. : .55;
+        auto border = color;
+        border[3] = selected ? .56 : .24;
+        c.ellipseOutline(rect, border, 1.2);
+        c.centered(toggle["glyph"].toString(), rect.center().x(), rect.center().y(), 19, "regular", color);
+        c.hit(rect, toggle["action"].toString(), toggle["label"].toString());
+        controlY += buttonStep;
     }
     return viewTop + m_lyricContentHeight + 80;
 }
@@ -147,10 +173,6 @@ void ResponsiveHudLayout::optionsSheet(ResponsiveHudCanvas &c, const QJsonObject
         actions.append(SongDetailCard::Action{"歌词提前 0.2s", "player:lyrics-earlier"});
         actions.append(SongDetailCard::Action{"歌词延后 0.2s", "player:lyrics-later"});
         actions.append(SongDetailCard::Action{"重置歌词偏移", "player:lyrics-reset"});
-        const auto pronunciation = source["lyricPronunciation"].toString();
-        if (!pronunciation.isEmpty()) {
-            actions.append(SongDetailCard::Action{pronunciation, "player:lyrics-pronunciation"});
-        }
         if (m_player.hasTrack && source["provider"] == "local") {
             actions.append(SongDetailCard::Action{"歌词来源", "player:lyrics-sources"});
         }

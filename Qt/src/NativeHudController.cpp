@@ -37,7 +37,12 @@ QString decode(const QString &value) {
 
 /** 建立原生界面状态与音乐通知；所有延迟动作都绑定控制器生命周期和查询代数。 */
 NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene, QObject *parent)
-    : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)) {
+    : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)),
+      m_lyricDisplay(host) {
+    connect(&m_lyricDisplay, &LyricPronunciation::Display::changed, this, [this] {
+        m_lyricsWidth = 0;
+        m_host->invalidate();
+    });
     if constexpr (PlatformFeatures::InterfaceSounds) {
         if (!host->offline) {
             m_uiSounds = new UiSoundFeedback(host, &music->player, this);
@@ -93,9 +98,6 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
 #endif
     discRotation = PlatformFeatures::discRotationAvailable() && host->preference("disc-rotation") == "on";
     m_boxedPlayButton = host->preference("play-button-style") == "boxed";
-    if (LyricPronunciation::Available) {
-        m_lyricsPronunciation = LyricPronunciation::readMode(host->preference(LyricPronunciation::PreferenceKey));
-    }
     const auto *textScaleSetting = SettingsSchema::find("text-scale");
     m_interfaceScale =
         PlatformFeatures::textScaleAvailable()
@@ -763,25 +765,10 @@ void NativeHud::playerAction(const QStringList &parts) {
         }
         lyricsMode = false;
         suspendLyricsControls();
-    } else if (name == "lyrics-pronunciation" && LyricPronunciation::Available) {
-        using LyricPronunciation::Mode;
-        switch (m_lyricsPronunciation) {
-        case Mode::Off:
-            m_lyricsPronunciation = Mode::Romaji;
-            break;
-        case Mode::Romaji:
-            m_lyricsPronunciation = Mode::Furigana;
-            if (m_furiganaState == FuriganaState::Failed) {
-                m_furiganaState = FuriganaState::Idle;
-            }
-            break;
-        case Mode::Furigana:
-            m_lyricsPronunciation = Mode::Off;
-            break;
-        }
-        m_host->setPreference(LyricPronunciation::PreferenceKey,
-                              LyricPronunciation::modePreference(m_lyricsPronunciation));
-        m_lyricsWidth = 0;
+    } else if (name == "lyrics-pronunciation") {
+        m_lyricDisplay.cyclePronunciation();
+    } else if (name == "lyrics-translation") {
+        m_lyricDisplay.toggleTranslation();
     } else if (name == "lyrics-follow") {
         m_lyricsBrowse.reset();
     } else if (name == "lyrics-offset") {

@@ -4,7 +4,6 @@
 #include "MusicData.h"
 #include "ProviderRegistry.h"
 #include "SongDetailCard.h"
-#include <QPointer>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -269,90 +268,14 @@ void NativeHud::detail(double width, double opacity) {
     restore();
 }
 
-QJsonArray NativeHud::lyricAnnotations() const {
-    using LyricPronunciation::Mode;
-    switch (m_lyricsPronunciation) {
-    case Mode::Off:
-        return {};
-    case Mode::Romaji:
-        return m_lyricsRomaji;
-    case Mode::Furigana:
-        return m_lyricsFurigana;
-    }
-    return {};
-}
-
-void NativeHud::refreshLyricPronunciation() {
-    const auto &document = m_music->player.lyrics.document();
-    if (m_lyricsPronunciationDocument != document) {
-        m_lyricsPronunciationDocument = document;
-        m_lyricsRomaji = LyricPronunciation::alignRomaji(document);
-        m_lyricsFurigana = {};
-        m_furiganaState = FuriganaState::Idle;
-        ++m_furiganaGeneration;
-    }
-
-    if (m_lyricsPronunciation != LyricPronunciation::Mode::Furigana ||
-        m_furiganaState != FuriganaState::Idle) {
-        return;
-    }
-    const auto lines = document["lines"].toArray();
-    if (lines.isEmpty()) {
-        return;
-    }
-
-    QJsonArray input;
-    for (qsizetype index = 0; index < lines.size(); ++index) {
-        QJsonObject row{{"text", lines.at(index).toObject()["text"].toString()}};
-        const auto romaji = m_lyricsRomaji.at(index).toString();
-        if (!romaji.isEmpty()) {
-            row["romaji"] = romaji;
-        }
-        input.append(row);
-    }
-    m_furiganaState = FuriganaState::Loading;
-    m_host->requestJson(
-        "/local/furigana", {{"lines", input}},
-        [owner = QPointer(this), generation = m_furiganaGeneration](QJsonObject reply, QString error) {
-            if (!owner || generation != owner->m_furiganaGeneration ||
-                owner->m_music->player.lyrics.document() != owner->m_lyricsPronunciationDocument) {
-                return;
-            }
-            const auto body = reply["body"].toObject();
-            if (error.isEmpty() && body["code"].toInt() == 200 && body["value"].isArray()) {
-                owner->m_lyricsFurigana = body["value"].toArray();
-                owner->m_furiganaState = FuriganaState::Complete;
-                if (owner->m_lyricsPronunciation == LyricPronunciation::Mode::Furigana) {
-                    owner->m_lyricsWidth = 0;
-                }
-            } else {
-                owner->m_furiganaState = FuriganaState::Failed;
-            }
-            owner->m_host->invalidate();
-        });
-}
-
 /** 歌词内容、注音或宽度变化时排版；播放进度只更新可见行和滚动。 */
 void NativeHud::lyricsPanel(double x, double width) {
     auto &player = m_music->player;
     auto &lyrics = player.lyrics;
     auto muted = ink();
     muted[3] = 0.45;
-    const double titleWidth = width - (LyricPronunciation::Available ? 286 : 85);
-    limited(player.current.value("title").toString(), x, 278, 20, titleWidth, "demibold");
-    limited(player.current.value("artist").toString(), x, 310, 13, titleWidth);
-    if (LyricPronunciation::Available) {
-        const auto controlX = x + width - 272;
-        pluginButton(LyricPronunciation::modeLabel(m_lyricsPronunciation), controlX, 278, 196, 34,
-                     "player:lyrics-pronunciation", 13, false);
-        if (m_lyricsPronunciation == LyricPronunciation::Mode::Furigana) {
-            if (m_furiganaState == FuriganaState::Loading) {
-                text("正在生成假名…", controlX, 316, 11, "regular", 0, muted);
-            } else if (m_furiganaState == FuriganaState::Failed) {
-                text("暂时无法生成假名", controlX, 316, 11, "regular", 0, muted);
-            }
-        }
-    }
+    limited(player.current.value("title").toString(), x, 278, 20, width - 85, "demibold");
+    limited(player.current.value("artist").toString(), x, 310, 13, width - 85);
     button("关闭", x + width - 60, 278, 60, 40, "player:lyrics-close", 14);
     if (m_music->isLocal() && player.current.value("provider") == "local") {
         button("歌词来源 ⌃", x + 156, 914, 120, 32, "player:lyrics-sources", 13);
@@ -384,15 +307,18 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
         return;
     }
-    if (m_lyricsDocument != document || m_lyricsWidth != width) {
+    const auto controls = m_lyricDisplay.controls();
+    const double contentWidth = controls.isEmpty() ? width : width - 64;
+    if (m_lyricsDocument != document || m_lyricsWidth != contentWidth) {
         m_lyricsDocument = document;
-        m_lyricsWidth = width;
+        m_lyricsWidth = contentWidth;
         m_lyricsLayout.clear();
         double height = 0;
-        const auto annotations = lyricAnnotations();
+        const auto annotations = m_lyricDisplay.annotations();
         for (qsizetype index = 0; index < lines.size(); ++index) {
-            auto row = LyricPronunciation::layoutRow(*m_glyphs, lines.at(index).toObject(),
-                                                     annotations.at(index), width - 24, false);
+            auto row =
+                LyricPronunciation::layoutRow(*m_glyphs, lines.at(index).toObject(), annotations.at(index),
+                                              contentWidth - 24, false, m_lyricDisplay.showTranslation());
             row.top = height;
             height += row.height + row.gap;
             m_lyricsLayout.append(std::move(row));
@@ -431,7 +357,7 @@ void NativeHud::lyricsPanel(double x, double width) {
     constexpr double focusY = top + 155;
     const auto activeTime = lyrics.index >= 0 ? lines.at(active).toObject()["startMs"] : QJsonValue();
     save();
-    clip(x - 4, top, width + 8, bottom - top);
+    clip(x - 4, top, contentWidth + 8, bottom - top);
     for (int index = 0; index < lines.size(); ++index) {
         const auto line = lines.at(index).toObject();
         const auto &row = m_lyricsLayout.at(index);
@@ -463,11 +389,32 @@ void NativeHud::lyricsPanel(double x, double width) {
         if (player.state["seekable"].toBool()) {
             const auto hitY = std::max(top, y);
             const auto label = line["text"].toString();
-            hit(x, hitY, width, std::max(0.0, std::min(bottom, y + height + 20) - hitY),
+            hit(x, hitY, contentWidth, std::max(0.0, std::min(bottom, y + height + 20) - hitY),
                 "player:lyric-line:" + QString::number(index), label.isEmpty() ? "间奏" : label);
         }
     }
     restore();
+    constexpr double diameter = 44;
+    constexpr double buttonStep = 54;
+    const double controlX = x + width - diameter - 4;
+    double controlY = bottom - 6 - controls.size() * buttonStep + (buttonStep - diameter);
+    for (const auto &value : controls) {
+        const auto toggle = value.toObject();
+        const bool selected = toggle["selected"].toBool();
+        auto color = ink();
+        color[3] = selected ? 1. : .55;
+        auto border = color;
+        border[3] = selected ? .56 : .24;
+        op({"ellipse-stroke", border, controlX, controlY, diameter, diameter, 1.4});
+        const auto glyph = toggle["glyph"].toString();
+        const auto size = std::min(21., 30. / textScale());
+        const auto bounds = m_glyphs->bounds(glyph, size, "regular");
+        text(glyph, controlX + (diameter - bounds["width"].toDouble()) / 2 - bounds["x"].toDouble(),
+             controlY + (diameter - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(), size,
+             "regular", 0, color);
+        hit(controlX, controlY, diameter, diameter, toggle["action"].toString(), toggle["label"].toString());
+        controlY += buttonStep;
+    }
     button("歌词偏移 ⌃", x, 914, 144, 32, "player:lyrics-offset", 13);
     if (browsing && lyrics.index >= 0 && lyrics.index < lines.size()) {
         control("回到当前句", x + width - 140, 906, 130, "player:lyrics-follow", true);

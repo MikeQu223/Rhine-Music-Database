@@ -53,6 +53,9 @@ class NativeHud : public QObject {
     };
     NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene,
               QObject *parent = nullptr);
+    LyricPronunciation::Display &lyricDisplay() {
+        return m_lyricDisplay;
+    }
     void draw(QJsonObject frame, double width, double time);
     QJsonObject state() const;
     bool compactLayout() const {
@@ -368,15 +371,7 @@ class NativeHud : public QObject {
     QVector<ResponsiveHudContent::Item> auxiliaryContent();
     void modalBody(double x, double y, double usable);
     bool m_modalControls = false;
-    QJsonObject m_lyricsPronunciationDocument;
-    QJsonArray m_lyricsRomaji;
-    QJsonArray m_lyricsFurigana;
-    enum class FuriganaState { Idle, Loading, Complete, Failed };
-    FuriganaState m_furiganaState = FuriganaState::Idle;
-    LyricPronunciation::Mode m_lyricsPronunciation = LyricPronunciation::Mode::Off;
-    quint64 m_furiganaGeneration = 0;
-    QJsonArray lyricAnnotations() const;
-    void refreshLyricPronunciation();
+    LyricPronunciation::Display m_lyricDisplay;
     QJsonObject m_lyricsDocument;
     QJsonObject m_lyricsColors;
     QJsonObject m_lyricsColorFrom;
