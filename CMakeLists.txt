@@ -765,7 +765,11 @@ elseif(WIN32)
     target_compile_options(RhineCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
     # Linux 复用同一份原生场景实现；凭据、协议交付和媒体集成由本平台文件补齐。
-    target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformLinux.cpp)
+    # MPRIS 需要 QtDBus；播放服务自己持有状态并导出会话总线接口，界面进程不重复注册。
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE Qt6::DBus)
+    target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformLinux.cpp Qt/src/LinuxMediaSession.cpp
+                                                Qt/src/LinuxMediaSession.h)
     # 显卡选择：Windows 那条直路是 DXGI + QT_D3D_ADAPTER_INDEX，Linux 只能把序号翻译成 驱动认识的环境变量，且必须在 QGuiApplication
     # 之前完成，所以单独成文件、只挂主程序。
     target_sources(RhineMusicDatabase PRIVATE Qt/src/LinuxGraphics.cpp)
@@ -854,8 +858,11 @@ if(WIN32)
     target_compile_definitions(RhinePlatformRegression PRIVATE RHINE_APPLICATION_ID="${RHINE_APPLICATION_ID}")
     target_compile_options(RhinePlatformRegression PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
-    # 凭据文件的位置和权限随平台不同，回归测试直接使用真实实现而不是桩。
-    target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformLinux.cpp)
+    # 凭据文件的位置和权限随平台不同，回归测试直接使用真实实现而不是桩；
+    # MPRIS 的平台钩子也在这里，测试目标需要同一份媒体会话实现。
+    target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformLinux.cpp Qt/src/LinuxMediaSession.cpp
+                                                  Qt/src/LinuxMediaSession.h)
+    target_link_libraries(RhinePlatformRegression PRIVATE Qt6::DBus)
 endif()
 add_test(NAME qt_platform_regression COMMAND RhinePlatformRegression
                                              "${CMAKE_CURRENT_BINARY_DIR}/platform-regression")

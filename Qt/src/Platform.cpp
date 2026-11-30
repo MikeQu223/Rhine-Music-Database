@@ -33,8 +33,9 @@ void platformSetActivates(bool value) {
 }
 #endif
 
-// 空桩只留给既没有原生媒体集成、也没有专用实现的平台（目前为 Linux）。
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_IOS)
+// 空桩只留给既没有原生媒体集成、也没有专用实现的平台。Linux 的 MPRIS 在
+// PlatformLinux.cpp 里，不能在这里再定义一份。
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_IOS) && !defined(Q_OS_LINUX)
 void platformMediaCommands(std::function<void(QString)>) {
 }
 void platformMediaInfo(QString, QString, QString, QVariantMap, const QString &) {
