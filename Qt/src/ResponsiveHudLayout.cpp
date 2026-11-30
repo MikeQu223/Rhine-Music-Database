@@ -337,10 +337,14 @@ void ResponsiveHudLayout::player(ResponsiveHudCanvas &c, bool immersive, const Q
         if (m_player.seekable) {
             c.field("seek", {26, top + 9, 341, 24});
         }
-        c.text(MusicData::time(QJsonObject{{"duration", m_player.positionMs}}), 26, top + 32, 10, 100,
-               "regular", c.muted);
-        c.text(MusicData::time(QJsonObject{{"duration", m_player.durationMs}}), 337, top + 32, 10, 40,
-               "regular", c.muted);
+        if (m_player.failed && !m_player.status.isEmpty()) {
+            c.text(m_player.status, 26, top + 32, 10, 341, "demibold");
+        } else {
+            c.text(MusicData::time(QJsonObject{{"duration", m_player.positionMs}}), 26, top + 32, 10, 100,
+                   "regular", c.muted);
+            c.text(MusicData::time(QJsonObject{{"duration", m_player.durationMs}}), 337, top + 32, 10, 40,
+                   "regular", c.muted);
+        }
         const QStringList icons{m_player.liked ? "heart-filled" : "heart", "prev", {}, "next", "queue"};
         const QStringList routes{"music:like-current", "player:prev", "player:toggle", "player:next",
                                  "player:open"};
@@ -567,10 +571,12 @@ bool ResponsiveHudLayout::handleAction(const QString &action) {
     if (action.startsWith("player:mode:")) {
         m_queueModesExpanded = false;
     }
-    if (action == "player:lyrics-follow") {
+    if (action == "player:lyrics-follow" && !m_followLyrics) {
         m_followLyrics = true;
         m_lyricLineUpdates = 0;
+        m_lyricScroll = m_scroll;
         m_lyricTarget.reset();
+        m_lyricCurve.reset();
     }
     return false;
 }

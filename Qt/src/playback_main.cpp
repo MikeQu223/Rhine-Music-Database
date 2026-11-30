@@ -20,6 +20,7 @@ int runMacSpatialAudioProbe(const QString &filePath);
 /** 后台入口仅初始化音频与本地 IPC，禁止在此创建窗口、托盘或渲染引擎。 */
 int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
+    platformSetApplicationIdentity();
     const auto storageError = AppStorage::initializePortable(AppStorage::executableDirectory());
     if (!storageError.isEmpty()) {
         return 1;
@@ -80,6 +81,11 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+#ifdef Q_OS_WIN
+    if (!test) {
+        platformRegisterMediaApplication(gui);
+    }
+#endif
 #if RHINE_SENTRY
     const auto sentryClose = qScopeGuard([] { RhineSentry::stop(); });
     if (!test && qEnvironmentVariableIntValue("RHINE_OFFLINE") != 1) {
@@ -90,6 +96,11 @@ int main(int argc, char **argv) {
     if (!service.listen(PlaybackConnection::endpoint())) {
         return 1;
     }
+#ifdef Q_OS_WIN
+    if (arguments.contains("--recover-interface")) {
+        service.expectInterface();
+    }
+#endif
     if (arguments.contains("--show-interface")) {
         QTimer::singleShot(0, &service, &PlaybackService::showInterface);
     }

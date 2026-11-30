@@ -1,10 +1,11 @@
 #pragma once
 #include <QAbstractNativeEventFilter>
-#include <QObject>
 #include <QImage>
+#include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <array>
+#include <memory>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,7 +14,6 @@
 #include <shobjidl.h>
 
 class Engine;
-class QQuickWindow;
 class QWindow;
 
 // Windows 任务栏控制
@@ -32,21 +32,24 @@ class WindowsTaskbar : public QObject, public QAbstractNativeEventFilter {
     void updateButtons();
     void resetToolbar();
     void initializeToolbar();
-    void configurePreview();
+    void initializePreview();
+    void releasePreview();
     void updatePreview();
     QImage previewImage(QSize bounds) const;
-    bool sendPreview(QSize bounds, bool live);
+    bool handlePreviewEvent(const MSG &event, qintptr *result);
+    HWND toolbarHandle() const;
     Engine *m_engine;
     QPointer<QWindow> m_window;
     HWND m_handle = nullptr;
+    std::unique_ptr<QWindow> m_previewWindow;
+    HWND m_previewHandle = nullptr;
+    QString m_previewCoverKey;
+    QImage m_previewCover;
     ITaskbarList3 *m_taskbar = nullptr;
     UINT m_createdMessage = 0;
     QSet<quintptr> m_readyWindows;
     bool m_comInitialized = false;
     bool m_buttonsAdded = false;
     int m_lastState = -1;
-    QString m_coverKey;
-    QString m_trackKey;
-    QImage m_cover;
     std::array<HICON, 6> m_icons{};
 };

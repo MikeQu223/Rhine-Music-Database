@@ -337,12 +337,21 @@ void NativeHud::pluginButton(const QString &label, double x, double y, double wi
     text(fit(label, size, width - 16, "demibold"), x + 8, y + (height - size * scale) / 2 - 4, size,
          "demibold", 0, color);
 }
-void NativeHud::control(QString label, double x, double y, double width, QString action) {
+void NativeHud::control(QString label, double x, double y, double width, QString action, bool outlined) {
     if (m_contentSink) {
         m_contentSink->action(label, action);
         return;
     }
-    hit(x - 10, y, width + 20, 54, action, label);
+    const QRectF bounds(x - 10, y, width + 20, 54);
+    hit(bounds.x(), bounds.y(), bounds.width(), bounds.height(), action, label);
+    if (outlined) {
+        auto border = ink();
+        border[3] = 0.55;
+        fill(bounds.left(), bounds.top(), bounds.width(), 1, border);
+        fill(bounds.left(), bounds.bottom() - 1, bounds.width(), 1, border);
+        fill(bounds.left(), bounds.top() + 1, 1, bounds.height() - 2, border);
+        fill(bounds.right() - 1, bounds.top() + 1, 1, bounds.height() - 2, border);
+    }
     constexpr double baseSize = 20.;
     const auto scale = textScale();
     auto size = baseSize;
@@ -1101,9 +1110,7 @@ void NativeHud::archive(double width) {
             } else if (kind == "artist") {
                 label = "浏览歌手作品 →";
             }
-            control(label, x, 703, 300, "open");
-            aligned(enterPlaysSelection() ? "点击打开 · ENTER 键播放" : "点击打开 · ENTER 键也可打开", x, 771,
-                    14);
+            control(label, x, 703, 190, "open", true);
         }
         text("TRACK / SELECT", 60, 865, 11);
         const auto number = MusicData::pad(music.libraryIndex() + 1);

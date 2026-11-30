@@ -1843,13 +1843,17 @@ void Host::refreshMediaCover() {
     }
     loadCover(
         mediaCoverUrl,
-        [this](QString key) {
+        [this, coverUrl = mediaCoverUrl](QString key) {
+            if (coverUrl != mediaCoverUrl) {
+                return;
+            }
             const QImage *image = key.isEmpty() ? nullptr : images.object(key);
             if (!image || image->isNull()) {
                 return;
             }
             const auto path = AppStorage::cacheDirectory() + "/media-cover.png";
-            if (image->save(path, "PNG")) {
+            QSaveFile file(path);
+            if (file.open(QIODevice::WriteOnly) && image->save(&file, "PNG") && file.commit()) {
                 mediaCoverPath = path;
                 // 下一秒的常规上报会把封面带给平台媒体控件。
                 lastMediaUpdate = 0;

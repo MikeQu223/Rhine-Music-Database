@@ -10,8 +10,12 @@
 class DesktopLyricsView;
 class Glyphs;
 class QEvent;
-class QQuickWindow;
 class QWindow;
+#ifdef Q_OS_WIN
+class DesktopLyricsRasterWindow;
+#else
+class QQuickWindow;
+#endif
 
 // 平台窗口属性与点击穿透控制
 class DesktopLyricsPlatform {
@@ -26,7 +30,7 @@ class DesktopLyricsPlatform {
 
 std::unique_ptr<DesktopLyricsPlatform> createDesktopLyricsPlatform();
 
-// 管理 QQuickWindow 的生命周期、几何、拖拽交互和视图
+// 管理桌面歌词窗口的生命周期、几何、拖拽交互和视图。
 class DesktopLyricsWindow : public QObject {
     Q_OBJECT
 
@@ -52,13 +56,18 @@ class DesktopLyricsWindow : public QObject {
     void ensureCreated();
     void syncInteractionState();
     void updateHoverState(bool hoveredWindow, bool hoveredLock);
+    void updateInteractionVisuals(bool hoveredWindow, bool hoveredLock, bool dragging);
     void updateCursor(const QPointF &localPos);
     QRect dragClampBoundsFor(const QPoint &cursorPos, const QPoint &candidateTopLeft) const;
 
     Glyphs *m_glyphs;
     std::unique_ptr<DesktopLyricsPlatform> m_platform;
+#ifdef Q_OS_WIN
+    std::unique_ptr<DesktopLyricsRasterWindow> m_window;
+#else
     std::unique_ptr<QQuickWindow> m_window;
     DesktopLyricsView *m_view = nullptr;
+#endif
     QSizeF m_frameSize{1, 1};
     QRectF m_lockButtonRect;
     bool m_locked = true;

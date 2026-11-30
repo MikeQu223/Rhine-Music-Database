@@ -2,6 +2,19 @@
 
 // 插件边界的结构化错误；errorKey 只允许小写字母、点和短横线，可安全进入 Qt 诊断。
 const ERROR_KEY = /^[a-z.-]{1,80}$/;
+const TRANSIENT_NETWORK_ERRORS = new Set([
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EAI_AGAIN',
+    'ENETDOWN',
+    'ENETUNREACH',
+    'ENOTFOUND',
+    'EHOSTUNREACH',
+    'ETIMEDOUT',
+    'ECONNABORTED',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_SOCKET',
+]);
 
 class PluginError extends Error {
     constructor(code, errorKey, message) {
@@ -67,6 +80,14 @@ function errorBody(error, fallbackMessage = '插件请求失败') {
         code,
         message: failure.message || error?.message || fallbackMessage,
     };
+    if (
+        process.platform === 'win32' &&
+        body.retryable === undefined &&
+        (TRANSIENT_NETWORK_ERRORS.has(error?.code) || TRANSIENT_NETWORK_ERRORS.has(error?.cause?.code))
+    ) {
+        body.retryable = true;
+        body.errorKey ||= 'network.interrupted';
+    }
     if (typeof body.errorKey === 'string' && !ERROR_KEY.test(body.errorKey)) {
         delete body.errorKey;
     }

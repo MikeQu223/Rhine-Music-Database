@@ -1,24 +1,34 @@
 #include "Host.h"
+#include "AppIdentity.h"
 #include "AppStorage.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QWindow>
 #include <mutex>
+#include <array>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 // Windows SDK 扩展头依赖基础类型；保留分组，避免格式化重新按字母排序。
 #include <windows.h>
 
+#include <shcore.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <roapi.h>
 #include <systemmediatransportcontrolsinterop.h>
 #include <wincrypt.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 static QString credentialPath() {
     return AppStorage::dataDirectory() + "/account.dpapi";
@@ -80,45 +90,188 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
     if (ShellExecuteExW(&info)) {
         done(config["successMessage"].toString(QStringLiteral("已交给官方客户端")));
     } else if (GetLastError() == ERROR_NO_ASSOCIATION) {
-        done(config["application"]
-                 .toObject()["missingMessage"]
-                 .toString(QStringLiteral("未安装或未注册官方客户端")));
+        done(config["application"].toObject()["missingMessage"].toString(
+            QStringLiteral("未安装或未注册官方客户端")));
     } else {
         done(config["failureMessage"].toString(QStringLiteral("交付失败")));
     }
 }
 
 namespace {
+const std::wstring &applicationId() {
+    static const auto id = QString::fromLatin1(AppIdentity::Id).toStdWString();
+    return id;
+}
+
+void setApplicationId(IPropertyStore &store) {
+    PROPVARIANT value{};
+    winrt::check_hresult(InitPropVariantFromString(applicationId().c_str(), &value));
+    const auto clear = qScopeGuard([&] { PropVariantClear(&value); });
+    winrt::check_hresult(store.SetValue(PKEY_AppUserModel_ID, value));
+}
+
 using namespace winrt::Windows::Media;
+using winrt::Windows::Storage::Streams::IRandomAccessStream;
+using winrt::Windows::Storage::Streams::RandomAccessStreamReference;
 SystemMediaTransportControls transport{nullptr};
 winrt::event_token transportToken{};
 bool transportApartment = false;
 HWND transportWindow = nullptr;
 std::mutex transportMutex;
 std::function<void(QString)> transportAction;
+QString transportCoverPath;
+QDateTime transportCoverModified;
+qint64 transportCoverSize = 0;
+
+RandomAccessStreamReference mediaThumbnail(const QFileInfo &info) {
+    // Host 会把封面缩放到 512 像素并编码为 PNG。
+    constexpr qint64 maximumBytes = 4 * 1024 * 1024;
+    if (info.size() <= 0 || info.size() > maximumBytes) {
+        return nullptr;
+    }
+    QFile file(info.filePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        return nullptr;
+    }
+    const auto bytes = file.read(maximumBytes + 1);
+    if (bytes.size() != info.size()) {
+        return nullptr;
+    }
+
+    // 独立保存这一首的封面，系统可以在文件被下一首覆盖之后读取。
+    winrt::com_ptr<IStream> copy;
+    winrt::check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, copy.put()));
+    winrt::check_hresult(copy->Write(bytes.constData(), ULONG(bytes.size()), nullptr));
+    winrt::check_hresult(copy->Seek({}, STREAM_SEEK_SET, nullptr));
+    IRandomAccessStream stream{nullptr};
+    winrt::check_hresult(CreateRandomAccessStreamOverStream(
+        copy.get(), BSOS_DEFAULT, winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(stream)));
+    return RandomAccessStreamReference::CreateFromStream(stream);
 }
+
+void updateMediaThumbnail(const SystemMediaTransportControlsDisplayUpdater &display, const QString &path) {
+    if (path.isEmpty() && transportCoverPath.isEmpty()) {
+        return;
+    }
+    const QFileInfo info(path);
+    const auto modified = info.lastModified();
+    const auto size = info.size();
+    if (path == transportCoverPath && modified == transportCoverModified && size == transportCoverSize) {
+        return;
+    }
+    try {
+        display.Thumbnail(nullptr);
+        if (const auto thumbnail = mediaThumbnail(info)) {
+            display.Thumbnail(thumbnail);
+        }
+        transportCoverPath = path;
+        transportCoverModified = modified;
+        transportCoverSize = size;
+    } catch (const winrt::hresult_error &) {
+        // 封面失败时仍上报曲目信息和播放进度。
+    }
+}
+}
+void platformSetApplicationIdentity() {
+    SetCurrentProcessExplicitAppUserModelID(applicationId().c_str());
+}
+
+void platformRegisterMediaApplication(const QString &guiExecutable) {
+    const QFileInfo gui(guiExecutable);
+    if (!gui.isFile()) {
+        return;
+    }
+    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) {
+        return;
+    }
+    const auto uninitialize = qScopeGuard([apartment] {
+        if (SUCCEEDED(apartment)) {
+            CoUninitialize();
+        }
+    });
+
+    try {
+        winrt::com_ptr<IShellItem> registered;
+        if (SUCCEEDED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, applicationId().c_str(),
+                                                IID_PPV_ARGS(registered.put())))) {
+            return;
+        }
+        PWSTR programs = nullptr;
+        winrt::check_hresult(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &programs));
+        const auto freePrograms = qScopeGuard([programs] { CoTaskMemFree(programs); });
+        const auto name = QString::fromLatin1(AppIdentity::DisplayName);
+        const auto path = QDir(QString::fromWCharArray(programs)).filePath(name + ".lnk");
+        const auto shortcut = QDir::toNativeSeparators(path).toStdWString();
+        const bool exists = QFileInfo::exists(path);
+        winrt::com_ptr<IShellLinkW> link;
+        winrt::check_hresult(
+            CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(link.put())));
+        const auto file = link.as<IPersistFile>();
+        const auto store = link.as<IPropertyStore>();
+        bool setTarget = true;
+        if (exists) {
+            winrt::check_hresult(file->Load(shortcut.c_str(), STGM_READWRITE));
+            std::array<wchar_t, 32768> target{};
+            winrt::check_hresult(link->GetPath(target.data(), int(target.size()), nullptr, 0));
+            const QFileInfo current(QString::fromWCharArray(target.data()));
+            PROPVARIANT id{};
+            const auto clear = qScopeGuard([&] { PropVariantClear(&id); });
+            winrt::check_hresult(store->GetValue(PKEY_AppUserModel_ID, &id));
+            const bool ours = id.vt == VT_LPWSTR && id.pwszVal && applicationId() == id.pwszVal;
+            if (ours && current.isFile()) {
+                return;
+            }
+            if (!ours && current.fileName().compare(name + ".exe", Qt::CaseInsensitive) != 0 &&
+                current.absoluteFilePath().compare(gui.absoluteFilePath(), Qt::CaseInsensitive) != 0) {
+                return;
+            }
+            setTarget = !current.isFile();
+        }
+        if (setTarget) {
+            const auto target = QDir::toNativeSeparators(gui.absoluteFilePath()).toStdWString();
+            const auto directory = QDir::toNativeSeparators(gui.absolutePath()).toStdWString();
+            winrt::check_hresult(link->SetPath(target.c_str()));
+            winrt::check_hresult(link->SetWorkingDirectory(directory.c_str()));
+            winrt::check_hresult(link->SetIconLocation(target.c_str(), 0));
+        }
+        setApplicationId(*store.get());
+        winrt::check_hresult(store->Commit());
+        winrt::check_hresult(file->Save(shortcut.c_str(), TRUE));
+        // 开始菜单索引可能异步刷新，主动通知 Shell 重新读取快捷方式。
+        SHChangeNotify(exists ? SHCNE_UPDATEITEM : SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, shortcut.c_str(),
+                       nullptr);
+    } catch (const winrt::hresult_error &error) {
+        qWarning() << "Windows media app registration failed:" << Qt::hex << uint32_t(error.code());
+    }
+}
+
 void platformMediaCommands(std::function<void(QString)> callback) {
     {
         std::lock_guard guard(transportMutex);
         transportAction = std::move(callback);
     }
     if (transport && !transportAction) {
-        transport.ButtonPressed(transportToken);
-        transport.IsEnabled(false);
+        try {
+            transport.ButtonPressed(transportToken);
+            transport.IsEnabled(false);
+        } catch (const winrt::hresult_error &) {
+            // 系统媒体服务可能已经断开，仍需清理本地会话。
+        }
         transport = nullptr;
-    }
-    if (!transportAction && transportApartment) {
-        winrt::uninit_apartment();
-        transportApartment = false;
+        transportCoverPath.clear();
     }
     if (!transportAction && transportWindow) {
         DestroyWindow(transportWindow);
         transportWindow = nullptr;
     }
+    if (!transportAction && transportApartment) {
+        RoUninitialize();
+        transportApartment = false;
+    }
 }
 void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
                        const QString &coverPath) {
-    Q_UNUSED(coverPath)
     // SMTC 要求本进程的顶层 HWND；后台使用不显示的原生窗口，不创建 Qt 场景或交换链。
     try {
         if (!transport) {
@@ -126,13 +279,17 @@ void platformMediaInfo(QString title, QString artist, QString album, QVariantMap
                 return;
             }
             if (!transportApartment) {
-                winrt::init_apartment(winrt::apartment_type::single_threaded);
+                auto result = RoInitialize(RO_INIT_SINGLETHREADED);
+                if (result == RPC_E_CHANGED_MODE) {
+                    result = RoInitialize(RO_INIT_MULTITHREADED);
+                }
+                winrt::check_hresult(result);
                 transportApartment = true;
             }
             if (!transportWindow) {
                 transportWindow =
-                    CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"RhinePlaybackMedia", WS_POPUP, 0, 0, 0, 0,
-                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"RHINE MUSIC DATABASE", WS_POPUP, 0, 0, 0,
+                                    0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
             }
             if (!transportWindow) {
                 return;
@@ -184,6 +341,7 @@ void platformMediaInfo(QString title, QString artist, QString album, QVariantMap
         music.Title(winrt::hstring(title.toStdWString()));
         music.Artist(winrt::hstring(artist.toStdWString()));
         music.AlbumTitle(winrt::hstring(album.toStdWString()));
+        updateMediaThumbnail(display, title.isEmpty() ? QString() : coverPath);
         display.Update();
         SystemMediaTransportControlsTimelineProperties timeline;
         timeline.StartTime(winrt::Windows::Foundation::TimeSpan{0});

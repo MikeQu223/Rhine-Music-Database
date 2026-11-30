@@ -422,7 +422,7 @@ class NativeHud : public QObject {
                 QString weight = "regular");
     void pluginButton(const QString &label, double x, double y, double width, double height,
                       const QString &action, double size, bool primary = false, QJsonArray color = {});
-    void control(QString label, double x, double y, double width, QString action);
+    void control(QString label, double x, double y, double width, QString action, bool outlined = false);
     void rule(double x, double y, double width, double opacity = 0.4);
     void image(QString key, double x, double y, double width, double height);
     void art(QString key, double x, double y, double size, int count = -1, double tracking = 0,

@@ -245,6 +245,7 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
     const auto &model = *m_song;
     double resultBottom = c.contentBottom;
     const bool current = s["selectedSongIsCurrent"].toBool();
+    const bool playbackFailed = current && m_player.failed && !m_player.status.isEmpty();
     const auto &layout = m_songLayout;
     const double top = layout.panelTop;
     const double lyricProgress = std::clamp(s["playerModeProgress"].toDouble(0.), 0., 1.);
@@ -304,7 +305,9 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
     QString playbackState = "尚未播放";
     if (current) {
         playbackState = "已暂停";
-        if (m_player.loading) {
+        if (playbackFailed) {
+            playbackState = m_player.status;
+        } else if (m_player.loading) {
             playbackState = "正在载入";
         } else if (playing) {
             playbackState = "正在播放";
@@ -342,7 +345,8 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
             c.border({20, layout.infoTop, 48, 48}, c.line);
         }
         c.text(model.title, 80, layout.infoTop + 4., 17, 252, "demibold", c.ink);
-        c.text(model.artist, 80, layout.infoTop + 28., 11, 252, "regular", c.muted);
+        c.text(playbackFailed ? m_player.status : model.artist, 80, layout.infoTop + 28., 11, 252,
+               "regular", c.muted);
         c.icon(liked.toBool() ? "heart-filled" : "heart", 345, layout.infoTop + 1., 22,
                liked.toBool() ? c.amber : c.ink);
         if (infoIn > .5) {

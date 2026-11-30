@@ -11,10 +11,10 @@
 #include <QPlatformSurfaceEvent>
 #include <QWindow>
 #include <QTimer>
-#include <cstring>
-#include <iterator>
 #include <algorithm>
+#include <cstring>
 #include <dwmapi.h>
+#include <iterator>
 
 namespace {
 constexpr UINT FIRST_BUTTON_ID = 0x5200;
@@ -145,12 +145,11 @@ void WindowsTaskbar::bindWindow(QWindow *window) {
         SetWindowPos(m_handle, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    configurePreview();
-    updatePreview();
     initializeToolbar();
 }
 
 void WindowsTaskbar::resetToolbar() {
+    releasePreview();
     if (m_taskbar) {
         m_taskbar->Release();
         m_taskbar = nullptr;
@@ -175,8 +174,136 @@ void WindowsTaskbar::initializeToolbar() {
             resetToolbar();
             return;
         }
+        initializePreview();
     }
     updateButtons();
+}
+
+void WindowsTaskbar::initializePreview() {
+    auto window = std::make_unique<QWindow>();
+    window->setFlags(Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+    window->setTransientParent(m_window);
+    window->setTitle(m_window->title());
+    window->resize(256, 256);
+    const auto handle = reinterpret_cast<HWND>(window->winId());
+
+    // 封面属于任务栏标签；主窗口继续由 DWM 生成 Alt+Tab 预览。
+    const BOOL enabled = TRUE;
+    auto result = DwmSetWindowAttribute(handle, DWMWA_FORCE_ICONIC_REPRESENTATION, &enabled, sizeof(enabled));
+    if (SUCCEEDED(result)) {
+        result = DwmSetWindowAttribute(handle, DWMWA_HAS_ICONIC_BITMAP, &enabled, sizeof(enabled));
+    }
+    if (SUCCEEDED(result)) {
+        result = m_taskbar->RegisterTab(handle, m_handle);
+    }
+    if (FAILED(result)) {
+        qWarning() << "Taskbar cover tab registration failed:" << result;
+        return;
+    }
+    m_previewWindow = std::move(window);
+    m_previewHandle = handle;
+    result = m_taskbar->SetTabOrder(handle, nullptr);
+    if (FAILED(result)) {
+        qWarning() << "Taskbar cover tab ordering failed:" << result;
+        releasePreview();
+        return;
+    }
+    m_taskbar->SetTabActive(handle, m_handle, 0);
+    ITaskbarList4 *taskbar = nullptr;
+    if (SUCCEEDED(m_taskbar->QueryInterface(IID_PPV_ARGS(&taskbar)))) {
+        taskbar->SetTabProperties(handle, STPF_USEAPPPEEKALWAYS);
+        taskbar->Release();
+    }
+    updatePreview();
+}
+
+void WindowsTaskbar::releasePreview() {
+    if (m_taskbar && m_previewHandle) {
+        const auto handle = m_previewHandle;
+        m_previewHandle = nullptr;
+        m_taskbar->UnregisterTab(handle);
+    }
+    m_previewWindow.reset();
+    m_previewCoverKey.clear();
+    m_previewCover = {};
+}
+
+void WindowsTaskbar::updatePreview() {
+    if (!m_previewHandle) {
+        return;
+    }
+    const auto &player = m_engine->app->music.player;
+    const auto key = player.current.isEmpty() ? QString() : player.coverImage;
+    if (key == m_previewCoverKey && (key.isEmpty() || !m_previewCover.isNull())) {
+        return;
+    }
+    const auto cover = key.isEmpty() ? QImage() : m_engine->host.image(key);
+    if (key == m_previewCoverKey && cover.isNull()) {
+        return;
+    }
+    m_previewCoverKey = key;
+    m_previewCover = cover;
+    DwmInvalidateIconicBitmaps(m_previewHandle);
+}
+
+QImage WindowsTaskbar::previewImage(QSize bounds) const {
+    const int side = std::min({bounds.width(), bounds.height(), 1024});
+    if (side <= 0) {
+        return {};
+    }
+    QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
+    image.fill(QColor(30, 30, 30));
+    const auto cover =
+        m_previewCover.isNull() ? QGuiApplication::windowIcon().pixmap(side, side).toImage() : m_previewCover;
+    if (!cover.isNull()) {
+        const auto size = cover.size().scaled(image.size(), Qt::KeepAspectRatio);
+        const QRect target(QPoint((side - size.width()) / 2, (side - size.height()) / 2), size);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(target, cover);
+    }
+    return image;
+}
+
+HWND WindowsTaskbar::toolbarHandle() const {
+    return m_previewHandle ? m_previewHandle : m_handle;
+}
+
+bool WindowsTaskbar::handlePreviewEvent(const MSG &event, qintptr *result) {
+    const auto command = event.wParam & 0xfff0;
+    const bool close = event.message == WM_CLOSE || (event.message == WM_SYSCOMMAND && command == SC_CLOSE);
+    const bool activate = (event.message == WM_ACTIVATE && LOWORD(event.wParam) != WA_INACTIVE) ||
+                          (event.message == WM_SYSCOMMAND && command == SC_RESTORE);
+    if (event.message == WM_DWMSENDICONICTHUMBNAIL) {
+        const auto picture = previewImage(QSize(HIWORD(event.lParam), LOWORD(event.lParam)));
+        if (!picture.isNull()) {
+            if (const auto bitmap = createBitmap(picture)) {
+                DwmSetIconicThumbnail(event.hwnd, bitmap, 0);
+                DeleteObject(bitmap);
+            }
+        }
+    } else if (close || activate) {
+        const auto handle = m_handle;
+        QTimer::singleShot(0, this, [this, handle, close] {
+            if (!m_window || handle != m_handle) {
+                return;
+            }
+            if (close) {
+                m_window->close();
+                return;
+            }
+            if (IsIconic(handle)) {
+                ShowWindow(handle, SW_RESTORE);
+            }
+            SetForegroundWindow(handle);
+        });
+    } else {
+        return false;
+    }
+    if (result) {
+        *result = 0;
+    }
+    return true;
 }
 
 bool WindowsTaskbar::eventFilter(QObject *watched, QEvent *event) {
@@ -204,57 +331,6 @@ bool WindowsTaskbar::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     return QObject::eventFilter(watched, event);
-}
-
-// 任务栏预览配置
-void WindowsTaskbar::configurePreview() {
-    const BOOL enabled = TRUE;
-    DwmSetWindowAttribute(m_handle, DWMWA_FORCE_ICONIC_REPRESENTATION, &enabled, sizeof(enabled));
-    DwmSetWindowAttribute(m_handle, DWMWA_HAS_ICONIC_BITMAP, &enabled, sizeof(enabled));
-    DwmInvalidateIconicBitmaps(m_handle);
-}
-
-void WindowsTaskbar::updatePreview() {
-    const auto &player = m_engine->app->music.player;
-    const auto trackKey = PlaybackQueue::identity(player.current);
-    const auto coverKey = player.coverImage;
-    if (trackKey == m_trackKey && coverKey == m_coverKey) {
-        return;
-    }
-    m_trackKey = trackKey;
-    m_coverKey = coverKey;
-    m_cover = coverKey.isEmpty() ? QImage() : m_engine->host.image(coverKey);
-    DwmInvalidateIconicBitmaps(m_handle);
-}
-
-QImage WindowsTaskbar::previewImage(QSize bounds) const {
-    const int side = std::clamp(std::min(bounds.width(), bounds.height()), 1, 1024);
-    QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
-    image.fill(QColor(30, 30, 30));
-    QPainter painter(&image);
-    const auto cover = m_cover.isNull() ? QGuiApplication::windowIcon().pixmap(256, 256).toImage() : m_cover;
-    if (!cover.isNull()) {
-        const auto size = cover.size().scaled(image.size(), Qt::KeepAspectRatio);
-        const QRect target((side - size.width()) / 2, (side - size.height()) / 2, size.width(),
-                           size.height());
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(target, cover);
-    }
-    return image;
-}
-
-bool WindowsTaskbar::sendPreview(QSize bounds, bool live) {
-    if (bounds.isEmpty()) {
-        return false;
-    }
-    const auto bitmap = createBitmap(previewImage(bounds));
-    if (!bitmap) {
-        return false;
-    }
-    const auto result = live ? DwmSetIconicLivePreviewBitmap(m_handle, bitmap, nullptr, 0)
-                             : DwmSetIconicThumbnail(m_handle, bitmap, 0);
-    DeleteObject(bitmap);
-    return SUCCEEDED(result);
 }
 
 // 移除消息入口，释放图标与 COM 引用
@@ -308,9 +384,15 @@ void WindowsTaskbar::updateButtons() {
         lstrcpynW(button.szTip, tips[i], int(std::size(button.szTip)));
         button.dwFlags = enabled[i] ? THBF_ENABLED : THBF_DISABLED;
     }
-    const auto result = m_buttonsAdded
-                            ? m_taskbar->ThumbBarUpdateButtons(m_handle, UINT(buttons.size()), buttons.data())
-                            : m_taskbar->ThumbBarAddButtons(m_handle, UINT(buttons.size()), buttons.data());
+    auto result =
+        m_buttonsAdded
+            ? m_taskbar->ThumbBarUpdateButtons(toolbarHandle(), UINT(buttons.size()), buttons.data())
+            : m_taskbar->ThumbBarAddButtons(toolbarHandle(), UINT(buttons.size()), buttons.data());
+    if (FAILED(result) && m_previewHandle && !m_buttonsAdded) {
+        qWarning() << "Taskbar cover tab could not accept playback buttons:" << result;
+        releasePreview();
+        result = m_taskbar->ThumbBarAddButtons(m_handle, UINT(buttons.size()), buttons.data());
+    }
     if (SUCCEEDED(result)) {
         m_buttonsAdded = true;
         m_lastState = state;
@@ -325,7 +407,6 @@ bool WindowsTaskbar::nativeEventFilter(const QByteArray &, void *message, qintpt
         m_readyWindows.insert(quintptr(event->hwnd));
         if (event->hwnd == m_handle) {
             resetToolbar();
-            configurePreview();
             initializeToolbar();
         }
         return false;
@@ -337,10 +418,13 @@ bool WindowsTaskbar::nativeEventFilter(const QByteArray &, void *message, qintpt
             m_handle = nullptr;
         }
     }
-    if (!m_window || event->hwnd != m_handle) {
+    if (!m_window || (event->hwnd != m_handle && event->hwnd != m_previewHandle)) {
         return false;
     }
-    if (m_window->flags().testFlag(Qt::FramelessWindowHint)) {
+    if (event->hwnd == m_previewHandle && handlePreviewEvent(*event, result)) {
+        return true;
+    }
+    if (event->hwnd == m_handle && m_window->flags().testFlag(Qt::FramelessWindowHint)) {
         if (event->message == WM_NCCALCSIZE && event->wParam) {
             // Retain the custom title bar; maximized client geometry must exclude
             // the taskbar rather than extending to the entire monitor.
@@ -365,19 +449,8 @@ bool WindowsTaskbar::nativeEventFilter(const QByteArray &, void *message, qintpt
             }
         }
     }
-    if (event->message == WM_DWMSENDICONICTHUMBNAIL || event->message == WM_DWMSENDICONICLIVEPREVIEWBITMAP) {
-        const bool live = event->message == WM_DWMSENDICONICLIVEPREVIEWBITMAP;
-        const QSize bounds = live ? m_window->size() : QSize(HIWORD(event->lParam), LOWORD(event->lParam));
-        sendPreview(bounds, live);
-        if (result) {
-            *result = 0;
-        }
-        return true;
-    }
-    if (event->message == WM_DWMCOMPOSITIONCHANGED) {
-        configurePreview();
-    }
-    if (event->message == WM_COMMAND && HIWORD(event->wParam) == THBN_CLICKED) {
+    if (event->hwnd == toolbarHandle() && event->message == WM_COMMAND &&
+        HIWORD(event->wParam) == THBN_CLICKED) {
         const auto id = LOWORD(event->wParam);
         if (id < FIRST_BUTTON_ID || id >= FIRST_BUTTON_ID + 4 || !m_buttonsAdded) {
             return false;

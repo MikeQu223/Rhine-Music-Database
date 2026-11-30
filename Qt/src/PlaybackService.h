@@ -16,6 +16,9 @@ class PlaybackService : public QObject {
     PlaybackService(QString root, QString guiExecutable, bool offline, QObject *parent = nullptr);
     ~PlaybackService() override;
     bool listen(const QString &endpoint);
+#ifdef Q_OS_WIN
+    void expectInterface();
+#endif
     void showInterface();
     void shutdown();
 
@@ -41,6 +44,9 @@ class PlaybackService : public QObject {
     InterfaceSession m_interfaceSession;
     QTimer m_poll;
     QTimer m_save;
+#ifdef Q_OS_WIN
+    QTimer m_interfaceDeadline;
+#endif
     // 会话落盘可能被慢盘或病毒扫描拖到数百毫秒，不能占用音频泵所在线程。
     std::unique_ptr<SessionWriter> m_sessionWriter;
     QElapsedTimer m_clock;

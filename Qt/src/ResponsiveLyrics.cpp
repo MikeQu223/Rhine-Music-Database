@@ -63,12 +63,13 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         }
     }
     constexpr double focusOffset = 32.;
-    const double activeTop = active >= 0 && active < m_lyricRows.size() ? m_lyricRows[active].top : 0.;
+    const bool hasActive = active >= 0 && active < m_lyricRows.size();
+    const double activeTop = hasActive ? m_lyricRows[active].top : 0.;
     const double normalMaximum = std::max(0., m_lyricContentHeight - (viewBottom - viewTop) + 60);
     // 末尾没有后续歌词时仍允许继续滚动，让当前句停在阅读区首行。
     const double maximum = std::max(normalMaximum, activeTop);
     if (m_followLyrics) {
-        const double target = active >= 0 && active < m_lyricRows.size() ? m_lyricRows[active].top : 0;
+        const double target = activeTop;
         if (!m_lyricTarget || target != *m_lyricTarget) {
             m_lyricTarget = target;
             if (m_reduced) {
@@ -89,6 +90,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         m_lyricScroll = m_scroll;
     }
     const double scroll = m_followLyrics ? m_lyricScroll : m_scroll;
+    const double inactiveOpacity = m_followLyrics ? .28 : .78;
     for (int index = 0; index < m_lyricRows.size(); ++index) {
         const auto &row = m_lyricRows[index];
         const double y = viewTop + row.top - scroll + focusOffset;
@@ -100,10 +102,10 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         const double edge =
             std::clamp(std::min((y + height - viewTop) / 36., (viewBottom - y) / 36.), 0., 1.);
         auto color = c.ink;
-        color[3] = (isActive ? 1. : .28) * edge;
-        const bool future = active >= 0 && index > active;
+        color[3] = (isActive ? 1. : inactiveOpacity) * edge;
+        const bool blur = m_followLyrics && hasActive && index > active;
         for (int lineIndex = 0; lineIndex < row.text.size(); ++lineIndex) {
-            if (future) {
+            if (blur) {
                 c.blurText(row.text[lineIndex], 20, y + lineIndex * 30, 22, width, "bold", color, 1.8);
             } else {
                 c.text(row.text[lineIndex], 20, y + lineIndex * 30, 22, width, "bold", color);
@@ -112,7 +114,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         auto translated = color;
         translated[3] = color.at(3).toDouble() * .65;
         for (int lineIndex = 0; lineIndex < row.translation.size(); ++lineIndex) {
-            if (future) {
+            if (blur) {
                 c.blurText(row.translation[lineIndex], 20, y + row.text.size() * 30 + lineIndex * 20, 15,
                            width, "bold", translated, 1.2);
             } else {
@@ -127,6 +129,14 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
                 c.hit({12, hitTop, 369, hitBottom - hitTop}, "player:lyric-line:" + QString::number(index),
                       row.text.join(" "));
             }
+        }
+    }
+    if (m_lyricsPage && !m_followLyrics && hasActive) {
+        constexpr double buttonHeight = 44;
+        const double bottom = std::min(viewBottom, m_height - BottomGestureInset) - 8;
+        if (bottom - buttonHeight >= viewTop) {
+            // 固定在歌词区下缘，可在播放控件隐藏时继续返回当前句。
+            c.button({245, bottom - buttonHeight, 128, buttonHeight}, "回到当前句", "player:lyrics-follow");
         }
     }
     return viewTop + m_lyricContentHeight + 80;

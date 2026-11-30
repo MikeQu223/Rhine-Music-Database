@@ -77,7 +77,11 @@ class MusicPlayer : public QObject {
     bool m_restoringSession = false;
     int m_recoveryAttempts = 0;
     int m_selectionSerial = 0;
+#ifdef Q_OS_WIN
+    qint64 m_servicePid = 0;
+#else
     bool m_receivedSnapshot = false;
+#endif
     QString m_playAttemptId;
     QElapsedTimer m_playAttemptClock;
     QString m_remoteCover;
@@ -86,7 +90,10 @@ class MusicPlayer : public QObject {
 #endif
     bool remoteCommand(const QString &method, QJsonObject arguments = {});
     void setLoading(bool value);
-    void recoverPlayback();
+    void recoverPlayback(double position, bool paused);
+#ifdef Q_OS_WIN
+    bool tryRecoverPlayback(double position, bool requested);
+#endif
     MusicApi::Valid valid(quint64 generation);
     void prepare(QJsonObject track, quint64 generation, bool reload = false, bool alreadyPlaying = false,
                  const QJsonObject &adoptedAudio = {});

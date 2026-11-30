@@ -50,9 +50,12 @@ QByteArray tone(int seconds = 4) {
 
 class AudioPlayerRegression {
   public:
+    enum class StopCase { None, HttpStream, CachedStream };
+
     /** 使用真实 HTTP、FFmpeg 与生产播放器验证断流；不访问音乐平台，不播放可听声音。 */
     static bool stream(int percent, bool transientError, bool managed = false, bool chunked = false,
-                       bool repair = true, bool slow = false, bool jump = false, bool cancel = false) {
+                       bool repair = true, bool slow = false, bool jump = false,
+                       StopCase stop = StopCase::None) {
         QTcpServer server;
         // 慢流覆盖超过 FFmpeg 探测窗口的音频，避免短文件探测本身必须读到 EOF。
         const int seconds = slow ? 12 : 4;
@@ -113,6 +116,7 @@ class AudioPlayerRegression {
         if (!check(server.listen(QHostAddress::LocalHost), "Local audio fixture must listen")) {
             return false;
         }
+        bool detachedBeforeRelease = false;
         AudioPlayer audio;
 #ifdef Q_OS_MACOS
         audio.useApplePlayback = false;
@@ -137,7 +141,25 @@ class AudioPlayerRegression {
         audio.progressClock.start();
         audio.playbackRequested = true;
         const QUrl source(QString("http://127.0.0.1:%1/tone.wav").arg(server.serverPort()));
-        if (managed) {
+        if (stop == StopCase::CachedStream) {
+            AudioCacheSession::Options options;
+            options.sourceUrl = source;
+            options.persistToCache = false;
+            options.allowsUrl = [source](const QUrl &candidate) { return candidate == source; };
+            audio.cacheSession = std::make_shared<AudioCacheSession>(std::move(options));
+            audio.cacheDevice = std::make_unique<AudioCacheDevice>(audio.cacheSession);
+            QObject::connect(audio.cacheDevice.get(), &QObject::destroyed, &server,
+                             [&audio, &detachedBeforeRelease] {
+                                 detachedBeforeRelease = !audio.player || audio.player->source().isEmpty();
+                             });
+            QObject::connect(audio.cacheSession.get(), &AudioCacheSession::ready, &server, [&] {
+                audio.player->setSourceDevice(audio.cacheDevice.get(), source);
+                audio.player->play();
+            });
+            if (!check(audio.cacheSession->start(), "Cached stream fixture must start")) {
+                return false;
+            }
+        } else if (managed) {
             audio.startMediaSource(source);
         } else {
             audio.player->setSource(source);
@@ -150,13 +172,15 @@ class AudioPlayerRegression {
                        "Playback must start before the server sends the second half")) {
                 return false;
             }
-            if (cancel) {
+            if (stop != StopCase::None) {
                 QElapsedTimer stopping;
                 stopping.start();
                 audio.control("stop");
-                return check(stopping.elapsed() < 1500 && !audio.stream && audio.player->source().isEmpty() &&
-                                 !audio.player->isPlaying(),
-                             "Stopping during a blocked network read must cancel and release the stream");
+                return check(stopping.elapsed() < 1500 && !audio.stream && !audio.cacheDevice &&
+                                 audio.player->source().isEmpty() && !audio.player->isPlaying(),
+                             "Stopping during a blocked network read must cancel and release the stream") &&
+                       check(stop != StopCase::CachedStream || detachedBeforeRelease,
+                             "The cache QIODevice must outlive the decoder using it");
             }
             if (jump) {
                 audio.control("seek", 10000);
@@ -251,6 +275,11 @@ int main(int argc, char **argv) {
     ok &= AudioPlayerRegression::stream(50, false, true);
     ok &= AudioPlayerRegression::stream(50, false, true, false, false);
     ok &= AudioPlayerRegression::stream(100, false, true, false, true, true, true);
-    ok &= AudioPlayerRegression::stream(100, false, true, false, true, true, false, true);
+    ok &= AudioPlayerRegression::stream(100, false, true, false, true, true, false,
+                                        AudioPlayerRegression::StopCase::HttpStream);
+#ifdef Q_OS_WIN
+    ok &= AudioPlayerRegression::stream(100, false, true, false, true, true, false,
+                                        AudioPlayerRegression::StopCase::CachedStream);
+#endif
     return ok ? 0 : 1;
 }

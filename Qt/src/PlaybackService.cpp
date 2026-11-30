@@ -178,6 +178,9 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
         } else if (action == "prev" || action == "previous" || action == "next") {
             m_player.next(action == "next" ? 1 : -1);
         }
+#ifdef Q_OS_WIN
+        saveSession();
+#endif
         publish();
     });
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
@@ -261,6 +264,14 @@ bool PlaybackService::listen(const QString &endpoint) {
     QLocalServer::removeServer(endpoint);
     return m_server.listen(endpoint);
 }
+
+#ifdef Q_OS_WIN
+void PlaybackService::expectInterface() {
+    m_interfaceDeadline.setSingleShot(true);
+    connect(&m_interfaceDeadline, &QTimer::timeout, this, &PlaybackService::shutdown);
+    m_interfaceDeadline.start(12000);
+}
+#endif
 
 void PlaybackService::send(QLocalSocket *socket, const QJsonObject &message) {
     if (!socket || socket->state() != QLocalSocket::ConnectedState) {
@@ -428,6 +439,9 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
 #endif
         } else {
             m_gui = socket;
+#ifdef Q_OS_WIN
+            m_interfaceDeadline.stop();
+#endif
 #ifdef Q_OS_LINUX
             m_guiBackend = backend;
             m_restartingInterface = false;
@@ -500,6 +514,11 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         if (!playerCommand(method.mid(7), arguments)) {
             error = QStringLiteral("未知播放命令");
         }
+#ifdef Q_OS_WIN
+        else {
+            saveSession();
+        }
+#endif
     } else if (method.startsWith("lyrics.")) {
         if (!lyricsCommand(method.mid(7), arguments)) {
             error = QStringLiteral("未知歌词命令");

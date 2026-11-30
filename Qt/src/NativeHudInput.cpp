@@ -210,9 +210,15 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         return;
     }
     if (lyricsMode && music.current.value("kind") == "song" && x >= width * 0.56 && y >= 360 && y < 889) {
-        const auto lastTop = m_lyricsLayout.isEmpty() ? 0 : m_lyricsLayout.constLast().top;
         const auto movement = distance.value_or((-delta / 120) * 65);
-        m_lyricsBrowse = std::clamp(m_lyricsBrowse.value_or(m_lyricsScroll) + movement, 0.0, lastTop);
+        if (movement != 0 && !m_lyricsLayout.isEmpty()) {
+            const auto previous = m_lyricsBrowse.value_or(m_lyricsScroll);
+            const auto target = std::clamp(previous + movement, 0.0, m_lyricsLayout.constLast().top);
+            if (m_lyricsBrowse || target != previous) {
+                m_lyricsBrowse = target;
+                m_lyricsLineUpdates = 0;
+            }
+        }
         m_lyricsPlainOffset = std::max(0, m_lyricsPlainOffset + step);
         return;
     }
