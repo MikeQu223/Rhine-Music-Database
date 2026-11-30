@@ -123,7 +123,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
         return m_commands != nullptr;
     }
     bool canSeek() const {
-        return false;
+        return m_canSeek;
     }
     bool canControl() const {
         return true;
@@ -149,6 +149,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     QString m_trackPath;
     QVariantMap m_metadata;
     bool m_playing = false;
+    bool m_canSeek = false;
     double m_positionMs = 0;
     double m_durationMs = 0;
     double m_volume = 1.0;
@@ -156,6 +157,8 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     QTimer m_ticker;
 
     void command(const QString &action);
+    /** 面板拖动进度条：先就地更新 Position 并广播 Seeked，再把绝对毫秒交给播放核心。 */
+    void seekTo(double positionMs);
     void announce(const QVariantMap &changed);
     void publishPosition();
 };

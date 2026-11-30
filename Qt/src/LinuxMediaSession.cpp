@@ -135,6 +135,11 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
     m_durationMs = duration;
     m_anchor.restart();
     m_playing = playing;
+    const bool seekable = hasTrack && state.value("seekable").toBool();
+    if (m_canSeek != seekable) {
+        m_canSeek = seekable;
+        announce({{QStringLiteral("CanSeek"), m_canSeek}});
+    }
     if (m_playing) {
         if (!m_ticker.isActive()) {
             m_ticker.start();
@@ -177,12 +182,18 @@ void MprisPlayerAdaptor::Play() {
 }
 
 void MprisPlayerAdaptor::Seek(qlonglong offset) {
-    Q_UNUSED(offset)
+    if (!m_commands || !m_canSeek) {
+        return;
+    }
+    // MPRIS 的 Seek 是相对偏移（微秒），Position 是绝对位置。
+    seekTo(m_positionMs + double(offset) / 1000.0);
 }
 
 void MprisPlayerAdaptor::SetPosition(const QDBusObjectPath &track, qlonglong position) {
-    Q_UNUSED(track)
-    Q_UNUSED(position)
+    if (!m_commands || !m_canSeek || track.path() != m_trackPath) {
+        return;
+    }
+    seekTo(double(position) / 1000.0);
 }
 
 void MprisPlayerAdaptor::OpenUri(const QString &uri) {
@@ -193,6 +204,15 @@ void MprisPlayerAdaptor::command(const QString &action) {
     if (m_commands) {
         m_commands(action, 0.0);
     }
+}
+
+void MprisPlayerAdaptor::seekTo(double positionMs) {
+    positionMs = m_durationMs > 0 ? qBound(0.0, positionMs, m_durationMs) : qMax(0.0, positionMs);
+    m_positionMs = positionMs;
+    m_anchor.restart();
+    // 先让面板立刻停在目标位置；播放核心成功后下一拍快照会再对齐一次。
+    emit Seeked(qlonglong(positionMs * 1000.0));
+    m_commands(QStringLiteral("seek"), positionMs);
 }
 
 void MprisPlayerAdaptor::announce(const QVariantMap &changed) {

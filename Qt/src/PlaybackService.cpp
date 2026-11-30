@@ -170,6 +170,10 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
             send(m_gui, {{"event", "plugin-runtime-failed"}, {"provider", provider}, {"reason", reason}});
         }
     });
+    connect(&m_host, &Host::mediaSeek, this, [this](qlonglong positionMs) {
+        // 面板拖动的绝对位置直接交给音频层，避免再按当前快照时长换算一次比例。
+        m_host.mediaControl(QStringLiteral("seek"), double(positionMs));
+    });
     connect(&m_host, &Host::mediaAction, this, [this](QString action) {
         if (action == "resume" || action == "pause") {
             m_player.setPaused(action == "pause");
