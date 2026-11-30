@@ -78,6 +78,9 @@ struct Globals {
     PackedMatrix emitterInverse;
     QVector4D opticalLight;
     QVector4D emissionColor;
+    // 法线图集的实际位宽（x=1 表示 RGBA8）。着色器据此决定是否乘回 4.0/0.25，
+    // 与 C++ 的纹理格式共用同一个运行时判定，不再依赖编译宏。
+    QVector4D normalParams;
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     PackedMatrix previousViewProjection;
     PackedMatrix currentViewProjection;
@@ -95,9 +98,9 @@ struct Instance {
 #endif
 };
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-static_assert(sizeof(Globals) == 832);
+static_assert(sizeof(Globals) == 848);
 #else
-static_assert(sizeof(Globals) == 704);
+static_assert(sizeof(Globals) == 720);
 #endif
 static_assert(sizeof(Surface) == 128);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
@@ -340,6 +343,8 @@ class Renderer {
     QRhiSampler *linear = nullptr;
     QRhiSampler *mipSampler = nullptr;
     QRhiSampler *volume = nullptr;
+    /// 法线图集按文件字节数判定为 RGBA8；传给着色器决定是否乘回 4.0/0.25。
+    bool normalAtlasRgba8 = false;
     Target color, target;
     QRhiResourceUpdateBatch *updates = nullptr;
     QHash<QString, QRhiGraphicsPipeline *> pipelines;
@@ -764,13 +769,20 @@ class Renderer {
         lightAtlas = texture3D({fieldSize * 6, fieldSize}, 24, QRhiTexture::RGBA8,
                                QRhiTexture::ThreeDimensional);
         upload3D(lightAtlas, lightBytes, 24);
+        // 法线响应的位宽从文件字节数反推，不依赖编译期宏。
+        // 文件大小是唯一不会说谎的来源：131072 = RGBA8，262144 = RGBA16F。
         const QByteArray normalBytes = read(root, "archive-baked-normal.bin");
-        if (normalBytes.size() != 128 * 256 * 8) {
-            qFatal("archive-baked-normal.bin is %lld bytes; expected 262144 (RGBA16F). "
-                   "Re-bake with scripts/bake-archive-lighting.py.",
+        const auto normalFormat = RhineRender::classifyNormalAtlasBytes(normalBytes.size());
+        if (normalFormat == RhineRender::NormalAtlasFormat::Invalid) {
+            qFatal("archive-baked-normal.bin is %lld bytes; expected 131072 (RGBA8) or "
+                   "262144 (RGBA16F). Re-bake with scripts/bake-archive-lighting.py.",
                    static_cast<long long>(normalBytes.size()));
         }
-        normalAtlas = texture({128, 256}, QRhiTexture::RGBA16F);
+        // 纹理格式与着色器解码都按文件字节数走：这里建对应格式的纹理，
+        // normalParams 把同一判定传给着色器，不再依赖编译宏。
+        const bool normalRgba8 = normalFormat == RhineRender::NormalAtlasFormat::Rgba8;
+        normalAtlasRgba8 = normalRgba8;
+        normalAtlas = texture({128, 256}, normalRgba8 ? QRhiTexture::RGBA8 : QRhiTexture::RGBA16F);
         upload(normalAtlas, normalBytes);
         white = texture({1, 1}, QRhiTexture::RGBA8);
         upload(white, QByteArray(4, char(255)));
@@ -1348,7 +1360,8 @@ class Renderer {
                 emitter.inverted(),
                 // 查看封面页不再叠加原版像素，光照强度无需再压低，否则整页偏暗发平。
                 {lightPower, 1.f, 0.62f, 0.f},
-                {1.f, 0.72f, 0.38f, 1.f}};
+                {1.f, 0.72f, 0.38f, 1.f},
+                {normalAtlasRgba8 ? 1.f : 0.f, 0.f, 0.f, 0.f}};
     }
     QVector3D dark(QString name) {
         static const QHash<QString, uint32_t> colors = {

@@ -88,4 +88,29 @@ inline bool modeNeedsMotion(const QString &mode) {
            mode == QLatin1String("fsr3");
 }
 
+/**
+ * 烘焙法线响应图集（archive-baked-normal.bin，128×256）的运行时位宽契约。
+ *
+ * 按文件字节数区分历史 8 位资源与默认 16 位浮点资源，不依赖编译期宏，
+ * 保证任意平台通过 RHINE_RESOURCES 指向旧资源目录时仍可正确创建纹理并解码。
+ */
+enum class NormalAtlasFormat {
+    Invalid,
+    Rgba8,
+    Rgba16F,
+};
+
+inline constexpr qint64 NormalAtlasRgba8Bytes = 128 * 256 * 4;
+inline constexpr qint64 NormalAtlasRgba16FBytes = 128 * 256 * 8;
+
+constexpr NormalAtlasFormat classifyNormalAtlasBytes(qint64 byteCount) {
+    if (byteCount == NormalAtlasRgba8Bytes) {
+        return NormalAtlasFormat::Rgba8;
+    }
+    if (byteCount == NormalAtlasRgba16FBytes) {
+        return NormalAtlasFormat::Rgba16F;
+    }
+    return NormalAtlasFormat::Invalid;
+}
+
 } // namespace RhineRender

@@ -1,7 +1,7 @@
 # Rhine Music Panel 渲染层架构
 
 > 本文以当前源码为准，梳理 MetalFX、Windows/Linux Vulkan/D3D12 受控呈现、
-> HUD 分层与局部重绘（iOS / macOS）以及性能统计。
+> iOS HUD 分层与局部重绘（以及 macOS `RHINE_HUD_PARTIAL_UPLOAD` 局部上传实验）和性能统计。
 > 本文按“共同场景渲染器 + 各平台宿主”梳理当前实际运行的每条管线；Metal 只是其中一条平台路径，
 > 但会写清它从窗口到屏幕的完整链路。
 
@@ -225,7 +225,7 @@ flags（材质类型/side/subdued/floor）, darkColor, emission
 | 8    | 唱片盘体/中心环                    |
 | 9    | 光学薄膜/玻璃                      |
 
-全局 UBO `Globals`：**Linux/Apple 832 字节，Windows 704 字节**；`Instance`：**Linux/Apple
+全局 UBO `Globals`：**Linux/Apple 848 字节，Windows 720 字节**；`Instance`：**Linux/Apple
 144 字节，Windows 80 字节**。`Globals` 的差值来自 Linux/Apple 尾部的
 `previousViewProjection`/`currentViewProjection` 两个矩阵；`Instance` 的差值来自 `previousModel`。
 顶点 32 字节（位置、法线、UV）。关闭运动矢量后，Apple 和 Linux 无运动消费者路径可使用 80 字节紧凑实例。
@@ -253,8 +253,6 @@ flags（材质类型/side/subdued/floor）, darkColor, emission
 | 布局复用 `RHINE_VK_LAYOUT_ONLY_PIPELINES`  | 关                 | arena 换 buffer 不重建 pipeline                          |
 | 紧凑实例 `RHINE_VK_COMPACT_INSTANCES`      | Apple 自动         | 无运动矢量消费者时用 80 字节实例                         |
 | 深度不保留 `RHINE_VK_DISCARD_UNUSED_DEPTH` | 关                 | 无消费者时 `DoNotStore` 深度                             |
-| 跳过空闲运动 `RHINE_VK_SKIP_IDLE_MOTION`   | 关                 | 无 TAA/FSR/FG 消费者时跳过未读的 VP/运动发布             |
-| 常量差分 `RHINE_VK_DIFF_GLOBALS`           | 关                 | Globals 字节未变时跳过动态 UBO 镜像上传                  |
 
 ### 2.5 Pass 顺序
 
@@ -309,7 +307,7 @@ resize / ScenePostProcess::prepare（非 Apple）
   （`RHINE_TEXTURE_ADMISSION_MS` 可覆盖）。快速滚动时不给每个路过条目建 GPU 资源。
 - `renderReference()` 强制同步封面，保证离线截图与实时路径一致。
 
-### 2.9 HUD 命令流与 iOS / macOS 局部重绘
+### 2.9 HUD 命令流、iOS 分层局部重绘与 macOS 局部上传实验
 
 HUD 是 `QQuickPaintedItem` 绘制的独立命令流，不是 3D 场景的一部分。桌面默认窗口由 Qt Quick 合成 HUD；
 受控呈现层把 HUD 画到 `Overlay.qml` 的 RGBA8 离屏层，再在插值之后叠加。HUD 不参与 FG，避免文字重影。
@@ -723,7 +721,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 | `Qt/src/render/RenderPolicy.h` / `FramePacingPolicy.h`                                | GPU 计时、时间戳、节拍纯逻辑                                            |
 | `Qt/src/render/MusicTextureAdmission.h` / `CoverPrepBudget.h`                         | 冷纹理准入与封面预处理预算                                              |
 | `Qt/src/render/FrameGenerationHistory.h`                                              | 移动端插帧场景隔离与重置判据                                            |
-| `Qt/src/render/HudLayers.h` / `HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h` | iOS/macOS HUD 分层、命令差分、子矩形上传与性能账本                  |
+| `Qt/src/render/HudLayers.h` / `HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h` | iOS HUD 分层、命令差分、子矩形上传与性能账本（`HudUploadTexture.h` 亦用于 macOS `RHINE_HUD_PARTIAL_UPLOAD=1` 实验） |
 | `Qt/src/render/SceneSyncCache.h` / `MaterialSlotKey.h`                                | 同步签名与材质槽键                                                      |
 | `Qt/src/render/SceneResources.h` / `VulkanResourcePolicy.h` / `VulkanResourceProbe.h` | 资源所有权、arena/池化策略与探针                                        |
 | `Qt/src/render/FrameGenerator.h`                                                      | 原生插帧算法契约                                                        |

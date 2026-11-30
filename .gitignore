@@ -12,6 +12,9 @@ account.dpapi
 node-*
 */__pycache__/
 
+# 本地 Filament 研究克隆，不参与构建
+/third_party/filament-src/
+
 # 本地会话和临时工作文件
 /.codex/
 /.dsh-progress/
@@ -66,3 +69,6 @@ Thumbs.db
 /generated/dxc/
 # 本地临时补丁快照
 .uncommitted.diff
+
+# 本地设备截图与临时控制面（不入库）
+/.agents/
