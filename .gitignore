@@ -11,7 +11,6 @@ account.dpapi
 *.dSYM/
 node-*
 */__pycache__/
-/.gradle/
 
 # 本地 Filament 研究克隆，不参与构建
 /third_party/filament-src/
@@ -70,19 +69,6 @@ Thumbs.db
 /generated/dxc/
 # 本地临时补丁快照
 .uncommitted.diff
-
-# Flutter / Dart（工程在仓库根，python 与 Qt 的忽略规则见上）
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-*.iml
-/android/.gradle/
-/android/local.properties
-/android/.kotlin/
-/android/app/debug/
-/android/app/profile/
-/android/app/release/
-
 
 # 本地设备截图与临时控制面（不入库）
 /.agents/

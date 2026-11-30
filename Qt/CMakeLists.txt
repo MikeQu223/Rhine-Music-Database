@@ -36,9 +36,3 @@ qt_add_qml_module(
     qml/WindowChrome.qml
     qml/Scene3D.qml
     qml/Overlay.qml)
-if(ANDROID)
-    # Flutter 把 Qt 场景挂在宿主窗口上，只有 Android 产物需要内嵌入口。
-    target_sources(RhineMusicDatabase PRIVATE src/EmbeddedSceneHost.cpp src/EmbeddedSceneHost.h)
-    set_source_files_properties(qml/Embedded.qml PROPERTIES QT_RESOURCE_ALIAS Embedded.qml)
-    qt_target_qml_sources(RhineMusicDatabase QML_FILES qml/Embedded.qml)
-endif()

@@ -1,7 +1,7 @@
 # Rhine Music Panel 渲染层架构
 
-> 基线：`main` 的 `2db3352`（2026-11-16 当前工作区）。本文以当前源码为准，梳理 MetalFX、
-> Windows Vulkan/D3D12 受控呈现、Android GLES 策略、HUD 局部重绘与性能统计。
+> 本文以当前源码为准，梳理 MetalFX、Windows/Linux Vulkan/D3D12 受控呈现、
+> iOS HUD 分层与局部重绘（以及 macOS `RHINE_HUD_PARTIAL_UPLOAD` 局部上传实验）和性能统计。
 > 本文按“共同场景渲染器 + 各平台宿主”梳理当前实际运行的每条管线；Metal 只是其中一条平台路径，
 > 但会写清它从窗口到屏幕的完整链路。
 
@@ -15,7 +15,6 @@
 | Windows Vulkan               | `PresentationShell`         | Vulkan               | `ScenePostProcess`（FXAA/TAA/FSR） | `FgBackend`（仅 `RHINE_FG=on`）                         | `VulkanPresenter` 自持交换链     | 逻辑尺寸 + target DPR       |
 | Windows D3D12                | `PresentationShell`         | Direct3D 12          | `ScenePostProcess`（FXAA/TAA/FSR） | 无 FG；FSR3 超分仅在编入时可用                          | `QRhi` swapchain                 | 逻辑尺寸 + target DPR       |
 | Linux（显式开 FG）           | `PresentationShell`         | Vulkan               | `ScenePostProcess`（FXAA/TAA/FSR） | `FgBackend`（`RHINE_FG=on`）                           | `VulkanPresenter` 自持交换链     | 物理像素离屏层 + 根条目缩放 |
-| Android                      | `Main.qml` / `QQuickWindow` | Vulkan 或 OpenGLES  | `ScenePostProcess`（FXAA/TAA/FSR） | 无                                                      | Qt Quick 交换链                  | Qt Quick 内部按物理像素     |
 | 桌面默认窗口回退             | `Main.qml` / `QQuickWindow` | 当前可用 RHI 后端     | `ScenePostProcess`（FXAA/TAA/FSR） | 无（FG 只存在于受控呈现层）                             | Qt Quick 交换链                  | Qt Quick 内部按物理像素     |
 
 Windows 的 D3D12 代码默认编入（`RHINE_ENABLE_D3D12_BACKEND` 在 Windows 默认 ON），通过
@@ -31,14 +30,12 @@ Windows 的 D3D12 代码默认编入（`RHINE_ENABLE_D3D12_BACKEND` 在 Windows 
       `PresentationShell` 合成后由呈现后端上屏。
 - **运动矢量的产出方式按后端分**：
     - Linux 与 Apple：有运动消费者时颜色 pass 使用第二颜色附件（单趟 MRT），实例带 `previousModel`；
-    - Windows：独立的 `MotionPass`（D32F + RGBA16F），实例不带 `previousModel`；
-    - Android：默认没有 TAA/FSR/FG 等运动消费者，GLES 主变体跳过空闲运动工作并使用紧凑实例；
-      打开时域能力后恢复运动输入分配。
+    - Windows：独立的 `MotionPass`（D32F + RGBA16F），实例不带 `previousModel`。
 - **UI 永远不参与插值**：两种宿主都只对 3D 层做 FG；UI 在合成阶段按显示帧率叠加。
 - **后处理二选一**：Apple 用 MetalFX（时域超分/MetalFX Temporal）；其他平台用 `ScenePostProcess`
   （FXAA/TAA/FSR），不会同时运行。
-- **HUD 是独立的 2D 命令流**：桌面默认窗口和受控呈现层都把它作为 UI 层叠加；Android 还会对命令流
-  求差分，只重画和重传变化区域。
+- **HUD 是独立的 2D 命令流**：桌面默认窗口和受控呈现层都把它作为 UI 层叠加；iOS 还会对命令流
+  按静/动态分层并求差分，只重画和重传变化区域。
 
 ### 0.3 启动分流
 
@@ -47,8 +44,8 @@ main.cpp
   │
   ├─ selectGraphicsBackend()
   │    macOS/iOS → Metal
-  │    Windows       → Vulkan（可用时）→ Direct3D 12（编译时）→ OpenGL
-  │    Linux/Android → Vulkan（可用时）或 OpenGL/GLES
+  │    Windows   → Vulkan（可用时）→ Direct3D 12（编译时）→ OpenGL
+  │    Linux     → Vulkan（可用时）或 OpenGL
   │
   ├─ 读取偏好/环境变量（vsync、render-scale、aa-mode、fg…）
   │
@@ -56,7 +53,6 @@ main.cpp
   │    Apple（macOS/iOS）→ 否（默认 QQuickWindow，MetalFX 在窗口内完成）
   │    Windows→ 是（原生窗口 + Vulkan/D3D12 呈现层；RHINE_FG_LAYER=off 可强制默认）
   │    Linux  → 仅 RHINE_FG=on 或 RHINE_FG_LAYER=on 时是
-  │    Android→ 否（全屏 Activity，不创建第二窗口）
   │
   ├─ 是 → PresentationShell::start()
   │        ├─ 自建 QWindow + QRhi + 交换链
@@ -82,7 +78,6 @@ main.cpp
 | macOS / iOS | Metal；`RHINE_GRAPHICS` 只接受 `metal`/`auto`，其他值会告警并忽略                                      | 无（Qt 平台只提供 Metal）          |
 | Windows     | `QSG_RHI_BACKEND` → 本次 `RHINE_GRAPHICS` → 保存的 `panel/graphics-backend`                            | Vulkan → Direct3D 12（编译时）→ OpenGL |
 | Linux       | `QSG_RHI_BACKEND` → 本次 `RHINE_GRAPHICS` → 保存的 `panel/graphics-backend`；选卡在启动前落厂商变量    | Vulkan → OpenGL                     |
-| Android     | 与 Linux 相同的显式/保存优先级；Android 的 OpenGL 由 QRhi 映射为 GLES                                  | Vulkan → OpenGLES                   |
 
 Windows 的 `RHINE_ENABLE_D3D12_BACKEND` 默认 ON；关闭该选项后默认链变为 Vulkan → OpenGL。显式无效值
 （例如已移除的 `d3d11`）会被忽略并继续默认选择，不会交给 Qt 平台默认重新选回 D3D11。
@@ -109,7 +104,7 @@ Windows 的 `RHINE_ENABLE_D3D12_BACKEND` 默认 ON；关闭该选项后默认链
 | 帧生成        | `fg`                            | `RHINE_FG`                                  | Apple 由设置页/偏好驱动，显式环境变量优先；Windows/Linux 仍以环境变量为排障入口 |
 
 非 Apple 的抗锯齿档位为 `off`、`fxaa`、`ssaa`、`msaa`、`taa`、`fsr`；旧的 `fsr1`/`fsr3` 配置会归一化为
-`fsr`。Android 未单独设置 `render-scale` 时默认 75%，桌面和 iOS 默认 100%。
+`fsr`。各平台 `render-scale` 默认值均为 100%。
 
 只有 Apple 的设置页显示帧生成项。Windows/Linux 不显示该项，旧的 `panel/fg` 偏好不会生效，只能通过
 启动时 `RHINE_FG` 排障；Apple 的 `panel/fg` 可以在运行期切换。
@@ -127,7 +122,6 @@ Windows 的 `RHINE_ENABLE_D3D12_BACKEND` 默认 ON；关闭该选项后默认链
 | Apple（macOS/iOS） | 固定 false：默认窗口内完成 MetalFX 补帧，不接管窗口                                                                |
 | Windows            | `!test && !--capture && !RHINE_FG_LAYER=off && 原生窗口系统 && supportsBackend(activeBackend)`                     |
 | Linux              | Windows 条件再加 `(RHINE_FG=on || RHINE_FG_LAYER=on)`；默认只有 Vulkan 受控呈现可被选择                            |
-| Android            | 固定 false：全屏 Activity 没有第二窗口，受控呈现和桌面 FG 入口整体不可用                                            |
 
 `supportsBackend()` 当前识别 Metal、Vulkan 和 Windows D3D12；OpenGL 不进入受控呈现。Windows 只要
 Vulkan 或 D3D12 可用就会走 `PresentationShell`，即使 `RHINE_FG` 为 off；此时它仍负责两层离屏渲染与
@@ -136,7 +130,7 @@ Vulkan 或 D3D12 可用就会走 `PresentationShell`，即使 `RHINE_FG` 为 off
 ### 1.4 默认窗口与回退
 
 - 默认路径：`engine.loadFromModule("RhineMusic", "Main")`，随后 `window->setGraphicsConfiguration()`
-  开启时间戳查询、设置管线缓存（Windows），并注册 `sceneGraphInvalidated` 资源账本。OpenGL、Android
+  开启时间戳查询、设置管线缓存（Windows），并注册 `sceneGraphInvalidated` 资源账本。OpenGL
   以及显式关闭受控呈现时走这条路径。
 - 受控路径：`PresentationShell::start()` 在交换链、离屏 QML 或后端初始化失败时回退默认窗口，
   并把原因写入 `RhineFg::publishInactive()`。FG 上下文不可用不会导致 `start()` 失败；此时呈现层
@@ -181,7 +175,7 @@ MetalFX 时域和补帧都要求 `supersample × renderPercent ≤ 100`（即不
 | ----------------------------------- | ------- | ---------------------------------- | ------------------------------------- |
 | `color`                             | render  | RGBA16F；MSAA 时多重采样 + resolve | 唯一场景颜色                          |
 | `depth`                             | render  | D32F，与 color 同采样数            | 深度测试、时域/插帧输入               |
-| `motionVectors`（Linux/Apple/Android 启用时） | render | RGBA16F，单采样                    | 颜色 pass 第二附件，MRT 写速度        |
+| `motionVectors`（Linux/Apple 启用时） | render | RGBA16F，单采样                    | 颜色 pass 第二附件，MRT 写速度        |
 | `target`                            | display | RGBA8                              | 仅离线 `renderReference()` 的读回目标 |
 | `ScenePostProcess::m_input`         | render  | FSR 时 RGBA16F，否则 RGBA8         | 非 Apple 后处理输入                   |
 | `ScenePostProcess::m_output`        | display | RGBA16F                            | FSR 升采样输出                        |
@@ -231,10 +225,10 @@ flags（材质类型/side/subdued/floor）, darkColor, emission
 | 8    | 唱片盘体/中心环                    |
 | 9    | 光学薄膜/玻璃                      |
 
-全局 UBO `Globals`：**Linux/Apple/Android 848 字节，Windows 720 字节**；`Instance`：**Linux/Apple
-144 字节，Windows 80 字节**。`Globals` 的差值来自 Linux/Apple/Android 尾部的
+全局 UBO `Globals`：**Linux/Apple 848 字节，Windows 720 字节**；`Instance`：**Linux/Apple
+144 字节，Windows 80 字节**。`Globals` 的差值来自 Linux/Apple 尾部的
 `previousViewProjection`/`currentViewProjection` 两个矩阵；`Instance` 的差值来自 `previousModel`。
-顶点 32 字节（位置、法线、UV）。关闭运动矢量后，Apple 和 Android GLES 默认路径会使用 80 字节紧凑实例。
+顶点 32 字节（位置、法线、UV）。关闭运动矢量后，Apple 和 Linux 无运动消费者路径可使用 80 字节紧凑实例。
 
 ### 2.4 绘制列表与批次
 
@@ -253,16 +247,12 @@ flags（材质类型/side/subdued/floor）, darkColor, emission
 
 | 策略                                       | 默认               | 作用                                                     |
 | ------------------------------------------ | ------------------ | -------------------------------------------------------- |
-| 实例池 `RHINE_VK_INSTANCE_ARENA`           | 开                 | Vulkan/Metal 以及 Android GLES 共用一张 Dynamic VertexBuffer，按偏移切片 |
+| 实例池 `RHINE_VK_INSTANCE_ARENA`           | 开                 | Vulkan/Metal 共用一张 Dynamic VertexBuffer，按偏移切片 |
 | 材质 UBO arena `RHINE_VK_UNIFORM_ARENA`    | 关                 | 材质槽 + 动态偏移，复用 SRB（Vulkan 实验）               |
 | 直接写 arena `RHINE_VK_DIRECT_WRITE`       | 关                 | `beginFullDynamicBufferUpdateForCurrentFrame()` 整块直写 |
 | 布局复用 `RHINE_VK_LAYOUT_ONLY_PIPELINES`  | 关                 | arena 换 buffer 不重建 pipeline                          |
-| 紧凑实例 `RHINE_VK_COMPACT_INSTANCES`      | Apple 自动、Android 默认 | 无运动矢量消费者时用 80 字节实例                         |
-| 深度不保留 `RHINE_VK_DISCARD_UNUSED_DEPTH` | Android 默认、其他关 | 无消费者时 `DoNotStore` 深度                             |
-| 跳过空闲运动 `RHINE_VK_SKIP_IDLE_MOTION`   | Android 默认、其他关 | Android 无 TAA/FSR/FG 消费者时跳过未读的 VP/运动发布     |
-| 常量差分 `RHINE_VK_DIFF_GLOBALS`           | Android 默认、其他关 | GLES 下 Globals 字节未变时跳过动态 UBO 镜像上传           |
-
-Android 的默认值集中在 `AndroidRenderPolicy.h`；`RHINE_ANDROID_RENDER_TUNING=0` 可一次性退回旧默认。
+| 紧凑实例 `RHINE_VK_COMPACT_INSTANCES`      | Apple 自动         | 无运动矢量消费者时用 80 字节实例                         |
+| 深度不保留 `RHINE_VK_DISCARD_UNUSED_DEPTH` | 关                 | 无消费者时 `DoNotStore` 深度                             |
 
 ### 2.5 Pass 顺序
 
@@ -272,7 +262,6 @@ resize / ScenePostProcess::prepare（非 Apple）
   → 颜色 pass：清背景 → 不透明 → 透明
        Linux/Apple：有运动消费者时同一 pass 的第二颜色附件写运动矢量（MRT）
        Windows：颜色 pass 不写运动，之后再跑 MotionPass（D3D12 同）
-       Android：默认无时域消费者，跳过运动输出；启用后恢复相应资源
   → Apple：MetalFX Temporal（可选）→ finalFragment（ACES、九点柔化、纸张/暗角背景）
   → 非 Apple：finalFragment → ScenePostProcess::resolve（FXAA/TAA/FSR）
   → 目标纹理（默认窗口 / 离屏层 / 读回目标）
@@ -282,7 +271,7 @@ resize / ScenePostProcess::prepare（非 Apple）
 - 没有独立的阴影、法线、AO、景深或玻璃抓屏 pass；这些由烘焙图集和材质着色器承担。
 - 桌面 Linux/Apple 的 MRT 变体由 `RHINE_SINGLE_PASS_MOTION` 烘焙；Apple 另加
   `RHINE_METAL_MOTION`，`opticalGeometry.vert` 读 `previousModel0..3`，`opticalSurface.frag` 在
-  location 1 写速度。Android 的 300es 主变体不启用该运动尾段，默认走 80 字节紧凑实例。
+  location 1 写速度；无运动消费者时切换至 `Qt/shaders/compact/` 的 80 字节紧凑实例变体。
 - Windows 的 `MotionPass` 使用独立 D32F/RGBA16F 目标，按实例 id/平移列配对上一帧矩阵；
   相机/实例都静止时跳过静态 draw 的栅格化。
 - Linux 另有 `RHINE_WARP_PROBE=1` 的重投影探针，只用于肉眼判断拉丝/残影，不是生产插值路径。
@@ -303,8 +292,7 @@ resize / ScenePostProcess::prepare（非 Apple）
 
 - macOS/iOS：`publishMotionInputs()` 写入 `Engine::metalFxInputs`（渲染线程与 GUI 线程共享的快照），
   由默认窗口的 `MetalFramePresentation` 读取；
-- Windows/Linux：写入进程级 `RhineFg::FrameInputs`，由呈现层读取；Android 默认没有 FG 消费者，
-  `androidSkipIdleMotionWork()` 会跳过未读的 VP/运动发布，只有打开时域能力时才恢复。
+- Windows/Linux：写入进程级 `RhineFg::FrameInputs`，由呈现层读取。
 - `serial` 每发布一次 +1，呈现层据此判断输入是否新鲜，避免对同一场景重复插值。
 - `m_fgAvailable` 只表示当前后端能建立 `FgBackend`，不等于用户要求插值：Windows Vulkan 在
   `RHINE_FG=off` 时仍可能开启帧输入 tap，`requested()` 为假时不会执行光流和插值。
@@ -315,27 +303,26 @@ resize / ScenePostProcess::prepare（非 Apple）
 - 封面/标签上限 32 个 key、64 MiB；封面最大 1024²，带完整 mip 链。
 - 封面合成与 mip 生成在工作线程 `CoverPrepareTask` 中完成：默认同时 4 个在途、最多 16 条成品排队、
   每帧上传预算 8 MiB（`RHINE_TEXTURE_UPLOAD_BUDGET_MB`）。预处理失败改走同步路径。
-- 冷纹理准入 `MusicTextureAdmission`：焦点 key 稳定平台默认时间后才创建标签/封面纹理；Android 为
-  500ms，其它平台为 100ms（`RHINE_TEXTURE_ADMISSION_MS` 可覆盖）。快速滚动时不给每个路过条目建 GPU 资源。
+- 冷纹理准入 `MusicTextureAdmission`：焦点 key 稳定 100ms 后才创建标签/封面纹理
+  （`RHINE_TEXTURE_ADMISSION_MS` 可覆盖）。快速滚动时不给每个路过条目建 GPU 资源。
 - `renderReference()` 强制同步封面，保证离线截图与实时路径一致。
 
-### 2.9 HUD 命令流与 Android 局部重绘
+### 2.9 HUD 命令流、iOS 分层局部重绘与 macOS 局部上传实验
 
 HUD 是 `QQuickPaintedItem` 绘制的独立命令流，不是 3D 场景的一部分。桌面默认窗口由 Qt Quick 合成 HUD；
 受控呈现层把 HUD 画到 `Overlay.qml` 的 RGBA8 离屏层，再在插值之后叠加。HUD 不参与 FG，避免文字重影。
 
-- Android 从 `RHINE_HUD_DIRTY_RECT` 默认开启局部重绘：`Engine` 比较前后两份命令流的公共前缀/后缀，
-  用 `HudDirtyRect` 估计改动段的保守包围盒，再按舞台 1080 高坐标系映射到画布。
+- iOS 默认开启 HUD 静/动态双层缓存（`HudLayers.h`、`RHINE_HUD_LAYERED`）与局部重绘（`RHINE_HUD_DIRTY_RECT`）：
+  `Engine` 比较前后两份命令流的公共前缀/后缀，用 `HudDirtyRect` 估计改动段的保守包围盒，再按舞台 1080 高坐标系映射到画布。
 - 出现换页、详情过渡、封面到齐、`translate/scale/rotate`、未知命令或 save/restore 不平衡时，强制整窗重绘；
   抗锯齿外溢统一向外扩 2 像素。脏区超过画布 92% 也回退整窗。
-- `HudUploadTexture` 只上传 `dirty` 子矩形；整窗默认画布在 2880×1800 下约 20.7 MB，局部路径可显著降低
-  每帧透明清屏和纹理写带宽。`RHINE_HUD_TEXTURE_SCALE=50..100` 可作为整窗重绘的额外像素档位。
-- 局部重绘仍执行完整命令流，但 `RHINE_HUD_CULL` 会在 Android 按命令包围盒跳过裁剪区外内容；无法定位的
+- `HudUploadTexture` 只上传 `dirty` 子矩形，减少每帧透明清屏和纹理写带宽。
+  `RHINE_HUD_TEXTURE_SCALE=50..100` 可作为整窗重绘的额外像素档位。
+- 局部重绘仍执行完整命令流，但 `RHINE_HUD_CULL` 会在 iOS 按命令包围盒跳过裁剪区外内容；无法定位的
   命令照画，宁可多画不漏画。
 - macOS 的 `RHINE_HUD_PARTIAL_UPLOAD=1` 是排障候选，只在 Metal 上替换上传策略；默认仍走 Qt 的
   `QQuickPaintedItem` 节点。
-- Android 性能 JSON 额外记录 `hudDirtyPercent`、`hudCullPercent`、`hudPaints` 与
-  `stepSceneSampleMs` / `stepObserveMs` / `stepHudDrawMs`，用于验证局部重绘是否真的减少了像素和命令成本。
+- iOS 性能 JSON 额外记录 `hudDirtyPercent`、`hudCullPercent`、`hudPaints`，用于验证局部重绘是否真的减少了像素和命令成本。
 
 ## 3. 管线 A：Apple 默认 QQuickWindow（macOS / iOS，Metal）
 
@@ -439,7 +426,7 @@ Engine::frame()/drawBuffers()
 
 - iOS 与 macOS 共用第 3 节的默认窗口管线：同一个 `RhiScene`、MetalFX 时域、`MetalFramePresentation`
   和 Qt Quick 合成；`main.cpp` 的 `fgCandidate` 对 `Q_OS_DARWIN` 固定 false，iOS 不再启动呈现层。
-- iOS 的差异只在窗口/资源/输入层：`configureIOSWindow`、资源目录 `RhineAssets`、`IOSInput.qml`、
+- iOS 的差异只在窗口/资源/输入层：`configureIOSWindow`、资源目录 `RhineAssets`、`TouchInput.qml`、
   安全区与方向；这些不改变渲染 pass、尺寸或 FG 时序。
 - 高 DPI 由 Qt Quick 处理，与 macOS 相同；第 3 节的尺寸、AA、FG、设置页和性能面板逻辑对 iOS 同样生效。
 - `PresentationShell`、`SceneLayerHost`、`RhiPresentationBackend` 和 iOS 启动探针代码仍然保留，
@@ -499,25 +486,6 @@ Engine::frame()/drawBuffers()
 - `QQuickWindow` + `RhiScene`：Vulkan 走 MRT 运动矢量与 `ScenePostProcess`；OpenGL 回退到
   `surfaceNoMrt` 兼容管线，时域/运动相关模式受后端能力限制。
 - 没有 FG；内容帧率通常高于呈现层接管模式。
-
-### 6.3 Android / GLES 策略
-
-Android 与桌面 Linux 共享 `main.cpp` 的后端选择顺序，但实际图形后端通常是 `QRhi::OpenGLES2`
-（GLES 3.0），且没有桌面受控呈现层：
-
-- 默认优先 Vulkan，探测失败或用户显式选择时使用 GLES/OpenGL；`RHINE_GRAPHICS`、`QSG_RHI_BACKEND`
-  与设置页偏好的优先级同桌面 Linux。Android 的 `render-scale` 默认值为 75%，可用
-  `RHINE_ANDROID_RENDER_SCALE=50..100` 或设置页覆盖。
-- `AndroidRenderPolicy.h` 把移动端默认值集中管理：GLES 实例池、紧凑实例、跳过空闲运动、
-  Globals 差分上传和深度不保留默认开启；`RHINE_ANDROID_RENDER_TUNING=0` 可整体回退旧默认。
-  显式设置的 `RHINE_VK_INSTANCE_ARENA`、`RHINE_VK_COMPACT_INSTANCES`、`RHINE_VK_SKIP_IDLE_MOTION`、
-  `RHINE_VK_DIFF_GLOBALS` 和 `RHINE_VK_DISCARD_UNUSED_DEPTH` 仍优先。
-- 冷纹理准入延迟在 Android 为 500ms，其它平台为 100ms；手指停稳后按标签/封面各最多 2 张/帧补齐，
-  避免 fling 期间为路过条目创建资源和产生 GUI 尖峰。
-- GLES 表面图集保留 ETC2 RGB8 代码路径，但当前手写 ETC2 编码器已知输出错误，默认不启用；
-  实际走 RGBA8。只有同时设置 `RHINE_BAKE_ETC2=1` 与 `RHINE_SURFACE_ETC2=1` 才进入该实验路径。
-- HUD 的脏区重绘、子矩形上传与命令相交预筛见第 2.9 节；Android 不创建 `PresentationShell`，也没有
-  `FgBackend`。
 
 ## 7. 抗锯齿、超分与 MetalFX
 
@@ -630,9 +598,6 @@ D3D12 上不会因为该变量创建 `FgBackend`。
   额外按版本号推进置脏，但信号和周期兜底仍然生效。
 - Windows 的 Vulkan/D3D12 受控呈现由引擎步进驱动，因异步模型/纹理上传完成不一定伴随
   `sceneUpdated`，不能只依赖脏标记。
-- Android 在 HUD 帧已发布但尚未被渲染线程消费时，Engine 会让出 GUI 事件循环，避免 0/1ms 的
-  高密度定时器饿死 Qt Quick 的 render sync；HUD 消费位另有 2 秒 failsafe，呈现泵在窗口暂时不可见时
-  每 100ms 轮询恢复。
 
 ### 9.2 性能与资源计数
 
@@ -641,8 +606,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
   单帧绑定数、单帧封面上传数、每千帧封面重传率与资源预算。
 - `FrameProfiler`/性能面板读取 `RhineFg::Stats` 与 `Engine` 资源账本；默认窗口的 FG 数据由
   `Engine::publishFrameGenerationStats()` 转交，呈现层由自身 `publishStats()` 写入。
-- Android 额外记录 HUD 局部重绘账本：`hudPaints`、`hudDirtyPercent`、`hudCullPercent`，以及
-  `stepSceneSampleMs`、`stepObserveMs`、`stepHudDrawMs`；这些字段进入诊断 JSON，不依赖设备日志。
+- iOS 额外记录 HUD 局部重绘账本：`hudPaints`、`hudDirtyPercent`、`hudCullPercent`；这些字段进入诊断 JSON，不依赖设备日志。
 - `*Peak` 是最近 240 个渲染帧的滚动峰值而不是 lifetime 峰值；`*PeakFrame` 与 `renderFrames` 使用同一
   帧号。`frameBindings`/`frameCoverUploads` 是单帧值，`coverRetransmitPerKFrame` 是每千帧重传次数。
 - 常用诊断：
@@ -657,8 +621,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 | `RHINE_VK_RESOURCE_PROBE` / `RHINE_MEMORY_PROBE` / `RHINE_TEXTURE_PROBE` / `RHINE_MOTION_PROBE`          | Vulkan 资源、内存、纹理准入、运动矢量配对       |
 | `RHINE_DEBUG_FSR` / `RHINE_DEBUG_GPU` / `RHINE_DEBUG_DRAWS` / `RHINE_DEBUG_TINT` / `RHINE_DEBUG_ATLAS`   | 各专项调试                                      |
 | `RHINE_DRAW_PROBE` / `RHINE_GPU_PROBE` / `RHINE_KEY_PROBE` / `RHINE_HUD_SKIP_PAINT` / `RHINE_POST_REUSE` | 绘制/HUD/后处理探针                             |
-| `RHINE_HUD_DIRTY_RECT` / `RHINE_HUD_CULL` / `RHINE_HUD_TEXTURE_SCALE`                                   | Android HUD 脏区、命令预筛与纹理分辨率          |
-| `RHINE_ANDROID_RENDER_TUNING` / `RHINE_ANDROID_RENDER_SCALE`                                           | Android GLES 默认策略总开关与渲染倍率           |
+| `RHINE_HUD_LAYERED` / `RHINE_HUD_DIRTY_RECT` / `RHINE_HUD_CULL` / `RHINE_HUD_TEXTURE_SCALE`             | iOS HUD 静/动态分层、脏区、命令预筛与纹理分辨率 |
 | `RHINE_PRESENT_CONTENT_ONLY` / `RHINE_PRESENT_ALWAYS`                                                   | Linux 内容代次与上屏节流对照                    |
 | `RHINE_WARP_PROBE` / `RHINE_WARP_SHOW`                                                                   | Linux 重投影探针                                |
 | `RHINE_FG_DEBUG` / `RHINE_FG_SWAP_IMAGES` / `RHINE_RESOURCE_BUDGET_MB`                                   | FG 呈现与资源预算                               |
@@ -692,8 +655,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 3. **FSR3 计算路径按后端**：D3D12 在编入 FidelityFX DX12 时默认可创建 FSR3 上下文；Vulkan 因
    Intel ANV 实测崩溃默认走 FSR1，只有 `RHINE_FSR3_FFX=1` 才尝试 FFX 计算。
 4. **运动矢量按后端**：桌面 Linux/Apple 有消费者时使用单趟 MRT（实例 144 字节，带
-   `previousModel`）；Windows 使用 `MotionPass`（实例 80 字节）；Android 默认无消费者时跳过运动尾部
-   并使用紧凑实例。有 motion/TAA/FSR/FG/warp 消费者时不能裁掉第二附件或历史矩阵。
+   `previousModel`）；Windows 使用 `MotionPass`（实例 80 字节）。有 motion/TAA/FSR/FG/warp 消费者时不能裁掉第二附件或历史矩阵。
 5. **共享 QRhi**：呈现层的两个离屏层、FG 宿主和呈现器必须同一设备；`SceneLayerHost::start()` 会校验。
 6. **UI 不参与插值**：插值只作用于 3D 层，UI 在合成阶段按显示帧率叠加。
 7. **高 DPI 不统一**：Linux 呈现层物理像素 + 根条目缩放；Windows 呈现层逻辑尺寸 + target DPR；
@@ -758,15 +720,14 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 | `Qt/src/render/RenderConfiguration.h`                                                 | Apple 每 Engine 的渲染设置、能力与遥测                                  |
 | `Qt/src/render/RenderPolicy.h` / `FramePacingPolicy.h`                                | GPU 计时、时间戳、节拍纯逻辑                                            |
 | `Qt/src/render/MusicTextureAdmission.h` / `CoverPrepBudget.h`                         | 冷纹理准入与封面预处理预算                                              |
-| `Qt/src/render/AndroidRenderPolicy.h`                                                 | Android GLES 默认渲染策略与可回退开关                                   |
 | `Qt/src/render/FrameGenerationHistory.h`                                              | 移动端插帧场景隔离与重置判据                                            |
-| `Qt/src/render/HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h`             | HUD 命令差分、子矩形上传与性能账本                                      |
+| `Qt/src/render/HudLayers.h` / `HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h` | iOS HUD 分层、命令差分、子矩形上传与性能账本（`HudUploadTexture.h` 亦用于 macOS `RHINE_HUD_PARTIAL_UPLOAD=1` 实验） |
 | `Qt/src/render/SceneSyncCache.h` / `MaterialSlotKey.h`                                | 同步签名与材质槽键                                                      |
 | `Qt/src/render/SceneResources.h` / `VulkanResourcePolicy.h` / `VulkanResourceProbe.h` | 资源所有权、arena/池化策略与探针                                        |
 | `Qt/src/render/FrameGenerator.h`                                                      | 原生插帧算法契约                                                        |
 | `Qt/src/SettingsSchema.cpp` / `NativeHudSettings.cpp` / `NativeHudController.cpp`     | 设置页帧生成行、偏好写入与运行期切换                                    |
-| `Qt/src/FrameProfiler.cpp`                                                            | 性能面板与 CSV（含 FG、HUD 脏区和 step 分段统计）                        |
-| `Qt/src/Hud.cpp`                                                                      | HUD 命令绘制、Android 脏区调度、子矩形纹理上传与消费位                  |
+| `Qt/src/FrameProfiler.cpp`                                                            | 性能面板与 CSV（含 FG 与 iOS HUD 脏区统计）                             |
+| `Qt/src/Hud.cpp`                                                                      | HUD 命令绘制、iOS 静/动态分层、脏区调度与子矩形纹理上传                 |
 | `Qt/src/Glyphs.{h,cpp}` / `DiscGeometry.{h,cpp}`                                      | 文字图集与唱片环带网格                                                  |
 | `Qt/qml/Main.qml` / `Scene3D.qml` / `Overlay.qml`                                     | 默认窗口与两层边界                                                      |
 | `Qt/shaders/**`                                                                       | 场景材质、最终合成、后处理、超分、运动、MetalFX 与呈现合成              |

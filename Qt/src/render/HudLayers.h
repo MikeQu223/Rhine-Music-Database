@@ -12,11 +12,11 @@ namespace RhineRender {
  * HUD 分层：把一条命令流切成「静态前缀」与「动态后缀」，各自一张纹理、两个节点合成。
  *
  * 为什么可以拆：HUD 的全部绘制命令都是 source-over（`Glyphs::renderCommands` 里没有
- * 破坏性合成，Android 上的 `right-mask` 也是渐变 fillRect），而 source-over 可结合：
+ * 破坏性合成，`right-mask` 也是渐变 fillRect），而 source-over 可结合：
  * `(D over S) over B == D over (S over B)`。所以把前缀画进静态纹理、后缀画进动态纹理，
  * 再按「静态在前、动态在后」合成，与在单张画布上顺序画完再合成是同一套混合运算。
  * 唯一的差别是 GPU 混合多了一道 8 位舍入（只有半透明边缘可能出现 ±1/255），
- * 每个像素的来源与绘制顺序都不是估的——见 docs/ANDROID.md §4.4「分层实现」。
+ * 每个像素的来源与绘制顺序都不是估的。
  *
  * 切分点的前提（不满足就不分层，退回单层）：
  *   - 落在一个完整作用域边界上：前缀里 save/restore 平衡、alpha 收敛回 1；

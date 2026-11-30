@@ -16,7 +16,7 @@ class Hud : public QQuickPaintedItem {
   signals:
     void engineChanged();
 
-#if defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)
+#ifdef Q_OS_DARWIN
   protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) override;
 #endif
@@ -28,7 +28,7 @@ class Hud : public QQuickPaintedItem {
     /// HUD 命令流变化后显式请求窗口出帧（见 Hud.cpp：item 标脏不等于有呈现帧）。
     void requestWindowFrame();
     Engine *m_engine = nullptr;
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_IOS
     /// 待重绘区域（item 逻辑坐标）。分层后动态层用 m_pendingDirty、静态层用
     /// m_pendingStatic；对应的 *Full 为假且待绘区域为空时表示这一层不用画。
     QRectF m_pendingDirty;

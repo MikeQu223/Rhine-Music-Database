@@ -9,8 +9,8 @@ using BridgeProcess = QProcess;
 #include <QObject>
 #include <functional>
 
-// 移动端没有可执行文件可以 fork：Node 以常驻运行时（iOS 为 NodeMobile.framework，
-// Android 为 libnode.so）编进进程，Worker 按会话创建、销毁，不共享模块与环境变量。
+// 移动端没有可执行文件可以 fork：Node 以常驻运行时（iOS 为 NodeMobile.framework）
+// 编进进程，Worker 按会话创建、销毁，不共享模块与环境变量。
 class BridgeProcess : public QObject {
     Q_OBJECT
   public:

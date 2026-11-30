@@ -2,10 +2,6 @@
 #include "NativeApplication.h"
 #include "MobileTarget.h"
 #include "render/HotPathProbe.h"
-#if defined(Q_OS_ANDROID)
-#include "EmbeddedSceneHost.h"
-#include "render/HudPaintStats.h"
-#endif
 #include "AppStorage.h"
 #include <QFile>
 #include <QGuiApplication>
@@ -53,9 +49,6 @@ void NativeApplication::playViewerTransition(bool wasVisible) {
     }
 }
 
-// 与 RhineMediaService.ACTION_SEEK 对应；会话回调的动作串形如 rhine.media.SEEK:<毫秒>。
-constexpr char kSeekActionPrefix[] = "rhine.media.SEEK:";
-
 /** 建立原生音乐、HUD、场景的值接口；所有异步失效统一唤醒 Qt 帧调度。 */
 NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *scene, QJsonObject content,
                                      QObject *parent)
@@ -90,16 +83,6 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
     connect(&music, &MusicLibrary::musicClearRequested, this, [scene]() { scene->musicClear(); });
 }
 void NativeApplication::initialize() {
-#if defined(Q_OS_ANDROID)
-    if (m_host->renderOnly) {
-        // 内嵌场景用暗色衬托 Flutter HUD 的浅色文字。播放和账号初始化由 Flutter 完成。
-        hud.dark = true;
-        m_scene->theme(hud.dark);
-        m_scene->reduced(hud.reduced);
-        m_scene->setMode("archive");
-        return;
-    }
-#endif
     m_scene->theme(hud.dark);
     m_scene->reduced(hud.reduced);
     const auto startupPreference = m_host->preference("startup-animation");
@@ -159,13 +142,7 @@ static int nacFrames = 0;
 #endif
 QJsonObject NativeApplication::step(double time, double width, bool reuseScene) {
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-#if defined(Q_OS_ANDROID)
-    // Android 上无条件计时：设备设不了 RHINE_STEP_PROBE，而切歌动画的瓶颈就落在这几段里。
-    // 三段各一次 nsecsElapsed，开销可忽略；数字走性能 JSON 的 step*Ms 字段。
-    const bool nacProbe = false;
-#else
     const bool nacProbe = qEnvironmentVariableIntValue("RHINE_STEP_PROBE") == 1;
-#endif
     QElapsedTimer nacTimer;
     nacTimer.start();
 #endif
@@ -195,15 +172,6 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
     const double nacDrawMs = double(nacDrawClock.nsecsElapsed()) / 1e6;
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
     RhineRender::hotPathWindow().frames.fetch_add(1);
-#if defined(Q_OS_ANDROID)
-    {
-        auto &phase = RhineRender::stepPhaseStats();
-        phase.count.fetch_add(1, std::memory_order_relaxed);
-        phase.sceneSampleNs.fetch_add(quint64(nacSampleMs * 1e6), std::memory_order_relaxed);
-        phase.observeNs.fetch_add(quint64((nacObserveEnd - nacSampleMs) * 1e6), std::memory_order_relaxed);
-        phase.hudDrawNs.fetch_add(quint64(nacDrawMs * 1e6), std::memory_order_relaxed);
-    }
-#endif
 
     // 返回对象的构建会把 hud.commands 等大对象整份拷进新 QJsonObject，单独计时。
     QJsonObject nacResult{{"commands", hud.commands},
@@ -211,19 +179,6 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
                           {"state", hud.state()},
                           {"current", music.current},
                           {"cover", music.coverImage}};
-#if defined(Q_OS_ANDROID)
-    if (m_host->renderOnly) {
-        // 内嵌 render-only：Qt 侧不持有曲库/播放器，`music.current` 与 `music.coverImage`
-        // 永远是空的。渲染需要的「当前选中」由 Flutter 投影过来（读的是 Flutter 选中的
-        // 那一首，不是 playingTrack）；没有选中时投影为空 → Engine 拿到空 cover 会清旧图。
-        // 这条赋值只影响渲染取图：它不写曲库、不建播放器、不进 mediaControl。
-        const QJsonObject projected = RhineEmbedded::projectedCurrent();
-        if (!projected.isEmpty()) {
-            nacResult["current"] = projected;
-        }
-        nacResult["cover"] = RhineEmbedded::projectedCover();
-    }
-#endif
     if (nacProbe) {
         const double nacTotal = double(nacTimer.nsecsElapsed()) / 1e6;
         const double nacObserveMs = nacObserveEnd - nacSampleMs;
@@ -276,12 +231,6 @@ void NativeApplication::mediaAction(QString action) {
         music.player.setPaused(action == "pause");
     } else if (action == "next" || action == "prev") {
         music.player.next(action == "next" ? 1 : -1);
-    } else if (action.startsWith(kSeekActionPrefix)) {
-        const auto position = action.mid(int(sizeof(kSeekActionPrefix) - 1)).toDouble();
-        const auto duration = music.player.state["duration"].toDouble();
-        if (duration > 0) {
-            music.player.seek(qBound(0.0, position / duration, 1.0));
-        }
     } else {
         hud.action("player:" + action);
     }

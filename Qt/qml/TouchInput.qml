@@ -30,12 +30,12 @@ Item {
         return pixels / Math.max(0.0001, root.stage.stageScale * unit);
     }
 
-    // Android 全程接管；iOS 非紧凑布局仍由这里处理弹层与详情。
-    // 紧凑布局交给下面的原 IOSInput 手势，避免同一拖动触发两次滚轮。
+    // 非紧凑布局下处理触摸滚动：iOS 只在弹层与详情里接管，桌面触屏全程接管。
+    // 紧凑布局交给下面的专用手势，避免同一拖动触发两次滚轮。
     DragHandler {
         target: null
         acceptedDevices: PointerDevice.TouchScreen
-        enabled: (root.stage.ios ? (!!root.backend.state.modal || root.backend.state.mode === "detail") : (root.stage.android || !root.stage.compactLayout)) && !root.backend.state.viewer && !(root.stage.ios && root.stage.compactLayout) && !(root.stage.compactLayout && root.backend.state.modal === "discover")
+        enabled: (root.stage.ios ? (!!root.backend.state.modal || root.backend.state.mode === "detail") : !root.stage.compactLayout) && !root.backend.state.viewer && !(root.stage.ios && root.stage.compactLayout) && !(root.stage.compactLayout && root.backend.state.modal === "discover")
         xAxis.enabled: false
         property real previousY: 0
         onActiveChanged: previousY = 0
@@ -48,13 +48,13 @@ Item {
         }
     }
 
-    // 以下为原 IOSInput.qml 的紧凑布局手势，只在非 Android 的紧凑布局下启用。
+    // 紧凑布局手势（原 IOSInput.qml）。
 
     // 触摸拖动：弹窗与歌曲详情整页滚动，资料库主界面只有列表区域响应。
     DragHandler {
         target: null
         acceptedDevices: PointerDevice.TouchScreen
-        enabled: root.stage.compactLayout && !root.stage.android && !(root.stage.compactLayout && root.backend.state.lyricsMode && !root.backend.state.modal) && root.backend.state.modal !== "discover" && (!!root.backend.state.modal || root.backend.state.mode === "detail")
+        enabled: root.stage.compactLayout && !(root.stage.compactLayout && root.backend.state.lyricsMode && !root.backend.state.modal) && root.backend.state.modal !== "discover" && (!!root.backend.state.modal || root.backend.state.mode === "detail")
         xAxis.enabled: false
         property real previousY: 0
         onActiveChanged: previousY = 0
@@ -176,7 +176,7 @@ Item {
 
     // 场景和列表各自接收从本区域开始的拖动，跨区后不切换手势所有者。
     Item {
-        visible: !root.stage.android && root.stage.compactLayout && root.backend.state.mode === "archive" && !root.backend.state.modal
+        visible: root.stage.compactLayout && root.backend.state.mode === "archive" && !root.backend.state.modal
         width: root.stage.width
         height: (root.backend.state.archiveListY || 0) * root.stage.stageScale
 
@@ -198,7 +198,7 @@ Item {
 
     // 使用一个稳定的输入面覆盖整个列表，条目重绘不会打断按压或误触其他栏目。
     MouseArea {
-        visible: !root.stage.android && root.stage.compactLayout && root.backend.state.mode === "archive" && !root.backend.state.modal
+        visible: root.stage.compactLayout && root.backend.state.mode === "archive" && !root.backend.state.modal
         x: 0
         y: (root.backend.state.archiveListY || 0) * root.stage.stageScale
         width: root.stage.width
@@ -258,7 +258,7 @@ Item {
 
     // 歌词滚动与页头下拉各自占有手势，滚动正文不会误关闭整页。
     Item {
-        visible: !root.stage.android && root.stage.compactLayout && ((root.backend.state.lyricsMode && (root.backend.state.playerModeProgress || 0) > .001) || root.backend.state.commentsMode) && !root.backend.state.modal
+        visible: root.stage.compactLayout && ((root.backend.state.lyricsMode && (root.backend.state.playerModeProgress || 0) > .001) || root.backend.state.commentsMode) && !root.backend.state.modal
         y: (root.backend.state.lyricsContentTop || 0) * root.stage.stageScale
         width: root.width
         height: Math.max(0, ((root.backend.state.playerBounds || {}).y || 0) * root.stage.stageScale - y)
@@ -278,7 +278,7 @@ Item {
         }
     }
     MouseArea {
-        visible: !root.stage.android && root.stage.compactLayout && (root.backend.state.lyricsMode || root.backend.state.commentsMode) && !root.backend.state.modal
+        visible: root.stage.compactLayout && (root.backend.state.lyricsMode || root.backend.state.commentsMode) && !root.backend.state.modal
         y: 60 * root.stage.stageScale * (root.backend.state.compactUnit || 1)
         width: root.width
         height: 96 * root.stage.stageScale * (root.backend.state.compactUnit || 1)

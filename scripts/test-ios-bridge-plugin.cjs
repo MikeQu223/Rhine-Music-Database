@@ -62,14 +62,14 @@ test('worker 与 transport 的临时目录调用被改写', () => {
     }
 });
 
-test('Android 压缩后仍区分已改写和裸 os.tmpdir 调用', async () => {
+test('压缩后仍区分已改写和裸 os.tmpdir 调用', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-mobile-'));
     try {
         const bridge = path.join(directory, 'MusicBridge');
         const worker = path.join(bridge, 'worker.cjs');
         const outfile = path.join(directory, 'worker.cjs');
         fs.mkdirSync(bridge);
-        fs.writeFileSync(path.join(bridge, 'android-web-apis.cjs'), '');
+        fs.writeFileSync(path.join(bridge, 'ios-web-apis.cjs'), '');
         fs.writeFileSync(worker, "module.exports = require('node:os').tmpdir();\n");
         const options = {
             entryPoints: [worker],
@@ -79,7 +79,7 @@ test('Android 压缩后仍区分已改写和裸 os.tmpdir 调用', async () => {
             minifyWhitespace: true,
             minifySyntax: true,
             logLevel: 'silent',
-            plugins: [require('./mobile-bridge-plugin.cjs')('android-web-apis.cjs')],
+            plugins: [require('./mobile-bridge-plugin.cjs')('ios-web-apis.cjs')],
         };
         await esbuild.build(options);
         assert.match(fs.readFileSync(outfile, 'utf8'), /__rhineTmpdir\|\|require\(/);

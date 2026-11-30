@@ -57,8 +57,8 @@ class HudUploadTexture final : public QSGTexture {
     }
     /**
      * 只重画 region 这一块：省掉整张画布的透明填充与逐像素比对。
-     * Android 用——脏区由命令流比对算出（见 render/HudDirtyRect.h），
-     * 滑列表时只有曲目条带在动，整块 2880x1800 的填充与上传都是白付的。
+     * iOS 用——脏区由命令流比对算出（见 render/HudDirtyRect.h），
+     * 滑列表时只有曲目条带在动，避免整张画布的透明填充与全量上传。
      */
     void paintRegion(QSize pixels, QRect region, const std::function<void(QPainter &)> &draw) {
         if (canvas.size() != pixels) {

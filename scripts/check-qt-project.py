@@ -7,8 +7,7 @@ import re
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-# 这条守卫针对的是"本项目自己的源码里混进 Swift"，第三方目录不算：
-# third_party 里的 Qt 子模块自带 iOS 平台的 .swift 和 Swift 示例，node_modules / 构建产物同理。
+# 这条守卫针对的是"本项目自己的源码里混进 Swift"，第三方目录、node_modules 与构建产物不算。
 SKIPPED_DIRECTORIES = {
     ".git",
     ".workbuddy",

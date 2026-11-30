@@ -1,19 +1,3 @@
----
-id: "17126267-5190-4f5d-bc18-d4be28fefdfa"
-title: "Rhine 渲染性能诊断与改动记录（perf/render-precision）"
-description: "Rhine 渲染性能的完整诊断：三层瓶颈归因（呈现层压 GUI 线程、每帧强制重渲、插帧的二次几何遍历）、已实施改动与实测收益、失败实验清单、未解决项与构建环境铁律。"
-status: "active"
-created_at: "2026-10-28T16:00:34.049Z"
-updated_at: "2026-10-28T16:00:34.049Z"
-content_hash: "b3beaa0c975b5f96723da12d0d780d6b4c9078a24c3e1ba80f585826abda0959"
-source_paths:
-  []
-session_ids:
-  - "session-f293f616-6715-40d7-a765-8caf9100e12e"
-memory_body_ids:
-  []
----
-
 # Rhine 渲染性能：诊断结论与改动记录（2026-10-28）
 
 分支 `perf/render-precision`。所有数据为全屏 2560x1440、主界面「收藏专辑」(98 条) 列表、
@@ -144,4 +128,4 @@ pipeline 绑定与 viewport 从 111 降到 45（−60%）。画面与改动前�
   用 `cmake --build output/qt-build --target RhineMusicDatabase -j8`。
 - 配置只改 `gpu-index` 一行（`sed -i`），绝不整份覆盖（曾冲掉用户的 FSR 改动）。
 - 收尾还原会话：`cp session.orig.json ~/.local/share/RhineMusicDatabase/rhine.music.database/session.json`；
-  脚本与基线见「Rhine 帧率测量脚手架」文档。
+  脚本与基线见 `tools/perf/README.md`。

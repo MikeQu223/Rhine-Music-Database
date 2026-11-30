@@ -186,11 +186,7 @@ bool checkSettingsSchema() {
     const auto *mask = SettingsSchema::find("archive-mask");
     const auto *debug = SettingsSchema::find("debug-mode");
     const auto *vsync = SettingsSchema::find("vsync");
-#ifdef Q_OS_ANDROID
-    constexpr bool expectedVSync = false;
-#else
     constexpr bool expectedVSync = true;
-#endif
     if (!vsync || SettingsSchema::resolvedDefault(*vsync, context) != (expectedVSync ? "on" : "off") ||
         SettingsSchema::read(*vsync, context).boolean != expectedVSync ||
         RhineFg::windowVSyncEnabled({}) != expectedVSync ||
@@ -2695,9 +2691,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                                                "replay",
                                                "settings:restore-defaults"};
             QStringList reachableSettings = requiredSettings;
-#ifndef Q_OS_ANDROID
             reachableSettings.append("performance:toggle");
-#endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
             // 关闭行为只在持有托盘入口的桌面平台出现。
             reachableSettings.append("close-behavior");

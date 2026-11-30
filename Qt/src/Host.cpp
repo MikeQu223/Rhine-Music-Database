@@ -506,18 +506,10 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
            QString isolatedCachePath)
     : QObject(parent), updater(test), root(path), offline(test), remote(test ? nullptr : connection),
       playbackOnly(service) {
-#ifdef Q_OS_ANDROID
-    // 只在 Android 解读宿主的内嵌开关。应用和业务层共用本次初始化的结果。
-    renderOnly = qEnvironmentVariableIntValue("RHINE_QT_EMBEDDED") == 1;
-#endif
-    if (renderOnly) {
-        ProviderRegistry::instance().load(root);
-    } else {
-        const auto recovery = remote ? QString() : PluginInstaller::recover(pluginRoot());
-        refreshPluginCatalog();
-        if (!recovery.isEmpty()) {
-            marketplaceStatus = recovery;
-        }
+    const auto recovery = remote ? QString() : PluginInstaller::recover(pluginRoot());
+    refreshPluginCatalog();
+    if (!recovery.isEmpty()) {
+        marketplaceStatus = recovery;
     }
     provider = ProviderRegistry::instance().defaultId();
     if (provider.isEmpty()) {
@@ -582,7 +574,7 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
             }
         }
     }
-    if (!remote && !renderOnly) {
+    if (!remote) {
         const auto cacheRoot = isolatedCachePath.isEmpty() ? AppStorage::cacheDirectory()
                                                            : QFileInfo(isolatedCachePath).absolutePath();
         if (!cacheRoot.isEmpty()) {
@@ -598,13 +590,12 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
             m_audioCacheProxy = std::make_unique<LocalAudioCacheProxy>(this);
         }
     }
-    // 内嵌模式下 Flutter 侧持有账号，Qt 不再自取凭据（main 的 credentials 迁移逻辑保留）。
-    if (!offline && !remote && !renderOnly) {
+    if (!offline && !remote) {
         credentials = migrateCredential(QJsonDocument::fromJson(platformCredential()).object());
     } else {
         interval = 0;
     }
-    if (!offline && !remote && !renderOnly) {
+    if (!offline && !remote) {
         platformMediaCommands([this](QString action) {
             QMetaObject::invokeMethod(
                 this, [this, action] { emit mediaAction(action); }, Qt::QueuedConnection);
@@ -943,8 +934,7 @@ void Host::send(QString key) {
         const auto installedPlugins = pluginRoot();
         const auto userPlugins = QFileInfo(installedPlugins).isSymLink() ? QString() : installedPlugins;
 #if RHINE_MOBILE
-        // 移动端由进程内的 Node 运行时执行同一个 worker，路径必须是真实文件系统路径
-        // （Android 侧已把内嵌资源解包到应用私有目录，root 指向解包结果）。
+        // 移动端由进程内的 Node 运行时执行同一个 worker，路径必须是真实文件系统路径。
         pending.insert(work.id, key);
         child.start(root, temporary->path(),
                     {{"RHINE_USER_PLUGINS", userPlugins},
@@ -1755,11 +1745,6 @@ bool Host::mediaLoad(QString url, bool alternative, double position, bool paused
 
 bool Host::mediaLoadWithCache(QString url, bool alternative, double position, bool paused,
                               AudioPlayer::CacheOptions cacheOptions) {
-    if (renderOnly) {
-        // 内嵌：Flutter 的 BasicAudioChannel 是唯一播放通道，这里连 AudioPlayer 都不建，
-        // 否则会在内嵌进程里多出一个 QMediaPlayer（及其 Android MediaPlayer 的 mContext 根）。
-        return false;
-    }
     if (remote) {
         return remote
             ->call("host.mediaLoad", {{"url", url},
@@ -1815,9 +1800,6 @@ void Host::cancelAppleTransition() {
 #endif
 
 void Host::mediaControl(QString action, double value) {
-    if (renderOnly) {
-        return;
-    }
     if (remote) {
         remote->call("host.mediaControl", {{"action", action}, {"value", value}});
         return;
@@ -1854,9 +1836,6 @@ void Host::mediaMetadata(QString title, QString artist, QString album, const QSt
 /** 把当前曲目的封面取到本地（系统媒体控件的 artwork 需要真实文件/位图，不能是远端地址）。
  *  复用 loadCover 的下载与去重，把回调拿到的键反查回 QImage 缓存再落盘。 */
 void Host::refreshMediaCover() {
-    if (renderOnly) {
-        return;
-    }
     mediaCoverPath.clear();
     if (mediaCoverUrl.isEmpty()) {
         lastMediaUpdate = 0;

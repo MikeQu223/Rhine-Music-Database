@@ -16,7 +16,7 @@ stdenv.mkDerivation {
     src = ./.;
     filter = path: type:
       !(builtins.elem (baseNameOf path) [
-        ".git" ".gradle" "node_modules" "output" "build" "result"
+        ".git" "node_modules" "output" "build" "result"
       ]);
   };
 
