@@ -245,7 +245,10 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
     const auto &model = *m_song;
     double resultBottom = c.contentBottom;
     const bool current = s["selectedSongIsCurrent"].toBool();
-    const bool playbackFailed = current && m_player.failed && !m_player.status.isEmpty();
+    bool playbackFailed = false;
+#ifdef Q_OS_WIN
+    playbackFailed = current && m_player.failed && !m_player.status.isEmpty();
+#endif
     const auto &layout = m_songLayout;
     const double top = layout.panelTop;
     const double lyricProgress = std::clamp(s["playerModeProgress"].toDouble(0.), 0., 1.);

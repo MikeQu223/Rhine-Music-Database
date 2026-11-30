@@ -337,7 +337,11 @@ void ResponsiveHudLayout::player(ResponsiveHudCanvas &c, bool immersive, const Q
         if (m_player.seekable) {
             c.field("seek", {26, top + 9, 341, 24});
         }
-        if (m_player.failed && !m_player.status.isEmpty()) {
+        bool showPlaybackError = false;
+#ifdef Q_OS_WIN
+        showPlaybackError = m_player.failed && !m_player.status.isEmpty();
+#endif
+        if (showPlaybackError) {
             c.text(m_player.status, 26, top + 32, 10, 341, "demibold");
         } else {
             c.text(MusicData::time(QJsonObject{{"duration", m_player.positionMs}}), 26, top + 32, 10, 100,
