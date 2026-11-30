@@ -1069,7 +1069,7 @@ void MusicPlayer::next(int direction, bool ended) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     invalidateAppleTransition();
 #endif
-    const auto selected = queue.navigate(direction, mode);
+    const auto selected = queue.navigate(direction, mode, ended);
     if (selected < 0) {
         status = QStringLiteral("队列已播放完");
         emit changed();

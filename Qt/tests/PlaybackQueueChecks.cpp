@@ -78,8 +78,12 @@ int main(int argc, char **argv) {
     check(queue.navigate(1, "off") == -1 && queue.index() == 2,
           "sequential playback stops after the last track");
     check(queue.navigate(1, "all") == 0 && queue.index() == 0, "list repeat wraps to the first track");
-    check(queue.navigate(-1, "one") == 0 && queue.navigate(1, "one") == 0 && queue.index() == 0,
-          "single repeat stays on the current track");
+    check(queue.navigate(1, "one", true) == 0 && queue.index() == 0,
+          "single repeat stays on the current track after it ends");
+    check(queue.navigate(1, "one") == 1 && queue.index() == 1,
+          "manual next in single repeat mode follows the playlist");
+    check(queue.navigate(-1, "one") == 0 && queue.index() == 0,
+          "manual previous in single repeat mode follows the playlist");
     check(queue.navigate(-1, "all") == 2 && queue.index() == 2,
           "previous from the first track wraps to the last");
     check(queue.navigate(-1, "off") == 1 && queue.index() == 1,

@@ -318,16 +318,18 @@ int PlaybackQueue::nextIndex(const QString &mode) const {
     return mode == "off" && next >= count ? -1 : next % count;
 }
 
-int PlaybackQueue::navigate(int direction, const QString &mode) {
+int PlaybackQueue::navigate(int direction, const QString &mode, bool repeatCurrent) {
     if (m_items.isEmpty()) {
         return -1;
     }
-    // 单曲循环的前后项都指向当前歌曲，手动切换与播放结束共用同一索引。
-    if (mode == "one") {
+    // 单曲循环只在歌曲自然播完时重复当前曲；手动上一首/下一首仍然沿播放列表移动，
+    // 和列表循环一样绕回两端。
+    if (mode == "one" && repeatCurrent) {
         return m_index >= 0 ? m_index : 0;
     }
+    const auto traversal = mode == "one" ? QStringLiteral("all") : mode;
     if (direction == 1) {
-        const auto selected = nextIndex(mode);
+        const auto selected = nextIndex(traversal);
         if (selected >= 0) {
             moveTo(selected);
         }
@@ -335,7 +337,7 @@ int PlaybackQueue::navigate(int direction, const QString &mode) {
     }
     const auto count = int(m_items.size());
     auto selected = m_index + direction;
-    if (selected >= count && mode == "off") {
+    if (selected >= count && traversal == "off") {
         return -1;
     }
     selected = (selected % count + count) % count;
