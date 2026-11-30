@@ -707,9 +707,17 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
         interval = 0;
     }
     if (!offline && !remote) {
-        platformMediaCommands([this](QString action) {
+        platformMediaCommands([this](QString action, double value) {
             QMetaObject::invokeMethod(
-                this, [this, action] { emit mediaAction(action); }, Qt::QueuedConnection);
+                this,
+                [this, action, value] {
+                    if (action == QLatin1String("seek")) {
+                        emit mediaSeek(qlonglong(value));
+                        return;
+                    }
+                    emit mediaAction(action);
+                },
+                Qt::QueuedConnection);
         });
     }
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,

@@ -118,7 +118,7 @@ winrt::event_token transportToken{};
 bool transportApartment = false;
 HWND transportWindow = nullptr;
 std::mutex transportMutex;
-std::function<void(QString)> transportAction;
+std::function<void(QString, double)> transportAction;
 QString transportCoverPath;
 QDateTime transportCoverModified;
 qint64 transportCoverSize = 0;
@@ -246,7 +246,7 @@ void platformRegisterMediaApplication(const QString &guiExecutable) {
     }
 }
 
-void platformMediaCommands(std::function<void(QString)> callback) {
+void platformMediaCommands(std::function<void(QString, double)> callback) {
     {
         std::lock_guard guard(transportMutex);
         transportAction = std::move(callback);
@@ -321,13 +321,13 @@ void platformMediaInfo(QString title, QString artist, QString album, QVariantMap
                     default:
                         return;
                     }
-                    std::function<void(QString)> callback;
+                    std::function<void(QString, double)> callback;
                     {
                         std::lock_guard guard(transportMutex);
                         callback = transportAction;
                     }
                     if (callback) {
-                        callback(action);
+                        callback(action, 0.0);
                     }
                 });
         }

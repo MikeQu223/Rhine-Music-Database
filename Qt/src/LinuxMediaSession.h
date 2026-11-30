@@ -72,7 +72,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
   public:
     explicit MprisPlayerAdaptor(LinuxMediaSession *session);
 
-    void setCommands(std::function<void(QString)> commands);
+    void setCommands(std::function<void(QString, double)> commands);
     void update(const QString &title, const QString &artist, const QString &album,
                 const QVariantMap &state, const QString &coverPath);
 
@@ -144,7 +144,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     void Seeked(qlonglong position);
 
   private:
-    std::function<void(QString)> m_commands;
+    std::function<void(QString, double)> m_commands;
     QString m_status = QStringLiteral("Stopped");
     QString m_trackPath;
     QVariantMap m_metadata;
@@ -166,7 +166,7 @@ class LinuxMediaSession : public QObject {
   public:
     static LinuxMediaSession *instance();
 
-    void setCommands(std::function<void(QString)> commands);
+    void setCommands(std::function<void(QString, double)> commands);
     void update(const QString &title, const QString &artist, const QString &album,
                 const QVariantMap &state, const QString &coverPath);
 

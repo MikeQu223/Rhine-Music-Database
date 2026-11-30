@@ -68,7 +68,7 @@ MprisPlayerAdaptor::MprisPlayerAdaptor(LinuxMediaSession *session) : QDBusAbstra
     connect(&m_ticker, &QTimer::timeout, this, [this] { publishPosition(); });
 }
 
-void MprisPlayerAdaptor::setCommands(std::function<void(QString)> commands) {
+void MprisPlayerAdaptor::setCommands(std::function<void(QString, double)> commands) {
     m_commands = std::move(commands);
 }
 
@@ -191,7 +191,7 @@ void MprisPlayerAdaptor::OpenUri(const QString &uri) {
 
 void MprisPlayerAdaptor::command(const QString &action) {
     if (m_commands) {
-        m_commands(action);
+        m_commands(action, 0.0);
     }
 }
 
@@ -244,7 +244,7 @@ LinuxMediaSession::LinuxMediaSession() : QObject(nullptr) {
     m_registered = true;
 }
 
-void LinuxMediaSession::setCommands(std::function<void(QString)> commands) {
+void LinuxMediaSession::setCommands(std::function<void(QString, double)> commands) {
     m_player->setCommands(std::move(commands));
 }
 

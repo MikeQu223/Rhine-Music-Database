@@ -156,6 +156,8 @@ class Host : public QObject {
   signals:
     void preferenceChanged(QString key, QString value);
     void mediaAction(QString action);
+    /** 系统媒体控件请求的绝对跳转，单位毫秒；单独成信号，避免改动既有 mediaAction 的签名。 */
+    void mediaSeek(qlonglong positionMs);
     void mediaChanged();
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void appleTransitionCommitted();
@@ -296,7 +298,7 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
 bool platformActivates();
 void platformSetActivates(bool value);
 
-void platformMediaCommands(std::function<void(QString)> callback);
+void platformMediaCommands(std::function<void(QString, double)> callback);
 void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
                        const QString &coverPath = {});
 #ifdef Q_OS_WIN

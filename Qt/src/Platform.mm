@@ -198,9 +198,14 @@ void platformInterfaceMediaInfo(bool hasTrack) {
     }
 }
 
-void platformMediaCommands(std::function<void(QString)> callback) {
+void platformMediaCommands(std::function<void(QString, double)> callback) {
     if (!isBackgroundService) {
-        platformInterfaceMediaCommands(callback);
+        // 清空回调时也要传空，否则触摸栏不会被移除。
+        std::function<void(QString)> interfaceCommands;
+        if (callback) {
+            interfaceCommands = [callback](QString action) { callback(action, 0.0); };
+        }
+        platformInterfaceMediaCommands(interfaceCommands);
     }
     auto center = [MPRemoteCommandCenter sharedCommandCenter];
     NSArray<MPRemoteCommand *> *commands = @[
@@ -218,7 +223,7 @@ void platformMediaCommands(std::function<void(QString)> callback) {
             const QString action = actions[i];
             id target =
                 [commands[i] addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *) {
-                  callback(action);
+                  callback(action, 0.0);
                   return MPRemoteCommandHandlerStatusSuccess;
                 }];
             [mediaTargets addObject:target];

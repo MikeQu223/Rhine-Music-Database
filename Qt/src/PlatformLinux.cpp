@@ -108,7 +108,7 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
 // Linux 的媒体集成走 MPRIS：会话总线上的两个接口由后台播放服务导出，桌面面板、
 // DMS/waybar 与 playerctl 都按同一份状态显示曲目并提供播放控制，和 macOS/Windows
 // 的系统媒体控件共用 Host 的同一条上报与回调通路。
-void platformMediaCommands(std::function<void(QString)> callback) {
+void platformMediaCommands(std::function<void(QString, double)> callback) {
     LinuxMediaSession::instance()->setCommands(std::move(callback));
 }
 
