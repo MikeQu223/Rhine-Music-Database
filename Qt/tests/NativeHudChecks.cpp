@@ -3468,8 +3468,26 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         const QSizeF doubleLine(720, 148);
         const QRectF emptyLock = DesktopLyrics::lockButtonRect(QSizeF(1, 1));
         const QRectF normalLock = DesktopLyrics::lockButtonRect(singleLine);
-        const bool lockRectOk = emptyLock.isEmpty() && !normalLock.isEmpty() &&
-                                normalLock.right() <= singleLine.width() && normalLock.top() >= 0;
+        const bool lockRectOk =
+            emptyLock.isEmpty() && !normalLock.isEmpty() &&
+            qAbs(normalLock.right() - (singleLine.width() - DesktopLyrics::LockButtonMargin)) < 0.01 &&
+            qAbs(normalLock.center().y() - singleLine.height() / 2.0) < 0.01;
+
+        const QVector<QRect> lShapedScreens{QRect(0, 0, 1920, 1080), QRect(1920, 0, 1440, 900)};
+        const QVector<QRect> lShapedAvailable{QRect(0, 25, 1920, 1055), QRect(1920, 0, 1440, 900)};
+        // 贴住无任务栏副屏底边时 y == 900，仍应命中副屏而非回退主屏。
+        const QPoint secondaryBottomAnchor(2500, 900);
+        const bool bottomAnchorScreenOk =
+            DesktopLyrics::screenIndexForAnchor(secondaryBottomAnchor, lShapedScreens) == 1 &&
+            DesktopLyrics::screenIndexForAnchor(QPoint(5000, 500), lShapedScreens) == -1;
+        // 拖拽进入 L 形屏幕左下死区时，应约束在副屏可用区域内。
+        const QRect deadZoneTarget = DesktopLyrics::targetBoundsForDrag(
+            QPoint(2500, 1020), QRect(2140, 960, 720, 84), lShapedScreens, lShapedAvailable);
+        const QPoint clampedFromDeadZone =
+            DesktopLyrics::clampTopLeft(QPoint(2140, 960), singleLine, deadZoneTarget);
+        const bool dragBoundsOk =
+            deadZoneTarget == lShapedAvailable.at(1) &&
+            (clampedFromDeadZone.y() + qRound(singleLine.height())) == lShapedAvailable.at(1).height();
 
         const QPoint savedAnchor(520, 600);
         const auto parsedValid = DesktopLyrics::parsePosition(DesktopLyrics::formatPosition(savedAnchor));
@@ -3508,7 +3526,8 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         host.setPreference(QLatin1String(DesktopLyrics::PositionKey), savedPos);
 
         ok &= record("desktop lyrics lock button, anchor placement and settings actions",
-                     lockRectOk && parseOk && anchorOk && unlockedPref && relockedPref && resetPosPref);
+                     lockRectOk && bottomAnchorScreenOk && dragBoundsOk && parseOk && anchorOk &&
+                         unlockedPref && relockedPref && resetPosPref);
     }
 
     qInfo() << "Native HUD core functionality tests:" << testCount << (ok ? "passed" : "FAILED");

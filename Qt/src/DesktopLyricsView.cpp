@@ -48,12 +48,15 @@ void DesktopLyricsView::setFrame(const DesktopLyrics::Frame &frame) {
     update();
 }
 
-void DesktopLyricsView::setInteractionState(bool locked, bool hoveredLock, bool dragging) {
+void DesktopLyricsView::setInteractionState(bool locked, bool hoveredWindow, bool hoveredLock,
+                                            bool dragging) {
     bool changed = false;
     {
         const QMutexLocker locker(&m_mutex);
-        if (m_locked != locked || m_hoveredLock != hoveredLock || m_dragging != dragging) {
+        if (m_locked != locked || m_hoveredWindow != hoveredWindow || m_hoveredLock != hoveredLock ||
+            m_dragging != dragging) {
             m_locked = locked;
+            m_hoveredWindow = hoveredWindow;
             m_hoveredLock = hoveredLock;
             m_dragging = dragging;
             changed = true;
@@ -92,13 +95,13 @@ void DesktopLyricsView::paintLockButton(QPainter &painter, const QRectF &rect, b
         borderColor = QColor(0xD5, 0xA3, 0x48, hovered ? 245 : 190);
         iconColor = QColor(0xE8, 0xBC, 0x67, 250);
     } else if (hovered) {
-        fillColor = QColor(16, 18, 22, 195);
-        borderColor = QColor(0xF5, 0xF6, 0xF2, 170);
-        iconColor = QColor(0xF5, 0xF6, 0xF2, 245);
+        fillColor = QColor(16, 18, 22, 205);
+        borderColor = QColor(0xF5, 0xF6, 0xF2, 185);
+        iconColor = QColor(0xF5, 0xF6, 0xF2, 250);
     } else {
-        fillColor = QColor(16, 18, 22, 92);
-        borderColor = QColor(0xF5, 0xF6, 0xF2, 60);
-        iconColor = QColor(0xF5, 0xF6, 0xF2, 132);
+        fillColor = QColor(16, 18, 22, 148);
+        borderColor = QColor(0xF5, 0xF6, 0xF2, 108);
+        iconColor = QColor(0xF5, 0xF6, 0xF2, 210);
     }
 
     painter.setBrush(fillColor);
@@ -140,12 +143,14 @@ void DesktopLyricsView::paintLockButton(QPainter &painter, const QRectF &rect, b
 void DesktopLyricsView::paint(QPainter *painter) {
     DesktopLyrics::Frame frame;
     bool locked = true;
+    bool hoveredWindow = false;
     bool hoveredLock = false;
     bool dragging = false;
     {
         const QMutexLocker locker(&m_mutex);
         frame = m_frame;
         locked = m_locked;
+        hoveredWindow = m_hoveredWindow;
         hoveredLock = m_hoveredLock;
         dragging = m_dragging;
     }
@@ -194,8 +199,10 @@ void DesktopLyricsView::paint(QPainter *painter) {
     }
     painter->restore();
 
+    // 锁定状态下仅鼠标移到歌词区域上时显示锁图标，其余时间隐藏；解锁态常驻显示便于重新锁定。
+    const bool showLockButton = !locked || hoveredWindow || hoveredLock;
     const QRectF lockRect = DesktopLyrics::lockButtonRect(frame.size);
-    if (!lockRect.isEmpty()) {
+    if (showLockButton && !lockRect.isEmpty()) {
         paintLockButton(*painter, lockRect, locked, hoveredLock);
     }
 }

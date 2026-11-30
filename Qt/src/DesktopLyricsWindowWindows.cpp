@@ -2,8 +2,10 @@
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QDebug>
 #include <QPointer>
+#include <QTimer>
 #include <QWindow>
 #include <algorithm>
 #include <memory>
@@ -14,7 +16,13 @@ namespace {
 
 class WindowsDesktopLyricsPlatform final : public DesktopLyricsPlatform, public QAbstractNativeEventFilter {
   public:
+    WindowsDesktopLyricsPlatform() {
+        m_leaveTimer.setInterval(60);
+        QObject::connect(&m_leaveTimer, &QTimer::timeout, &m_leaveTimer, [this] { pollHoverLeave(); });
+    }
+
     ~WindowsDesktopLyricsPlatform() override {
+        m_leaveTimer.stop();
         if (m_filterInstalled && QCoreApplication::instance()) {
             QCoreApplication::instance()->removeNativeEventFilter(this);
         }
@@ -47,6 +55,10 @@ class WindowsDesktopLyricsPlatform final : public DesktopLyricsPlatform, public 
         }
     }
 
+    void setHoverCallback(HoverCallback callback) override {
+        m_hoverCallback = std::move(callback);
+    }
+
     void setInteractionState(QWindow *window, bool locked, const QRectF &lockButtonRect) override {
         m_window = window;
         if (m_window) {
@@ -54,6 +66,12 @@ class WindowsDesktopLyricsPlatform final : public DesktopLyricsPlatform, public 
         }
         m_locked = locked;
         m_lockButtonRect = lockButtonRect;
+        if (!m_window || !m_window->isVisible() || m_lockButtonRect.isEmpty()) {
+            m_leaveTimer.stop();
+            notifyHover(false, false);
+        } else if (!m_locked) {
+            m_leaveTimer.stop();
+        }
     }
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override {
@@ -87,8 +105,15 @@ class WindowsDesktopLyricsPlatform final : public DesktopLyricsPlatform, public 
             }
             const qreal dpr = std::max<qreal>(1.0, m_window->devicePixelRatio());
             const QPointF logicalPos(point.x / dpr, point.y / dpr);
+            const bool overWindow = QRectF(QPointF(0, 0), QSizeF(m_window->size())).contains(logicalPos);
+            const bool overLock = overWindow && m_lockButtonRect.contains(logicalPos);
+            notifyHover(overWindow, overLock);
+            if (overWindow && !m_leaveTimer.isActive()) {
+                // HTTRANSPARENT 不会触发 WM_MOUSELEAVE，悬停期间短周期检查移出以隐藏锁图标。
+                m_leaveTimer.start();
+            }
             if (result) {
-                *result = m_lockButtonRect.contains(logicalPos) ? HTCLIENT : HTTRANSPARENT;
+                *result = overLock ? HTCLIENT : HTTRANSPARENT;
             }
             return true;
         }
@@ -96,11 +121,45 @@ class WindowsDesktopLyricsPlatform final : public DesktopLyricsPlatform, public 
     }
 
   private:
+    void notifyHover(bool overWindow, bool overLock) {
+        if (m_lastOverWindow == overWindow && m_lastOverLock == overLock) {
+            return;
+        }
+        m_lastOverWindow = overWindow;
+        m_lastOverLock = overLock;
+        if (m_hoverCallback) {
+            m_hoverCallback(overWindow, overLock);
+        }
+    }
+
+    void pollHoverLeave() {
+        if (!m_window || !m_window->isVisible() || !m_locked || m_lockButtonRect.isEmpty()) {
+            m_leaveTimer.stop();
+            if (!m_window || !m_window->isVisible() || m_lockButtonRect.isEmpty()) {
+                notifyHover(false, false);
+            }
+            return;
+        }
+        const QPointF cursorPos(QCursor::pos());
+        const QRectF windowRect(m_window->position(), m_window->size());
+        if (!windowRect.contains(cursorPos)) {
+            m_leaveTimer.stop();
+            notifyHover(false, false);
+            return;
+        }
+        const bool overLock = m_lockButtonRect.translated(m_window->position()).contains(cursorPos);
+        notifyHover(true, overLock);
+    }
+
     QPointer<QWindow> m_window;
+    HoverCallback m_hoverCallback;
     HWND m_hwnd = nullptr;
     bool m_locked = true;
+    bool m_lastOverWindow = false;
+    bool m_lastOverLock = false;
     QRectF m_lockButtonRect;
     bool m_filterInstalled = false;
+    QTimer m_leaveTimer;
 };
 
 }

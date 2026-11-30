@@ -55,27 +55,38 @@ DesktopLyricsController::DesktopLyricsController(Engine *engine, DesktopLyricsSe
     connect(&player, &MusicPlayer::changed, this, [this] { refresh(); });
     connect(&player, &MusicPlayer::trackSelected, this, [this] { refresh(); });
     connect(&player.lyrics, &LyricsController::changed, this, [this] { refresh(); });
-    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this] { rebindScreen(); });
-    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this] { refresh(); });
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { refresh(); });
-    bindScreen();
+    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this] { rebindScreens(); });
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this] { rebindScreens(); });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { rebindScreens(); });
+    bindScreens();
     // 首次刷新排到事件循环，避免在 FG/主窗口之前初始化第二个 Metal 场景图。
     QTimer::singleShot(0, this, [this] { refresh(); });
 }
 
 DesktopLyricsController::~DesktopLyricsController() = default;
 
-void DesktopLyricsController::bindScreen() {
-    if (m_screenConnection) {
-        QObject::disconnect(m_screenConnection);
+void DesktopLyricsController::bindScreens() {
+    for (const auto &connection : m_screenConnections) {
+        if (connection) {
+            QObject::disconnect(connection);
+        }
     }
-    if (auto *screen = QGuiApplication::primaryScreen()) {
-        m_screenConnection = connect(screen, &QScreen::availableGeometryChanged, this, [this] { refresh(); });
+    m_screenConnections.clear();
+    // 监听全部屏幕的几何与可用区变更，保证跨屏歌词在分辨率、排列或 Dock/任务栏调整后立即重排。
+    const auto screens = QGuiApplication::screens();
+    m_screenConnections.reserve(screens.size() * 2);
+    for (QScreen *screen : screens) {
+        if (!screen) {
+            continue;
+        }
+        m_screenConnections.append(connect(screen, &QScreen::geometryChanged, this, [this] { refresh(); }));
+        m_screenConnections.append(
+            connect(screen, &QScreen::availableGeometryChanged, this, [this] { refresh(); }));
     }
 }
 
-void DesktopLyricsController::rebindScreen() {
-    bindScreen();
+void DesktopLyricsController::rebindScreens() {
+    bindScreens();
     refresh();
 }
 
@@ -100,7 +111,19 @@ void DesktopLyricsController::refresh() {
     m_window->setLocked(locked);
 
     const auto savedPosition = m_settings ? m_settings->position() : std::optional<QPoint>{};
-    QScreen *targetScreen = savedPosition ? QGuiApplication::screenAt(*savedPosition) : nullptr;
+    QScreen *targetScreen = nullptr;
+    if (savedPosition) {
+        const auto screens = QGuiApplication::screens();
+        QVector<QRect> geometries;
+        geometries.reserve(screens.size());
+        for (QScreen *screen : screens) {
+            geometries.append(screen ? screen->geometry() : QRect{});
+        }
+        const int index = DesktopLyrics::screenIndexForAnchor(*savedPosition, geometries);
+        if (index >= 0 && index < screens.size()) {
+            targetScreen = screens.at(index);
+        }
+    }
     const bool useSavedPosition = savedPosition.has_value() && targetScreen != nullptr;
     const QRect available =
         useSavedPosition ? targetScreen->availableGeometry() : primaryScreen->availableGeometry();

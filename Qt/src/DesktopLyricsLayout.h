@@ -136,10 +136,15 @@ QPoint placeAtAnchor(const QSizeF &size, const QPoint &anchorBottomCenter, const
 QPoint clampTopLeft(const QPoint &topLeft, const QSizeF &size, const QRect &bounds);
 // 从当前窗口左上角和尺寸推导底部中心锚点，保证多行歌词向上生长时底边稳定。
 QPoint anchorFromTopLeft(const QPoint &topLeft, const QSizeF &size);
+// 按底部中心锚点匹配所属屏幕索引；先用底边内侧一像素探测，避免贴底时落到 QRect 排他边界外。
+int screenIndexForAnchor(const QPoint &anchorBottomCenter, const QVector<QRect> &screenGeometries);
+// 按指针或最大重叠面积选择拖拽目标屏幕的可用区域，避免多屏并集产生空白死区。
+QRect targetBoundsForDrag(const QPoint &cursorPos, const QRect &candidateRect,
+                          const QVector<QRect> &screenGeometries, const QVector<QRect> &availableGeometries);
 // 解析与序列化持久化位置（"x,y"）。
 std::optional<QPoint> parsePosition(const QString &value);
 QString formatPosition(const QPoint &anchorBottomCenter);
-// 计算右上角锁图标按钮的逻辑矩形；空帧返回空矩形。
+// 计算最右侧居中的锁图标按钮逻辑矩形；空帧返回空矩形。
 QRectF lockButtonRect(const QSizeF &frameSize);
 Frame emptyFrame(const Style &style = {});
 

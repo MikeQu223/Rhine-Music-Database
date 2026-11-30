@@ -56,6 +56,10 @@ class MacDesktopLyricsPlatform final : public DesktopLyricsPlatform {
         updateMousePassthrough();
     }
 
+    void setHoverCallback(HoverCallback callback) override {
+        m_hoverCallback = std::move(callback);
+    }
+
     void setInteractionState(QWindow *window, bool locked, const QRectF &lockButtonRect) override {
         m_window = window;
         m_locked = locked;
@@ -96,8 +100,20 @@ class MacDesktopLyricsPlatform final : public DesktopLyricsPlatform {
         }
     }
 
+    void notifyHover(bool overWindow, bool overLock) {
+        if (m_lastOverWindow == overWindow && m_lastOverLock == overLock) {
+            return;
+        }
+        m_lastOverWindow = overWindow;
+        m_lastOverLock = overLock;
+        if (m_hoverCallback) {
+            m_hoverCallback(overWindow, overLock);
+        }
+    }
+
     void updateMousePassthrough() {
         if (!m_window || !m_window->isVisible()) {
+            notifyHover(false, false);
             return;
         }
         NSView *view = (__bridge NSView *)(reinterpret_cast<void *>(m_window->winId()));
@@ -106,29 +122,29 @@ class MacDesktopLyricsPlatform final : public DesktopLyricsPlatform {
             return;
         }
 
+        const QPointF cursorPos(QCursor::pos());
+        const QRectF windowRect(m_window->position(), m_window->size());
+        const bool overWindow = !m_lockButtonRect.isEmpty() && windowRect.contains(cursorPos);
+        const QRectF globalLockRect = m_lockButtonRect.translated(m_window->position());
+        const bool overLock = overWindow && globalLockRect.contains(cursorPos);
+
         BOOL shouldIgnore = NO;
         if (m_locked) {
-            if (m_lockButtonRect.isEmpty()) {
-                shouldIgnore = YES;
-            } else {
-                const QPointF cursorPos(QCursor::pos());
-                const QRectF globalLockRect = m_lockButtonRect.translated(m_window->position());
-                shouldIgnore = globalLockRect.contains(cursorPos) ? NO : YES;
-            }
+            shouldIgnore = overLock ? NO : YES;
         }
 
         const BOOL wasIgnoring = panel.ignoresMouseEvents;
         if (wasIgnoring != shouldIgnore) {
             panel.ignoresMouseEvents = shouldIgnore;
-            // 从可交互恢复为穿透时，AppKit 不会补发离开事件，主动通知 Qt 清除悬停态。
-            if (!wasIgnoring && shouldIgnore) {
-                QCoreApplication::postEvent(m_window, new QEvent(QEvent::Leave));
-            }
         }
+        notifyHover(overWindow, overLock);
     }
 
     QPointer<QWindow> m_window;
+    HoverCallback m_hoverCallback;
     bool m_locked = true;
+    bool m_lastOverWindow = false;
+    bool m_lastOverLock = false;
     QRectF m_lockButtonRect;
     id m_globalMonitor = nil;
     id m_localMonitor = nil;

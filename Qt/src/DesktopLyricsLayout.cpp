@@ -3,6 +3,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -144,6 +145,76 @@ QPoint anchorFromTopLeft(const QPoint &topLeft, const QSizeF &size) {
     return {topLeft.x() + width / 2, topLeft.y() + height};
 }
 
+int screenIndexForAnchor(const QPoint &anchorBottomCenter, const QVector<QRect> &screenGeometries) {
+    // 锚点位于窗口底边，先向上偏移 1px 落入窗口内部，避免贴屏幕底边时刚好越过 QRect::bottom()。
+    const QPoint interiorProbe(anchorBottomCenter.x(), anchorBottomCenter.y() - 1);
+    for (int index = 0; index < screenGeometries.size(); ++index) {
+        if (screenGeometries.at(index).contains(interiorProbe)) {
+            return index;
+        }
+    }
+    for (int index = 0; index < screenGeometries.size(); ++index) {
+        if (screenGeometries.at(index).contains(anchorBottomCenter)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+QRect targetBoundsForDrag(const QPoint &cursorPos, const QRect &candidateRect,
+                          const QVector<QRect> &screenGeometries, const QVector<QRect> &availableGeometries) {
+    const int count = std::min(screenGeometries.size(), availableGeometries.size());
+    if (count <= 0) {
+        return {};
+    }
+
+    for (int index = 0; index < count; ++index) {
+        if (screenGeometries.at(index).contains(cursorPos)) {
+            return availableGeometries.at(index);
+        }
+    }
+
+    int bestOverlapIndex = -1;
+    qint64 bestOverlapArea = 0;
+    for (int index = 0; index < count; ++index) {
+        const QRect overlap = screenGeometries.at(index).intersected(candidateRect);
+        if (!overlap.isEmpty()) {
+            const qint64 area = qint64(overlap.width()) * qint64(overlap.height());
+            if (area > bestOverlapArea) {
+                bestOverlapArea = area;
+                bestOverlapIndex = index;
+            }
+        }
+    }
+    if (bestOverlapIndex >= 0) {
+        return availableGeometries.at(bestOverlapIndex);
+    }
+
+    const auto axisDistance = [](int value, int low, int high) {
+        if (value < low) {
+            return low - value;
+        }
+        if (value > high) {
+            return value - high;
+        }
+        return 0;
+    };
+
+    int nearestIndex = 0;
+    qint64 nearestDistance = std::numeric_limits<qint64>::max();
+    for (int index = 0; index < count; ++index) {
+        const QRect &rect = screenGeometries.at(index);
+        const int dx = axisDistance(cursorPos.x(), rect.left(), rect.right());
+        const int dy = axisDistance(cursorPos.y(), rect.top(), rect.bottom());
+        const qint64 distance = qint64(dx) * dx + qint64(dy) * dy;
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestIndex = index;
+        }
+    }
+    return availableGeometries.at(nearestIndex);
+}
+
 std::optional<QPoint> parsePosition(const QString &value) {
     const auto trimmed = value.trimmed();
     if (trimmed.isEmpty()) {
@@ -173,8 +244,9 @@ QRectF lockButtonRect(const QSizeF &frameSize) {
     if (frameSize.width() < minimumExtent || frameSize.height() < minimumExtent) {
         return {};
     }
-    return QRectF(frameSize.width() - LockButtonMargin - LockButtonSize, LockButtonMargin, LockButtonSize,
-                  LockButtonSize);
+    const double left = frameSize.width() - LockButtonMargin - LockButtonSize;
+    const double top = (frameSize.height() - LockButtonSize) / 2.0;
+    return QRectF(left, top, LockButtonSize, LockButtonSize);
 }
 
 Frame emptyFrame(const Style &style) {

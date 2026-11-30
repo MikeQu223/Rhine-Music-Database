@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPoint>
 #include <QRect>
+#include <QVector>
 #include <memory>
 #include <optional>
 
@@ -19,8 +20,8 @@ class DesktopLyricsController : public QObject {
     ~DesktopLyricsController() override;
 
   private:
-    void bindScreen();
-    void rebindScreen();
+    void bindScreens();
+    void rebindScreens();
     void refresh();
     void presentEmpty(const QRect &available);
     std::optional<DesktopLyrics::Content> currentContent() const;
@@ -37,5 +38,5 @@ class DesktopLyricsController : public QObject {
     std::optional<DesktopLyrics::Content> m_lastContent;
     QRect m_lastAvailable;
     DesktopLyrics::Style m_lastStyle;
-    QMetaObject::Connection m_screenConnection;
+    QVector<QMetaObject::Connection> m_screenConnections;
 };

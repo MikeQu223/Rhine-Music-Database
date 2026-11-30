@@ -4,6 +4,7 @@
 #include <QPoint>
 #include <QRectF>
 #include <QSizeF>
+#include <functional>
 #include <memory>
 
 class DesktopLyricsView;
@@ -15,8 +16,11 @@ class QWindow;
 // 平台窗口属性与点击穿透控制
 class DesktopLyricsPlatform {
   public:
+    using HoverCallback = std::function<void(bool hoveredWindow, bool hoveredLock)>;
+
     virtual ~DesktopLyricsPlatform() = default;
     virtual void attach(QWindow *window) = 0;
+    virtual void setHoverCallback(HoverCallback callback) = 0;
     virtual void setInteractionState(QWindow *window, bool locked, const QRectF &lockButtonRect) = 0;
 };
 
@@ -47,8 +51,9 @@ class DesktopLyricsWindow : public QObject {
   private:
     void ensureCreated();
     void syncInteractionState();
+    void updateHoverState(bool hoveredWindow, bool hoveredLock);
     void updateCursor(const QPointF &localPos);
-    QRect dragClampBounds() const;
+    QRect dragClampBoundsFor(const QPoint &cursorPos, const QPoint &candidateTopLeft) const;
 
     Glyphs *m_glyphs;
     std::unique_ptr<DesktopLyricsPlatform> m_platform;
@@ -57,6 +62,7 @@ class DesktopLyricsWindow : public QObject {
     QSizeF m_frameSize{1, 1};
     QRectF m_lockButtonRect;
     bool m_locked = true;
+    bool m_hoveredWindow = false;
     bool m_hoveredLock = false;
     bool m_pressedLock = false;
     bool m_dragging = false;

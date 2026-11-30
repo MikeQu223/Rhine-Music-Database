@@ -14,6 +14,10 @@
 DesktopLyricsWindow::DesktopLyricsWindow(Glyphs *glyphs, std::unique_ptr<DesktopLyricsPlatform> platform,
                                          QObject *parent)
     : QObject(parent), m_glyphs(glyphs), m_platform(std::move(platform)) {
+    if (m_platform) {
+        m_platform->setHoverCallback(
+            [this](bool hoveredWindow, bool hoveredLock) { updateHoverState(hoveredWindow, hoveredLock); });
+    }
 }
 
 DesktopLyricsWindow::~DesktopLyricsWindow() = default;
@@ -34,7 +38,7 @@ void DesktopLyricsWindow::ensureCreated() {
     m_view = new DesktopLyricsView(m_glyphs, m_window->contentItem());
     m_view->setPosition(QPointF(0, 0));
     m_view->setSize(QSizeF(1, 1));
-    m_view->setInteractionState(m_locked, m_hoveredLock, m_dragging);
+    m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, m_dragging);
 }
 
 void DesktopLyricsWindow::show() {
@@ -54,13 +58,17 @@ void DesktopLyricsWindow::show() {
 void DesktopLyricsWindow::hide() {
     m_dragging = false;
     m_pressedLock = false;
+    m_hoveredWindow = false;
     m_hoveredLock = false;
     if (m_window) {
         m_window->unsetCursor();
         m_window->hide();
     }
     if (m_view) {
-        m_view->setInteractionState(m_locked, false, false);
+        m_view->setInteractionState(m_locked, false, false, false);
+    }
+    if (m_platform && m_window) {
+        m_platform->setInteractionState(m_window.get(), m_locked, QRectF{});
     }
 }
 
@@ -105,10 +113,33 @@ bool DesktopLyricsWindow::isDragging() const {
 
 void DesktopLyricsWindow::syncInteractionState() {
     if (m_view) {
-        m_view->setInteractionState(m_locked, m_hoveredLock, m_dragging);
+        m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, m_dragging);
     }
     if (m_platform && m_window) {
         m_platform->setInteractionState(m_window.get(), m_locked, m_lockButtonRect);
+    }
+}
+
+void DesktopLyricsWindow::updateHoverState(bool hoveredWindow, bool hoveredLock) {
+    if (m_dragging) {
+        return;
+    }
+    if (m_hoveredWindow == hoveredWindow && m_hoveredLock == hoveredLock) {
+        return;
+    }
+    m_hoveredWindow = hoveredWindow;
+    m_hoveredLock = hoveredLock;
+    if (m_view) {
+        m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, m_dragging);
+    }
+    if (m_window) {
+        if (m_hoveredLock) {
+            m_window->setCursor(Qt::PointingHandCursor);
+        } else if (!m_locked && m_hoveredWindow) {
+            m_window->setCursor(Qt::OpenHandCursor);
+        } else {
+            m_window->unsetCursor();
+        }
     }
 }
 
@@ -127,21 +158,29 @@ void DesktopLyricsWindow::updateCursor(const QPointF &localPos) {
     m_window->unsetCursor();
 }
 
-QRect DesktopLyricsWindow::dragClampBounds() const {
-    QRect bounds;
+QRect DesktopLyricsWindow::dragClampBoundsFor(const QPoint &cursorPos, const QPoint &candidateTopLeft) const {
     const auto screens = QGuiApplication::screens();
+    QVector<QRect> geometries;
+    QVector<QRect> availables;
+    geometries.reserve(screens.size());
+    availables.reserve(screens.size());
     for (QScreen *screen : screens) {
         if (screen) {
-            bounds =
-                bounds.isValid() ? bounds.united(screen->availableGeometry()) : screen->availableGeometry();
+            geometries.append(screen->geometry());
+            availables.append(screen->availableGeometry());
         }
     }
-    if (!bounds.isValid()) {
-        if (auto *primary = QGuiApplication::primaryScreen()) {
-            bounds = primary->availableGeometry();
-        }
+    const QRect candidateRect(
+        candidateTopLeft, QSize(qMax(1, qRound(m_frameSize.width())), qMax(1, qRound(m_frameSize.height()))));
+    const QRect targetBounds =
+        DesktopLyrics::targetBoundsForDrag(cursorPos, candidateRect, geometries, availables);
+    if (targetBounds.isValid()) {
+        return targetBounds;
     }
-    return bounds;
+    if (auto *primary = QGuiApplication::primaryScreen()) {
+        return primary->availableGeometry();
+    }
+    return {};
 }
 
 bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
@@ -153,9 +192,10 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
     case QEvent::HoverMove: {
         const auto *hover = static_cast<QHoverEvent *>(event);
         const QPointF localPos = hover->position();
+        m_hoveredWindow = true;
         m_hoveredLock = m_lockButtonRect.contains(localPos);
         if (m_view) {
-            m_view->setInteractionState(m_locked, m_hoveredLock, m_dragging);
+            m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, m_dragging);
         }
         updateCursor(localPos);
         break;
@@ -163,9 +203,10 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
     case QEvent::HoverLeave:
     case QEvent::Leave: {
         if (!m_dragging) {
+            m_hoveredWindow = false;
             m_hoveredLock = false;
             if (m_view) {
-                m_view->setInteractionState(m_locked, false, false);
+                m_view->setInteractionState(m_locked, false, false, false);
             }
             m_window->unsetCursor();
         }
@@ -179,17 +220,19 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
         const QPointF localPos = mouse->position();
         if (m_lockButtonRect.contains(localPos)) {
             m_pressedLock = true;
+            m_hoveredWindow = true;
             m_hoveredLock = true;
             if (m_view) {
-                m_view->setInteractionState(m_locked, true, false);
+                m_view->setInteractionState(m_locked, true, true, false);
             }
             return true;
         }
         if (!m_locked) {
             m_dragging = true;
+            m_hoveredWindow = true;
             m_dragOffset = mouse->globalPosition().toPoint() - m_window->position();
             if (m_view) {
-                m_view->setInteractionState(m_locked, false, true);
+                m_view->setInteractionState(m_locked, true, false, true);
             }
             updateCursor(localPos);
             return true;
@@ -200,17 +243,19 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
         const auto *mouse = static_cast<QMouseEvent *>(event);
         const QPointF localPos = mouse->position();
         if (m_dragging) {
-            QPoint nextTopLeft = mouse->globalPosition().toPoint() - m_dragOffset;
-            const QRect bounds = dragClampBounds();
+            const QPoint cursorPos = mouse->globalPosition().toPoint();
+            QPoint nextTopLeft = cursorPos - m_dragOffset;
+            const QRect bounds = dragClampBoundsFor(cursorPos, nextTopLeft);
             if (bounds.isValid()) {
                 nextTopLeft = DesktopLyrics::clampTopLeft(nextTopLeft, m_frameSize, bounds);
             }
             m_window->setPosition(nextTopLeft);
             return true;
         }
+        m_hoveredWindow = true;
         m_hoveredLock = m_lockButtonRect.contains(localPos);
         if (m_view) {
-            m_view->setInteractionState(m_locked, m_hoveredLock, false);
+            m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, false);
         }
         updateCursor(localPos);
         break;
@@ -223,9 +268,10 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
         const QPointF localPos = mouse->position();
         if (m_pressedLock) {
             m_pressedLock = false;
+            m_hoveredWindow = QRectF(QPointF(0, 0), m_frameSize).contains(localPos);
             m_hoveredLock = m_lockButtonRect.contains(localPos);
             if (m_view) {
-                m_view->setInteractionState(m_locked, m_hoveredLock, false);
+                m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, false);
             }
             if (m_hoveredLock) {
                 emit lockToggleRequested();
@@ -234,9 +280,10 @@ bool DesktopLyricsWindow::eventFilter(QObject *watched, QEvent *event) {
         }
         if (m_dragging) {
             m_dragging = false;
+            m_hoveredWindow = QRectF(QPointF(0, 0), m_frameSize).contains(localPos);
             m_hoveredLock = m_lockButtonRect.contains(localPos);
             if (m_view) {
-                m_view->setInteractionState(m_locked, m_hoveredLock, false);
+                m_view->setInteractionState(m_locked, m_hoveredWindow, m_hoveredLock, false);
             }
             updateCursor(localPos);
             emit positionCommitted(DesktopLyrics::anchorFromTopLeft(m_window->position(), m_frameSize));
