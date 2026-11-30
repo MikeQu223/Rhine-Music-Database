@@ -339,12 +339,13 @@ void NativeHud::lyricsPanel(double x, double width) {
     // 每更新两行歌词重置歌词位置
     if (lyrics.index != m_lyricsLastIndex) {
         m_lyricsLastIndex = lyrics.index;
-        if (lyrics.index >= 0 && ++m_lyricsLineUpdates >= 2) {
+        if (m_lyricsBrowse && lyrics.index >= 0 && ++m_lyricsLineUpdates >= 2) {
             m_lyricsLineUpdates = 0;
             m_lyricsBrowse.reset();
         }
     }
     const auto active = std::clamp(lyrics.index, 0, int(m_lyricsLayout.size()) - 1);
+    const bool browsing = m_lyricsBrowse.has_value();
     const auto target = m_lyricsBrowse.value_or(m_lyricsLayout.at(active).top);
     const auto sample =
         m_lyricsCurve ? m_lyricsCurve->sample(lastTime) : std::array<double, 2>{m_lyricsScroll, 0};
@@ -355,7 +356,7 @@ void NativeHud::lyricsPanel(double x, double width) {
             m_lyricsScroll = target;
             m_lyricsCurve.reset();
         } else {
-            m_lyricsCurve.emplace(sample[0], target, sample[1], lastTime, m_lyricsBrowse ? 0.18 : 0.42);
+            m_lyricsCurve.emplace(sample[0], target, sample[1], lastTime, browsing ? 0.18 : 0.42);
         }
     }
     constexpr double focusY = top + 155;
@@ -372,11 +373,12 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
         auto color = ink();
         const bool isActive = lyrics.index >= 0 && line["startMs"] == activeTime;
-        const bool future = lyrics.index >= 0 && index > lyrics.index;
+        const bool blurred = !browsing && lyrics.index >= 0 && index > lyrics.index;
         const auto edge = std::clamp(std::min((y + height - top) / 55, (bottom - y) / 55), 0.0, 1.0);
-        color[3] = (isActive ? 1 : 0.28) * edge;
+        const double inactiveOpacity = browsing ? 0.78 : 0.28;
+        color[3] = (isActive ? 1 : inactiveOpacity) * edge;
         for (int rowIndex = 0; rowIndex < row.text.size(); ++rowIndex) {
-            if (future) {
+            if (blurred) {
                 blurText(row.text.at(rowIndex), x, y + rowIndex * 47 * textScale(), size, "bold", 0, color,
                          2.0);
             } else {
@@ -385,7 +387,7 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
         color[3] = color.at(3).toDouble() * 0.65;
         for (int rowIndex = 0; rowIndex < row.translation.size(); ++rowIndex) {
-            if (future) {
+            if (blurred) {
                 blurText(row.translation.at(rowIndex), x,
                          y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color, 1.4);
             } else {
@@ -402,7 +404,9 @@ void NativeHud::lyricsPanel(double x, double width) {
     }
     restore();
     button("歌词偏移 ⌃", x, 914, 144, 32, "player:lyrics-offset", 13);
-    button("回到当前句", x + width - 125, 914, 125, 32, "player:lyrics-follow", 13);
+    if (browsing && lyrics.index >= 0 && lyrics.index < lines.size()) {
+        control("回到当前句", x + width - 140, 906, 130, "player:lyrics-follow", true);
+    }
 }
 
 void NativeHud::container(double width, double opacity) {

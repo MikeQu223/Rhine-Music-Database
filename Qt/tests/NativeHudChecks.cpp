@@ -1037,6 +1037,52 @@ bool checkSceneArchiveDrag(const QString &root) {
                before.value("selectedCell").toObject().value("lane");
 }
 
+bool checkLyricsBrowsing(Host &host, Glyphs &glyphs, const QJsonObject &content, double width) {
+    MusicLibrary music(&host, content);
+    music.current = song(1);
+    music.player.current = music.current;
+    music.player.state = QJsonObject{{"seekable", true}};
+    const QJsonArray lines{QJsonObject{{"text", "当前测试句"}, {"startMs", 0}},
+                           QJsonObject{{"text", "后续测试句"}, {"translation", "后续译文"}, {"startMs", 5000}},
+                           QJsonObject{{"text", "结束测试句"}, {"startMs", 10000}}};
+    music.player.lyrics.applyPlaybackSnapshot(
+        {{"document", QJsonObject{{"lines", lines}}}, {"index", 0}, {"status", "ready"}});
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    scene.pointer = [](QString, double, double, double) {};
+    NativeHud hud(&host, &glyphs, &music, scene);
+    hud.reduced = true;
+    hud.action("player:lyrics");
+    const QJsonObject frame{{"mode", "detail"}, {"detail", 1}};
+    hud.draw(frame, width, 50);
+    const auto drawsLyrics = [&](const char *operation) {
+        int count = 0;
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command[0] == QLatin1String(operation) &&
+                (command[1] == "后续测试句" || command[1] == "后续译文")) {
+                ++count;
+            }
+        }
+        return count == 2;
+    };
+    if (hasAction(hud.hits, "player:lyrics-follow") || !drawsLyrics("blur-text")) {
+        return false;
+    }
+    const bool compact = width < 1080;
+    const double wheelX = compact ? width / 2 : width * .7;
+    const double wheelY = compact ? hud.state()["lyricsContentTop"].toDouble() + 40 : 560.;
+    hud.wheel(wheelX, wheelY, -120, 1, 35.);
+    hud.draw(frame, width, 50.1);
+    const auto follow = getHit(hud.hits, "player:lyrics-follow");
+    if (follow["label"] != "回到当前句" || !drawsLyrics("text") || drawsLyrics("blur-text")) {
+        return false;
+    }
+    hud.action(follow["action"].toString());
+    hud.draw(frame, width, 50.2);
+    return !hasAction(hud.hits, "player:lyrics-follow") && drawsLyrics("blur-text");
+}
+
 /** 留白输入不能触发详情返回、关闭弹窗或滚动后方队列。 */
 bool checkPlayerInput(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     Host host(root, true);
@@ -1841,6 +1887,52 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
         qCritical() << "Shared player controls moved when entering lyrics";
         return false;
     }
+    const auto lyricCommand = [&](const char *operation, const QString &line) {
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command[0] == QLatin1String(operation) && command[1] == line) {
+                return command;
+            }
+        }
+        return QJsonArray();
+    };
+    const auto followingLine = lyricCommand("blur-text", "第二句测试歌词");
+    if (followingLine.isEmpty() || lyricCommand("blur-text", "第二句译文").isEmpty() ||
+        hasAction(hud.hits, "player:lyrics-follow")) {
+        qCritical() << "Compact lyrics did not blur upcoming lines while following";
+        return false;
+    }
+    const auto lyricViewportTop = hud.state()["lyricsContentTop"].toDouble();
+    hud.wheel(200, lyricViewportTop + 32 * unit, -120, 1);
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100.1);
+    const auto browsingLine = lyricCommand("text", "第二句测试歌词");
+    const auto follow = getHit(hud.hits, "player:lyrics-follow");
+    if (browsingLine.isEmpty() || lyricCommand("text", "第二句译文").isEmpty() ||
+        browsingLine[7].toArray()[3].toDouble() <= followingLine[7].toArray()[3].toDouble() ||
+        !hasAction(hud.hits, "player:lyric-line:1") || follow["label"] != "回到当前句") {
+        qCritical() << "Manual compact lyrics did not show legible lines and the follow action";
+        return false;
+    }
+    hud.lyricsControlsVisible = false;
+    hud.m_lyricsControlsMotion.set(false, 100.2, true);
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100.2);
+    const auto hiddenControlsFollow = getHit(hud.hits, "player:lyrics-follow");
+    const auto followTop = hiddenControlsFollow["y"].toDouble();
+    const auto followHeight = hiddenControlsFollow["height"].toDouble();
+    if (hud.state()["lyricsControlsOpacity"].toDouble() > .01 ||
+        followTop < lyricViewportTop || std::abs(followHeight - 44 * unit) > .01 ||
+        followTop + followHeight > 1080 - ResponsiveHudLayout::BottomGestureInset * unit) {
+        qCritical() << "Compact follow action escaped the lyric viewport with controls hidden";
+        return false;
+    }
+    hud.action(hiddenControlsFollow["action"].toString());
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100.3);
+    if (hasAction(hud.hits, "player:lyrics-follow") ||
+        lyricCommand("blur-text", "第二句测试歌词").isEmpty() ||
+        lyricCommand("blur-text", "第二句译文").isEmpty() || !validHits()) {
+        qCritical() << "Compact lyrics did not restore following when requested";
+        return false;
+    }
     music->player.lyrics.index = 1;
     hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100.5);
     bool lastLineAtTop = false;
@@ -2485,6 +2577,8 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     bool ok = settingsSchemaOk;
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
+    ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));
+    ok &= record("compact lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 393. * 1080 / 852));
     ok &= record("plugin reload", checkPluginReload(root, content));
     ok &= record("mobile playlist actions", checkMobilePlaylistActions(root, glyphs, content));
     {

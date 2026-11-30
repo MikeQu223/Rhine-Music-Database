@@ -571,10 +571,12 @@ bool ResponsiveHudLayout::handleAction(const QString &action) {
     if (action.startsWith("player:mode:")) {
         m_queueModesExpanded = false;
     }
-    if (action == "player:lyrics-follow") {
+    if (action == "player:lyrics-follow" && !m_followLyrics) {
         m_followLyrics = true;
         m_lyricLineUpdates = 0;
+        m_lyricScroll = m_scroll;
         m_lyricTarget.reset();
+        m_lyricCurve.reset();
     }
     return false;
 }
