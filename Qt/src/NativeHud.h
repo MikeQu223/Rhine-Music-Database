@@ -245,11 +245,6 @@ class NativeHud : public QObject {
     void mvRequested();
 
   private:
-    struct LyricRow {
-        double top = 0;
-        QStringList text;
-        QStringList translation;
-    };
     struct TrackRulerRow {
         double centerY = 0;
         double textRight = 0;
@@ -373,6 +368,15 @@ class NativeHud : public QObject {
     QVector<ResponsiveHudContent::Item> auxiliaryContent();
     void modalBody(double x, double y, double usable);
     bool m_modalControls = false;
+    QJsonObject m_lyricsPronunciationDocument;
+    QJsonArray m_lyricsRomaji;
+    QJsonArray m_lyricsFurigana;
+    enum class FuriganaState { Idle, Loading, Complete, Failed };
+    FuriganaState m_furiganaState = FuriganaState::Idle;
+    LyricPronunciation::Mode m_lyricsPronunciation = LyricPronunciation::Mode::Off;
+    quint64 m_furiganaGeneration = 0;
+    QJsonArray lyricAnnotations() const;
+    void refreshLyricPronunciation();
     QJsonObject m_lyricsDocument;
     QJsonObject m_lyricsColors;
     QJsonObject m_lyricsColorFrom;
@@ -380,7 +384,7 @@ class NativeHud : public QObject {
     QString m_lyricsColorCoverKey;
     double m_lyricsColorStart = -1;
     double m_lyricsWidth = 0;
-    QVector<LyricRow> m_lyricsLayout;
+    QVector<LyricPronunciation::Row> m_lyricsLayout;
     double m_lyricsScroll = 0;
     std::optional<double> m_lyricsBrowse;
     int m_lyricsLastIndex = -1;

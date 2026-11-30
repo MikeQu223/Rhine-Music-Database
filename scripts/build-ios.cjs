@@ -46,10 +46,9 @@ function prepareNodeMobile() {
 }
 
 function prepareResources() {
-    run(process.execPath, ['scripts/build.cjs', '--resources-only']);
-    run(process.execPath, ['scripts/bundle-bridge.cjs', 'output/resources/MusicBridge', bundle], {
-        env: { ...process.env, RHINE_IOS_BUILD: '1' },
-    });
+    const env = { ...process.env, RHINE_IOS_BUILD: '1' };
+    run(process.execPath, ['scripts/build.cjs', '--resources-only'], { env });
+    run(process.execPath, ['scripts/bundle-bridge.cjs', 'output/resources/MusicBridge', bundle], { env });
     const icons = path.resolve('output/ios-icons');
     fs.mkdirSync(icons, { recursive: true });
     for (const size of [76, 120, 152, 167, 180]) {

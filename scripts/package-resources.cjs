@@ -34,7 +34,7 @@ const target = path.join(out, 'MusicBridge');
 fs.mkdirSync(target, {
     recursive: true,
 });
-// 发布包只放单文件桥接；平台插件目录单独复制。
+// 发布包只放单文件桥接；平台插件和词典资源单独复制。
 fs.copyFileSync(path.join(bundle, 'MusicBridge/worker.cjs'), path.join(target, 'worker.cjs'));
 for (const name of ['lyrics-source.json', 'LyricsKit-LICENSE', 'NODE-LICENSE']) {
     fs.copyFileSync(path.join(bridge, name), path.join(target, name));
@@ -46,7 +46,7 @@ fs.copyFileSync(
 const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
 fs.copyFileSync(path.join(bridge, nodeName), path.join(target, nodeName));
 fs.chmodSync(path.join(target, nodeName), 0o755);
-for (const name of ['plugins', 'local-plugins']) {
+for (const name of ['plugins', 'local-plugins', 'kuromoji-dict', 'kuromoji-licenses']) {
     const source = path.join(bundle, 'MusicBridge', name);
     if (fs.existsSync(source)) {
         fs.cpSync(source, path.join(target, name), { recursive: true });

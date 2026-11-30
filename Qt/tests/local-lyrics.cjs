@@ -20,6 +20,24 @@ async function main() {
     }
     cases.push(['bad-base64', { contentBase64: '!!!!' }]);
     cases.push(['utf8-fallback', { content: '[00:01.00]内嵌歌词', contentBase64: '//4AAAE=' }]);
+    const desktopFurigana = ['darwin', 'win32'].includes(process.platform);
+    if (desktopFurigana) {
+        cases.push(
+            [
+                'furigana',
+                {
+                    lines: [
+                        { text: '今日、何を食べる？', romaji: 'Kyō, nani o taberu?' },
+                        { text: '👋 夏の思い出' },
+                        { text: 'これが運命だ', romaji: 'kore ga sadame da' },
+                    ],
+                },
+                '/local/furigana',
+            ],
+            ['furigana-chinese', { lines: [{ text: '今天的歌' }] }, '/local/furigana'],
+            ['furigana-invalid', { lines: [{}] }, '/local/furigana'],
+        );
+    }
     const optionalCases = [];
     if (process.argv[3]) {
         const root = path.resolve(process.argv[3]);
@@ -61,11 +79,11 @@ async function main() {
             child.stdin.end();
         }
     });
-    for (const [id, content] of cases) {
+    for (const [id, content, route = '/local/lyrics'] of cases) {
         child.stdin.write(
             JSON.stringify({
                 id,
-                route: '/local/lyrics',
+                route,
                 params: typeof content === 'object' ? content : { content },
                 cookies: {},
             }) + '\n',
@@ -103,6 +121,26 @@ async function main() {
     }
     assert.equal(responses.get('bad-base64').code, 400);
     assert.equal(responses.get('utf8-fallback').document.plainText, '内嵌歌词');
+    if (desktopFurigana) {
+        assert.deepEqual(responses.get('furigana'), {
+            code: 200,
+            value: [
+                [
+                    { start: 0, length: 2, reading: 'きょう' },
+                    { start: 3, length: 1, reading: 'なに' },
+                    { start: 5, length: 1, reading: 'た' },
+                ],
+                [
+                    { start: 3, length: 1, reading: 'なつ' },
+                    { start: 5, length: 1, reading: 'おも' },
+                    { start: 7, length: 1, reading: 'で' },
+                ],
+                [],
+            ],
+        });
+        assert.deepEqual(responses.get('furigana-chinese'), { code: 200, value: [] });
+        assert.equal(responses.get('furigana-invalid').code, 400);
+    }
     for (const id of optionalCases) {
         const result = responses.get(id);
         assert.equal(result.code, 200, id);

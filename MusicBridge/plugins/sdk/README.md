@@ -389,10 +389,21 @@ interface LyricsDocument {
     offsetMs: number;
     lines: Array<{ startMs: number; endMs?: number; text: string; translation?: string; words?: ... }>;
     plainText?: string;
+    romanization?: { line?: LyricTimeline; word?: LyricTimeline };
+}
+
+interface LyricTimeline {
+    offsetMs: number;
+    lines: LyricLine[];
 }
 ```
 
-没有歌词返回 `null`；不要返回空字符串或未归一化的上游对象。
+插件通过现有的 `lyrics(track)` 按曲目提供可选的 `romanization`。`line` 是逐行罗马音，`word` 是带逐字时间的罗马音。
+每条时间轴都包含自己的 `offsetMs`，行结构与原词相同。时间戳换算为播放时间时减去各自的 `offsetMs`。
+主程序以当前曲目中能够和原词时间轴对齐的数据为准。只有部分曲目或部分行有数据时，返回实际能提供的内容即可。
+当前曲目没有罗马音时省略该字段。`capabilities.lyrics` 仍用来声明插件提供歌词。
+
+没有歌词时返回 `null`。插件负责向宿主返回归一化的歌词结构。
 
 歌词请求限流由 descriptor 的 `lyrics.rateLimitMs` 控制；当从当前来源回退到其他来源搜索歌词时，
 来源自己的 `lyrics.fallbackRateLimitMs` 会作为额外下限。

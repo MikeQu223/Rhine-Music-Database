@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const corePackage = JSON.parse(fs.readFileSync(path.resolve('MusicBridge/package.json'), 'utf8'));
-const allowedCoreDependencies = new Set(['chardet', 'form-data', 'node-fetch']);
+const allowedCoreDependencies = new Set(['chardet', 'form-data', 'kuromoji', 'node-fetch', 'wanakana']);
 for (const name of Object.keys(corePackage.dependencies || {})) {
     if (!allowedCoreDependencies.has(name)) {
         throw new Error('core MusicBridge dependency is not in the generic allowlist: ' + name);

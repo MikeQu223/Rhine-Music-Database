@@ -4,8 +4,8 @@
 #include <cmath>
 
 /** 歌词阅读：复用桌面歌词面板的字号、行距、强调与滚动曲线，只把宽度换成手机画布。 */
-double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &source, double viewTop,
-                                   double viewBottom) {
+double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const QJsonObject &source,
+                                   double viewTop, double viewBottom) {
     const double width = 353;
     const auto document = source["lyricDocument"].toObject();
     const auto lines = document["lines"].toArray();
@@ -25,25 +25,18 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         }
         return y + m_scroll + 40;
     }
-    if (document != m_lyricDocument) {
+    const auto annotations = source["lyricAnnotations"].toArray();
+    if (document != m_lyricDocument || annotations != m_lyricAnnotations) {
         m_lyricDocument = document;
+        m_lyricAnnotations = annotations;
         m_lyricRows.clear();
         double y = 0;
-        for (const auto &value : lines) {
-            const auto line = value.toObject();
-            auto original = line["text"].toString();
-            if (original.isEmpty()) {
-                original = "•••";
-            }
-            LyricRow row;
+        for (qsizetype index = 0; index < lines.size(); ++index) {
+            auto row = LyricPronunciation::layoutRow(glyphs, lines.at(index).toObject(),
+                                                     annotations.at(index), width, true);
             row.top = y;
-            row.text = c.wrap(original, width, 22, "bold");
-            const auto translation = line["translation"].toString();
-            if (!translation.isEmpty()) {
-                row.translation = c.wrap(translation, width, 15, "bold");
-            }
-            y += std::max(1, int(row.text.size())) * 30 + int(row.translation.size()) * 20 + 22;
-            m_lyricRows.append(row);
+            y += row.height + row.gap;
+            m_lyricRows.append(std::move(row));
         }
         m_lyricContentHeight = y;
         m_lyricLastIndex = source["lyricIndex"].toInt(-1);
@@ -94,7 +87,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
     for (int index = 0; index < m_lyricRows.size(); ++index) {
         const auto &row = m_lyricRows[index];
         const double y = viewTop + row.top - scroll + focusOffset;
-        const double height = std::max(1, int(row.text.size())) * 30 + int(row.translation.size()) * 20;
+        const double height = row.height;
         if (y + height < viewTop - 12 || y > viewBottom + 12) {
             continue;
         }
@@ -104,30 +97,28 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, const QJsonObject &so
         auto color = c.ink;
         color[3] = (isActive ? 1. : inactiveOpacity) * edge;
         const bool blur = m_followLyrics && hasActive && index > active;
-        for (int lineIndex = 0; lineIndex < row.text.size(); ++lineIndex) {
-            if (blur) {
-                c.blurText(row.text[lineIndex], 20, y + lineIndex * 30, 22, width, "bold", color, 1.8);
-            } else {
-                c.text(row.text[lineIndex], 20, y + lineIndex * 30, 22, width, "bold", color);
+        for (const auto &run : row.runs) {
+            using LyricPronunciation::Role;
+            const bool original = run.role == Role::Original;
+            const auto weight = original || run.role == Role::Translation ? "bold" : "regular";
+            auto runColor = color;
+            if (!original) {
+                runColor[3] = color.at(3).toDouble() * (run.role == Role::Translation ? 0.65 : 0.82);
             }
-        }
-        auto translated = color;
-        translated[3] = color.at(3).toDouble() * .65;
-        for (int lineIndex = 0; lineIndex < row.translation.size(); ++lineIndex) {
             if (blur) {
-                c.blurText(row.translation[lineIndex], 20, y + row.text.size() * 30 + lineIndex * 20, 15,
-                           width, "bold", translated, 1.2);
+                c.blurText(run.text, 20 + run.x, y + run.y, run.size, width - run.x, weight, runColor,
+                           original ? 1.8 : 1.2);
             } else {
-                c.text(row.translation[lineIndex], 20, y + row.text.size() * 30 + lineIndex * 20, 15, width,
-                       "bold", translated);
+                c.text(run.text, 20 + run.x, y + run.y, run.size, width - run.x, weight, runColor);
             }
         }
         if (m_player.seekable) {
             const double hitTop = std::max(viewTop, y - 7);
             const double hitBottom = std::min(viewBottom, y + height + 14);
             if (hitBottom - hitTop > 8) {
+                const auto label = lines.at(index).toObject()["text"].toString();
                 c.hit({12, hitTop, 369, hitBottom - hitTop}, "player:lyric-line:" + QString::number(index),
-                      row.text.join(" "));
+                      label.isEmpty() ? "间奏" : label);
             }
         }
     }
@@ -156,6 +147,10 @@ void ResponsiveHudLayout::optionsSheet(ResponsiveHudCanvas &c, const QJsonObject
         actions.append(SongDetailCard::Action{"歌词提前 0.2s", "player:lyrics-earlier"});
         actions.append(SongDetailCard::Action{"歌词延后 0.2s", "player:lyrics-later"});
         actions.append(SongDetailCard::Action{"重置歌词偏移", "player:lyrics-reset"});
+        const auto pronunciation = source["lyricPronunciation"].toString();
+        if (!pronunciation.isEmpty()) {
+            actions.append(SongDetailCard::Action{pronunciation, "player:lyrics-pronunciation"});
+        }
         if (m_player.hasTrack && source["provider"] == "local") {
             actions.append(SongDetailCard::Action{"歌词来源", "player:lyrics-sources"});
         }

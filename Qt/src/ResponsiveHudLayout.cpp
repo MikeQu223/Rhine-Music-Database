@@ -275,7 +275,7 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         } else if (m_discover && modal == "discover") {
             end = discover(c);
         } else if (m_song && modal.isEmpty()) {
-            end = song(c, source);
+            end = song(c, glyphs, source);
         } else if (m_collection && modal.isEmpty()) {
             end = collection(c);
         } else {

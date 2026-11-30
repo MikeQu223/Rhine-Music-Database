@@ -93,6 +93,9 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
 #endif
     discRotation = PlatformFeatures::discRotationAvailable() && host->preference("disc-rotation") == "on";
     m_boxedPlayButton = host->preference("play-button-style") == "boxed";
+    if (LyricPronunciation::Available) {
+        m_lyricsPronunciation = LyricPronunciation::readMode(host->preference(LyricPronunciation::PreferenceKey));
+    }
     const auto *textScaleSetting = SettingsSchema::find("text-scale");
     m_interfaceScale =
         PlatformFeatures::textScaleAvailable()
@@ -760,6 +763,25 @@ void NativeHud::playerAction(const QStringList &parts) {
         }
         lyricsMode = false;
         suspendLyricsControls();
+    } else if (name == "lyrics-pronunciation" && LyricPronunciation::Available) {
+        using LyricPronunciation::Mode;
+        switch (m_lyricsPronunciation) {
+        case Mode::Off:
+            m_lyricsPronunciation = Mode::Romaji;
+            break;
+        case Mode::Romaji:
+            m_lyricsPronunciation = Mode::Furigana;
+            if (m_furiganaState == FuriganaState::Failed) {
+                m_furiganaState = FuriganaState::Idle;
+            }
+            break;
+        case Mode::Furigana:
+            m_lyricsPronunciation = Mode::Off;
+            break;
+        }
+        m_host->setPreference(LyricPronunciation::PreferenceKey,
+                              LyricPronunciation::modePreference(m_lyricsPronunciation));
+        m_lyricsWidth = 0;
     } else if (name == "lyrics-follow") {
         m_lyricsBrowse.reset();
     } else if (name == "lyrics-offset") {

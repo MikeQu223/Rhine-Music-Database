@@ -1,5 +1,6 @@
 #pragma once
 #include "ResponsiveHudCanvas.h"
+#include "LyricPronunciation.h"
 #include "SongDetailCard.h"
 #include "CollectionDetailCard.h"
 #include "DiscoverMusicCard.h"
@@ -128,15 +129,11 @@ class ResponsiveHudLayout {
     QJsonArray m_discoverSwipeZones;
     QString m_discoverTabKey;
     // 歌词排版缓存：文档或可用宽度变化时才重新换行。
-    struct LyricRow {
-        double top = 0;
-        QStringList text;
-        QStringList translation;
-    };
     QJsonObject m_lyricDocument;
+    QJsonArray m_lyricAnnotations;
     int m_lyricLastIndex = -1;
     int m_lyricLineUpdates = 0;
-    QVector<LyricRow> m_lyricRows;
+    QVector<LyricPronunciation::Row> m_lyricRows;
     double m_lyricContentHeight = 0;
     // 复用的歌词滚动：与桌面歌词面板相同的曲线，不逐帧重排。
     double m_time = 0;
@@ -169,7 +166,7 @@ class ResponsiveHudLayout {
     void optionsSheet(ResponsiveHudCanvas &c, const QJsonObject &source);
     double archive(ResponsiveHudCanvas &c, const QJsonObject &source);
     double archiveListTop() const;
-    double song(ResponsiveHudCanvas &c, const QJsonObject &source);
+    double song(ResponsiveHudCanvas &c, Glyphs &glyphs, const QJsonObject &source);
     double collection(ResponsiveHudCanvas &c);
     double discover(ResponsiveHudCanvas &c);
     double queue(ResponsiveHudCanvas &c, bool newScope, const QJsonObject &source);
@@ -180,6 +177,7 @@ class ResponsiveHudLayout {
     double pluginDetailPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginInstallPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double library(ResponsiveHudCanvas &c, const QJsonObject &source);
-    double lyrics(ResponsiveHudCanvas &c, const QJsonObject &source, double viewTop, double viewBottom);
+    double lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const QJsonObject &source, double viewTop,
+                  double viewBottom);
     double commentsPage(ResponsiveHudCanvas &c, const QJsonObject &source);
 };

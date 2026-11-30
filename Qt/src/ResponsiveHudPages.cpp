@@ -241,7 +241,7 @@ ResponsiveHudLayout::SongLayout ResponsiveHudLayout::songLayout(Glyphs &glyphs) 
 }
 
 /** 以固定的底部功能区为基准布局，标题换行时只压缩 3D 区域。 */
-double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
+double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, Glyphs &glyphs, const QJsonObject &s) {
     const auto &model = *m_song;
     double resultBottom = c.contentBottom;
     const bool current = s["selectedSongIsCurrent"].toBool();
@@ -371,7 +371,7 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, const QJsonObject &s) {
         c.alpha(lyricsIn);
         c.translate(0, 8. * (1. - lyricsIn));
         c.clip({0, lyricsTop, 393, std::max(0., lyricsBottom - lyricsTop)});
-        const double lyricsEnd = lyrics(c, s, lyricsTop, lyricsBottom);
+        const double lyricsEnd = lyrics(c, glyphs, s, lyricsTop, lyricsBottom);
         c.restore();
         resultBottom = m_height + std::max(0., lyricsEnd - lyricsBottom);
     }
