@@ -15,9 +15,7 @@ const root = path.resolve(__dirname, '..');
 process.chdir(root);
 const pluginsRoot = path.resolve(process.argv[2] || 'MusicBridge/local-plugins');
 const selected = process.argv[3] ? new Set(process.argv[3].split(',').filter(Boolean)) : null;
-const androidRuntime = process.env.RHINE_ANDROID_BUILD === '1';
-const mobileRuntime = process.env.RHINE_IOS_BUILD === '1' || androidRuntime;
-const webApisFile = androidRuntime ? 'android-web-apis.cjs' : 'ios-web-apis.cjs';
+const iosRuntime = process.env.RHINE_IOS_BUILD === '1';
 
 async function main() {
     if (!fs.existsSync(pluginsRoot)) {
@@ -48,8 +46,8 @@ async function main() {
             ? require(path.join(directory, 'build.cjs'))
             : null;
         const plugins = [
-            ...(mobileRuntime
-                ? [require('./mobile-bridge-plugin.cjs')(webApisFile, pluginBuild?.resetHook || '')]
+            ...(iosRuntime
+                ? [require('./mobile-bridge-plugin.cjs')('ios-web-apis.cjs', pluginBuild?.resetHook || '')]
                 : []),
             ...(pluginBuild?.plugins || []),
         ];
@@ -78,9 +76,6 @@ async function main() {
                 target: 'node18',
                 logLevel: 'warning',
                 logOverride: { 'require-resolve-not-external': 'silent' },
-                // Android 的 jsdom worker 沿用空白和语法压缩选项。
-                minifyWhitespace: androidRuntime,
-                minifySyntax: androidRuntime,
             });
         }
         const unblockModules = path.join(directory, 'unblock-modules.cjs');
