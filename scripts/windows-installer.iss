@@ -38,8 +38,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\RHINE MUSIC DATABASE"; Filename: "{app}\RHINE MUSIC DATABASE.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\RHINE MUSIC DATABASE"; Filename: "{app}\RHINE MUSIC DATABASE.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\RHINE MUSIC DATABASE"; Filename: "{app}\RHINE MUSIC DATABASE.exe"; WorkingDir: "{app}"; AppUserModelID: "rhine.music.database"
+Name: "{autodesktop}\RHINE MUSIC DATABASE"; Filename: "{app}\RHINE MUSIC DATABASE.exe"; WorkingDir: "{app}"; AppUserModelID: "rhine.music.database"; Tasks: desktopicon
 
 [Registry]
 ; 注册到当前用户的打开方式，保留用户在系统中选定的默认程序。

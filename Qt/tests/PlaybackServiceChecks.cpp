@@ -226,6 +226,42 @@ bool runPlaybackServiceChecks(const QString &sourceResources, const QString &exe
             service.waitForFinished();
         }
     }
+#ifdef Q_OS_WIN
+    service.start(executable, {"--resources", resources, "--gui", gui, "--offline-test", directory.path()});
+    check(service.waitForStarted(), "playback service starts for recovery");
+    PlaybackConnection recovered;
+    check(waitFor([&] { return recovered.connectToService(endpoint, 50); }), "recovery fixture listens");
+    QProcess recoveringInterface;
+    launchGui(recoveringInterface, {});
+    check(recoveringInterface.waitForStarted(), "recovery fixture GUI starts");
+    const auto guiPid = recoveringInterface.processId();
+    const auto oldServicePid = service.processId();
+    check(waitFor([&] {
+              const auto snapshot = recovered.snapshot();
+              return snapshot["interfaceReady"].toBool() && snapshot["interfacePid"].toInteger() == guiPid;
+          }),
+          "GUI is ready before its helper crashes");
+    service.kill();
+    check(service.waitForFinished(), "old helper exits unexpectedly");
+    check(waitFor([&] {
+              if (!recovered.isConnected() && !recovered.connectToService(endpoint, 50)) {
+                  return false;
+              }
+              const auto snapshot = recovered.snapshot();
+              return snapshot["servicePid"].toInteger() != oldServicePid &&
+                     snapshot["interfaceReady"].toBool() && snapshot["interfacePid"].toInteger() == guiPid;
+          }),
+          "same GUI reattaches and becomes ready on a new helper");
+    recovered.call("quit");
+    check(recoveringInterface.waitForFinished(10000) && recoveringInterface.exitCode() == 0,
+          "explicit service quit still closes the recovered GUI");
+    if (recoveringInterface.state() != QProcess::NotRunning) {
+        recoveringInterface.kill();
+        recoveringInterface.waitForFinished();
+    }
+    check(waitFor([&] { return !recovered.isConnected(); }), "replacement helper exits after quit");
+#endif
+
     // 文件关联只请求主窗口显示安装确认。服务应保留尚未就绪的窗口请求并过滤无效路径。
     service.start(executable, {"--resources", resources, "--gui", gui, "--offline-test", directory.path()});
     check(service.waitForStarted(), "playback service starts for file association");

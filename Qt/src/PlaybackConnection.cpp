@@ -18,6 +18,15 @@
 #include <utility>
 
 #if !RHINE_MOBILE
+namespace {
+constexpr int ServiceStartupTimeoutMs = 10000;
+
+bool compatibleService(const QJsonObject &hello) {
+    return hello["protocol"] == PlaybackConnection::ProtocolVersion &&
+           hello["version"].toString() == QCoreApplication::applicationVersion();
+}
+}
+
 /** 桌面端连接同一用户的唯一服务；移动端不允许拉起独立音频服务进程。 */
 bool connectPlaybackService(PlaybackConnection &connection, const QString &root, QString &error) {
     const auto endpoint = PlaybackConnection::endpoint();
@@ -32,7 +41,7 @@ bool connectPlaybackService(PlaybackConnection &connection, const QString &root,
         QElapsedTimer elapsed;
         elapsed.start();
         while (!connection.connectToService(endpoint, 100)) {
-            if (elapsed.elapsed() >= 10000) {
+            if (elapsed.elapsed() >= ServiceStartupTimeoutMs) {
                 error = QStringLiteral("后台播放服务启动超时：") + connection.error();
                 return false;
             }
@@ -40,8 +49,7 @@ bool connectPlaybackService(PlaybackConnection &connection, const QString &root,
         }
     }
     const auto hello = connection.call("hello");
-    if (hello["protocol"] != PlaybackConnection::ProtocolVersion ||
-        hello["version"].toString() != QCoreApplication::applicationVersion()) {
+    if (!compatibleService(hello)) {
         error = QStringLiteral("后台播放服务版本不一致，请从托盘退出旧版后重新启动");
         return false;
     }
@@ -50,9 +58,25 @@ bool connectPlaybackService(PlaybackConnection &connection, const QString &root,
 #endif
 
 PlaybackConnection::PlaybackConnection(QObject *parent) : QObject(parent) {
+#ifdef Q_OS_WIN
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, &PlaybackConnection::reconnect);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &PlaybackConnection::stopRecovery);
+#endif
     connect(&m_socket, &QLocalSocket::readyRead, this, &PlaybackConnection::readMessages);
     connect(&m_socket, &QLocalSocket::disconnected, this, [this] {
         m_error = QStringLiteral("后台播放服务已断开，请重新打开应用");
+#ifdef Q_OS_WIN
+        if (!m_serviceArguments.isEmpty()) {
+            if (!m_recovering && m_connectedTime.hasExpired(30000)) {
+                m_restartCount = 0;
+            }
+            m_recovering = true;
+            m_launchWait.invalidate();
+            m_reconnectTimer.start(250);
+            m_error = QStringLiteral("后台播放服务已断开，正在重新连接…");
+        }
+#endif
         failPending(m_error);
         emit disconnected();
     });
@@ -99,6 +123,97 @@ bool PlaybackConnection::connectToService(const QString &endpoint, int timeoutMs
     m_error.clear();
     return true;
 }
+
+#ifdef Q_OS_WIN
+bool PlaybackConnection::isConnected() const {
+    if (m_recovering) {
+        return false;
+    }
+    return m_socket.state() == QLocalSocket::ConnectedState;
+}
+
+void PlaybackConnection::enableRecovery(const QString &root, QJsonObject attachArguments,
+                                        const QString &offlineDirectory) {
+    attachArguments.remove("pluginPackages");
+    m_attachArguments = std::move(attachArguments);
+    m_serviceArguments = {"--resources", root, "--gui", QCoreApplication::applicationFilePath(),
+                          "--recover-interface"};
+    if (!offlineDirectory.isEmpty()) {
+        m_serviceArguments << "--offline-test" << offlineDirectory;
+    }
+    m_connectedTime.start();
+}
+
+void PlaybackConnection::markInterfaceReady() {
+    m_interfaceReady = true;
+    if (isConnected()) {
+        request("interface.ready", {}, [](QJsonObject, QString) {});
+    }
+}
+
+void PlaybackConnection::stopRecovery() {
+    m_serviceArguments.clear();
+    m_reconnectTimer.stop();
+    m_recovering = false;
+}
+
+void PlaybackConnection::reconnect() {
+    if (!connectToService(endpoint(), 40)) {
+        if (m_launchWait.isValid() && !m_launchWait.hasExpired(ServiceStartupTimeoutMs)) {
+            m_reconnectTimer.start(150);
+            return;
+        }
+        // 快速反复崩溃时停止重启。长期稳定工作后再断开可重新尝试。
+        if (m_restartCount >= 3) {
+            stopRecovery();
+            m_error = QStringLiteral("后台播放服务恢复失败，请重新打开应用");
+            emit disconnected();
+            return;
+        }
+        ++m_restartCount;
+        if (QProcess::startDetached(serviceExecutable(), m_serviceArguments)) {
+            m_launchWait.start();
+            m_reconnectTimer.start(150);
+        } else {
+            m_launchWait.invalidate();
+            m_reconnectTimer.start(500 * m_restartCount);
+        }
+        return;
+    }
+    request("hello", {}, [this](QJsonObject hello, QString error) {
+        if (m_socket.state() != QLocalSocket::ConnectedState || !m_recovering) {
+            return;
+        }
+        if (!error.isEmpty() || !compatibleService(hello) ||
+            hello["offlineTest"].toBool() != m_serviceArguments.contains("--offline-test")) {
+            stopRecovery();
+            m_socket.abort();
+            return;
+        }
+        request("attach", m_attachArguments, [this](QJsonObject attached, QString error) {
+            if (m_socket.state() != QLocalSocket::ConnectedState || !m_recovering) {
+                return;
+            }
+            if (!error.isEmpty()) {
+                stopRecovery();
+                m_socket.abort();
+                return;
+            }
+            if (attached["existing"].toBool()) {
+                stopRecovery();
+                emit quitRequested();
+                return;
+            }
+            m_connectedTime.restart();
+            m_recovering = false;
+            if (m_interfaceReady) {
+                markInterfaceReady();
+            }
+            emit snapshotChanged();
+        });
+    });
+}
+#endif
 
 void PlaybackConnection::request(const QString &method, QJsonObject arguments, Reply reply) {
     if (m_socket.state() != QLocalSocket::ConnectedState) {
@@ -179,6 +294,9 @@ void PlaybackConnection::readMessages() {
                 emit pluginPackageOpened(path);
             }
         } else if (message["event"] == "quit") {
+#ifdef Q_OS_WIN
+            stopRecovery();
+#endif
             emit quitRequested();
         } else if (message["event"] == "storage.invalidated") {
             emit storageInvalidated();

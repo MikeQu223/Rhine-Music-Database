@@ -24,6 +24,7 @@
 #include "AppleAudioPlayer.h"
 #elif defined(Q_OS_WIN)
 #include "WindowsTransitionPlayer.h"
+#include <QNetworkReply>
 #include <qt_windows.h>
 #include <audioclient.h>
 #endif
@@ -45,6 +46,15 @@ constexpr qint64 OUTPUT_FORMAT_PROBE_INTERVAL_MS = 5000;
 constexpr qint64 OUTPUT_FORMAT_OBSERVATION_MAX_AGE_MS = 15000;
 
 #ifdef Q_OS_WIN
+bool retryableStreamFailure(const QJsonObject &transport) {
+    if ((!transport["mediaTransferActive"].toBool() && transport["mediaReconnects"].toInt() == 0) ||
+        transport["mediaNetworkError"].toInt() == QNetworkReply::SslHandshakeFailedError) {
+        return false;
+    }
+    const int status = transport["mediaHttpStatus"].toInt();
+    return status == 0 || status == 200 || status == 206 || status >= 500;
+}
+
 QString windowsOutputDeviceBusyMessage(const QJsonObject &diagnostics) {
     if (diagnostics["outputWasapiError"].toInt() == AUDCLNT_E_DEVICE_IN_USE) {
         return QStringLiteral("音频设备被占用，释放或切换后重试");
@@ -501,6 +511,11 @@ void AudioPlayer::checkPlaybackHealth() {
         return;
     }
     failureRecoverable = lastPosition > 0 && !invalid;
+#ifdef Q_OS_WIN
+    const auto transport =
+        stream ? stream->diagnosticState() : (cacheSession ? cacheSession->diagnosticState() : QJsonObject{});
+    failureRecoverable = failureRecoverable || retryableStreamFailure(transport);
+#endif
     pendingFailure = false;
     error = QStringLiteral("音频读取失败，请重试或打开来源页面");
     playbackWatchdog.stop();
@@ -508,6 +523,25 @@ void AudioPlayer::checkPlaybackHealth() {
     player->pause();
     pcm.pause(true);
     diagnose("stalled");
+    if (playbackChanged) {
+        playbackChanged();
+    }
+}
+
+void AudioPlayer::handleStreamFailure() {
+    pendingFailure = true;
+    if (player->source().isEmpty()) {
+        error = QStringLiteral("音频连接失败，请重试或打开来源页面");
+#ifdef Q_OS_WIN
+        const auto transport = stream ? stream->diagnosticState()
+                                      : (cacheSession ? cacheSession->diagnosticState() : QJsonObject{});
+        failureRecoverable = retryableStreamFailure(transport);
+#else
+        playbackRequested = false;
+#endif
+        pendingSource.clear();
+        playbackWatchdog.stop();
+    }
     if (playbackChanged) {
         playbackChanged();
     }
@@ -607,18 +641,8 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
                              }
                          });
         QObject::connect(cacheSession.get(), &AudioCacheSession::failed, player.get(), [this, sessionToken] {
-            if (sessionToken != sourceSerial) {
-                return;
-            }
-            pendingFailure = true;
-            if (player->source().isEmpty()) {
-                error = QStringLiteral("音频连接失败，请重试或打开来源页面");
-                pendingSource.clear();
-                playbackRequested = false;
-                playbackWatchdog.stop();
-            }
-            if (playbackChanged) {
-                playbackChanged();
+            if (sessionToken == sourceSerial) {
+                handleStreamFailure();
             }
         });
         QObject::connect(cacheSession.get(), &AudioCacheSession::storageFailed, player.get(),
@@ -672,18 +696,7 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
         }
     };
     stream->transportChanged = [this] { diagnose("media-transfer"); };
-    stream->failed = [this] {
-        pendingFailure = true;
-        if (player->source().isEmpty()) {
-            error = QStringLiteral("音频连接失败，请重试或打开来源页面");
-            pendingSource.clear();
-            playbackRequested = false;
-            playbackWatchdog.stop();
-        }
-        if (playbackChanged) {
-            playbackChanged();
-        }
-    };
+    stream->failed = [this] { handleStreamFailure(); };
     if (!stream->start()) {
         error = QStringLiteral("无法创建音频缓冲，请检查临时目录空间");
         pendingSource.clear();
@@ -1493,14 +1506,18 @@ void AudioPlayer::stopWindowsDecoder() {
     if (stream) {
         stream->cancel();
     }
-    releaseAudioCacheSession();
+    if (cacheSession) {
+        cacheSession->cancel();
+    }
     if (player) {
         player->blockSignals(true);
         player->stop();
         player->setSource({});
         player->blockSignals(false);
     }
+    // FFmpeg can still be reading the QIODevice until the source is cleared.
     stream.reset();
+    releaseAudioCacheSession();
     decoderEnded = decoderThrottled = false;
 }
 #endif
@@ -1520,7 +1537,9 @@ void AudioPlayer::closeApplePlayback() {
         playbackWatchdog.stop();
         applePlayer.reset();
     }
+#ifndef Q_OS_WIN
     releaseAudioCacheSession();
+#endif
     appleAnalysisFile.reset();
     appleSource.clear();
     appleSystemFormat = {};

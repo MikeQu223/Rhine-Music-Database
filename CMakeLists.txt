@@ -781,9 +781,10 @@ elseif(WIN32)
     endif()
     configure_file(Qt/WindowsIcon.rc.in "${CMAKE_CURRENT_BINARY_DIR}/WindowsIcon.rc" @ONLY)
     target_sources(RhineMusicDatabase PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/WindowsIcon.rc")
+    target_sources(RhinePlaybackService PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/WindowsIcon.rc")
     target_link_libraries(RhineCore PRIVATE psapi)
     target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformWindows.cpp)
-    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE crypt32 ole32 shcore shell32 user32 windowsapp
+    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE crypt32 ole32 propsys shcore shell32 user32 uuid windowsapp
                                                        runtimeobject Qt6::MultimediaPrivate)
     target_compile_options(RhineMusicDatabase PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_compile_options(RhineCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -890,9 +891,11 @@ if(WIN32)
                 Qt6::Network
                 crypt32
                 ole32
+                propsys
                 shcore
                 shell32
                 user32
+                uuid
                 windowsapp
                 runtimeobject)
     target_compile_definitions(RhinePlatformRegression PRIVATE RHINE_APPLICATION_ID="${RHINE_APPLICATION_ID}")

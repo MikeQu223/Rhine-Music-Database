@@ -980,6 +980,7 @@ int main(int argc, char **argv) {
     QCoreApplication::setOrganizationDomain(AppIdentity::Id);
     QCoreApplication::setApplicationName(AppIdentity::Id);
 #ifdef Q_OS_WIN
+    platformSetApplicationIdentity();
     initializeWindowsGraphics();
 #endif
 #if RHINE_LINUX_DESKTOP
@@ -1361,6 +1362,11 @@ int main(int argc, char **argv) {
 #endif
             return 0;
         }
+#ifdef Q_OS_WIN
+        playback->enableRecovery(root, attachArguments,
+                                 playbackGuiTest ? args.value(args.indexOf("--playback-gui-test") + 1)
+                                                 : QString());
+#endif
         QObject::connect(
             playback.get(), &PlaybackConnection::pluginPackageOpened, &pluginFileOpenRequests,
             [&pluginFileOpenRequests](const QString &path) {
@@ -1398,7 +1404,11 @@ int main(int argc, char **argv) {
         pluginFileOpenRequests.setReceiver(backend.get(), window);
 #if !RHINE_MOBILE
         if (playback) {
+#ifdef Q_OS_WIN
+            QTimer::singleShot(0, playback.get(), &PlaybackConnection::markInterfaceReady);
+#else
             QTimer::singleShot(0, playback.get(), [raw = playback.get()] { raw->call("interface.ready"); });
+#endif
         }
 #endif
     };

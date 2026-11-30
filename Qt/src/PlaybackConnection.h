@@ -7,6 +7,10 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <functional>
+#ifdef Q_OS_WIN
+#include <QElapsedTimer>
+#include <QTimer>
+#endif
 
 /** 用户私有的本地连接；GUI 只保存服务快照，不持有解码器或服务进程。 */
 class PlaybackConnection : public QObject {
@@ -17,6 +21,11 @@ class PlaybackConnection : public QObject {
     explicit PlaybackConnection(QObject *parent = nullptr);
     ~PlaybackConnection() override;
     bool connectToService(const QString &endpoint, int timeoutMs = 1000);
+#ifdef Q_OS_WIN
+    bool isConnected() const;
+    void enableRecovery(const QString &root, QJsonObject attachArguments, const QString &offlineDirectory);
+    void markInterfaceReady();
+#endif
     QJsonObject call(const QString &method, QJsonObject arguments = {}, int timeoutMs = 5000);
     void request(const QString &method, QJsonObject arguments, Reply reply);
     const QJsonObject &snapshot() const;
@@ -49,6 +58,18 @@ class PlaybackConnection : public QObject {
     QJsonObject m_snapshot;
     QString m_error;
     quint64 m_serial = 0;
+#ifdef Q_OS_WIN
+    void reconnect();
+    void stopRecovery();
+    QTimer m_reconnectTimer;
+    QElapsedTimer m_launchWait;
+    QElapsedTimer m_connectedTime;
+    QStringList m_serviceArguments;
+    QJsonObject m_attachArguments;
+    int m_restartCount = 0;
+    bool m_recovering = false;
+    bool m_interfaceReady = false;
+#endif
 };
 
 #if !RHINE_MOBILE

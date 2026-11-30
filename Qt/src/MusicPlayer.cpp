@@ -7,12 +7,19 @@
 #include <QUrl>
 #include <QJsonDocument>
 #include <QPointer>
+#ifdef Q_OS_WIN
+#include <QTimer>
+#endif
 #include <QUuid>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
 namespace {
+#ifdef Q_OS_WIN
+constexpr int MaxPlaybackRecoveryAttempts = 6;
+#endif
+
 /** 试听信息判断 */
 bool isTrialPlayback(const QJsonObject &audio) {
     const auto freeTrial = audio["freeTrialInfo"];
@@ -190,7 +197,11 @@ MusicPlayer::MusicPlayer(Host *host, MusicApi *api, QObject *parent)
             setLoading(false);
             failed = true;
             state["playing"] = false;
+#ifdef Q_OS_WIN
+            status = m_host->playbackConnection()->error();
+#else
             status = QStringLiteral("后台播放服务已断开，请重新打开应用");
+#endif
             emit changed();
         });
         applyPlaybackSnapshot();
@@ -525,6 +536,12 @@ void MusicPlayer::prepare(QJsonObject track, quint64 generation, bool reload, bo
                 auto failure = makePlaybackFailure(RhineSentry::PlaybackFailureStage::ProviderRequest,
                                                    providerFailureCode(result.failure));
                 failure.recoverable = result.failure.value(QStringLiteral("retryable")).toBool();
+#ifdef Q_OS_WIN
+                if (failure.recoverable && !result.failure["authExpired"].toBool() &&
+                    tryRecoverPlayback(m_resumePosition.value_or(0), !m_resumePaused)) {
+                    return;
+                }
+#endif
                 failure.details = result.failure;
                 fail(result.error, failure);
                 return;
@@ -638,7 +655,11 @@ void MusicPlayer::fail(QString error, RhineSentry::PlaybackFailure failure) {
 #else
     Q_UNUSED(failure)
 #endif
-    if (!m_restoringSession) {
+    bool keepResumePosition = m_restoringSession;
+#ifdef Q_OS_WIN
+    keepResumePosition = keepResumePosition || m_recoveryAttempts > 0;
+#endif
+    if (!keepResumePosition) {
         m_resumePosition.reset();
     }
     failed = true;
@@ -651,25 +672,50 @@ void MusicPlayer::fail(QString error, RhineSentry::PlaybackFailure failure) {
     emit changed();
 }
 
-/** 重新获取当前歌曲的地址并恢复位置 */
-void MusicPlayer::recoverPlayback() {
+#ifdef Q_OS_WIN
+bool MusicPlayer::tryRecoverPlayback(double position, bool requested) {
+    if (!requested || m_host->offline || current["provider"] == "local" ||
+        m_recoveryAttempts >= MaxPlaybackRecoveryAttempts) {
+        return false;
+    }
+    recoverPlayback(position, false);
+    return true;
+}
+#endif
+
+/** 重新获取当前歌曲的地址并恢复位置。 */
+void MusicPlayer::recoverPlayback(double position, bool paused) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     invalidateAppleTransition(true);
 #endif
     ++m_recoveryAttempts;
     const auto generation = ++m_generation;
-    m_resumePosition = state["position"].toDouble();
-    m_resumePaused = !state["requested"].toBool();
+    m_resumePosition = position;
+    m_resumePaused = paused;
     setLoading(true);
     failed = false;
     actualQuality.clear();
+#ifdef Q_OS_WIN
+    status = QStringLiteral("正在重连播放（%1/%2）…").arg(m_recoveryAttempts).arg(MaxPlaybackRecoveryAttempts);
+#else
     status = QStringLiteral("正在恢复播放（%1/2）…").arg(m_recoveryAttempts);
+#endif
 #ifdef Q_OS_IOS
     m_playbackBackgroundTask = beginIOSPlaybackBackgroundTask();
 #endif
     m_host->mediaControl("stop");
     emit changed();
+#ifdef Q_OS_WIN
+    // 网络恢复可能晚于首次重试，逐步拉长间隔。
+    const int delayMs = std::min(30000, 1000 << (m_recoveryAttempts - 1));
+    QTimer::singleShot(delayMs, this, [this, generation, canRetry = valid(generation)] {
+        if (canRetry()) {
+            prepare(current, generation, true);
+        }
+    });
+#else
     prepare(current, generation, true);
+#endif
 }
 
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
@@ -895,12 +941,19 @@ void MusicPlayer::tick(double time, bool force) {
     const auto playbackError = state["error"].toString();
     if (!loading && !current.isEmpty() && !playbackError.isEmpty() &&
         (!failed || !actualQuality.isEmpty() || status != playbackError)) {
+#ifdef Q_OS_WIN
+        if (!failed && state["recoverable"].toBool() &&
+            tryRecoverPlayback(state["position"].toDouble(), state["requested"].toBool())) {
+            return;
+        }
+#else
         constexpr int maxRecoveryAttempts = 2;
         if (!failed && state["recoverable"].toBool() && m_recoveryAttempts < maxRecoveryAttempts &&
             current["provider"] != "local") {
-            recoverPlayback();
+            recoverPlayback(state["position"].toDouble(), !state["requested"].toBool());
             return;
         }
+#endif
         const auto backendFailureCategory = state.value(QStringLiteral("backendFailureCategory")).toInt();
         auto failure =
             makePlaybackFailure(RhineSentry::playbackFailureStageForBackendCategory(backendFailureCategory),
@@ -929,7 +982,12 @@ void MusicPlayer::toggle() {
         return;
     }
     if (failed && !current.isEmpty()) {
-        const auto resume = m_resumePosition ? std::optional<QJsonObject>(sessionState()) : std::nullopt;
+        auto resume = m_resumePosition ? std::optional<QJsonObject>(sessionState()) : std::nullopt;
+#ifdef Q_OS_WIN
+        if (resume) {
+            (*resume)["requested"] = true;
+        }
+#endif
         play(current, std::nullopt, queue.index(), previewRequested, resume);
         return;
     }
@@ -950,6 +1008,11 @@ void MusicPlayer::setPaused(bool paused) {
     if (!current.isEmpty()) {
         RhineSentry::playbackAction(paused ? RhineSentry::PlaybackAction::Pause
                                            : RhineSentry::PlaybackAction::Resume);
+    }
+#endif
+#ifdef Q_OS_WIN
+    if (paused && loading && !m_resumePosition) {
+        m_resumePosition = 0.;
     }
 #endif
     if (m_resumePosition) {
@@ -1188,6 +1251,11 @@ void MusicPlayer::applyPlaybackSnapshot() {
     if (!connection) {
         return;
     }
+#ifdef Q_OS_WIN
+    if (!connection->isConnected()) {
+        return;
+    }
+#endif
     const auto snapshot = connection->snapshot();
     current = snapshot["current"].toObject();
     queue.syncSnapshot(snapshot["queue"].toArray(), snapshot["index"].toInt(-1));
@@ -1218,8 +1286,14 @@ void MusicPlayer::applyPlaybackSnapshot() {
         }
     }
     const auto serial = snapshot["selectionSerial"].toInt();
+#ifdef Q_OS_WIN
+    const auto servicePid = snapshot["servicePid"].toInteger();
+    const bool selected = m_servicePid != 0 && m_servicePid == servicePid && serial != m_selectionSerial;
+    m_servicePid = servicePid;
+#else
     const bool selected = m_receivedSnapshot && serial != m_selectionSerial;
     m_receivedSnapshot = true;
+#endif
     m_selectionSerial = serial;
     emit changed();
     if (selected) {

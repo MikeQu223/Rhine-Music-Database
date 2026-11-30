@@ -154,6 +154,7 @@ class AudioPlayer {
     bool pendingFailure = false;
     bool failureRecoverable = false;
     bool sourceEnded = false;
+    void handleStreamFailure();
     void checkPlaybackHealth();
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     bool useApplePlayback = true; // Qt 输出回归使用独立的测试路径。
