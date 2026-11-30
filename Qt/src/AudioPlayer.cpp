@@ -24,6 +24,8 @@
 #include "AppleAudioPlayer.h"
 #elif defined(Q_OS_WIN)
 #include "WindowsTransitionPlayer.h"
+#include <qt_windows.h>
+#include <audioclient.h>
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
 #include "AppleTransitionPlan.h"
@@ -41,6 +43,15 @@ namespace {
 constexpr qint64 OUTPUT_FORMAT_PROBE_INTERVAL_MS = 5000;
 // 观测值超过一个探测周期加余量后不再可信：期间可能已经 seek、暂停或重建过输出。
 constexpr qint64 OUTPUT_FORMAT_OBSERVATION_MAX_AGE_MS = 15000;
+
+#ifdef Q_OS_WIN
+QString windowsOutputDeviceBusyMessage(const QJsonObject &diagnostics) {
+    if (diagnostics["outputWasapiError"].toInt() == AUDCLNT_E_DEVICE_IN_USE) {
+        return QStringLiteral("音频设备被占用，释放或切换后重试");
+    }
+    return {};
+}
+#endif
 
 /** 正常起播和下一首预卷必须通过相同的媒体协议与主机校验。 */
 bool allowsMediaEndpoint(const QUrl &url, bool alternative, const QJsonObject &media) {
@@ -292,12 +303,18 @@ AudioPlayer::AudioPlayer(std::function<void()> changed, bool allowSmartPlayback)
         if (!player || outputUnavailable) {
             return;
         }
+        failureRecoverable = player->isSeekable();
 #ifdef Q_OS_WIN
-        error = QStringLiteral("音频输出失败，请检查输出设备、切换输出策略或关闭独占输出");
+        error = windowsOutputDeviceBusyMessage(pcm.snapshot());
+        if (error.isEmpty()) {
+            error = QStringLiteral("音频输出失败，请检查输出设备、切换输出策略或关闭独占输出");
+        } else {
+            // Changing the source cannot release a busy audio endpoint.
+            failureRecoverable = false;
+        }
 #else
         error = QStringLiteral("音频输出失败，请检查输出设备或切换输出策略");
 #endif
-        failureRecoverable = player->isSeekable();
         player->pause();
         playbackWatchdog.stop();
         diagnose("output");
@@ -2295,7 +2312,12 @@ void AudioPlayer::failApplePlayback() {
     applePlayer->setPaused(true);
     failureRecoverable = !appleSource.isLocalFile();
 #ifdef Q_OS_WIN
-    error = QStringLiteral("Windows 音频播放失败，请检查输出设备、文件格式或重试");
+    error = windowsOutputDeviceBusyMessage(applePlayer->diagnosticState());
+    if (error.isEmpty()) {
+        error = QStringLiteral("Windows 音频播放失败，请检查输出设备、文件格式或重试");
+    } else {
+        failureRecoverable = false;
+    }
 #else
     error = QStringLiteral("AVPlayer 无法播放此音源，请检查文件格式或重试");
 #endif
