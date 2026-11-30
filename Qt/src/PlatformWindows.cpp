@@ -1,5 +1,6 @@
 #include "Host.h"
 #include "AppStorage.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -14,11 +15,13 @@
 // Windows SDK 扩展头依赖基础类型；保留分组，避免格式化重新按字母排序。
 #include <windows.h>
 
+#include <shcore.h>
 #include <shellapi.h>
 #include <systemmediatransportcontrolsinterop.h>
 #include <wincrypt.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 static QString credentialPath() {
     return AppStorage::dataDirectory() + "/account.dpapi";
@@ -90,12 +93,66 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
 
 namespace {
 using namespace winrt::Windows::Media;
+using winrt::Windows::Storage::Streams::IRandomAccessStream;
+using winrt::Windows::Storage::Streams::RandomAccessStreamReference;
 SystemMediaTransportControls transport{nullptr};
 winrt::event_token transportToken{};
 bool transportApartment = false;
 HWND transportWindow = nullptr;
 std::mutex transportMutex;
 std::function<void(QString)> transportAction;
+QString transportCoverPath;
+QDateTime transportCoverModified;
+qint64 transportCoverSize = 0;
+
+RandomAccessStreamReference mediaThumbnail(const QFileInfo &info) {
+    // Host 会把封面缩放到 512 像素并编码为 PNG。
+    constexpr qint64 maximumBytes = 4 * 1024 * 1024;
+    if (info.size() <= 0 || info.size() > maximumBytes) {
+        return nullptr;
+    }
+    QFile file(info.filePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        return nullptr;
+    }
+    const auto bytes = file.read(maximumBytes + 1);
+    if (bytes.size() != info.size()) {
+        return nullptr;
+    }
+
+    // 独立保存这一首的封面，系统可以在文件被下一首覆盖之后读取。
+    winrt::com_ptr<IStream> copy;
+    winrt::check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, copy.put()));
+    winrt::check_hresult(copy->Write(bytes.constData(), ULONG(bytes.size()), nullptr));
+    winrt::check_hresult(copy->Seek({}, STREAM_SEEK_SET, nullptr));
+    IRandomAccessStream stream{nullptr};
+    winrt::check_hresult(CreateRandomAccessStreamOverStream(
+        copy.get(), BSOS_DEFAULT, winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(stream)));
+    return RandomAccessStreamReference::CreateFromStream(stream);
+}
+
+void updateMediaThumbnail(const SystemMediaTransportControlsDisplayUpdater &display, const QString &path) {
+    if (path.isEmpty() && transportCoverPath.isEmpty()) {
+        return;
+    }
+    const QFileInfo info(path);
+    const auto modified = info.lastModified();
+    const auto size = info.size();
+    if (path == transportCoverPath && modified == transportCoverModified && size == transportCoverSize) {
+        return;
+    }
+    try {
+        display.Thumbnail(nullptr);
+        if (const auto thumbnail = mediaThumbnail(info)) {
+            display.Thumbnail(thumbnail);
+        }
+        transportCoverPath = path;
+        transportCoverModified = modified;
+        transportCoverSize = size;
+    } catch (const winrt::hresult_error &) {
+        // 封面失败时仍上报曲目信息和播放进度。
+    }
+}
 }
 void platformMediaCommands(std::function<void(QString)> callback) {
     {
@@ -106,6 +163,7 @@ void platformMediaCommands(std::function<void(QString)> callback) {
         transport.ButtonPressed(transportToken);
         transport.IsEnabled(false);
         transport = nullptr;
+        transportCoverPath.clear();
     }
     if (!transportAction && transportApartment) {
         winrt::uninit_apartment();
@@ -118,7 +176,6 @@ void platformMediaCommands(std::function<void(QString)> callback) {
 }
 void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
                        const QString &coverPath) {
-    Q_UNUSED(coverPath)
     // SMTC 要求本进程的顶层 HWND；后台使用不显示的原生窗口，不创建 Qt 场景或交换链。
     try {
         if (!transport) {
@@ -184,6 +241,7 @@ void platformMediaInfo(QString title, QString artist, QString album, QVariantMap
         music.Title(winrt::hstring(title.toStdWString()));
         music.Artist(winrt::hstring(artist.toStdWString()));
         music.AlbumTitle(winrt::hstring(album.toStdWString()));
+        updateMediaThumbnail(display, title.isEmpty() ? QString() : coverPath);
         display.Update();
         SystemMediaTransportControlsTimelineProperties timeline;
         timeline.StartTime(winrt::Windows::Foundation::TimeSpan{0});

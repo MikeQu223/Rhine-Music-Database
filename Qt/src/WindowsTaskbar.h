@@ -1,7 +1,6 @@
 #pragma once
 #include <QAbstractNativeEventFilter>
 #include <QObject>
-#include <QImage>
 #include <QPointer>
 #include <QSet>
 #include <array>
@@ -13,7 +12,6 @@
 #include <shobjidl.h>
 
 class Engine;
-class QQuickWindow;
 class QWindow;
 
 // Windows 任务栏控制
@@ -32,10 +30,6 @@ class WindowsTaskbar : public QObject, public QAbstractNativeEventFilter {
     void updateButtons();
     void resetToolbar();
     void initializeToolbar();
-    void configurePreview();
-    void updatePreview();
-    QImage previewImage(QSize bounds) const;
-    bool sendPreview(QSize bounds, bool live);
     Engine *m_engine;
     QPointer<QWindow> m_window;
     HWND m_handle = nullptr;
@@ -45,8 +39,5 @@ class WindowsTaskbar : public QObject, public QAbstractNativeEventFilter {
     bool m_comInitialized = false;
     bool m_buttonsAdded = false;
     int m_lastState = -1;
-    QString m_coverKey;
-    QString m_trackKey;
-    QImage m_cover;
     std::array<HICON, 6> m_icons{};
 };

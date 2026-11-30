@@ -4,8 +4,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QEvent>
-#include <QGuiApplication>
-#include <QIcon>
+#include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlatformSurfaceEvent>
@@ -13,8 +12,6 @@
 #include <QTimer>
 #include <cstring>
 #include <iterator>
-#include <algorithm>
-#include <dwmapi.h>
 
 namespace {
 constexpr UINT FIRST_BUTTON_ID = 0x5200;
@@ -115,7 +112,6 @@ WindowsTaskbar::WindowsTaskbar(Engine *engine, QWindow *window) : m_engine(engin
     }
     QCoreApplication::instance()->installNativeEventFilter(this);
     connect(&engine->app->music.player, &MusicPlayer::changed, this, &WindowsTaskbar::updateButtons);
-    connect(&engine->app->music.player, &MusicPlayer::changed, this, &WindowsTaskbar::updatePreview);
     connect(&engine->app->music, &MusicLibrary::invalidated, this, &WindowsTaskbar::updateButtons);
     bindWindow(window);
 }
@@ -145,8 +141,6 @@ void WindowsTaskbar::bindWindow(QWindow *window) {
         SetWindowPos(m_handle, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    configurePreview();
-    updatePreview();
     initializeToolbar();
 }
 
@@ -204,57 +198,6 @@ bool WindowsTaskbar::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     return QObject::eventFilter(watched, event);
-}
-
-// 任务栏预览配置
-void WindowsTaskbar::configurePreview() {
-    const BOOL enabled = TRUE;
-    DwmSetWindowAttribute(m_handle, DWMWA_FORCE_ICONIC_REPRESENTATION, &enabled, sizeof(enabled));
-    DwmSetWindowAttribute(m_handle, DWMWA_HAS_ICONIC_BITMAP, &enabled, sizeof(enabled));
-    DwmInvalidateIconicBitmaps(m_handle);
-}
-
-void WindowsTaskbar::updatePreview() {
-    const auto &player = m_engine->app->music.player;
-    const auto trackKey = PlaybackQueue::identity(player.current);
-    const auto coverKey = player.coverImage;
-    if (trackKey == m_trackKey && coverKey == m_coverKey) {
-        return;
-    }
-    m_trackKey = trackKey;
-    m_coverKey = coverKey;
-    m_cover = coverKey.isEmpty() ? QImage() : m_engine->host.image(coverKey);
-    DwmInvalidateIconicBitmaps(m_handle);
-}
-
-QImage WindowsTaskbar::previewImage(QSize bounds) const {
-    const int side = std::clamp(std::min(bounds.width(), bounds.height()), 1, 1024);
-    QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
-    image.fill(QColor(30, 30, 30));
-    QPainter painter(&image);
-    const auto cover = m_cover.isNull() ? QGuiApplication::windowIcon().pixmap(256, 256).toImage() : m_cover;
-    if (!cover.isNull()) {
-        const auto size = cover.size().scaled(image.size(), Qt::KeepAspectRatio);
-        const QRect target((side - size.width()) / 2, (side - size.height()) / 2, size.width(),
-                           size.height());
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(target, cover);
-    }
-    return image;
-}
-
-bool WindowsTaskbar::sendPreview(QSize bounds, bool live) {
-    if (bounds.isEmpty()) {
-        return false;
-    }
-    const auto bitmap = createBitmap(previewImage(bounds));
-    if (!bitmap) {
-        return false;
-    }
-    const auto result = live ? DwmSetIconicLivePreviewBitmap(m_handle, bitmap, nullptr, 0)
-                             : DwmSetIconicThumbnail(m_handle, bitmap, 0);
-    DeleteObject(bitmap);
-    return SUCCEEDED(result);
 }
 
 // 移除消息入口，释放图标与 COM 引用
@@ -325,7 +268,6 @@ bool WindowsTaskbar::nativeEventFilter(const QByteArray &, void *message, qintpt
         m_readyWindows.insert(quintptr(event->hwnd));
         if (event->hwnd == m_handle) {
             resetToolbar();
-            configurePreview();
             initializeToolbar();
         }
         return false;
@@ -364,18 +306,6 @@ bool WindowsTaskbar::nativeEventFilter(const QByteArray &, void *message, qintpt
                 return true;
             }
         }
-    }
-    if (event->message == WM_DWMSENDICONICTHUMBNAIL || event->message == WM_DWMSENDICONICLIVEPREVIEWBITMAP) {
-        const bool live = event->message == WM_DWMSENDICONICLIVEPREVIEWBITMAP;
-        const QSize bounds = live ? m_window->size() : QSize(HIWORD(event->lParam), LOWORD(event->lParam));
-        sendPreview(bounds, live);
-        if (result) {
-            *result = 0;
-        }
-        return true;
-    }
-    if (event->message == WM_DWMCOMPOSITIONCHANGED) {
-        configurePreview();
     }
     if (event->message == WM_COMMAND && HIWORD(event->wParam) == THBN_CLICKED) {
         const auto id = LOWORD(event->wParam);

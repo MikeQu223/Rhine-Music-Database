@@ -39,6 +39,14 @@ bool runWindowsTaskbarChecks(Engine &engine) {
     check(waitFor([&] { return taskbar.m_taskbar && taskbar.m_buttonsAdded; }),
           "late binding registers real thumbnail buttons");
     const auto hwnd = reinterpret_cast<HWND>(window.winId());
+    MSG preview{};
+    preview.hwnd = hwnd;
+    qintptr result = 0;
+    preview.message = WM_DWMSENDICONICTHUMBNAIL;
+    preview.lParam = MAKELPARAM(160, 240);
+    check(!taskbar.nativeEventFilter({}, &preview, &result), "DWM owns the window thumbnail");
+    preview.message = WM_DWMSENDICONICLIVEPREVIEWBITMAP;
+    check(!taskbar.nativeEventFilter({}, &preview, &result), "DWM owns the live window preview");
     const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     check((style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME),
           "frameless window retains FancyZones eligibility styles");

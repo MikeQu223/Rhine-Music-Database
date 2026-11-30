@@ -783,8 +783,8 @@ elseif(WIN32)
     target_sources(RhineMusicDatabase PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/WindowsIcon.rc")
     target_link_libraries(RhineCore PRIVATE psapi)
     target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformWindows.cpp)
-    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE crypt32 shell32 user32 windowsapp runtimeobject
-                                                       Qt6::MultimediaPrivate)
+    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE crypt32 ole32 shcore shell32 user32 windowsapp
+                                                       runtimeobject Qt6::MultimediaPrivate)
     target_compile_options(RhineMusicDatabase PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_compile_options(RhineCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
@@ -889,6 +889,8 @@ if(WIN32)
         PRIVATE Qt6::Qml
                 Qt6::Network
                 crypt32
+                ole32
+                shcore
                 shell32
                 user32
                 windowsapp
