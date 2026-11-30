@@ -190,9 +190,10 @@ npm run share
 - **macOS：** 使用 Xcode 工具链构建与打包。
 - **Linux x86_64：** AppImage，默认采用 DwarFS 压缩；另支持 NixOS 原生构建（`nix-build`）。
 - **iOS / iPadOS：** `npm run build:ios`，生成待签名的 IPA。
-- **Android arm64：** `npm run build:flutter:android`（release，与 CI 同一入口；debug 加 `-- --debug`），生成可侧载的 APK，最低支持 Android 9。release 包启用体积档位（应用 so full LTO + `-Oz`/ICF，Qt kit 走 `-ltcg` thin LTO，详见 `docs/ANDROID.md` §5）。
 
-移动端需要对应的 Qt kit、SDK 及平台工具链。部分功能（如 FSR3）依赖完整子模块，缺失时可能被跳过或导致构建失败。
+Android（Flutter）版本已拆分至独立仓库维护，本仓库仅维护基于 Qt / C++ 的 Windows、macOS、Linux 与 iOS / iPadOS 版本。
+
+iOS / iPadOS 构建需要对应的 Qt kit、Xcode 及平台工具链。部分功能（如 FSR3）依赖完整子模块，缺失时可能被跳过或导致构建失败。
 
 ### 调试
 
@@ -231,7 +232,7 @@ npm run preview   # QML 实时预览（需对应 Qt 工具）
 - Windows：通过 DPAPI 加密。
 - Linux：保存在 `~/.local/share/RhineMusicDatabase/rhine.music.database/account.credential`，权限为 `0600`。
 
-Windows、macOS、iOS 与 iPadOS 的发行构建在配置 Sentry DSN 后默认开启诊断和使用统计。可在「设置 → 性能与诊断」关闭。关闭会立即停止新的采集，并在重启后保留。再次开启从下次启动生效。该功能发送崩溃调用栈、归类后的异常、启动耗时、会话状态、开始有效播放的活动信号，以及预先定义的页面和操作名称。登录凭据、搜索词、私人音乐库内容、截图、录像、原始 Qt 日志和桌面内存转储不包含在此功能的采集范围内。桌面内部调试偏好启用时，界面进程优先使用只在本机保存报告的 Crashpad；遥测开启时该选项不可切换并强制关闭。Android 使用原有的 Clarity 与 Bugly 路径。
+Windows、macOS、iOS 与 iPadOS 的发行构建在配置 Sentry DSN 后默认开启诊断和使用统计。可在「设置 → 性能与诊断」关闭。关闭会立即停止新的采集，并在重启后保留。再次开启从下次启动生效。该功能发送崩溃调用栈、归类后的异常、启动耗时、会话状态、开始有效播放的活动信号，以及预先定义的页面和操作名称。登录凭据、搜索词、私人音乐库内容、截图、录像、原始 Qt 日志和桌面内存转储不包含在此功能的采集范围内。桌面内部调试偏好启用时，界面进程优先使用只在本机保存报告的 Crashpad；遥测开启时该选项不可切换并强制关闭。
 
 登录为可选功能。应用不读取浏览器或官方客户端的登录信息。
 
