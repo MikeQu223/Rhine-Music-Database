@@ -640,7 +640,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     }
     commands = {};
     hits = {};
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_IOS
     m_staticCommands = 0;
 #endif
     playerBounds.reset();
@@ -717,7 +717,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         brand();
         navigation(width);
         footer(width);
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_IOS
         // 分层切分点：以上的遮罩 / 品牌 / 导航 / footer 只在换页、换主题、改名时变，
         // 之后的详情 / 列表 / 浮层 / 播放条每帧都在动（见 render/HudLayers.h）。
         // 切在 footer 之后而不是 archiveMask 之后，是因为 brand/navigation/footer 也
@@ -735,16 +735,6 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
                         (QDateTime::currentMSecsSinceEpoch() - m_detailEnterWallMs) / 500.0, 0.0, 1.0);
                     const double eased = wall * wall * (3 - 2 * wall);
                     opacity = std::max(opacity, eased);
-#if defined(Q_OS_ANDROID)
-                    // 每次进入 detail 的前若干帧各打一次，用来区分「场景值没推进」
-                    // 与「场景值推进了但没画出来」。每 30 次 draw 一行，不刷屏。
-                    static int diagTick = 0;
-                    if (++diagTick % 30 == 1) {
-                        qInfo("HUD detail: scene=%.3f wall=%.3f alpha=%.3f enterMs=%lld",
-                              frame["detail"].toDouble(), eased, opacity,
-                              static_cast<long long>(m_detailEnterWallMs));
-                    }
-#endif
                 }
                 detail(width, opacity);
             } else {
@@ -930,9 +920,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["pluginInstalled"] = m_host->pluginManagerState();
         mobile["pluginMessage"] = pluginManagerMessage;
         mobile["pluginImportAvailable"] = !RHINE_MOBILE;
-#ifndef Q_OS_ANDROID
         mobile["pluginPackageAvailable"] = true;
-#endif
     } else if (modal == "plugin-detail") {
         mobile["pluginDetail"] = m_host->pluginDetail(pluginDetailId);
         mobile["pluginMessage"] = pluginManagerMessage;

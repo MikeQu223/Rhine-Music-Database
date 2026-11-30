@@ -6,12 +6,7 @@
 namespace RhineRender {
 
 /**
- * HUD 局部重绘的运行时账本（Android）。
- *
- * 为什么要走性能 JSON 而不是日志：设备上设不了环境变量，OPPO 的 logcat 配额还会把
- * 行挤掉；而 `RHINE Diagnostics` 是用户每次都会拉给我们的。把"每帧到底重画了多少"
- * 记进采样，就不必再靠猜。
- *
+ * HUD 局部重绘的运行时账本（iOS）。
  * 只放原子计数，不依赖 QSG/RHI，`FrameProfiler` 才能安全 include。
  */
 struct HudPaintStats {
@@ -26,22 +21,6 @@ struct HudPaintStats {
 
 inline HudPaintStats &hudPaintStats() {
     static HudPaintStats stats;
-    return stats;
-}
-
-/**
- * `NativeHud::draw` 这一步的时间账：切歌动画期间它每帧都要重建整条命令流，
- * 15ms 的 `stepMeanCpuMs` 里到底有多少是它、有多少是场景采样，只能分开量。
- */
-struct StepPhaseStats {
-    std::atomic<quint64> count{0};
-    std::atomic<quint64> sceneSampleNs{0}; ///< `NativeScene::sample`
-    std::atomic<quint64> observeNs{0};     ///< 观察当前曲目 / 专辑跟随
-    std::atomic<quint64> hudDrawNs{0};     ///< `NativeHud::draw`（命令流重建）
-};
-
-inline StepPhaseStats &stepPhaseStats() {
-    static StepPhaseStats stats;
     return stats;
 }
 

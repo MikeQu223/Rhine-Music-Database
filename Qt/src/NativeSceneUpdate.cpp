@@ -108,13 +108,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     const auto selectedLane = m_actor.cell.lane;
     m_shoulder.damp(selectedRow, m_reduced ? 35 : 5, seconds);
     m_laneFocus.damp(selectedLane, m_reduced ? 35 : 4, seconds);
-#ifdef Q_OS_ANDROID
-    // 列表正在推窗口时不做重定心：内嵌场景的位置由 Flutter 提供。
-    const bool externalWindow = m_embeddedMode && m_clock <= m_externalUntil;
-#else
-    constexpr bool externalWindow = false;
-#endif
-    if (!m_holding && !m_momentum && !externalWindow) {
+    if (!m_holding && !m_momentum) {
         m_columnCamera.damp(chosen.x, m_reduced ? 35 : 3.7, seconds);
         m_rail.damp(cinema ? 0 : -2.17 - chosen.z, m_reduced ? 35 : 3.7, seconds);
     }

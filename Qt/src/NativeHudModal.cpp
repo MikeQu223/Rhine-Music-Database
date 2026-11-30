@@ -496,9 +496,7 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
 #if !RHINE_MOBILE
     pluginButton("导入文件夹", marketRight - 335, y + 188, 116, 38, "plugin:import", 13);
 #endif
-#ifndef Q_OS_ANDROID
     pluginButton("导入插件包", marketRight - 211, y + 188, 118, 38, "plugin:import-package", 13);
-#endif
     pluginButton("刷新", marketRight - 84, y + 188, 84, 38, "plugin:refresh", 13);
     const auto installing = marketplace["installing"].toBool();
     auto status = marketplace["status"].toString("尚未读取插件市场");

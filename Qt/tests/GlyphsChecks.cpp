@@ -13,7 +13,7 @@
 
 /** 直接验证实际绘制、度量和换行，不以业务状态存在代替字符可见。 */
 int main(int argc, char **argv) {
-    // 开启视口预筛以便在桌面回归里直接验证 iOS/Android 裁剪预筛与像素一致性。
+    // 开启视口预筛以便在桌面回归里直接验证 iOS 裁剪预筛与像素一致性。
     qputenv("RHINE_HUD_CULL", "1");
     QGuiApplication application(argc, argv);
     const auto root = application.arguments().value(1);

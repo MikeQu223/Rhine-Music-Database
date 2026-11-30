@@ -15,7 +15,7 @@
 #ifdef Q_OS_DARWIN
 #include "render/MetalRenderDiagnostics.h"
 #endif
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_IOS
 #include "render/HudPaintStats.h"
 #endif
 #include <QCoreApplication>
@@ -243,8 +243,8 @@ void FrameProfiler::attach(QQuickWindow *window) {
         if (m_window == window) {
             return; // 同一个窗口重复 attach：不建第二组连接
         }
-        // 宿主销毁窗口后又重建（Flutter 侧 PlatformView 重建/旋转即如此）会带着新窗口回来。
-        // 旧窗口的 QPointer 可能还没被清空（deleteLater 尚未执行），这里先断开旧连接再挂新窗口。
+        // 窗口销毁并重建时会带着新窗口回来；旧窗口的 QPointer 可能尚未清空（deleteLater 尚未执行），
+        // 这里先断开旧连接再挂新窗口。
         disconnect(m_window, nullptr, this, nullptr);
     }
     m_window = window;
@@ -583,7 +583,7 @@ void FrameProfiler::sample() {
     m_metrics.insert("latestSubmitCpuMs", submitNs.load(std::memory_order_relaxed) / 1000000.);
     // HUD 局部重绘账本：本窗口内实际重画了多少像素。`hudDirtyPercent` 接近 100
     // 就说明命令流整屏都在变（局部重绘无效），远小于 100 才是这条优化在起作用。
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#ifdef Q_OS_IOS
     {
         auto &hud = RhineRender::hudPaintStats();
         const quint64 hudPaints = hud.paints.exchange(0, std::memory_order_relaxed);
@@ -595,21 +595,6 @@ void FrameProfiler::sample() {
         m_metrics.insert("hudDirtyPercent", hudCanvas > 0 ? 100. * double(hudDirty) / double(hudCanvas) : 0.);
         // 相交预筛命中率：滑列表时静态画面一条都没动，这个数应该很高。
         m_metrics.insert("hudCullPercent", cullSeen > 0 ? 100. * double(cullSkip) / double(cullSeen) : 0.);
-    }
-#endif
-#if defined(Q_OS_ANDROID)
-    // step 分段账：sceneSample（场景采样）/ observe（曲目观察）/ hudDraw（命令流重建）之和
-    // 加上返回对象组装，约等于 stepMeanCpuMs。切歌动画卡在哪一段，看这三个数。
-    {
-        auto &phase = RhineRender::stepPhaseStats();
-        const quint64 steps = phase.count.exchange(0, std::memory_order_relaxed);
-        const quint64 sampleNs = phase.sceneSampleNs.exchange(0, std::memory_order_relaxed);
-        const quint64 observeNs = phase.observeNs.exchange(0, std::memory_order_relaxed);
-        const quint64 drawNs = phase.hudDrawNs.exchange(0, std::memory_order_relaxed);
-        const double perStep = steps > 0 ? 1. / double(steps) : 0.;
-        m_metrics.insert("stepSceneSampleMs", double(sampleNs) * perStep / 1e6);
-        m_metrics.insert("stepObserveMs", double(observeNs) * perStep / 1e6);
-        m_metrics.insert("stepHudDrawMs", double(drawNs) * perStep / 1e6);
     }
 #endif
     m_metrics.insert("gpuTimeMs", resources.value("gpuTimeMs"));

@@ -59,11 +59,7 @@ struct FgConfig
 
 namespace RhineFg {
 
-#ifdef Q_OS_ANDROID
-inline constexpr bool DefaultVSyncEnabled = false;
-#else
 inline constexpr bool DefaultVSyncEnabled = true;
-#endif
 
 /** 普通非 Darwin 窗口沿用各平台对已保存同步偏好的约定。 */
 inline bool windowVSyncEnabled(const QString &preference) {

@@ -60,32 +60,6 @@ bool NativeScene::ready() const {
 int NativeScene::selection() const {
     return m_selected;
 }
-#ifdef Q_OS_ANDROID
-double NativeScene::archiveTrackItem() const {
-    // 与 moveArchive()/navigatePlane() 用的是同一组换算（NativeSceneInput.cpp）：
-    //   row = (-railZ - 2.17) / 0.62 + 15.5，条目 = row - 12
-    const double row = (-m_rail.value - 2.17) / 0.62 + 15.5;
-    return row - 12.0;
-}
-
-void NativeScene::projectArchiveScroll(double item, int lane) {
-    const int clampedLane = qBound(0, lane, 4);
-    const double row = 12.0 + item;
-    const double railZ = -(row - 15.5) * 0.62 - 2.17;
-    // 只摆位置、速度归零：这是"外部窗口真值"的一次投影，不是用户手势的第二份惯性。
-    m_rail = SceneMotion::Spring{railZ, 0};
-    m_columnCamera = SceneMotion::Spring{(clampedLane - 2) * 5.2, 0};
-    // 注意：这里**不能**碰 m_targetDetail / m_detail。档案页的窗口投影与"是否进入详情"
-    // 是两条独立的真值：detail 由 Flutter 的 mode 决定（setMode），投影只负责归档轨道
-    // 的位置。早期实现顺手把 m_targetDetail 清零，结果每次 state 推送都把刚打开的详情
-    // 拉回档案页 —— 详情盘面永远不出现，封面自然也就"一直不加载"。
-    m_lastInteraction = m_clock;
-    // 外部窗口在接下来半秒内是权威：NativeSceneUpdate 里的重定心会让位。
-    // 0.5s 只覆盖"列表每帧都在推"的间隙；手指/惯性开始后由 pointerdown 立刻清掉。
-    m_externalUntil = m_clock + 0.5;
-    m_changed = true;
-}
-#endif
 
 NativeScene::Cell NativeScene::fileLocation(int index) const {
     for (int lane = 0; lane < 5; ++lane) {
@@ -113,13 +87,7 @@ void NativeScene::pulse(Cell cell) {
 /** 切换只复制活动卡片根状态；反向选中尚在归位的卡片时继续其真实速度与角度。 */
 void NativeScene::select(int index, QJsonObject navigation) {
     m_changed = true;
-#ifdef Q_OS_ANDROID
-    // Flutter 传入真实曲库索引，允许超出独立 Qt 场景的占位槽位数。
-    const bool outsideSlots = !m_embeddedMode && index >= 40;
-#else
-    const bool outsideSlots = index >= 40;
-#endif
-    if (index < 0 || outsideSlots) {
+    if (index < 0 || index >= 40) {
         return;
     }
     if (!m_navigating) {
@@ -269,17 +237,6 @@ void NativeScene::musicClear() {
         actor.musicKey.clear();
     }
 }
-#ifdef Q_OS_ANDROID
-void NativeScene::projectEmbeddedCellKeys(const QHash<quint32, QString> &keys) {
-    if (keys == m_embeddedCellKeys) {
-        // 同一批可见格重复上报是常态（每帧一次）：内容没变就不动 m_changed，
-        // 否则引擎会一直以为自己有活要干，永远睡不着。
-        return;
-    }
-    m_embeddedCellKeys = keys;
-    m_changed = true;
-}
-#endif
 void NativeScene::freeze(std::optional<double> time) {
     m_changed = true;
     m_freeze = time;

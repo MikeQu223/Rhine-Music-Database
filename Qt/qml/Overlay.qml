@@ -33,20 +33,13 @@ Item {
     readonly property bool ios: Qt.platform.os === "ios"
     readonly property bool compactLayout: rhine.state.compactLayout === true
     readonly property real textScale: rhine.state.textScale || 1
-    readonly property bool android: Qt.platform.os === "android"
     readonly property bool phoneLogin: rhine.state.modal === "login" && rhine.state.loginMethod === "phone"
     // 背景和原生按钮共用快捷键层。手机号表单可输入时，离屏宿主可以从该层补回焦点。
     readonly property bool phoneLoginNeedsFocus: phoneLogin && accountField.visible && !accountField.readOnly &&
         !accountField.activeFocus && !captchaField.activeFocus
 
-    // 手指比鼠标指针粗：Android 上把每个命中矩形四周各外扩 touchHitPadding 个舞台像素。
-    // 舞台坐标按 1080 高归一化，16 在常见手机上约 1~1.5 mm；按手感调这一个值即可。
-    // 桌面/iOS 取 0，hitArea() 逐值返回原来的矩形，交互行为完全不变。
-    readonly property real touchHitPadding: android ? 16 : 0
-
     function hitArea(hit) {
-        const pad = overlay.touchHitPadding;
-        return Qt.rect(hit.x - pad, hit.y - pad, hit.width + 2 * pad, hit.height + 2 * pad);
+        return Qt.rect(hit.x, hit.y, hit.width, hit.height);
     }
 
     // 原 Main.qml 直接引用组件内部的 id，拆层后改为函数调用，效果等价。
@@ -90,7 +83,6 @@ Item {
         }
     }
     Loader {
-        active: !overlay.android
         sourceComponent: Item {
             id: pluginDialogs
 
@@ -270,7 +262,7 @@ Item {
     Shortcut {
         sequence: "F10"
         context: overlay.shortcutContext
-        enabled: !overlay.android && overlay.hostShortcutsEnabled
+        enabled: overlay.hostShortcutsEnabled
         onActivated: rhine.action("performance:toggle")
     }
     Item {
@@ -599,11 +591,10 @@ Item {
             visible: !!region
             enabled: visible && !rhine.state.closing
             x: region ? region.x * overlay.stageScale : 0
-            // 播放栏固定在窗口下沿，不随弹窗入场偏移。竖向多留一点触摸余量；
-            // 横向保持原样，否则 adjustPlayer 用 mouse.x/width 算出的比例会偏。
-            y: region ? (region.y - overlay.touchHitPadding) * overlay.stageScale : 0
+            // 播放栏固定在窗口下沿，不随弹窗入场偏移。
+            y: region ? region.y * overlay.stageScale : 0
             width: region ? region.width * overlay.stageScale : 0
-            height: region ? (region.height + 2 * overlay.touchHitPadding) * overlay.stageScale : 0
+            height: region ? region.height * overlay.stageScale : 0
             cursorShape: Qt.PointingHandCursor
             onPressed: function (mouse) {
                 rhine.adjustPlayer(modelData, mouse.x, width);
@@ -782,7 +773,6 @@ Item {
     Loader {
         anchors.fill: parent
         z: 1000
-        active: !overlay.android
         sourceComponent: PerformancePanel {}
     }
 }

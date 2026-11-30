@@ -537,13 +537,6 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
     RhineSentry::audioBackend(pcmEnabled ? RhineSentry::AudioBackend::QtFfmpeg
                                          : RhineSentry::AudioBackend::QtMultimedia);
 #endif
-#ifdef Q_OS_ANDROID
-    player->setSource(url);
-    if (playbackRequested && recoveryPosition < 0) {
-        player->play();
-    }
-    return;
-#endif
     if (url.isLocalFile()) {
         player->setSource(url);
         if (playbackRequested && recoveryPosition < 0) {

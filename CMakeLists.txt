@@ -20,8 +20,8 @@ project(
 option(RHINE_ENABLE_D3D12_BACKEND "Build the Windows D3D12 backend and FidelityFX DX12" ${WIN32})
 add_compile_definitions(RHINE_ENABLE_D3D12_BACKEND=$<BOOL:${RHINE_ENABLE_D3D12_BACKEND}>)
 set(RHINE_APPLICATION_ID "rhine.music.database")
-# 移动端（iOS / Android）共用一个判定：两者都没有独立的播放服务进程、都不构建桌面回归。 平台专有的差异（框架、包格式、入口）仍在下面对应分支里单独处理。
-if(ANDROID OR IOS)
+# 移动端（iOS / iPadOS）没有独立的播放服务进程、也不构建桌面回归。
+if(IOS)
     set(RHINE_MOBILE_PLATFORM TRUE)
 else()
     set(RHINE_MOBILE_PLATFORM FALSE)
@@ -107,14 +107,6 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(taglib)
 # AMD FidelityFX（FSR3 组件 + Vulkan 后端，DX12 仅在 Windows 下接入）。 SDK 目标由 RhineMusicDatabase 链接，见文件末尾的
 # FidelityFX::SDK 段。
-if(ANDROID)
-    # FSR3 与帧生成都依赖 Vulkan/D3D12 呈现路径，而 Android 侧只烘了 GLSL ES 300 （见 qt_add_shaders），没有任何 SPIR-V 产物可以喂给
-    # Vulkan。这里默认关闭， 免得把 glslang/SPIRV-Tools 与整棵 FidelityFX 源码编进 APK 却永远走不到。 显式 -DRHINE_ENABLE_FIDELITYFX=ON
-    # 仍然可以覆盖（给将来的 Vulkan 端口留门）。
-    set(RHINE_ENABLE_FIDELITYFX
-        OFF
-        CACHE BOOL "Build the vendored FidelityFX SDK (FSR3 host components and backends)")
-endif()
 include(cmake/FidelityFX.cmake)
 # 自维护源码和锁定的二维码库构成独立应用目标。
 set(RHINE_APP_SOURCES
@@ -534,21 +526,6 @@ endif()
 if(APPLE)
     list(APPEND RHINE_OPTICAL_SHADER_DEFINES RHINE_METAL_MOTION=1)
 endif()
-# Android 合成层轻量化：最终合成的 3x3 二项柔化在采样半径 k==1 时折叠成四次半纹素 双线性采样（9 -> 4 次纹理读取）。DEFINES 是 CMake 配置期参数，Android 与桌面/iOS
-# 是 各自独立的构建树，因此这个宏只会进入 Android 的 qsb 烘焙，其它平台的着色器产物 与改动前逐字节相同，无需另起 /opticalMobile 变体、也不用在运行期切换 qrc 路径。 关掉只需
-# -DRHINE_ANDROID_QUAD_FOLD=OFF 重新配置（不改源码、不动其它平台）。
-if(ANDROID)
-    option(RHINE_ANDROID_QUAD_FOLD "Fold the 3x3 final blur into four bilinear taps on Android" ON)
-    if(RHINE_ANDROID_QUAD_FOLD)
-        list(APPEND RHINE_OPTICAL_SHADER_DEFINES RHINE_OPTICAL_QUAD_FOLD=1)
-    endif()
-    # 法线响应在 Android 上烘焙成 8 位 UNORM（RHINE_BAKE_NORMAL_RGBA8=1），逐像素带宽 减半——夜间要采两次，等于每片元省 8 B。着色器解码由运行时
-    # Globals.normalParams 决定，不再依赖这个宏；option/define 保留为 Android 构建标记。
-    option(RHINE_ANDROID_NORMAL_RGBA8 "Bake the normal response atlas as RGBA8 on Android" ON)
-    if(RHINE_ANDROID_NORMAL_RGBA8)
-        list(APPEND RHINE_OPTICAL_SHADER_DEFINES RHINE_NORMAL_RGBA8=1)
-    endif()
-endif()
 # E05a：紧凑实例（80 字节）的第二套着色器烘焙放在独立子目录： qt_add_shaders 把 .qsb 写到当前二进制目录的 .qsb/ 下，同一目录对同一份源码烘两次会撞规则。
 add_subdirectory(Qt/shaders/compact)
 if(APPLE)
@@ -748,12 +725,6 @@ if(IOS)
     set_target_properties(RhineCore RhineMusicDatabase PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
     include(Qt/IOS.cmake)
     include(cmake/SentryTelemetryIOS.cmake)
-elseif(ANDROID)
-    # 平台源码、Node 运行时、包元数据与内嵌资源都在 Qt/Android.cmake 里装配。 放在 APPLE/WIN32/UNIX 之前：Android 同时满足 UNIX，走错分支会把
-    # PlatformLinux.cpp 编进来（它按桌面目录查找 orpheus:// 处理器）。
-    include(Qt/Android.cmake)
-    # 段错误诊断链的 logd 通道：liblog 的写路径无内存分配，崩溃处理器内可用。
-    target_link_libraries(RhineMusicDatabase PRIVATE log)
 elseif(APPLE)
     target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/Platform.mm)
     target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE "-framework Security" "-framework AppKit"
@@ -833,30 +804,7 @@ if(APPLE
         COMMENT "Packaging standalone music panel resources and Qt runtime"
         VERBATIM)
 endif()
-if(ANDROID AND RHINE_FLUTTER_HOST_ONLY)
-    # Qt 6.12 的 finalizer 在根目录执行，但 _qt_internal_expose_android_package_source_dir_to_ide
-    # 会把包源目录相对 target SOURCE_DIR（Qt/）求成 `android/...`；这个相对路径从根目录
-    # 解析不到（根下 android/ 是 Flutter 工程），generate 阶段直接报
-    # "Cannot find source file: android/AndroidManifest.xml"。
-    # 该函数只把 Android 包源文件挂到 IDE target，不参与 androiddeployqt；这里用绝对路径重写。
-    function(_qt_internal_expose_android_package_source_dir_to_ide target)
-        get_target_property(android_package_source_dir ${target} QT_ANDROID_PACKAGE_SOURCE_DIR)
-        if(NOT android_package_source_dir OR NOT EXISTS "${android_package_source_dir}")
-            return()
-        endif()
-        file(GLOB_RECURSE android_package_sources ABSOLUTE "${android_package_source_dir}/*")
-        foreach(android_package_source IN LISTS android_package_sources)
-            _qt_internal_expose_source_file_to_ide(${target} "${android_package_source}")
-        endforeach()
-    endfunction()
-endif()
 qt_finalize_executable(RhineMusicDatabase)
-# Android（FLUTTER-ONLY-ANDROID-20261117）：Android 包只由 Flutter 工程产出，Qt 侧只编 native。
-# RHINE_FLUTTER_HOST_ONLY=ON 时终结器仍会建出 ${target}_make_apk / _make_aab 等打包 target，
-# 这里给它们挂必定失败的依赖——native 目标照常构建，纯 Qt 打包 target 直接停（见 Qt/Android.cmake）。
-if(ANDROID AND RHINE_FLUTTER_HOST_ONLY)
-    rhine_android_forbid_pure_qt_package_targets()
-endif()
 # 桌面回归包含子进程和桌面路径，移动端只构建正式应用。
 if(RHINE_MOBILE_PLATFORM)
     return()
@@ -978,31 +926,6 @@ if(MSVC)
     target_compile_options(RhineVulkanResourceRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_vulkan_resource_regression COMMAND RhineVulkanResourceRegression)
-
-# Android 的嵌入协议可以在桌面宿主上离线验证，默认桌面构建无需编译这些回归。
-option(RHINE_ENABLE_ANDROID_SCENE_TESTS "Build Android scene protocol tests for the desktop host" OFF)
-if(RHINE_ENABLE_ANDROID_SCENE_TESTS)
-    # 149：可见格业务资源投影（身份不含位置、绝对行号、A→B→A 作废、稳定窗准入、有界淘汰）。
-    # 纯函数 + 可注入时钟的状态机，只依赖 Qt6::Core，离线可跑。
-    qt_add_executable(RhineEmbeddedCellResources149Test Qt/tests/EmbeddedCellResources149Test.cpp)
-    target_include_directories(RhineEmbeddedCellResources149Test PRIVATE Qt/src)
-    target_link_libraries(RhineEmbeddedCellResources149Test PRIVATE Qt6::Core)
-    if(MSVC)
-        target_compile_options(RhineEmbeddedCellResources149Test PRIVATE /utf-8)
-    endif()
-    add_test(NAME qt_embedded_cell_resources_149 COMMAND RhineEmbeddedCellResources149Test)
-
-    # 153：origin / 生命周期判据（排队输入按起手 origin、惯性 ticker 带起手 origin、拆场景
-    # fail-closed、旧世代 destroy 被拒、149 contextGeneration 契约、M1 手势阶段、M2 换人）。
-    # 判据全在 Qt/src/EmbeddedSceneOrigin.h（header-only），只依赖 Qt6::Core，离线可跑。
-    qt_add_executable(RhineEmbeddedSceneOrigin153Test Qt/tests/EmbeddedSceneOrigin153Test.cpp)
-    target_include_directories(RhineEmbeddedSceneOrigin153Test PRIVATE Qt/src)
-    target_link_libraries(RhineEmbeddedSceneOrigin153Test PRIVATE Qt6::Core)
-    if(MSVC)
-        target_compile_options(RhineEmbeddedSceneOrigin153Test PRIVATE /utf-8)
-    endif()
-    add_test(NAME qt_embedded_scene_origin_153 COMMAND RhineEmbeddedSceneOrigin153Test)
-endif()
 
 qt_add_executable(RhineSceneLifetimeRegression Qt/tests/SceneLifetimeChecks.cpp)
 target_include_directories(RhineSceneLifetimeRegression PRIVATE Qt/src)

@@ -25,7 +25,6 @@
 #include "render/ScenePostProcess.h"
 #include "render/VulkanResourceProbe.h"
 #include "render/VulkanResourcePolicy.h"
-#include "render/AndroidRenderPolicy.h"
 #include "render/MemoryProbe.h"
 #ifdef Q_OS_LINUX
 #include "fg/FgFrameTap.h"
@@ -79,9 +78,6 @@ struct Globals {
     PackedMatrix emitterInverse;
     QVector4D opticalLight;
     QVector4D emissionColor;
-    // 法线图集的实际位宽（x=1 表示 RGBA8）。着色器据此决定是否乘回 4.0/0.25，
-    // 与 C++ 的纹理格式共用同一个运行时判定，不再依赖编译宏。
-    QVector4D normalParams;
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     PackedMatrix previousViewProjection;
     PackedMatrix currentViewProjection;
@@ -99,9 +95,9 @@ struct Instance {
 #endif
 };
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-static_assert(sizeof(Globals) == 848);
+static_assert(sizeof(Globals) == 832);
 #else
-static_assert(sizeof(Globals) == 720);
+static_assert(sizeof(Globals) == 704);
 #endif
 static_assert(sizeof(Surface) == 128);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
@@ -121,12 +117,7 @@ static constexpr int COVER_UPLOAD_QUEUE_LIMIT = 16;
 static constexpr int COVER_LATENCY_SAMPLES = 8;
 
 static bool isCoverMesh(int mesh) {
-#if defined(Q_OS_ANDROID)
-    // 内嵌场景逐格绘制封面贴面，独立 Qt 场景只在唱片盘面采样封面。
-    return mesh == -2 || mesh == -8;
-#else
     return mesh == -2;
-#endif
 }
 
 static QMatrix4x4 matrix(QJsonArray a, int offset = 0) {
@@ -329,12 +320,6 @@ class Renderer {
     // 运动矢量附件当前是否真的分配了。它是目标形状的一部分，必须和尺寸/采样数/
     // AA 模式一起参与 resize() 的早退比较，否则切换 AA 模式后会沿用旧目标。
     bool motionTarget = false;
-#if defined(Q_OS_ANDROID)
-    // Globals 差分上传的上一帧字节快照。valid=false 时强制上传（首帧、Renderer 重建）。
-    // 用字节数组而不是 Globals 对象：只做 memcmp / memcpy，不参与任何渲染计算。
-    std::array<unsigned char, sizeof(Globals)> globalsSnapshot{};
-    bool globalsSnapshotValid = false;
-#endif
     QString root;
     std::vector<std::unique_ptr<QRhiResource>> resources, sized, transient;
     QHash<QString, Mesh> meshes;
@@ -346,9 +331,6 @@ class Renderer {
     QRhiBuffer *globalBuffer = nullptr, *floor = nullptr, *coverPlane = nullptr, *musicLabelPlane = nullptr,
                *discBody = nullptr, *discHub = nullptr, *caseDecoration = nullptr,
                *caseLetteringFront = nullptr, *caseLetteringSpine = nullptr;
-#if defined(Q_OS_ANDROID)
-    QRhiBuffer *frontArtPlane = nullptr;
-#endif
     int discPrintCount = 0;
     int discBodyCount = 0;
     int discHubCount = 0;
@@ -358,10 +340,6 @@ class Renderer {
     QRhiSampler *linear = nullptr;
     QRhiSampler *mipSampler = nullptr;
     QRhiSampler *volume = nullptr;
-    /// 实际建出来的表面图集格式（ETC2 RGB8 / BC7 / RGBA8），只用于 TEXDIAG 诊断。
-    QString surfaceAtlasFormat = QStringLiteral("RGBA8");
-    /// 法线图集按文件字节数判定为 RGBA8；传给着色器决定是否乘回 4.0/0.25。
-    bool normalAtlasRgba8 = false;
     Target color, target;
     QRhiResourceUpdateBatch *updates = nullptr;
     QHash<QString, QRhiGraphicsPipeline *> pipelines;
@@ -408,13 +386,7 @@ class Renderer {
     // Metal 的非时域路径沿用 80 字节实例；只有消费者需要时才扩展历史矩阵。
     const bool compactInstanceRequested = true;
 #else
-    // Android 默认开：opticalGeometry.vert 的 previousModel 整段包在
-    // RHINE_SINGLE_PASS_MOTION 里，而这个宏只给桌面 Linux / Apple 定义（见 CMakeLists.txt），
-    // Android 的主变体本来就只读 location 0..7；紧凑变体同样不带该宏、同样用
-    // surfaceNoMrt，两者在 GLES 下逐字同构。把 stride 从 144 改成 80 只是不再上传
-    // shader 根本不读的 64 字节，shader 读到的内容完全相同。桌面 / iOS 取值不变。
-    const bool compactInstanceRequested =
-        RhineRender::renderFlag("RHINE_VK_COMPACT_INSTANCES", true, false);
+    const bool compactInstanceRequested = qEnvironmentVariableIntValue("RHINE_VK_COMPACT_INSTANCES") == 1;
 #endif
     /// E05b：布局与 buffer 身份分离。启用后用占位 SRB 建 pipeline，arena 换 buffer 不再清管线。
     const bool layoutOnlyPipelines = qEnvironmentVariableIntValue("RHINE_VK_LAYOUT_ONLY_PIPELINES") == 1;
@@ -468,8 +440,6 @@ class Renderer {
     QList<quint32> freeSlots;
     /// D02 开关：RHINE_VK_UNIFORM_ARENA=1 才走 arena，任何一步不满足就永久退回逐材质 buffer。
     /// 请求值与生效值分开存，否则回退读不出来。
-    ///
-    /// Android（GLES）刻意不默认开：没有真正的 UBO，动态偏移的收益拿不到，甚至更慢。
     const bool uniformArenaRequested = qEnvironmentVariableIntValue("RHINE_VK_UNIFORM_ARENA") == 1;
     bool uniformArena = uniformArenaRequested;
     QString arenaFallback;
@@ -498,11 +468,10 @@ class Renderer {
     };
     InstancePool instancePool;
     /// D04：主目标的深度在没人读时不 store（RHINE_VK_DISCARD_UNUSED_DEPTH=1 才启用）。
-    /// Android 默认开：tile-based GPU 每帧少一次 D32F 深度写回主存（1080p 约 8 MB）。
     /// 只改 pass 结束后的 storeOp，不改深度测试与颜色；且 resize() 用保守的
     /// depthStoreRequired() 兜底——motion / TAA / warp / MetalFX 任一存在就照旧 store。
     const bool discardUnusedDepthRequested =
-        RhineRender::renderFlag("RHINE_VK_DISCARD_UNUSED_DEPTH", true, false);
+        qEnvironmentVariableIntValue("RHINE_VK_DISCARD_UNUSED_DEPTH") == 1;
     bool discardUnusedDepth = discardUnusedDepthRequested;
     /// 本次 resize 定下的策略；它变了必须重建目标（render pass 的 storeOp 写在描述符里）。
     bool sizedDepthStore = true;
@@ -771,42 +740,19 @@ class Renderer {
         const QByteArray surfaceBc7 = readOptional(root, "archive-baked-surface-bc7.bin");
         const bool bc7Surface = !surfaceBc7.isEmpty() &&
                                 rhi->isTextureFormatSupported(QRhiTexture::BC7, surfaceFlags);
-        bool atlasReady = false;
-#if defined(Q_OS_ANDROID)
-        // GLES 上没有 BC7。ETC2 本可省 8 倍带宽，但 bake-archive-lighting.py 的编码器是坏的
-        // （字节序与基色位偏移都不对，解出来是花屏），默认不启用。
-        // 换用可靠编码器并验证 PSNR 后再打开 RHINE_BAKE_ETC2 / RHINE_SURFACE_ETC2。
-        static const bool wantEtc2 = qEnvironmentVariableIntValue("RHINE_SURFACE_ETC2") == 1;
-        const QByteArray surfaceEtc2 =
-            wantEtc2 ? readOptional(root, "archive-baked-surface-etc2.bin") : QByteArray();
-        if (!surfaceEtc2.isEmpty() &&
-            rhi->isTextureFormatSupported(QRhiTexture::ETC2_RGB8, surfaceFlags)) {
-            surfaceAtlas = texture({1024, 1024}, QRhiTexture::ETC2_RGB8, surfaceFlags);
-            uploadMippedBytes(surfaceAtlas, surfaceEtc2, 1024, true, 8);
-            atlasReady = true;
-        }
-#endif
         if (qEnvironmentVariableIsSet("RHINE_DEBUG_ATLAS")) {
             std::fprintf(stderr, "Surface atlas: %s, 1024^2, full mip chain\n",
-                         atlasReady ? "ETC2 RGB8" : (bc7Surface ? "BC7" : "RGBA8"));
+                         bc7Surface ? "BC7" : "RGBA8");
             std::fflush(stderr);
         }
-        surfaceAtlasFormat = atlasReady ? QStringLiteral("ETC2 RGB8")
-                                        : (bc7Surface ? QStringLiteral("BC7")
-                                                      : QStringLiteral("RGBA8"));
-        if (!atlasReady) {
-            if (bc7Surface) {
-                surfaceAtlas = texture({1024, 1024}, QRhiTexture::BC7, surfaceFlags);
-                uploadMippedBytes(surfaceAtlas, surfaceBc7, 1024, true);
-            } else {
-                surfaceAtlas = texture({1024, 1024}, QRhiTexture::RGBA8, QRhiTexture::MipMapped);
-                uploadMippedBytes(surfaceAtlas, read(root, "archive-baked-surface.bin"), 1024, false);
-            }
+        if (bc7Surface) {
+            surfaceAtlas = texture({1024, 1024}, QRhiTexture::BC7, surfaceFlags);
+            uploadMippedBytes(surfaceAtlas, surfaceBc7, 1024, true);
+        } else {
+            surfaceAtlas = texture({1024, 1024}, QRhiTexture::RGBA8, QRhiTexture::MipMapped);
+            uploadMippedBytes(surfaceAtlas, read(root, "archive-baked-surface.bin"), 1024, false);
         }
         // 光场是 24 层、每层 6 个朝向面的三维纹理，硬件三线性插值替代手工两层采样。
-        // 尺寸从文件大小反推，不按平台硬编码：烘焙时空间维可能减半
-        // （RHINE_BAKE_LIGHT_HALF=1 → 48²，1.33 MB），而 upload3D 是按 bytes.size()/depth
-        // 切片上传的——尺寸对不上会静默切错、画面直接乱掉，所以这里显式校验。
         const QByteArray lightBytes = read(root, "archive-baked-light.bin");
         const double lightTexels = double(lightBytes.size()) / (24.0 * 6.0 * 4.0);
         const int fieldSize = int(std::lround(std::sqrt(lightTexels)));
@@ -818,21 +764,13 @@ class Renderer {
         lightAtlas = texture3D({fieldSize * 6, fieldSize}, 24, QRhiTexture::RGBA8,
                                QRhiTexture::ThreeDimensional);
         upload3D(lightAtlas, lightBytes, 24);
-        // 法线响应的位宽从文件字节数反推，不依赖编译期宏。
-        // 宏只加在 RhineCore 上时 RhiScene.cpp 拿不到它，8 位数据会被按 RGBA16F 校验并 qFatal。
-        // 文件大小是唯一不会说谎的来源：131072 = RGBA8，262144 = RGBA16F。
         const QByteArray normalBytes = read(root, "archive-baked-normal.bin");
-        const qint64 normalByteCount = normalBytes.size();
-        const bool normalRgba8 = normalByteCount == 128 * 256 * 4;
-        if (!normalRgba8 && normalByteCount != 128 * 256 * 8) {
-            qFatal("archive-baked-normal.bin is %lld bytes; expected 131072 (RGBA8) or "
-                   "262144 (RGBA16F). Re-bake with scripts/bake-archive-lighting.py.",
-                   static_cast<long long>(normalByteCount));
+        if (normalBytes.size() != 128 * 256 * 8) {
+            qFatal("archive-baked-normal.bin is %lld bytes; expected 262144 (RGBA16F). "
+                   "Re-bake with scripts/bake-archive-lighting.py.",
+                   static_cast<long long>(normalBytes.size()));
         }
-        // 纹理格式与着色器解码都按文件字节数走：这里建对应格式的纹理，
-        // normalParams 把同一判定传给着色器，不再依赖编译宏。
-        normalAtlasRgba8 = normalRgba8;
-        normalAtlas = texture({128, 256}, normalRgba8 ? QRhiTexture::RGBA8 : QRhiTexture::RGBA16F);
+        normalAtlas = texture({128, 256}, QRhiTexture::RGBA16F);
         upload(normalAtlas, normalBytes);
         white = texture({1, 1}, QRhiTexture::RGBA8);
         upload(white, QByteArray(4, char(255)));
@@ -849,13 +787,6 @@ class Renderer {
         discBodyCount = body.count();
         discHubCount = hub.count();
         musicLabelPlane = plane(-.83, .07, -.03, .29, 0, -.83, .07, .8, .22);
-#if defined(Q_OS_ANDROID)
-        // 可见格的封面贴面。取档案正面纸张范围（Internal_Ceramic 的
-        // x[-1.821,1.930] y[0.379,3.349]）里的正方形画心：正方形是为了让方形封面不被拉扁，
-        // 高度只到 2.959 是为了给上方 y[3.04,3.26] 的印刷标签让位——标签不许压在封面上。
-        // z=0.25 在纸张（0.2464）之前、磨砂壳（0.206）之前，封面纸贴在壳外侧。
-        frontArtPlane = plane(-1.235, 0.379, 1.345, 2.959, 0.25, -1.235, 0.379, 2.58, 2.58);
-#endif
         caseDecoration = plane(-2.5, 0, 2.5, 3.7, .222, -2.5, 0, 5, 3.7);
         // 与主渲染路径一致：背景按需分两档（低档 1 倍 / 高档 2 倍），文字独立成片 16 倍。
         const QColor ink(65, 70, 62, 170), accent(119, 123, 96, 195);
@@ -871,29 +802,16 @@ class Renderer {
             painter.drawLine(875, 601, 930, 601);
             painter.fillRect(QRectF(875, 654, 25, 5), accent);
         };
-        // 高分辨率装饰面只给 detail / boot 用（见 prepare 的 decorationHigh 参数），
-        // 但两份纹理是无条件创建的：High 2000×1480 含 mip 约 15.8 MB，归档页时纯占显存。
-        // Android 上默认只建 Low（1000×740）：手机屏幕宽约 2160 像素，装饰面又只占画面一角，
-        // 2000 px 的宽对它是浪费。RHINE_DECORATION_HIGH=1 可强制建回两份。
-        static const bool wantHighDecoration = [] {
-#if defined(Q_OS_ANDROID)
-            return qEnvironmentVariableIntValue("RHINE_DECORATION_HIGH") == 1;
-#else
-            return true;
-#endif
-        }();
-        if (wantHighDecoration) {
-            QImage decorationHigh(2000, 1480, QImage::Format_RGBA8888_Premultiplied);
-            decorationHigh.fill(Qt::transparent);
-            {
-                QPainter painter(&decorationHigh);
-                painter.scale(2, 2);
-                paintDecoration(painter);
-            }
-            decorationTextureHigh =
-                texture(decorationHigh.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
-            uploadMipped(decorationTextureHigh, decorationHigh);
+        QImage decorationHigh(2000, 1480, QImage::Format_RGBA8888_Premultiplied);
+        decorationHigh.fill(Qt::transparent);
+        {
+            QPainter painter(&decorationHigh);
+            painter.scale(2, 2);
+            paintDecoration(painter);
         }
+        decorationTextureHigh =
+            texture(decorationHigh.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
+        uploadMipped(decorationTextureHigh, decorationHigh);
         QImage decorationLow(1000, 740, QImage::Format_RGBA8888_Premultiplied);
         decorationLow.fill(Qt::transparent);
         {
@@ -1001,14 +919,7 @@ class Renderer {
             return false;
         }
 #else
-        // Android 的 GLES 后端也放行：池化只用通用 QRhi API（Dynamic VertexBuffer、
-        // 按区间的 updateDynamicBuffer、VertexInput::offset），而 D03 的注释记着 OpenGL
-        // 后端实测——非池化每帧上传约 165 KB，池化加内容差分后接近 0。容量或对齐放不下时
-        // poolInstances() 仍会整帧回退逐 draw buffer。桌面 / iOS 严格只认 Vulkan。
-        const bool backendAllowed = rhi->backend() == QRhi::Vulkan ||
-                                    (RhineRender::androidInstancePoolOnGles() &&
-                                     rhi->backend() == QRhi::OpenGLES2);
-        if (instancePoolEnabled && !backendAllowed) {
+        if (instancePoolEnabled && rhi->backend() != QRhi::Vulkan) {
             instancePoolEnabled = false;
             poolFallback = QStringLiteral("非 Vulkan 后端");
             return false;
@@ -1364,17 +1275,7 @@ class Renderer {
         clearPipelines();
         sized.clear();
         auto rtFlags = QRhiTexture::RenderTarget;
-#if defined(Q_OS_ANDROID)
-        // 场景是封闭小场景、深度范围不大，D24S8 的 3 B/px 够用（D32F 是 4 B/px）。
-        // 后端不支持时回退 D32F，行为与改动前逐值一致。注意 create() 失败会 qFatal，
-        // 所以必须先问 isTextureFormatSupported，不能靠"试试看"。
-        const auto depthFormat = rhi->isTextureFormatSupported(QRhiTexture::D24S8, rtFlags)
-                                     ? QRhiTexture::D24S8
-                                     : QRhiTexture::D32F;
-#else
-        const auto depthFormat = QRhiTexture::D32F;
-#endif
-        depth = create(own(rhi->newTexture(depthFormat, size, sampleCount, rtFlags), true));
+        depth = create(own(rhi->newTexture(QRhiTexture::D32F, size, sampleCount, rtFlags), true));
         auto attachment =
             create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, sampleCount, rtFlags), true));
         auto resolved = sampleCount > 1 ? texture(size, QRhiTexture::RGBA16F, rtFlags, true) : nullptr;
@@ -1447,8 +1348,7 @@ class Renderer {
                 emitter.inverted(),
                 // 查看封面页不再叠加原版像素，光照强度无需再压低，否则整页偏暗发平。
                 {lightPower, 1.f, 0.62f, 0.f},
-                {1.f, 0.72f, 0.38f, 1.f},
-                {normalAtlasRgba8 ? 1.f : 0.f, 0.f, 0.f, 0.f}};
+                {1.f, 0.72f, 0.38f, 1.f}};
     }
     QVector3D dark(QString name) {
         static const QHash<QString, uint32_t> colors = {
@@ -1508,16 +1408,6 @@ class Renderer {
         // 是最外那层透明光学包裹，丢掉它们外壳会少一层，必须保留。
         static const QStringList removed = {"Internal_Ceramic", "Amber_Optical_Inlay", "Champagne_Index",
                                             "Printed_Label"};
-        // Android 资料库（archive）阶段不显示封面与左上角印刷标签：逐格印刷面/标签，
-        // 以及焦点与归位卡由 Frosted_Polymer 派生出的封面盘面与标签都不进入本帧
-        // draw 列表。detail/boot/查看封面页与非 Android 平台保持原样；卡壳、唱片
-        // 实体（银盘/轴心）、frame/drawBuffers 与封面资源管线都不动。
-#if defined(Q_OS_ANDROID)
-        const bool hideLibraryArtwork =
-            f["mode"].toString() == QLatin1String("archive") && !f["viewer"].toBool();
-#else
-        constexpr bool hideLibraryArtwork = false;
-#endif
         QList<QJsonObject> result;
         for (auto v : f["draws"].toArray()) {
             auto d = v.toObject();
@@ -1525,11 +1415,6 @@ class Renderer {
             if (removed.contains(name)) {
                 continue;
             }
-#if defined(Q_OS_ANDROID)
-            if (hideLibraryArtwork && (d["label"].toBool() || name == QLatin1String("Embedded_Cell_Print"))) {
-                continue;
-            }
-#endif
             const bool shell =
                 name == "Frosted_Polymer" || name == "Ivory_Edges" || name == "Optical_Diffuser";
             if (name == "Titanium_Fasteners") {
@@ -1590,9 +1475,7 @@ class Renderer {
             part["discAngle"] = d["musicSelected"].toBool() ? f["discAngle"].toDouble() : 0;
             part["name"] = "Music_Disc_Print";
             part["mesh"] = -2;
-            if (!hideLibraryArtwork) {
-                result << part;
-            }
+            result << part;
             part["name"] = "Music_Disc_Silver";
             part["mesh"] = -3;
             part["color"] = QJsonArray{.68, .72, .74};
@@ -1614,9 +1497,7 @@ class Renderer {
             part["transparent"] = true;
             part["label"] = true;
             part["order"] = 50;
-            if (!hideLibraryArtwork) {
-                result << part;
-            }
+            result << part;
         }
         return result;
     }
@@ -1685,10 +1566,6 @@ class Renderer {
         const auto next = coverTextures.value(revision);
         covers[key] = next;
         coverRevisions[key] = revision;
-#if defined(Q_OS_ANDROID)
-        qInfo("RHINE_QT_COVER_BIND key=%.48s rev=%lld tex=%d", qPrintable(key),
-              static_cast<long long>(revision), next ? 1 : 0);
-#endif
         coverWanted.remove(key);
         // B04：焦点稳定（准入）到封面真正换绑的帧差。样本窗口很小，只用于探针。
         if (const auto admittedAt = admittedFrame.constFind(key); admittedAt != admittedFrame.constEnd()) {
@@ -2302,9 +2179,7 @@ class Renderer {
         if (geo) {
             QRhiVertexInputLayout layout;
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-            // stride 是 quint32，三目表达式里写 int 会被 clang 的 -Wc++11-narrowing 当错误
-            // （AppleClang 和 Android 的 clang 都是；GCC 只警告）。Android 同样定义
-            // Q_OS_LINUX，所以这里不能再按 Darwin 分开写。
+            // stride 是 quint32，三目表达式里写 int 会被 Clang 的 -Wc++11-narrowing 当错误（GCC 只警告）。
             layout.setBindings({{32}, {compact ? 80u : 144u, QRhiVertexInputBinding::PerInstance}});
 #else
             layout.setBindings({{32}, {80, QRhiVertexInputBinding::PerInstance}});
@@ -2708,81 +2583,6 @@ class Renderer {
         // 这两项只与当前曲目有关，和具体 draw 无关：循环外算一次。
         const auto selectedKey = musicItem["key"].toString("empty");
         const auto currentCover = covers.value(selectedKey, placeholderCover);
-#if defined(Q_OS_ANDROID)
-        // TEXDIAG：定位"非当前唱片贴图丢失"到底是缺哪一类纹理。
-        // 设备上设不了环境变量（RHINE_DEBUG_ATLAS 那套在手机上永远拿不到），OPPO 的
-        // logcat 配额又会挤掉启动日志，所以默认开、每 120 帧一行，定位完可以整段删掉。
-        {
-            static int diagTick = 0;
-            if (++diagTick % 120 == 1) {
-                int labelDraws = 0, discDraws = 0, decoDraws = 0, letterDraws = 0, modelDraws = 0;
-                // 盘面（mesh=-2）是唯一读 covers[] 的部件，它的 key 落到哪一类直接决定画面：
-                // empty→回落 currentCover、selected→查 covers[selectedKey]、other→placeholderCover。
-                // 只数总数分不清是"没建封面"还是"key 对不上"，所以三类分开记。
-                int discEmptyKey = 0, discSelectedKey = 0, discOtherKey = 0;
-                // 可见格的真实/占位拆分。cellReal 才有"这一格贴了自己的封面"的像素证据。
-                int cellPlates = 0, cellReal = 0, cellPlaceholder = 0, cellLabels = 0;
-                QString firstDiscKey = QStringLiteral("-");
-                for (const auto &d : draws) {
-                    const int mesh = d["mesh"].toInt();
-                    // 可见格的标签面不计入 labelDraws：那是历史 A/B 用的"卡片标签数"，
-                    // 掺进最多 28 个逐格标签会把老数字全部作废。它们有自己的 cellLab。
-                    if (d["label"].toBool() &&
-                        d["name"].toString() != QLatin1String("Embedded_Cell_Label")) {
-                        ++labelDraws;
-                    }
-                    if (mesh == -2) {
-                        ++discDraws;
-                        const auto drawKey = d["musicSelected"].toBool() ? selectedKey
-                                                                        : d["musicKey"].toString();
-                        if (drawKey.isEmpty()) {
-                            ++discEmptyKey;
-                        } else if (drawKey == selectedKey) {
-                            ++discSelectedKey;
-                        } else {
-                            ++discOtherKey;
-                        }
-                        if (firstDiscKey == QLatin1String("-")) {
-                            firstDiscKey = drawKey.isEmpty() ? QStringLiteral("<empty>") : drawKey.left(10);
-                        }
-                    } else if (mesh == -8) {
-                        ++cellPlates;
-                        if (covers.contains(d["musicKey"].toString())) {
-                            ++cellReal;
-                        } else {
-                            ++cellPlaceholder;
-                        }
-                    } else if (mesh == -5) {
-                        ++decoDraws;
-                    } else if (mesh == -6 || mesh == -7) {
-                        ++letterDraws;
-                    } else if (d["label"].toBool() &&
-                               d["name"].toString() == QLatin1String("Embedded_Cell_Label")) {
-                        if (labels.contains(d["musicKey"].toString())) {
-                            ++cellLabels;
-                        }
-                    } else if (mesh >= 0) {
-                        ++modelDraws;
-                    }
-                }
-                // mt 只能用两个成员计数求和：`musicTextures` 是 render() 的形参
-                // （Engine::MusicTextures），prepare() 里不可见——直接写它会编译报
-                // "use of undeclared identifier"。admitted+gated 就是本帧快照的总条数。
-                qInfo("TEXDIAG draws=%d label=%d disc=%d deco=%d letter=%d model=%d "
-                      "labels=%d covers=%d labelTex=%d placeholder=%d atlas=%s "
-                      "mt=%d adm=%d gated=%d curC=%d curL=%d discE=%d discS=%d discO=%d discKey=%s "
-                      "cellP=%d cellReal=%d cellPh=%d cellLab=%d",
-                      int(draws.size()), labelDraws, discDraws, decoDraws, letterDraws, modelDraws,
-                      int(labels.size()), int(covers.size()), labelTexture ? 1 : 0,
-                      placeholderCover ? 1 : 0, qPrintable(surfaceAtlasFormat),
-                      admittedKeysThisFrame + gatedKeysThisFrame, admittedKeysThisFrame,
-                      gatedKeysThisFrame,
-                      covers.contains(selectedKey) ? 1 : 0, labels.contains(selectedKey) ? 1 : 0,
-                      discEmptyKey, discSelectedKey, discOtherKey, qPrintable(firstDiscKey),
-                      cellPlates, cellReal, cellPlaceholder, cellLabels);
-            }
-        }
-#endif
         for (auto d : draws) {
             if (d["count"].toInt() <= 0) {
                 continue;
@@ -2802,11 +2602,6 @@ class Renderer {
                 count = discHubCount;
             } else if (mesh == -5) {
                 vertices = caseDecoration;
-#if defined(Q_OS_ANDROID)
-            } else if (mesh == -8) {
-                // 可见格封面贴面：6 个顶点的单位矩形，UV 由顶点铺满整张封面。
-                vertices = frontArtPlane;
-#endif
             } else if (mesh == -6) {
                 vertices = caseLetteringFront;
             } else if (mesh == -7) {
@@ -2824,16 +2619,6 @@ class Renderer {
             } else if (!d["floor"].toBool()) {
                 continue;
             }
-#if defined(Q_OS_ANDROID)
-            if (d["name"].toString() == QLatin1String("Embedded_Cell_Label")) {
-                // 这一格的标签纹理还没生成时不能画：labels.value(key, white) 是一张纯白卡纸，
-                // 比不画更难解释。等准入把标签落下来，下一帧自然出现。
-                const auto cellKey = d["musicKey"].toString();
-                if (cellKey.isEmpty() || !labels.contains(cellKey)) {
-                    continue;
-                }
-            }
-#endif
             // C02：键用整数 id/mesh 加短名字，不再拼临时字符串。
             const RhineRender::MaterialSlotKey resourceKey{d["id"].toInt(), mesh, d["name"].toString()};
             auto &state = materials[resourceKey];
@@ -2842,8 +2627,6 @@ class Renderer {
             const auto key = d["musicSelected"].toBool() ? selectedKey : d["musicKey"].toString();
             QRhiTexture *label = white;
             if (mesh == -5) {
-                // High 在 Android 上不创建（见初始化处），指针为空时回落到 Low。
-                // 两份都不可用时保持白色占位：宁可没有印刷面，也不能给 SRB 一个空纹理。
                 if (decorationHigh && decorationTextureHigh) {
                     label = decorationTextureHigh;
                 } else if (decorationTextureLow) {
@@ -3492,20 +3275,6 @@ class Renderer {
         dbgPre.restart();
 #endif
         auto g = globals(frame);
-#if defined(Q_OS_ANDROID)
-        // Android 同时定义 Q_OS_LINUX，下面 #if defined(Q_OS_LINUX) || ... 与渲染尾部的
-        // #elif defined(Q_OS_LINUX) 都会被它命中。但 300es 主变体没有
-        // RHINE_SINGLE_PASS_MOTION，Globals 尾部 128 字节（两个 VP 矩阵）根本没人读，
-        // FG / TAA / FSR 也默认全关。只有确实没有时域消费者时才跳过；一旦打开 TAA、FSR、
-        // FG 或重投影探针，idleMotionWork 自动翻回 false，行为与原来完全一致。
-        const bool idleMotionWork = RhineRender::androidSkipIdleMotionWork() &&
-                                    !postProcess->motionConfigured() &&
-                                    !qEnvironmentVariableIsSet("RHINE_WARP_PROBE");
-#else
-        // Windows 等平台既不编译下面的 Q_OS_LINUX/DARWIN 块、也不走渲染尾部的
-        // #elif Q_OS_LINUX，这个常量在那边完全没有引用点。
-        [[maybe_unused]] constexpr bool idleMotionWork = false;
-#endif
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
         // 速度用未抖动 VP（光栅位置仍带抖动），口径与 motion.vert 一致。
 #ifdef Q_OS_DARWIN
@@ -3516,32 +3285,16 @@ class Renderer {
 #else
         const auto unjitteredVp = matrix(frame["view"].toArray()) * matrix(frame["projection"].toArray());
 #endif
-        if (!idleMotionWork) {
-            g.currentViewProjection = PackedMatrix(unjitteredVp);
+        g.currentViewProjection = PackedMatrix(unjitteredVp);
 #ifdef Q_OS_DARWIN
-            g.previousViewProjection = PackedMatrix(metalHistory.valid() ? metalHistory.viewProjection()
-                                                                          : unjitteredVp);
+        g.previousViewProjection = PackedMatrix(metalHistory.valid() ? metalHistory.viewProjection()
+                                                                      : unjitteredVp);
 #else
-            g.previousViewProjection =
-                motionHistoryValid ? PackedMatrix(previousViewProjection) : PackedMatrix(unjitteredVp);
+        g.previousViewProjection =
+            motionHistoryValid ? PackedMatrix(previousViewProjection) : PackedMatrix(unjitteredVp);
 #endif
-        }
 #endif
-#if defined(Q_OS_ANDROID)
-        // Globals 内容未变就不必再写一次镜像：GLES2 后端把 Dynamic UniformBuffer 存成
-        // QByteArray、内容跨帧保留（qrhigles2.cpp:2846），updateDynamicBuffer 只是一次
-        // memcpy；跳过它省掉拷贝与一条 resourceUpdate 记录。uniform 仍由 setShaderResources
-        // 每帧从镜像读值下发，差分不改变下发结果。Vulkan 的 per-frame ring 不在此列，
-        // 所以只在 Android / GLES 启用。首帧强制上传。
-        if (!RhineRender::androidDifferentialGlobals() || !globalsSnapshotValid ||
-            std::memcmp(globalsSnapshot.data(), &g, sizeof(g)) != 0) {
-            updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
-            std::memcpy(globalsSnapshot.data(), &g, sizeof(g));
-            globalsSnapshotValid = true;
-        }
-#else
         updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
-#endif
         ++generation;
         // 帧号先递增：updateMusic 里的"准入→换绑"样本靠它算帧差。成品回收则移到需求
         // 更新之后（见下），否则本帧会先绑一张随即被撤销的封面，下一帧再换回去。
@@ -3557,18 +3310,6 @@ class Renderer {
         // 本帧会先绑上一张即将被撤销的封面，下一帧再换回去——肉眼就是闪一下。
         // 恢复图形设备时只还原"已准入且确实缺纹理"的旧唱片：路过的条目永远不补资源。
         admittedKeysThisFrame = gatedKeysThisFrame = 0;
-#if defined(Q_OS_ANDROID)
-        // 停稳判定：当前焦点已准入说明手指停住超过 500ms，这时才给视野内其它唱片补纹理。
-        // 快速翻页会把沿途十几条登记成「路过」，谁都没熬过准入，停手后一整排都是白纸板。
-        //
-        // 标签优先（512×220，约封面成本的十分之一，缺它最刺眼），封面等有图再补。
-        // 各 2 张/帧而不是一次补完，避免抬手那一帧堆出十几毫秒的 GUI 尖峰。
-        //
-        // 名字带 TopUp 是为了避开成员 `coverBudget`（同名局部变量会静默遮蔽它）。
-        const bool settled = musicTextures.value(currentMusicKey).admitted;
-        int labelTopUp = settled ? 2 : 0;
-        int coverTopUp = settled ? 2 : 0;
-#endif
         for (auto it = musicTextures.begin(); it != musicTextures.end(); ++it) {
             if (it->admitted) {
                 ++admittedKeysThisFrame;
@@ -3578,46 +3319,11 @@ class Renderer {
             if (it.key() == currentMusicKey || it->item.isEmpty()) {
                 continue;
             }
-#if defined(Q_OS_ANDROID)
-            // 只有纹理 revision 与条目想要的 revision 不一致才退：
-            // 只判「有没有绑定」会自激——退掉后立刻用空图绑回 0，下一帧条件又成立。
-            //   bound == 0：本来就没封面，保持共享占位。
-            //   bound != 0 且条目图已清空：URL 换了，旧图必须下屏。
-            //   bound != cacheKey：新图已落地，退掉等 updateMusic 登记新 revision。
-            const auto boundRevision = coverRevisions.value(it.key(), qint64(0));
-            const auto wantedRevision = it->cover.isNull() ? qint64(0) : it->cover.cacheKey();
-            // 已经在为新 revision 等待（意图登记过）就不退：退掉会把在途预处理一起取消，
-            // 于是每帧重开一次，永远等不到结果。等它绑上以后 bound 自然等于 wanted。
-            const bool waiting = wantedRevision != 0 &&
-                                 coverWanted.value(it.key(), qint64(-1)) == wantedRevision;
-            const bool staleCover = boundRevision != wantedRevision && !waiting;
-            if (staleCover) {
-                // releaseCover 同时撤掉 coverWanted 与在途预处理：迟到的结果不会重建一张
-                // 没人引用的纹理，也不会把已经切走的封面又贴回来。
-                releaseCover(it.key());
-            }
-#endif
             if (it->admitted) {
-#if defined(Q_OS_ANDROID)
-                // 两个通道都要判：曾经在"只补标签"的版本里补过标签的 key，labels 命中而
-                // covers 空缺，若只看 labels 就再也不会补封面。
-                if (!labels.contains(it.key()) || !covers.contains(it.key())) {
-#else
                 if (!labels.contains(it.key())) {
-#endif
                     updateMusic(it->item, it->cover, true);
                 }
             }
-#if defined(Q_OS_ANDROID)
-            else if (labelTopUp > 0 && !labels.contains(it.key())) {
-                // admitted=false + labelOnly=true：只落标签，封面继续等准入。
-                --labelTopUp;
-                updateMusic(it->item, it->cover, false, true);
-            } else if (coverTopUp > 0 && !it->cover.isNull() && !covers.contains(it.key())) {
-                --coverTopUp;
-                updateMusic(it->item, it->cover, true);
-            }
-#endif
         }
         updateMusic(item, cover, musicTextures.value(currentMusicKey).admitted);
         pruneCoverDemands();
@@ -3865,14 +3571,8 @@ class Renderer {
         }
 #elif defined(Q_OS_LINUX)
         // 运动矢量已随主渲染输出（MRT），这里只发布输入并保存上一帧状态。
-        // Android 也命中这条分支（Q_OS_ANDROID 蕴含 Q_OS_LINUX），但没有时域消费者时
-        // 这两行是纯开销：FgFrameTap::publish() 在 tap 未启用时只是一次原子读，300es 主变体
-        // 也不读 Globals 尾部。打开 TAA / FSR / FG / warp 探针时 idleMotionWork 为 false，
-        // 这里与桌面 Linux 完全一样。
-        if (!idleMotionWork) {
-            publishMotionInputs(frame);
-            previousViewProjection = unjitteredVp;
-        }
+        publishMotionInputs(frame);
+        previousViewProjection = unjitteredVp;
         previousInstanceMatrices.clear();
         previousInstanceBlocks.clear();
         previousInstanceCounts.clear();
@@ -4399,16 +4099,10 @@ QImage renderReference(const QString &root, const QJsonObject &frame, const QJso
 #else
     if (!rhi) {
         // 着色器按 GLSL 150 打包（GL 3.2 核心档）；默认格式会退到 2.1 并找不到可用版本。
-        // Android 只有 GLES：请求桌面 GL 3.3 核心档会创建失败，改要 ES 3.0（对应 300 es 那一档）。
         QSurfaceFormat format;
-#ifdef Q_OS_ANDROID
-        format.setRenderableType(QSurfaceFormat::OpenGLES);
-        format.setVersion(3, 0);
-#else
         format.setRenderableType(QSurfaceFormat::OpenGL);
         format.setVersion(3, 3);
         format.setProfile(QSurfaceFormat::CoreProfile);
-#endif
         format.setDepthBufferSize(24);
         format.setStencilBufferSize(8);
         surface.reset(QRhiGles2InitParams::newFallbackSurface(format));

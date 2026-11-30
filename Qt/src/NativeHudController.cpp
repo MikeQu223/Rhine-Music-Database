@@ -67,20 +67,18 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         themeMode = "system";
     }
     dark = themeMode == "dark" || (themeMode == "system" && host->systemDark());
-    if (!host->renderOnly) {
-        // Host 已在系统配色变化时唤醒引擎；在下一帧前更新 HUD 和场景，避免复用旧主题的冻结帧。
-        connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
-                [this](Qt::ColorScheme scheme) {
-                    const bool systemDark = scheme == Qt::ColorScheme::Dark;
-                    if (themeMode != "system" || dark == systemDark) {
-                        return;
-                    }
-                    dark = systemDark;
-                    if (m_scene.theme) {
-                        m_scene.theme(dark);
-                    }
-                });
-    }
+    // Host 已在系统配色变化时唤醒引擎；在下一帧前更新 HUD 和场景，避免复用旧主题的冻结帧。
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
+            [this](Qt::ColorScheme scheme) {
+                const bool systemDark = scheme == Qt::ColorScheme::Dark;
+                if (themeMode != "system" || dark == systemDark) {
+                    return;
+                }
+                dark = systemDark;
+                if (m_scene.theme) {
+                    m_scene.theme(dark);
+                }
+            });
     reduced = host->preference("motion") == "reduced";
     startupAnimation = host->preference("startup-animation") == "on";
 #ifdef Q_OS_DARWIN
