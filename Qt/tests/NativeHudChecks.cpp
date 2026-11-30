@@ -1190,6 +1190,47 @@ static bool checkCardMaterialCache() {
 #endif
 namespace {
 /** 同一控制器跨比例回归：桌面快照不变，窄屏命中与输入使用一致坐标。 */
+bool checkArchiveOutline(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = song(1);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
+    for (const bool dark : {false, true}) {
+        hud.dark = dark;
+        hud.themeMode = dark ? "dark" : "light";
+        hud.draw(frame, 1920, 50);
+        QRectF bounds;
+        for (const auto &value : hud.hits) {
+            const auto hit = value.toObject();
+            if (hit["action"] == "open" && hit["label"] == "查看歌曲详情 →") {
+                bounds = QRectF(hit["x"].toDouble(), hit["y"].toDouble(), hit["width"].toDouble(),
+                                hit["height"].toDouble());
+                break;
+            }
+        }
+        if (!bounds.isValid()) {
+            return false;
+        }
+        QVector<QRectF> edges{{bounds.left(), bounds.top(), bounds.width(), 1},
+                              {bounds.left(), bounds.bottom() - 1, bounds.width(), 1},
+                              {bounds.left(), bounds.top() + 1, 1, bounds.height() - 2},
+                              {bounds.right() - 1, bounds.top() + 1, 1, bounds.height() - 2}};
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command[0] == "fill") {
+                edges.removeOne(QRectF(command[2].toDouble(), command[3].toDouble(), command[4].toDouble(),
+                                       command[5].toDouble()));
+            } else if (command[0] == "text" && command[1].toString().startsWith("点击打开")) {
+                return false;
+            }
+        }
+        if (!edges.isEmpty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     ResponsiveHudLayout policy;
     for (const double aspect : {.54, .99, 1., 1.01, .999, 1.}) {
@@ -2495,6 +2536,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             ok = false;
         }
     }
+    ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
     QStringList providers;
     for (const auto &id : ProviderRegistry::instance().ids()) {
         if (id != "local" && id != "siren") {
