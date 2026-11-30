@@ -86,7 +86,8 @@ QSize ScenePostProcess::renderSize(QSize display) const {
     // 总倍率封顶 2×（4K 屏上叠加出 16 倍像素），最后由 renderTargetDiscount() 决定 Android
     // 是否在设定值之上再打 0.9 折扣。放在策略里的原因是它是 header-only 纯逻辑，
     // RenderChecks 在不碰 GPU 的情况下就能断言"设定 100% → 实际 0.9 倍"。
-    return renderTargetSize(display, renderMode, aaScale, divisor, androidRenderTargetDiscountActive());
+    return renderTargetSize(display, renderMode, aaScale, divisor, androidRenderTargetDiscountActive(),
+                            androidPortraitDiscountActive());
 }
 int ScenePostProcess::samples() const {
     if (effectiveMode().aaMode != "msaa") {

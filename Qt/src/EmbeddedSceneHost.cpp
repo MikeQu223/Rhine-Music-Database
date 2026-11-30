@@ -538,6 +538,10 @@ void applySceneState(const QString &json, const ProducerOrigin &origin)
         // 同样 std::clamp(percent, 50, 200)）：这里若还夹在 100，选 125/150/200 会被静默压回 100。
         liveScaledPercent("renderScale", "RHINE_RENDER_SCALE", 50, 200);
         liveScaledPercent("aaScale", "RHINE_AA_SCALE", 100, 200);
+        // 朝向只走环境变量、不写偏好：它是逐帧事实（转一次屏就变），不是用户的设定。
+        // 渲染器在 ScenePostProcess::renderSize() 里读它叠 0.8
+        // （RhineRender::androidPortraitDiscountActive），下一帧就按新尺寸重建目标。
+        qputenv("RHINE_RENDER_PORTRAIT", settings.value("portrait").toBool(false) ? "1" : "0");
         if (settings.contains(QLatin1String("aa"))) {
             // FSR 档位按用户 m03406 暂缓，这里只接受非 FSR 的抗锯齿模式。
             const QString mode = settings.value(QLatin1String("aa")).toVariant().toString();
@@ -566,12 +570,14 @@ void applySceneState(const QString &json, const ProducerOrigin &origin)
         const QByteArray liveMsaa = qgetenv("RHINE_MSAA");
         const QByteArray liveSupersample = qgetenv("RHINE_SUPERSAMPLE");
         qInfo("RHINE_QT_SCENE_SETTINGS disc=%d mask=%d vsync=%s scale=%d backend=%s aa=%s/%d msaa=%d ss=%d "
-              "live(scale=%s aa=%s msaa=%s ss=%s)",
+              "portrait=%d live(scale=%s aa=%s msaa=%s ss=%s portrait=%s)",
               int(disc), mask, qPrintable(settings.value("vsync").toString()),
               settings.value("renderScale").toInt(75), qPrintable(settings.value("backend").toString()),
               qPrintable(settings.value("aa").toString()), settings.value("aaScale").toInt(125),
               settings.value("msaa").toInt(0), settings.value("supersample").toInt(1),
-              liveScale.constData(), liveAa.constData(), liveMsaa.constData(), liveSupersample.constData());
+              int(settings.value("portrait").toBool(false)), liveScale.constData(), liveAa.constData(),
+              liveMsaa.constData(), liveSupersample.constData(),
+              qgetenv("RHINE_RENDER_PORTRAIT").constData());
         applied = true;
     }
 

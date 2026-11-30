@@ -2478,7 +2478,7 @@ class _BasicShellState extends State<_BasicShell>
       // 在 Android 上是"写进 Qt 的 panel/* 偏好 + 当场 qputenv"，渲染器每帧读环境变量、
       // 下一帧就重建目标（Qt/src/EmbeddedSceneHost.cpp 设置块）；只有图形后端与
       // 垂直同步仍要下次进程启动（main.cpp 里在 main() 决定）。
-      sceneSettings: _sceneSettings(),
+      sceneSettings: _sceneSettings(portrait: geometry == null),
       onSceneCreated: _onSceneCreated,
       // 曲目列手指拖动的落点（条目单位）：只**选中**落到的那一项，
       // 不播放、不换队列（Qt/src/MusicLibrary.cpp:616-643 open=false 的选中语义）。
@@ -3061,7 +3061,7 @@ class _BasicShellState extends State<_BasicShell>
           child: QtSceneView(
             key: _sceneKey,
             state: state,
-            settings: _sceneSettings(),
+            settings: _sceneSettings(portrait: geometry == null),
             onAction: _onAction,
             onCreated: _onSceneCreated,
           ),
@@ -3112,7 +3112,7 @@ class _BasicShellState extends State<_BasicShell>
                 child: QtSceneView(
                   key: _sceneKey,
                   state: state,
-                  settings: _sceneSettings(),
+                  settings: _sceneSettings(portrait: landscape == null),
                   onAction: _onAction,
                   onCreated: _onSceneCreated,
                 ),
@@ -3169,7 +3169,10 @@ class _BasicShellState extends State<_BasicShell>
 
   /// 面板模型：每次按当前偏好快照重建（写进去 -> 立刻读回 -> 行显示新值的同一条链）。
   /// 原生渲染参数：唯一真值仍是 [_settings]，这里只是投影给 Qt 的那一份。
-  BasicSceneSettings _sceneSettings() => BasicSceneSettings(
+  /// [portrait] 由调用点给出：本文件的竖屏判据就是"没有横屏 StageGeometry"
+  /// （见 _surface / _coverViewerSurface 的 landscape == null 分支），与
+  /// classifyOrientation() 的 1.05 阈值一致。Qt 拿它叠 0.8 的竖屏折扣。
+  BasicSceneSettings _sceneSettings({required bool portrait}) => BasicSceneSettings(
     discRotation: _settings.discRotation,
     archiveMaskStrength: _settings.archiveMaskStrength,
     // vsync/后端/分辨率/AA 下发的是**当前请求值**：Qt 侧把它写进 panel/*，
@@ -3181,6 +3184,7 @@ class _BasicShellState extends State<_BasicShell>
     aaScale: _settings.aaScalePercent,
     msaa: _settings.msaaSamples,
     supersample: _settings.supersampleFactor,
+    portrait: portrait,
     // 封面查看器命令（不是偏好）：seq 单调，Qt 侧执行一次就记账，重复应用被丢掉。
     viewerSeq: _viewerCommandSeq,
     viewerAction: _viewerCommand,

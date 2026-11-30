@@ -87,45 +87,70 @@ bool renderTargetDiscount() {
     const QSize display(1920, 1080);
     const auto native = RhineRender::resolveRenderMode(100, 1, QStringLiteral("off"), false);
     const auto androidNative =
-        RhineRender::renderTargetSize(display, native, 1., 1., true);
+        RhineRender::renderTargetSize(display, native, 1., 1., true, false);
     bool ok = check(androidNative == QSize(1728, 972),
                     QStringLiteral("Android 设定 100% 时离屏目标为 0.9 倍"),
                     QStringLiteral("1728×972"),
                     QStringLiteral("%1×%2").arg(androidNative.width()).arg(androidNative.height()));
-    const auto desktopNative = RhineRender::renderTargetSize(display, native, 1., 1., false);
+    const auto desktopNative = RhineRender::renderTargetSize(display, native, 1., 1., false, false);
     ok &= check(desktopNative == display, QStringLiteral("桌面设定 100% 时离屏目标仍是原生像素"),
                 QStringLiteral("1920×1080"),
                 QStringLiteral("%1×%2").arg(desktopNative.width()).arg(desktopNative.height()));
     // 折扣是叠加在"设定值"上的常量，不是新的默认值：75% 档在 Android 上应得 67.5% → 1296×729。
     const auto low = RhineRender::resolveRenderMode(75, 1, QStringLiteral("off"), false);
-    const auto androidLow = RhineRender::renderTargetSize(display, low, 1., 1., true);
+    const auto androidLow = RhineRender::renderTargetSize(display, low, 1., 1., true, false);
     ok &= check(androidLow == QSize(1296, 729),
                 QStringLiteral("Android 设定 75% 时再乘 0.9"),
                 QStringLiteral("1296×729"),
                 QStringLiteral("%1×%2").arg(androidLow.width()).arg(androidLow.height()));
     // 封顶先于折扣：200% 封顶 2× 再乘 0.9 = 1.8×，不能变成 2×（否则折扣被吃掉了）。
     const auto high = RhineRender::resolveRenderMode(200, 1, QStringLiteral("off"), false);
-    const auto androidHigh = RhineRender::renderTargetSize(display, high, 1., 1., true);
+    const auto androidHigh = RhineRender::renderTargetSize(display, high, 1., 1., true, false);
     ok &= check(androidHigh == QSize(3456, 1944),
                 QStringLiteral("Android 200% 封顶 2× 之后再打 0.9（1.8 倍）"),
                 QStringLiteral("3456×1944"),
                 QStringLiteral("%1×%2").arg(androidHigh.width()).arg(androidHigh.height()));
-    const auto desktopHigh = RhineRender::renderTargetSize(display, high, 1., 1., false);
+    const auto desktopHigh = RhineRender::renderTargetSize(display, high, 1., 1., false, false);
     ok &= check(desktopHigh == QSize(3840, 2160), QStringLiteral("桌面 200% 保持 2× 封顶"),
                 QStringLiteral("3840×2160"),
                 QStringLiteral("%1×%2").arg(desktopHigh.width()).arg(desktopHigh.height()));
     // FSR 的除数是"先缩后放大"，与折扣互相独立：performance(2×) 在 Android = 0.5×0.9 = 0.45 倍。
     const auto fsr = RhineRender::resolveRenderMode(100, 1, QStringLiteral("fsr"), false);
-    const auto androidFsr = RhineRender::renderTargetSize(display, fsr, 1., 2., true);
+    const auto androidFsr = RhineRender::renderTargetSize(display, fsr, 1., 2., true, false);
     ok &= check(androidFsr == QSize(864, 486),
                 QStringLiteral("Android FSR performance(除数 2×) 同样吃 0.9 折扣"),
                 QStringLiteral("864×486"),
                 QStringLiteral("%1×%2").arg(androidFsr.width()).arg(androidFsr.height()));
-    ok &= check(RhineRender::renderTargetDiscount(false) == 1.0 && RhineRender::renderTargetDiscount(true) == 0.9,
-                QStringLiteral("折扣函数：Android 0.9 / 其它平台 1.0"), QStringLiteral("0.9/1.0"),
-                QStringLiteral("%1/%2")
-                    .arg(RhineRender::renderTargetDiscount(true))
-                    .arg(RhineRender::renderTargetDiscount(false)));
+    ok &= check(RhineRender::renderTargetDiscount(false, false) == 1.0 &&
+                    RhineRender::renderTargetDiscount(true, false) == 0.9 &&
+                    RhineRender::renderTargetDiscount(true, true) == 0.9 * 0.8 &&
+                    RhineRender::renderTargetDiscount(false, true) == 1.0,
+                QStringLiteral("折扣函数：桌面 1.0 / Android 横屏 0.9 / Android 竖屏 0.72 / 桌面竖屏 1.0"),
+                QStringLiteral("1.0/0.9/0.72/1.0"),
+                QStringLiteral("%1/%2/%3/%4")
+                    .arg(RhineRender::renderTargetDiscount(false, false))
+                    .arg(RhineRender::renderTargetDiscount(true, false))
+                    .arg(RhineRender::renderTargetDiscount(true, true))
+                    .arg(RhineRender::renderTargetDiscount(false, true)));
+    // 竖屏：0.9 与 0.8 叠加而不是二选一。1920×1080 上是 0.72 倍 → 1382×778
+    // （1382.4 与 777.6 都按四舍五入）。竖屏窗口本身是 1080×1920，所以再核对一组。
+    const auto androidPortrait = RhineRender::renderTargetSize(display, native, 1., 1., true, true);
+    ok &= check(androidPortrait == QSize(1382, 778),
+                QStringLiteral("Android 竖屏 100% 为 0.72 倍"),
+                QStringLiteral("1382×778"),
+                QStringLiteral("%1×%2").arg(androidPortrait.width()).arg(androidPortrait.height()));
+    const QSize portraitDisplay(1080, 1920);
+    const auto portraitWindow = RhineRender::renderTargetSize(portraitDisplay, low, 1., 1., true, true);
+    ok &= check(portraitWindow == QSize(583, 1037),
+                QStringLiteral("Android 竖屏窗口 75% 档：0.75×0.9×0.8 = 0.54 倍"),
+                QStringLiteral("583×1037"),
+                QStringLiteral("%1×%2").arg(portraitWindow.width()).arg(portraitWindow.height()));
+    // 桌面竖窗口不该被这条折扣碰到：它的窗口比例不是手机竖屏。
+    const auto desktopPortrait = RhineRender::renderTargetSize(portraitDisplay, native, 1., 1., false, true);
+    ok &= check(desktopPortrait == portraitDisplay,
+                QStringLiteral("桌面竖窗口不叠竖屏折扣"),
+                QStringLiteral("1080×1920"),
+                QStringLiteral("%1×%2").arg(desktopPortrait.width()).arg(desktopPortrait.height()));
     return ok;
 }
 

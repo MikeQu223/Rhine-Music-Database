@@ -338,8 +338,7 @@ QString archiveMaskLabel(const SettingsContext &, const SettingsValue &value) {
 QString renderScaleLabel(const SettingsContext &context, const SettingsValue &value) {
     const int factor = supersample(context);
     const bool supersampled = factor > 1 && RhineRender::supersamplingEnabled(value.integer, factor);
-    const double discount = RhineRender::renderTargetDiscount(
-        RhineRender::androidRenderTargetDiscountActive());
+    const double discount = RhineRender::currentRenderTargetDiscount();
     QString label;
     if (factor > 1) {
         label = QStringLiteral("%1% · %2×").arg(value.integer).arg(factor);

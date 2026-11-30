@@ -350,9 +350,11 @@ Android 的 3D 走 `RhiScene`（`QQuickRhiItem`）加 `QRhi::OpenGLES2`（GLES 3
 
 **Android 在实际渲染目标上再乘 0.9。** 设定值（`RHINE_RENDER_SCALE` 的数值口径，也是设置页与性能面板显示的数字）不变，但 `RenderModePolicy.h::AndroidRenderTargetDiscount = 0.9` 会在 `renderTargetFactor()` 里落到最终像素：先按 2× 封顶、再乘折扣，所以 100 档实际是 0.9 倍（不是原生像素），200 档实际是 1.8 倍。折扣乘在消费点而不是默认值上，因此用户改过设置后仍然成立；`renderTargetDiscount()` 只在 `Q_OS_ANDROID` 且 `RHINE_ANDROID_RENDER_TUNING != 0` 时返回 0.9，桌面与 iOS 恒为 1.0。HUD/UI 是独立的 QML item，不吃这条折扣，文字仍是满分辨率（见 4.5）。
 
+**竖屏在 0.9 之上再乘 0.8（合计 0.72）。** 手机竖屏的可视面积只有横屏的一部分，却照旧按整幅离屏像素付带宽，所以 `RenderModePolicy.h::AndroidPortraitRenderTargetDiscount = 0.8` 只在竖屏生效：横屏 0.9、竖屏 0.9×0.8=0.72，100 档在 1080×1920 窗口上实际是 778×1382。方向真值在 Flutter（`classifyOrientation()`，阈值 `lib/app/orientation_state.dart` 的 1.05）：`BasicSceneSettings.portrait` 随每份场景快照下发，`Qt/src/EmbeddedSceneHost.cpp` 把它翻成 `RHINE_RENDER_PORTRAIT`（只写环境变量、不写偏好——朝向是逐帧事实，不是用户的设定），`ScenePostProcess::renderSize()` 每帧读它，转屏后下一帧就按新尺寸重建目标，不需要重启。刻意不在 Dart 里把百分比乘成 60 再下发：`panel/render-scale` 是用户设定值的落盘位置，写进去会让转一次屏就改掉用户设的 75，而且 50% 档乘完会被 50 下限夹回。竖屏折扣同样吃 `RHINE_ANDROID_RENDER_TUNING=0` 的一键回退。
+
 优先级：显式 `RHINE_RENDER_SCALE` 环境变量 > 用户在设置页存下的 preference > 默认 75。`RHINE_ANDROID_RENDER_SCALE=50..100` 可以只改默认值，`RHINE_ANDROID_RENDER_TUNING=0` 退回 100 并同时关掉 0.9 折扣。桌面与 iOS 恒为 100，`applyRenderScaleSetting()` 在它们身上的分支逐值不变。
 
-折扣的回归用例在 `Qt/tests/RenderChecks.cpp::renderTargetDiscount()`：固定 1920×1080 窗口，断言 Android 设定 100 → 1728×972、75 → 1296×729、200 → 3456×1944，桌面三种设置分别是 1920×1080、1440×810、3840×2160。
+折扣的回归用例在 `Qt/tests/RenderChecks.cpp::renderTargetDiscount()`：固定 1920×1080 窗口，断言 Android 横屏设定 100 → 1728×972、75 → 1296×729、200 → 3456×1944，桌面三种设置分别是 1920×1080、1440×810、3840×2160；竖屏再断言 100 档 → 1382×778（0.72 倍）、1080×1920 窗口 75 档 → 583×1037（0.54 倍），以及桌面竖窗口不叠这条折扣。
 
 合成 9→4 折叠由 `CMakeLists.txt` 的 `if(ANDROID)` 块控制。`option(RHINE_ANDROID_QUAD_FOLD ... ON)` 给 `RHINE_OPTICAL_SHADER_DEFINES` 追加 `RHINE_OPTICAL_QUAD_FOLD=1`。`Qt/shaders/enhancement/opticalFinalFragment.frag` 在宏下新增一条 `k≈1` 分支，用 `v_uv ± 0.5 texel` 的四个对角双线性采样求和乘 4。线性采样器把它们展开后正是 `[1 2 1; 2 4 2; 1 2 1]`，末尾统一 `/16`，与原九点加权和等价。`k>1`（焦点外柔化半径放大）时走 `else` 的九点分支；宏未定义时整块只有九点路径。
 
@@ -365,7 +367,7 @@ Android 的 3D 走 `RhiScene`（`QQuickRhiItem`）加 `QRhi::OpenGLES2`（GLES 3
 回退与 A/B：
 
 - 无损项单项：`RHINE_VK_COMPACT_INSTANCES`、`RHINE_VK_DISCARD_UNUSED_DEPTH`、`RHINE_VK_SKIP_IDLE_MOTION`、`RHINE_VK_DIFF_GLOBALS` 写 `=0` 即关，也可写 `=1` 在桌面强制开做对照；`RHINE_VK_UNIFORM_ARENA` 仍默认关。显式设置永远优先。
-- 渲染分辨率：`RHINE_RENDER_SCALE=100` 或设置页改回 100 即回到「0.9 倍」（折扣仍在）；要真正原生像素得 `RHINE_ANDROID_RENDER_TUNING=0` 同时关掉默认值与折扣。`RHINE_ANDROID_RENDER_SCALE=100` 只改默认值、不改折扣。
+- 渲染分辨率：`RHINE_RENDER_SCALE=100` 或设置页改回 100 即回到「0.9 倍（竖屏 0.72 倍）」（折扣仍在）；要真正原生像素得 `RHINE_ANDROID_RENDER_TUNING=0` 同时关掉默认值与折扣。`RHINE_ANDROID_RENDER_SCALE=100` 只改默认值、不改折扣。
 - 合成折叠：`-DRHINE_ANDROID_QUAD_FOLD=OFF` 重新配置 Android 构建树即可关掉，不改源码、不动其他平台。
 - 总开关：`RHINE_ANDROID_RENDER_TUNING=0` 把 Android 的全部默认值（含 GLES 实例池与 75% 分辨率）以及 0.9 折扣整体退回改动前。它管不到 CMake 的 `RHINE_ANDROID_QUAD_FOLD`，那个要用上面的 `-D...=OFF`。
 - `Renderer::vulkanConfig()` 分别上报请求值、生效值、回退原因，可据此确认实际命中；紧凑实例还有 `compactInstancesAllowed()` 兜底，开了 TAA、FSR 或 warp 探针时存在运动矢量消费者，会自动回到 144 B。

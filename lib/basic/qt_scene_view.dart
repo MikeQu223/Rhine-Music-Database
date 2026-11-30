@@ -513,6 +513,7 @@ class BasicSceneSettings {
     this.aaScale = 125,
     this.msaa = 0,
     this.supersample = 1,
+    this.portrait = false,
     this.viewerSeq = 0,
     this.viewerAction = '',
     this.bootPhase = false,
@@ -527,6 +528,15 @@ class BasicSceneSettings {
   final int aaScale;
   final int msaa;
   final int supersample;
+
+  /// 当前是否竖屏（Flutter 是方向真值，见 lib/app/orientation_state.dart 的
+  /// classifyOrientation）。Qt 用它把 3D 离屏目标在设定值上再乘 0.8
+  /// （Qt/src/render/RenderModePolicy.h 的 AndroidPortraitRenderTargetDiscount）。
+  ///
+  /// 为什么不下发"乘好的百分比"：panel/render-scale 是用户设定值的落盘位置，
+  /// 把 60 写进去会让转一次屏就改掉用户设的 75，而且 50% 档乘完会被 50 下限夹回。
+  /// 所以下发的是朝向事实，折扣留在消费点算。
+  final bool portrait;
 
   /// 封面查看器（Qt `NativeViewer`）的单次命令序号。
   ///
@@ -570,6 +580,7 @@ class BasicSceneSettings {
         'aaScale': aaScale,
         'msaa': msaa,
         'supersample': supersample,
+        'portrait': portrait,
       };
 
   @override
@@ -584,6 +595,7 @@ class BasicSceneSettings {
       other.aaScale == aaScale &&
       other.msaa == msaa &&
       other.supersample == supersample &&
+      other.portrait == portrait &&
       other.viewerSeq == viewerSeq &&
       other.viewerAction == viewerAction &&
       other.bootPhase == bootPhase;
@@ -591,7 +603,7 @@ class BasicSceneSettings {
   @override
   int get hashCode => Object.hash(discRotation, archiveMaskStrength, vsync,
       renderScale, graphicsBackend, aaMode, aaScale, msaa, supersample,
-      viewerSeq, viewerAction, bootPhase);
+      portrait, viewerSeq, viewerAction, bootPhase);
 }
 
 String qtSceneStateSnapshot(

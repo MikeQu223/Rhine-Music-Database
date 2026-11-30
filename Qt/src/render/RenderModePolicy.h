@@ -78,6 +78,17 @@ inline QSize fitRenderTextureSize(QSize requested, int maxTextureDimension) {
  */
 constexpr double AndroidRenderTargetDiscount = 0.9;
 
+/**
+ * 竖屏在 0.9 之上再叠的折扣：手机竖屏的可视面积只有横屏的一小片，4096 宽的离屏目标
+ * 在里面既不会被看清、又照旧按整幅像素付带宽，所以竖屏只按设定值的 72% 渲染。
+ *
+ * 判定权在 Flutter：内嵌（RHINE_FLUTTER_HOST_ONLY）时方向真值属于 Dart 的
+ * classifyOrientation()，Qt 这边不自己拿窗口宽高猜；Dart 每个快照下发 settings.portrait，
+ * EmbeddedSceneHost 把它翻成 RHINE_RENDER_PORTRAIT，这里只读。旋转因此下一帧就换尺寸，
+ * 不需要重启，也不需要重建场景。
+ */
+constexpr double AndroidPortraitRenderTargetDiscount = 0.8;
+
 /** 离屏目标总倍率上限：与 SSAA 倍率、超采样倍数相乘后不允许超过 2×。 */
 constexpr double MaximumRenderTargetFactor = 2.;
 
@@ -94,8 +105,30 @@ inline bool androidRenderTargetDiscountActive() {
 #endif
 }
 
-inline double renderTargetDiscount(bool android) {
-    return android ? AndroidRenderTargetDiscount : 1.;
+/** 竖屏折扣开关：同样吃 RHINE_ANDROID_RENDER_TUNING=0 的一键回退。 */
+inline bool androidPortraitDiscountActive() {
+#if defined(Q_OS_ANDROID)
+    return androidRenderTuningEnabled() && qEnvironmentVariableIntValue("RHINE_RENDER_PORTRAIT") > 0;
+#else
+    return false;
+#endif
+}
+
+/**
+ * 平台折扣的乘积。两个折扣是叠加而不是二选一：竖屏是"同一块窗口换了个朝向"，
+ * 不是另一种平台，所以横屏 0.9、竖屏 0.9×0.8 = 0.72。
+ */
+inline double renderTargetDiscount(bool android, bool portrait) {
+    double discount = android ? AndroidRenderTargetDiscount : 1.;
+    if (android && portrait) {
+        discount *= AndroidPortraitRenderTargetDiscount;
+    }
+    return discount;
+}
+
+/** 把"是否 Android、是否竖屏"两个开关合成一个折扣，供调用点一次性取值。 */
+inline double currentRenderTargetDiscount() {
+    return renderTargetDiscount(androidRenderTargetDiscountActive(), androidPortraitDiscountActive());
 }
 
 /**
@@ -105,7 +138,8 @@ inline double renderTargetDiscount(bool android) {
  * 封顶防的是"4K 屏叠加出 16 倍像素"的爆炸场景，折扣是全局降像素杠杆，不该因为先乘
  * 0.9 就把封顶顶到 2× 以上。
  */
-inline double renderTargetFactor(const RenderMode &mode, double aaScale, double divisor, bool android) {
+inline double renderTargetFactor(const RenderMode &mode, double aaScale, double divisor, bool android,
+                                 bool portrait) {
     // renderPercent 由 resolveRenderMode/currentRenderMode 规范化过；这里只兜 0/负值，
     // 不再二次夹到 50..200，免得同一份环境变量在"设置页显示"和"实际像素"上算出两种结果。
     const double scale = std::max(0, mode.renderPercent) / 100.;
@@ -113,13 +147,13 @@ inline double renderTargetFactor(const RenderMode &mode, double aaScale, double 
     const double resolve = divisor > 0. ? divisor : 1.;
     const double factor =
         std::min(MaximumRenderTargetFactor, normalizedSupersample(mode.supersample) * scale * aa / resolve);
-    return factor * renderTargetDiscount(android);
+    return factor * renderTargetDiscount(android, portrait);
 }
 
 /** 由上面的倍率换出真实像素尺寸；两个平台的 ScenePostProcess::renderSize 共用这里。 */
 inline QSize renderTargetSize(QSize display, const RenderMode &mode, double aaScale, double divisor,
-                              bool android) {
-    const double factor = renderTargetFactor(mode, aaScale, divisor, android);
+                              bool android, bool portrait) {
+    const double factor = renderTargetFactor(mode, aaScale, divisor, android, portrait);
     return {std::max(1, qRound(display.width() * factor)), std::max(1, qRound(display.height() * factor))};
 }
 

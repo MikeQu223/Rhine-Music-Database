@@ -109,7 +109,7 @@ Windows 的 `RHINE_ENABLE_D3D12_BACKEND` 默认 ON；关闭该选项后默认链
 | 帧生成        | `fg`                            | `RHINE_FG`                                  | Apple 由设置页/偏好驱动，显式环境变量优先；Windows/Linux 仍以环境变量为排障入口 |
 
 非 Apple 的抗锯齿档位为 `off`、`fxaa`、`ssaa`、`msaa`、`taa`、`fsr`；旧的 `fsr1`/`fsr3` 配置会归一化为
-`fsr`。Android 未单独设置 `render-scale` 时默认 75%，桌面和 iOS 默认 100%；另外 Android 的离屏目标在设定值之上恒乘 0.9（`RenderModePolicy.h::AndroidRenderTargetDiscount`，`renderTargetFactor()` 先按 2× 封顶再乘），桌面与 iOS 为 1.0。设定值、性能面板「渲染 N%」与 CSV 的 `render_scale_requested` 都仍是设定值本身，折扣只落在像素数上。
+`fsr`。Android 未单独设置 `render-scale` 时默认 75%，桌面和 iOS 默认 100%；另外 Android 的离屏目标在设定值之上恒乘 0.9（`RenderModePolicy.h::AndroidRenderTargetDiscount`，`renderTargetFactor()` 先按 2× 封顶再乘），竖屏再叠 0.8（`AndroidPortraitRenderTargetDiscount`，合计 0.72×；朝向由 Flutter 每个快照下发 `portrait`，`EmbeddedSceneHost` 翻成 `RHINE_RENDER_PORTRAIT`，旋转下一帧生效），桌面与 iOS 为 1.0。设定值、性能面板「渲染 N%」与 CSV 的 `render_scale_requested` 都仍是设定值本身，折扣只落在像素数上。
 
 只有 Apple 的设置页显示帧生成项。Windows/Linux 不显示该项，旧的 `panel/fg` 偏好不会生效，只能通过
 启动时 `RHINE_FG` 排障；Apple 的 `panel/fg` 可以在运行期切换。
