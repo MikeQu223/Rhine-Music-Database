@@ -25,13 +25,21 @@ bool sessionBusReachable() {
     return !runtime.isEmpty() && QFile::exists(QString::fromLocal8Bit(runtime) + QStringLiteral("/bus"));
 }
 
-// 曲目 id 只用十六进制，保证拼出的对象路径合法（路径元素不能以数字开头）。
-QString trackPath(const QString &title, const QString &artist, const QString &album) {
-    auto digest = QCryptographicHash::hash((title + QChar(0x1f) + artist + QChar(0x1f) + album).toUtf8(),
-                                           QCryptographicHash::Sha1)
-                      .toHex()
-                      .left(16);
-    return QStringLiteral("/org/rhine/music/track/t") + QString::fromLatin1(digest);
+// mpris:trackid 必须唯一标识当前曲目。Host 上报的 trackId 是播放队列的 "provider:id" 身份，
+// 比标题/歌手/专辑三元组可靠（同专辑同名曲目也不会撞），这里只把它编码成合法的对象路径；
+// 缺失 id 的曲目（极少数本地条目）才退回元数据摘要。
+QString trackPath(const QString &trackId, const QString &title, const QString &artist,
+                  const QString &album) {
+    const auto separator = trackId.indexOf(QLatin1Char(':'));
+    const auto id = separator >= 0 ? trackId.mid(separator + 1) : trackId;
+    const auto identity = id.isEmpty()
+                              ? QString::fromLatin1(QCryptographicHash::hash(
+                                                        (title + QChar(0x1f) + artist + QChar(0x1f) + album)
+                                                            .toUtf8(),
+                                                        QCryptographicHash::Sha1)
+                                                        .toHex())
+                              : QString::fromLatin1(trackId.toUtf8().toHex());
+    return QStringLiteral("/org/rhine/music/track/t") + identity;
 }
 }
 
@@ -48,13 +56,13 @@ QString MprisRootAdaptor::desktopEntry() const {
 }
 
 QStringList MprisRootAdaptor::supportedUriSchemes() const {
-    // 播放队列由界面维护，后台服务不接收外部 URI。
+    // 播放队列由界面维护，后台服务不接收外部 URI；OpenUri 也随之失效。
     return {};
 }
 
 QStringList MprisRootAdaptor::supportedMimeTypes() const {
-    return {QStringLiteral("audio/mpeg"), QStringLiteral("audio/mp4"), QStringLiteral("audio/flac"),
-            QStringLiteral("audio/ogg"), QStringLiteral("audio/wav")};
+    // 与 SupportedUriSchemes 保持配套：既然不接受 URI，就不要声明可处理的 MIME 类型。
+    return {};
 }
 
 void MprisRootAdaptor::Raise() {
@@ -66,6 +74,13 @@ void MprisRootAdaptor::Quit() {
 MprisPlayerAdaptor::MprisPlayerAdaptor(LinuxMediaSession *session) : QDBusAbstractAdaptor(session) {
     m_ticker.setInterval(1000);
     connect(&m_ticker, &QTimer::timeout, this, [this] { publishPosition(); });
+}
+
+void MprisPlayerAdaptor::setRegistered(bool registered) {
+    m_registered = registered;
+    if (!m_registered) {
+        m_ticker.stop();
+    }
 }
 
 void MprisPlayerAdaptor::setCommands(std::function<void(QString, double)> commands) {
@@ -81,7 +96,7 @@ qlonglong MprisPlayerAdaptor::position() const {
         milliseconds = qBound(0.0, milliseconds, m_durationMs);
     }
     // MPRIS 的 Position 单位是微秒。
-    return qlonglong(milliseconds * 1000.0);
+    return qlonglong(qMax(0.0, milliseconds) * 1000.0);
 }
 
 void MprisPlayerAdaptor::update(const QString &title, const QString &artist, const QString &album,
@@ -90,18 +105,50 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
     // 切歌瞬间服务先停旧音频、再解析新地址，这一拍时长还是 0；只要标题还在就仍算有曲目，
     // 否则面板会闪一下“已停止”，playerctl 也会短暂拒绝 pause 之类的命令。
     const bool hasTrack = !title.isEmpty();
-    const auto status = !hasTrack               ? QStringLiteral("Stopped")
-                        : state.value("playing").toBool() ? QStringLiteral("Playing")
-                                                          : QStringLiteral("Paused");
+    const bool playing = hasTrack && state.value("playing").toBool();
+    // Stop 之后播放核心只是暂停在开头，快照仍是 Paused；这里保留本地停止态，
+    // 直到真正开始播放，MPRIS 面板才看到 Playing。
+    if (playing || !hasTrack) {
+        m_stopped = false;
+    }
+    const auto status = !hasTrack                  ? QStringLiteral("Stopped")
+                        : playing                  ? QStringLiteral("Playing")
+                        : m_stopped                ? QStringLiteral("Stopped")
+                                                   : QStringLiteral("Paused");
     if (m_status != status) {
         m_status = status;
         announce({{QStringLiteral("PlaybackStatus"), m_status}});
     }
 
+    QString mode = state.value("mode").toString();
+    if (m_pendingMode.has_value()) {
+        // 刚通过 MPRIS 写入的模式会先于快照生效；快照追上或超过两秒就交回真实状态。
+        if (!m_pendingSince.isValid() || mode == *m_pendingMode || m_pendingSince.elapsed() > 2000) {
+            m_pendingMode.reset();
+        } else {
+            mode = *m_pendingMode;
+        }
+    }
+    if (!mode.isEmpty()) {
+        // MPRIS 只有 None/Track/Playlist 三种循环；随机由 Shuffle 单独表达。
+        const auto loop = mode == QLatin1String("one")       ? QStringLiteral("Track")
+                          : mode == QLatin1String("all")     ? QStringLiteral("Playlist")
+                                                             : QStringLiteral("None");
+        if (m_loopStatus != loop) {
+            m_loopStatus = loop;
+            announce({{QStringLiteral("LoopStatus"), m_loopStatus}});
+        }
+        const bool shuffle = mode == QLatin1String("shuffle");
+        if (m_shuffle != shuffle) {
+            m_shuffle = shuffle;
+            announce({{QStringLiteral("Shuffle"), m_shuffle}});
+        }
+    }
+
     QVariantMap metadata;
     auto path = QString();
     if (hasTrack) {
-        path = trackPath(title, artist, album);
+        path = trackPath(state.value("trackId").toString(), title, artist, album);
         metadata.insert(QStringLiteral("mpris:trackid"), QVariant::fromValue(QDBusObjectPath(path)));
         if (duration > 0) {
             metadata.insert(QStringLiteral("mpris:length"), qlonglong(qRound64(duration * 1000.0)));
@@ -117,16 +164,16 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
             metadata.insert(QStringLiteral("mpris:artUrl"), QUrl::fromLocalFile(coverPath).toString());
         }
     }
-    const bool trackChanged = path != m_trackPath;
+    const bool trackChanged = hasTrack && path != m_trackPath;
     if (m_metadata != metadata) {
         m_metadata = metadata;
         m_trackPath = path;
         announce({{QStringLiteral("Metadata"), m_metadata}});
     }
+    m_hasTrack = hasTrack;
 
     const double positionMs = state.value("position").toDouble();
-    const bool playing = status == QLatin1String("Playing");
-    if (!trackChanged && m_playing && playing && m_anchor.isValid() &&
+    if (!trackChanged && hasTrack && m_playing && playing && m_anchor.isValid() &&
         qAbs(positionMs - (m_positionMs + double(m_anchor.elapsed()))) > 1500.0) {
         // 用户拖动进度或队列跳转：通知客户端位置不连续，而不是让它以为是正常推进。
         emit Seeked(qlonglong(positionMs * 1000.0));
@@ -140,7 +187,7 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
         m_canSeek = seekable;
         announce({{QStringLiteral("CanSeek"), m_canSeek}});
     }
-    if (m_playing) {
+    if (playing && m_registered) {
         if (!m_ticker.isActive()) {
             m_ticker.start();
         }
@@ -157,11 +204,72 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
     }
 }
 
+void MprisPlayerAdaptor::setLoopStatus(const QString &status) {
+    if (!m_commands) {
+        return;
+    }
+    // 规范只定义了这三个值；不认识的值保持原状，避免把播放核心切到意外模式。
+    const auto normalized = status == QLatin1String("Track")      ? QStringLiteral("Track")
+                            : status == QLatin1String("Playlist") ? QStringLiteral("Playlist")
+                            : status == QLatin1String("None")     ? QStringLiteral("None")
+                                                                  : QString();
+    if (normalized.isEmpty()) {
+        return;
+    }
+    const auto mode = normalized == QLatin1String("Track")      ? QStringLiteral("one")
+                      : normalized == QLatin1String("Playlist") ? QStringLiteral("all")
+                                                                : QStringLiteral("off");
+    m_pendingMode = mode;
+    m_pendingSince.restart();
+    m_loopStatus = normalized;
+    m_shuffle = false;
+    announce({{QStringLiteral("LoopStatus"), m_loopStatus},
+              {QStringLiteral("Shuffle"), m_shuffle}});
+    m_commands(QStringLiteral("mode:") + mode, 0.0);
+}
+
+void MprisPlayerAdaptor::setRate(double rate) {
+    Q_UNUSED(rate)
+    // 没有变速能力：Rate 必须保持 1.0；回告当前值，让客户端知道请求没有被采纳。
+    announce({{QStringLiteral("Rate"), 1.0}});
+}
+
+void MprisPlayerAdaptor::setShuffle(bool shuffle) {
+    if (!m_commands || shuffle == m_shuffle) {
+        return;
+    }
+    m_shuffle = shuffle;
+    // 打开随机时循环回到 None；关闭随机回到顺序播放，与界面的模式切换保持一致。
+    const auto mode = shuffle ? QStringLiteral("shuffle") : QStringLiteral("all");
+    m_pendingMode = mode;
+    m_pendingSince.restart();
+    m_loopStatus = QStringLiteral("None");
+    announce({{QStringLiteral("Shuffle"), m_shuffle},
+              {QStringLiteral("LoopStatus"), m_loopStatus}});
+    m_commands(QStringLiteral("mode:") + mode, 0.0);
+}
+
+void MprisPlayerAdaptor::setVolume(double volume) {
+    if (!m_commands) {
+        return;
+    }
+    // Volume 的有效范围是 0..1，负值按 0 处理，超过 1 的请求夹到 1。
+    const double next = qBound(0.0, volume, 1.0);
+    if (qAbs(next - m_volume) < 0.001) {
+        return;
+    }
+    m_volume = next;
+    announce({{QStringLiteral("Volume"), m_volume}});
+    m_commands(QStringLiteral("volume"), m_volume);
+}
+
 void MprisPlayerAdaptor::Next() {
+    m_stopped = false;
     command(QStringLiteral("next"));
 }
 
 void MprisPlayerAdaptor::Previous() {
+    m_stopped = false;
     command(QStringLiteral("prev"));
 }
 
@@ -170,14 +278,27 @@ void MprisPlayerAdaptor::Pause() {
 }
 
 void MprisPlayerAdaptor::PlayPause() {
+    m_stopped = false;
     command(QStringLiteral("toggle"));
 }
 
 void MprisPlayerAdaptor::Stop() {
-    command(QStringLiteral("pause"));
+    if (!m_commands || !m_hasTrack || m_status == QLatin1String("Stopped")) {
+        return;
+    }
+    // 播放核心没有独立的 stop 语义（会清空队列），这里用“暂停 + 回到开头”实现规范要求的
+    // “停止后 Play 从头开始”，同时保留队列与当前曲目，面板也能继续显示曲名。
+    m_stopped = true;
+    m_commands(QStringLiteral("pause"), 0.0);
+    seekTo(0.0);
+    m_ticker.stop();
+    m_status = QStringLiteral("Stopped");
+    announce({{QStringLiteral("PlaybackStatus"), m_status},
+              {QStringLiteral("Position"), position()}});
 }
 
 void MprisPlayerAdaptor::Play() {
+    m_stopped = false;
     command(QStringLiteral("resume"));
 }
 
@@ -185,18 +306,34 @@ void MprisPlayerAdaptor::Seek(qlonglong offset) {
     if (!m_commands || !m_canSeek) {
         return;
     }
-    // MPRIS 的 Seek 是相对偏移（微秒），Position 是绝对位置。
-    seekTo(m_positionMs + double(offset) / 1000.0);
+    // Seek 是相对当前 Position 的偏移（微秒）：回退越过开头就停在 0；越过结尾等同 Next。
+    const qlonglong target = position() + offset;
+    if (target < 0) {
+        seekTo(0.0);
+        return;
+    }
+    const double targetMs = double(target) / 1000.0;
+    if (m_durationMs > 0 && targetMs > m_durationMs) {
+        Next();
+        return;
+    }
+    seekTo(targetMs);
 }
 
 void MprisPlayerAdaptor::SetPosition(const QDBusObjectPath &track, qlonglong position) {
     if (!m_commands || !m_canSeek || track.path() != m_trackPath) {
         return;
     }
+    // 规范要求：负数或超过曲长的位置都什么都不做，而不是夹到边界。
+    if (position < 0 || m_durationMs <= 0 ||
+        position > qlonglong(qRound64(m_durationMs * 1000.0))) {
+        return;
+    }
     seekTo(double(position) / 1000.0);
 }
 
 void MprisPlayerAdaptor::OpenUri(const QString &uri) {
+    // SupportedUriSchemes 为空，本播放器不接收外部 URI。
     Q_UNUSED(uri)
 }
 
@@ -207,6 +344,7 @@ void MprisPlayerAdaptor::command(const QString &action) {
 }
 
 void MprisPlayerAdaptor::seekTo(double positionMs) {
+    // 调用方已经按规范校验过范围；这里只做防御性夹取，避免本地锚点漂到曲目之外。
     positionMs = m_durationMs > 0 ? qBound(0.0, positionMs, m_durationMs) : qMax(0.0, positionMs);
     m_positionMs = positionMs;
     m_anchor.restart();
@@ -216,6 +354,9 @@ void MprisPlayerAdaptor::seekTo(double positionMs) {
 }
 
 void MprisPlayerAdaptor::announce(const QVariantMap &changed) {
+    if (!m_registered) {
+        return;
+    }
     // QDBusAbstractAdaptor 不会替属性发 PropertiesChanged，必须自己按规范发；
     // 只带变化的那几项，避免每秒把整个 Metadata 重发一遍。
     QDBusMessage signal = QDBusMessage::createSignal(QString::fromLatin1(playerPath),
@@ -226,7 +367,7 @@ void MprisPlayerAdaptor::announce(const QVariantMap &changed) {
 }
 
 void MprisPlayerAdaptor::publishPosition() {
-    if (m_status == QLatin1String("Stopped")) {
+    if (!m_registered || !m_playing || m_status != QLatin1String("Playing")) {
         return;
     }
     announce({{QStringLiteral("Position"), position()}});
@@ -243,25 +384,44 @@ LinuxMediaSession::LinuxMediaSession() : QObject(nullptr) {
     if (auto *application = QCoreApplication::instance()) {
         connect(application, &QCoreApplication::aboutToQuit, this, &LinuxMediaSession::release);
     }
+    // 启动时总线可能尚未就绪；注册失败不终止，后续每次 update() 都会重试。
+    ensureRegistered();
+}
+
+bool LinuxMediaSession::ensureRegistered() {
+    if (m_registered) {
+        return true;
+    }
     if (!sessionBusReachable()) {
-        qInfo().noquote() << "MPRIS: 未发现会话总线，跳过媒体控制集成";
-        return;
+        if (!m_reportedUnavailable) {
+            m_reportedUnavailable = true;
+            qInfo().noquote() << "MPRIS: 未发现会话总线，媒体控制接口将在总线出现后启用";
+        }
+        return false;
     }
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
-        qInfo().noquote() << "MPRIS: 会话总线连接失败，跳过媒体控制集成";
-        return;
+        return false;
     }
     if (!bus.registerObject(QString::fromLatin1(playerPath), this, QDBusConnection::ExportAdaptors)) {
-        qInfo().noquote() << "MPRIS: 无法导出媒体播放器对象";
-        return;
+        return false;
     }
-    if (!bus.registerService(QString::fromLatin1(serviceName))) {
-        qInfo().noquote() << "MPRIS: 总线名已被占用，跳过媒体控制集成" << QString::fromLatin1(serviceName);
-        bus.unregisterObject(QString::fromLatin1(playerPath));
-        return;
+    auto service = QString::fromLatin1(serviceName);
+    if (!bus.registerService(service)) {
+        // 允许同一台机器同时跑多个实例：规范建议用 .instance<pid> 后缀区分。
+        const auto fallback =
+            service + QStringLiteral(".instance%1").arg(QCoreApplication::applicationPid());
+        if (!bus.registerService(fallback)) {
+            bus.unregisterObject(QString::fromLatin1(playerPath));
+            return false;
+        }
+        service = fallback;
     }
+    m_service = service;
     m_registered = true;
+    m_player->setRegistered(true);
+    qInfo().noquote() << "MPRIS: 已导出媒体控制接口" << m_service;
+    return true;
 }
 
 void LinuxMediaSession::setCommands(std::function<void(QString, double)> commands) {
@@ -270,6 +430,9 @@ void LinuxMediaSession::setCommands(std::function<void(QString, double)> command
 
 void LinuxMediaSession::update(const QString &title, const QString &artist, const QString &album,
                                const QVariantMap &state, const QString &coverPath) {
+    if (!ensureRegistered()) {
+        return;
+    }
     m_player->update(title, artist, album, state, coverPath);
 }
 
@@ -277,8 +440,10 @@ void LinuxMediaSession::release() {
     if (!m_registered) {
         return;
     }
+    m_player->setRegistered(false);
     auto bus = QDBusConnection::sessionBus();
-    bus.unregisterService(QString::fromLatin1(serviceName));
+    bus.unregisterService(m_service);
     bus.unregisterObject(QString::fromLatin1(playerPath));
     m_registered = false;
+    m_service.clear();
 }

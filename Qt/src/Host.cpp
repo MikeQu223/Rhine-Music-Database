@@ -715,6 +715,14 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
                         emit mediaSeek(qlonglong(value));
                         return;
                     }
+                    if (action == QLatin1String("volume")) {
+                        emit mediaVolume(value);
+                        return;
+                    }
+                    if (action.startsWith(QLatin1String("mode:"))) {
+                        emit mediaMode(action.mid(5));
+                        return;
+                    }
                     emit mediaAction(action);
                 },
                 Qt::QueuedConnection);
@@ -2067,9 +2075,19 @@ QVariantMap Host::mediaState() const {
     auto now = QDateTime::currentMSecsSinceEpoch();
     if (!offline && now - lastMediaUpdate >= 1000) {
         lastMediaUpdate = now;
-        platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, state, mediaCoverPath);
+        // 模式与曲目身份只给平台媒体控件（MPRIS 需要 LoopStatus/Shuffle 与稳定的 trackid），
+        // 不写回返回给界面和播放器的 state，避免改变既有状态协议。
+        auto report = state;
+        report.insert(QStringLiteral("mode"), mediaPlaybackMode);
+        report.insert(QStringLiteral("trackId"), mediaPlaybackTrackId);
+        platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, report, mediaCoverPath);
     }
     return state;
+}
+
+void Host::setMediaContext(QString mode, QString trackId) {
+    mediaPlaybackMode = std::move(mode);
+    mediaPlaybackTrackId = std::move(trackId);
 }
 void Host::copy(QString text) {
     QGuiApplication::clipboard()->setText(text);

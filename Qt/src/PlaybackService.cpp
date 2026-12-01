@@ -187,6 +187,18 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
 #endif
         publish();
     });
+    connect(&m_host, &Host::mediaVolume, this, [this](double volume) {
+        // MPRIS 的音量滑块直接作用于播放核心，和界面里的音量按钮同一条通路。
+        m_player.volume(volume);
+        publish();
+    });
+    connect(&m_host, &Host::mediaMode, this, [this](QString mode) {
+        m_player.setMode(mode);
+        pushMediaContext();
+        publish();
+    });
+    connect(&m_player, &MusicPlayer::changed, this, [this] { pushMediaContext(); });
+    pushMediaContext();
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (m_server.hasPendingConnections()) {
             auto socket = m_server.nextPendingConnection();
@@ -349,6 +361,12 @@ void PlaybackService::read(QLocalSocket *socket) {
         buffer.remove(0, end + 1);
         dispatch(socket, request);
     }
+}
+
+void PlaybackService::pushMediaContext() {
+    const auto track = m_player.queue.current();
+    m_host.setMediaContext(m_player.mode,
+                           track.isEmpty() ? QString() : PlaybackQueue::identity(track));
 }
 
 /** 每个客户端只收到变化字段；无人连接时不组装队列、歌词或诊断快照。 */

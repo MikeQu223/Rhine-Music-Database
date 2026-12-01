@@ -8,11 +8,12 @@
 #include <QTimer>
 #include <QVariantMap>
 #include <functional>
+#include <optional>
 
 class LinuxMediaSession;
 
 /**
- * MPRIS 根接口：只公布播放器身份。播放状态由独立的后台服务持有，它没有可激活的窗口，
+ * MPRIS 根接口：只公布播放器身份。播放状态由后台播放服务持有，它没有可激活的窗口，
  * 也没有自己的生命周期，所以 CanRaise / CanQuit 恒为 false。
  */
 class MprisRootAdaptor : public QDBusAbstractAdaptor {
@@ -56,7 +57,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     Q_CLASSINFO("D-Bus Interface", "org.mpris.MediaPlayer2.Player")
     Q_PROPERTY(QString PlaybackStatus READ playbackStatus)
     Q_PROPERTY(QString LoopStatus READ loopStatus WRITE setLoopStatus)
-    Q_PROPERTY(double Rate READ rate)
+    Q_PROPERTY(double Rate READ rate WRITE setRate)
     Q_PROPERTY(bool Shuffle READ shuffle WRITE setShuffle)
     Q_PROPERTY(QVariantMap Metadata READ metadata)
     Q_PROPERTY(double Volume READ volume WRITE setVolume)
@@ -72,6 +73,8 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
   public:
     explicit MprisPlayerAdaptor(LinuxMediaSession *session);
 
+    /** 总线名注册成功/释放时同步，未注册时不发任何信号，避免在无总线的环境里触发 autolaunch。 */
+    void setRegistered(bool registered);
     void setCommands(std::function<void(QString, double)> commands);
     void update(const QString &title, const QString &artist, const QString &album,
                 const QVariantMap &state, const QString &coverPath);
@@ -80,29 +83,25 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
         return m_status;
     }
     QString loopStatus() const {
-        return QStringLiteral("None");
+        return m_loopStatus;
     }
-    void setLoopStatus(const QString &status) {
-        Q_UNUSED(status)
-    }
+    void setLoopStatus(const QString &status);
     double rate() const {
         return 1.0;
     }
+    /** 本播放器没有变速能力：规范要求 Rate 恒为 1.0，写入请求不改变播放速度。 */
+    void setRate(double rate);
     bool shuffle() const {
-        return false;
+        return m_shuffle;
     }
-    void setShuffle(bool shuffle) {
-        Q_UNUSED(shuffle)
-    }
+    void setShuffle(bool shuffle);
     QVariantMap metadata() const {
         return m_metadata;
     }
     double volume() const {
         return m_volume;
     }
-    void setVolume(double volume) {
-        Q_UNUSED(volume)
-    }
+    void setVolume(double volume);
     qlonglong position() const;
     double minimumRate() const {
         return 1.0;
@@ -110,23 +109,24 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     double maximumRate() const {
         return 1.0;
     }
+    /** 队列两端由播放核心决定，这里只按“有曲目且回调可用”粗略公布；规范允许近似。 */
     bool canGoNext() const {
-        return m_commands != nullptr;
+        return controllable();
     }
     bool canGoPrevious() const {
-        return m_commands != nullptr;
+        return controllable();
     }
     bool canPlay() const {
-        return m_commands != nullptr;
+        return controllable();
     }
     bool canPause() const {
-        return m_commands != nullptr;
+        return controllable();
     }
     bool canSeek() const {
         return m_canSeek;
     }
     bool canControl() const {
-        return true;
+        return m_commands != nullptr;
     }
 
   public Q_SLOTS:
@@ -144,12 +144,25 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     void Seeked(qlonglong position);
 
   private:
+    bool controllable() const {
+        return m_commands && m_hasTrack;
+    }
+
+    bool m_registered = false;
     std::function<void(QString, double)> m_commands;
     QString m_status = QStringLiteral("Stopped");
     QString m_trackPath;
     QVariantMap m_metadata;
+    bool m_hasTrack = false;
     bool m_playing = false;
     bool m_canSeek = false;
+    /** Stop 与 Pause 的区别是“播完后从开始播放”：本地记住停止态，等快照确认后再回到 Paused。 */
+    bool m_stopped = false;
+    QString m_loopStatus = QStringLiteral("None");
+    bool m_shuffle = false;
+    /** 刚写入的循环/随机模式在下一拍快照到达前先按新值公布，避免玩家读到旧状态。 */
+    std::optional<QString> m_pendingMode;
+    QElapsedTimer m_pendingSince;
     double m_positionMs = 0;
     double m_durationMs = 0;
     double m_volume = 1.0;
@@ -172,12 +185,19 @@ class LinuxMediaSession : public QObject {
     void setCommands(std::function<void(QString, double)> commands);
     void update(const QString &title, const QString &artist, const QString &album,
                 const QVariantMap &state, const QString &coverPath);
+    bool registered() const {
+        return m_registered;
+    }
 
   private:
     LinuxMediaSession();
+    /** 幂等注册：启动时总线可能还没就绪，之后每次推送都会再试一次。 */
+    bool ensureRegistered();
     void release();
 
     MprisRootAdaptor *m_root = nullptr;
     MprisPlayerAdaptor *m_player = nullptr;
+    QString m_service;
     bool m_registered = false;
+    bool m_reportedUnavailable = false;
 };
