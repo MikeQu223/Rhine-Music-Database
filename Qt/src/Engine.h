@@ -298,7 +298,7 @@ class Engine : public QObject {
   private:
     QQueue<QUrl> m_pluginImports;
     void startNextPluginImport();
-    bool archiveInputAvailable() const;
+    bool archiveInputAvailable(bool allowCompact = false) const;
     bool archiveInputHit(QPointF point) const;
     bool routeArchivePointer(const QString &type, QPointF point);
     bool routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase);

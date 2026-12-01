@@ -1361,12 +1361,18 @@ void Engine::pointer(QString type, double x, double y) {
     }
     wake();
 }
-bool Engine::archiveInputAvailable() const {
-    return app && app->music.desktopArchiveViewing() && !compactLayout() && scene.mode() == "archive" &&
+bool Engine::archiveInputAvailable(bool allowCompact) const {
+    return app && app->music.desktopArchiveViewing() && (allowCompact || !compactLayout()) && scene.mode() == "archive" &&
            !scene.viewerOpen() && app->hud.modal.isEmpty() && !app->hud.lyricsMode && !app->hud.commentsMode;
 }
 
 bool Engine::archiveInputHit(QPointF point) const {
+    if (compactLayout()) {
+        const double listTop = app->hud.state()["archiveListY"].toDouble();
+        if (listTop > 0 && point.y() >= listTop) {
+            return true;
+        }
+    }
     if (app->hud.playerBounds && app->hud.playerBounds->contains(point)) {
         return true;
     }
@@ -1511,7 +1517,7 @@ void Engine::submitArchiveSwipePlayback() {
     auto pending = std::exchange(m_archiveSwipePlayback, std::nullopt);
     m_archiveSwipeTimer.stop();
     auto &music = app->music;
-    if (!pending || m_archiveOverview || !archiveInputAvailable() || !music.directory ||
+    if (!pending || m_archiveOverview || !archiveInputAvailable(true) || !music.directory ||
         pending->folder.lock() != music.directory) {
         return;
     }
@@ -1657,7 +1663,7 @@ void Engine::updateArchiveGestureHint(qint64 now) {
             app->hud.setArchiveGestureHint(QStringLiteral("正在选歌中"), 1.);
             return;
         }
-        if (const auto elapsed = now - press->started; elapsed >= ArchiveHoldHintDelayMs) {
+        if (const auto elapsed = now - press->started; !compactLayout() && elapsed >= ArchiveHoldHintDelayMs) {
             app->hud.setArchiveGestureHint(QStringLiteral("继续长按切换专辑"),
                                            std::clamp(double(elapsed) / ArchiveHoldMs, 0., 1.));
             return;
@@ -1670,7 +1676,7 @@ void Engine::advanceArchiveInput(qint64 now) {
     if (!m_archivePress && !m_archiveOverview && m_archiveWheelEnd < 0) {
         return;
     }
-    if (!archiveInputAvailable() || (m_archiveOverview && !scene.hasArchiveTracks())) {
+    if (!archiveInputAvailable(true) || (m_archiveOverview && (compactLayout() || !scene.hasArchiveTracks()))) {
         cancelArchiveInput();
         return;
     }
@@ -1686,7 +1692,7 @@ void Engine::advanceArchiveInput(qint64 now) {
         releaseArchiveGesture();
         return;
     }
-    if (m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
+    if (!compactLayout() && m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
         cancelArchiveSwipePlayback();
         m_archiveOverview.emplace();
         app->music.archiveOverviewActive = true;
@@ -1721,7 +1727,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         releaseArchiveGesture();
         return handled;
     }
-    if (!archiveInputAvailable()) {
+    if (!archiveInputAvailable(true)) {
         cancelArchiveInput();
         return false;
     }
