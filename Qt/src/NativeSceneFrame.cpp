@@ -339,7 +339,6 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
     const SceneMath::Frustum frustum(m_projection * m_view);
     const double radius = std::hypot(width, height) / 2.;
     const int focusLane = m_archivePreviewCell.lane;
-    QSet<int> labelledColumns;
     QJsonArray labels;
     SceneDrawData labelBuffer;
     struct IndexBadge {
@@ -356,15 +355,13 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         const int logicalLane = displayArchiveLane(lane);
         const auto rack = rackTransforms.constFind(lane);
         const auto column = m_archiveColumns.constFind(logicalLane);
-        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend() ||
-            labelledColumns.contains(logicalLane)) {
+        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend()) {
             continue;
         }
         const auto model = *rack * local;
         if (!frustum.intersectsSphere(model.point({}), radius)) {
             continue;
         }
-        labelledColumns.insert(logicalLane);
         const int stableLane = archiveStableCell({lane, m_archivePreviewCell.row}).lane;
         const int position = 2 - logicalLane;
         const float fade = edgeFade(lane);

@@ -1116,7 +1116,7 @@ bool checkDesktopArchiveScene(const QString &root) {
     const auto labels = frame["archiveHudLabels"].toArray();
     const auto surfaces = scene.drawBuffers.value(ArchiveHudDrawId);
     const auto rackInstances = scene.drawBuffers.value(ArchiveSpineDrawId);
-    if (labels.size() != 2 || surfaces.matrices.size() != labels.size() * 64 ||
+    if (labels.size() <= 2 || surfaces.matrices.size() != labels.size() * 64 ||
         surfaces.ids.size() != labels.size()) {
         return false;
     }
@@ -1131,7 +1131,8 @@ bool checkDesktopArchiveScene(const QString &root) {
         const auto label = labels.at(i).toObject();
         const int rack = rackInstances.ids.indexOf((surfaces.ids.at(i) << 16) | 12);
         if (rack < 0 || label.contains("x") || label.contains("y") ||
-            label["selected"].toBool() != (label["key"] == "rack-a")) {
+            label["selected"].toBool() != (surfaces.ids.at(i) == 2u) ||
+            (label["key"] == "rack-a") != (surfaces.ids.at(i) % 2u == 0u)) {
             return false;
         }
         const auto local = matrixAt(rackInstances.matrices, rack).inverse() * matrixAt(surfaces.matrices, i);
@@ -1158,7 +1159,9 @@ bool checkDesktopArchiveScene(const QString &root) {
     }
     scene.setArchiveOverviewPositions(QSet<int>{1});
     const auto single = scene.sample(1.065)["archiveHudLabels"].toArray();
-    if (single.size() != 1 || single.first().toObject()["position"].toInt(-1) != 1) {
+    if (single.size() < 2 || !std::all_of(single.cbegin(), single.cend(), [](const auto &entry) {
+            return entry.toObject()["position"].toInt(-1) == 1;
+        })) {
         qCritical() << "Filtered archive should show only its matching rack";
         return false;
     }
@@ -1330,9 +1333,9 @@ bool checkDesktopArchiveScene(const QString &root) {
         const auto badge = matrixAt(indexSurfaces.matrices, i);
         const auto badgeClip = screenMatrix.point(badge.point({}));
         const double badgeScreenY = (1. - badgeClip.y) * 540.;
-        if (item["position"].toInt(-1) == 0) {
+        if (item["selected"].toBool()) {
             pos0ScreenY = badgeScreenY;
-        } else if (item["position"].toInt(-1) == 1) {
+        } else if (item["position"].toInt(-1) == 1 && badgeScreenY >= 0. && badgeScreenY <= 1080.) {
             pos1ScreenY = badgeScreenY;
         }
         if (item["selected"].toBool()) {
@@ -1346,7 +1349,7 @@ bool checkDesktopArchiveScene(const QString &root) {
             }
             const double pickX = (badgeClip.x + 1.) * 960.;
             const auto picked = scene.archiveIndexPick(pickX, badgeScreenY);
-            indexPickMatched = picked.has_value() && *picked == item["position"].toInt(-1);
+            indexPickMatched = picked.has_value() && picked->position == item["position"].toInt(-1);
         }
     }
     const bool railExtendsOffscreen = railMaxClipY > 1.0 && railMinClipY < -1.0;
@@ -1361,7 +1364,7 @@ bool checkDesktopArchiveScene(const QString &root) {
             const double titleX = (titleClip.x + 1.) * 960.;
             const double titleY = (1. - titleClip.y) * 540.;
             const auto picked = scene.archiveIndexPick(titleX, titleY);
-            titlePickMatched = picked.has_value() && *picked == obj["position"].toInt(-1);
+            titlePickMatched = picked.has_value() && picked->position == obj["position"].toInt(-1);
             if (titlePickMatched) {
                 break;
             }

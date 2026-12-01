@@ -61,7 +61,8 @@ class NativeScene {
     QPointF archiveColumnAxis() const;
     double archiveColumnPitch() const;
     std::optional<QPoint> archivePick(double x, double y);
-    std::optional<int> archiveIndexPick(double x, double y) const;
+    struct ArchiveIndexTarget { int position; int laneOffset; };
+    std::optional<ArchiveIndexTarget> archiveIndexPick(double x, double y) const;
     void setArchiveIndexHover(std::optional<QPointF> point);
     void pointer(QString type, double x, double y, double delta = 0);
     std::optional<SceneMotion::Cell> pick(double x, double y);
