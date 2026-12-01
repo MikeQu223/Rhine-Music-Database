@@ -92,6 +92,7 @@ bool runWindowTransitionChecks();
 #ifdef Q_OS_WIN
 #include "WindowsRoundedCorners.h"
 #include "WindowsTaskbar.h"
+#include "WindowsWindowSize.h"
 bool runWindowsTaskbarChecks(Engine &engine);
 void initializeWindowsGraphics();
 #endif
@@ -1077,6 +1078,14 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     // 呈现层启动会显示窗口并处理原生消息，必须提前接收 Explorer 的任务栏就绪通知。
     WindowsTaskbar taskbar(backend.get());
+    const bool rememberWindowSize = !test && !playbackGuiTest && !args.contains("--capture") &&
+                                    hasNativeWindowSystem;
+#endif
+    QSize startupWindowSize(1280, 720);
+#ifdef Q_OS_WIN
+    if (rememberWindowSize) {
+        startupWindowSize = WindowsWindowSize::restore(startupWindowSize);
+    }
 #endif
     // 排障：接管与否只看这一行。之前出现过"设了 RHINE_FG_LAYER=on 才接管"的怪现象，
     // 把每个输入的实测值打出来，比逐条读代码猜快得多。
@@ -1095,7 +1104,7 @@ int main(int argc, char **argv) {
         // 退出时 SIGABRT/SIGSEGV（实测两条都复现过）。Win32 的 HWND、X11 的 Window
         // 是同一类问题，所以这条顺序修在公共路径，不进平台分支。
         QObject::connect(&engine, &QQmlEngine::quit, shell.get(), &PresentationShell::requestQuit);
-        if (shell->start() && shell->run() == 0) {
+        if (shell->start(startupWindowSize) && shell->run() == 0) {
 #ifdef Q_OS_IOS
             configureIOSWindow(shell->window(), backend.get());
             // 自检在 UIKit 完成启动后运行；排队回退，确保退出呈现回调后才释放 GPU 资源。
@@ -1146,6 +1155,9 @@ int main(int argc, char **argv) {
             // FG 使用独立的 QWindow，也必须保留任务栏控制和关闭后驻留托盘的行为。
 #ifdef Q_OS_WIN
             taskbar.bindWindow(shell->window());
+            if (rememberWindowSize) {
+                WindowsWindowSize::track(shell->window());
+            }
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
             std::unique_ptr<DesktopTray> tray;
@@ -1199,7 +1211,13 @@ int main(int argc, char **argv) {
 #endif
 #ifdef Q_OS_WIN
     taskbar.bindWindow(window);
+    if (rememberWindowSize) {
+        window->resize(startupWindowSize);
+    }
     window->show();
+    if (rememberWindowSize) {
+        WindowsWindowSize::track(window);
+    }
     // 无边框主窗口创建后补一次 DWM 圆角请求
     applyWindowsRoundedCorners(window);
 #endif

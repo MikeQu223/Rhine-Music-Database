@@ -741,7 +741,8 @@ elseif(APPLE)
 elseif(WIN32)
     target_sources(
         RhineMusicDatabase PRIVATE Qt/src/WindowsGraphics.cpp Qt/src/WindowsTaskbar.cpp
-                                   Qt/src/WindowsRoundedCorners.cpp Qt/tests/WindowsTaskbarChecks.cpp)
+                                   Qt/src/WindowsRoundedCorners.cpp Qt/src/WindowsWindowSize.cpp
+                                   Qt/tests/WindowsTaskbarChecks.cpp)
     target_link_libraries(RhineMusicDatabase PRIVATE dxgi ole32 uuid gdi32 dwmapi)
     if(RHINE_ENABLE_D3D12_BACKEND)
         target_link_libraries(RhineMusicDatabase PRIVATE d3d12)

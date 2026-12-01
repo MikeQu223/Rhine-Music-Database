@@ -1306,12 +1306,12 @@ void PresentationShell::ensureOverlayFocus(QQuickWindow *overlay) {
 #endif
 }
 
-bool PresentationShell::start() {
+bool PresentationShell::start(QSize initialSize) {
     if (!supportsBackend(m_backendName)) {
         m_error = QStringLiteral("这个构建未编入所选呈现后端");
         return false;
     }
-    m_size = QSize(1280, 720);
+    m_size = initialSize;
     if (!initializeBackend()) {
         return false;
     }
