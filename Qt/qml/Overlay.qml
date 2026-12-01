@@ -364,7 +364,8 @@ Item {
                     var hit = rhine.hits[index];
                     var area = overlay.hitArea(hit);
                     var inside = px >= area.x && px <= area.x + area.width && py >= area.y && py <= area.y + area.height;
-                    var scrollable = hit.action.indexOf("music:result:") === 0 || hit.action.indexOf("music:expand:") === 0;
+                    var scrollable = hit.action.indexOf("music:result:") === 0 || hit.action.indexOf("music:expand:") === 0
+                                  || hit.action.indexOf("music:search-play:") === 0;
                     if (inside && scrollable) {
                         rhine.action(hit.action);
                         break;
