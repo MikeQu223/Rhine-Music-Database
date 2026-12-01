@@ -1260,6 +1260,10 @@ void NativeHud::archive(double width) {
             }
         });
         archiveChrome(-42, 64, [&] {
+            if (desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
+                !trackListMode && modal.isEmpty()) {
+                archiveShortcutGuide();
+            }
             text("TRACK / SELECT", 60, 865, 11);
             const auto number = MusicData::pad(music.libraryIndex() + 1);
             const auto numberSize =
@@ -1317,6 +1321,44 @@ void NativeHud::archive(double width) {
     text(music.directory ? "← → 浏览曲目列 / ↑ ↓ 选曲 / " + enterHint + " / ESC 上一级"
                          : "← → 切换来源 / ↑ ↓ 选曲 / " + enterHint + " / 检索",
          nav, 850, 12);
+}
+
+void NativeHud::archiveShortcutGuide() {
+    const double scale = textScale();
+    const double rowHeight = 32. * scale;
+    const double keyHeight = 23. * scale;
+    const double keyX = 60. + m_glyphs->width("切换歌单 / 专辑", 15., "demibold") + 18.;
+    const auto color = ink();
+    const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
+    const auto row = [&](int index, const QString &label, const QStringList &keys) {
+        const double cy = 827. - (3 - index) * rowHeight;
+        const double top = cy - keyHeight / 2.;
+        double x = keyX;
+        for (const auto &key : keys) {
+            const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
+            fill(x, top, width, keyHeight, backing);
+            op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
+            centeredText(key, x + width / 2., cy, 14., "demibold", true);
+            x += width + 4.;
+        }
+        if (keys.isEmpty()) {
+            save();
+            translate(keyX, top);
+            op({"path", "M 3 9 Q 3 1 11 1 Q 19 1 19 9 L 19 16 Q 19 23 11 23 Q 3 23 3 16 Z", 1.4, color});
+            op({"fill-path", "M 4 10 L 4 8 Q 4 2 10 2 L 10 10 Z", color});
+            restore();
+        }
+        fill(55., top, keyX - 62., keyHeight, backing);
+        centeredText(label, 60., cy, 15., "demibold");
+    };
+    row(0, "上下选曲", {"↑", "↓"});
+    row(1, "切换歌单 / 专辑", {"←", "→"});
+#ifdef Q_OS_MACOS
+    row(2, "前后跳 8 首", {"Option", "↑ / ↓"});
+#else
+    row(2, "前后跳 8 首", {"PgUp", "PgDn"});
+#endif
+    row(3, "点击唱片切歌", {});
 }
 
 /** Tab 按钮 */
