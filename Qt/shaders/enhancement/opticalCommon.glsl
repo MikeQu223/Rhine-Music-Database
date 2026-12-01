@@ -49,14 +49,24 @@ vec3 linearColor(vec3 v) {
     return vec3(srgb(v.x), srgb(v.y), srgb(v.z));
 }
 // 每个图块只存文字覆盖率。选中位与边缘淡出权重随实例提交，滚动高亮和淡出不触发图块重绘。
+#ifdef RHINE_SURFACE_FRAGMENT
 vec4 archiveHudColor(sampler2D atlas, float state, float fade, vec2 uv, float opacity) {
     float row = mod(floor(state + 0.5), 8.0);
-    vec2 atlasUv = vec2(uv.x, (row + 1.0 - uv.y) / 8.0);
-    float alpha = texture(atlas, atlasUv).a;
+    vec2 atlasSize = vec2(textureSize(atlas, 0));
+    vec2 tileSize = atlasSize / vec2(1.0, 8.0);
+    vec2 pixel = vec2(uv.x, 1.0 - uv.y) * tileSize;
+    float footprint = max(length(dFdx(pixel)), length(dFdy(pixel)));
+    // 192px rows remain independent up to mip 6 (3 texels per row).
+    float lod = clamp(log2(max(1.0, footprint)), 0.0, 6.0);
+    float inset = 0.5 * exp2(ceil(lod));
+    pixel = clamp(pixel, vec2(inset), tileSize - inset);
+    vec2 atlasUv = (pixel + vec2(0.0, row * tileSize.y)) / atlasSize;
+    float alpha = textureLod(atlas, atlasUv, lod).a;
     vec3 ink = mix(vec3(.125, .169, .161), vec3(.949, .949, .910), g.viewport.z);
     vec3 accent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, .81, .42), g.viewport.z);
     return vec4(linearColor(mix(ink, accent, step(7.5, state))), alpha * opacity * clamp(fade, 0.0, 1.0));
 }
+#endif
 // 三维全息索引标尺：解析绘制笔直粗轨道线、刻度、固定琥珀定位框与引导条，并从静态 0-9 数字图集采样三位编号。
 // code < -2.5 为固定于焦点槽位的黄色定位指示器（菱形准星、直角定位框、向右引导条）；
 // -2.5 <= code < -1.5 为贯穿并延伸至视口外的笔直粗轨道段；

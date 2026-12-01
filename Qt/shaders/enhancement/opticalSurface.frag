@@ -1,5 +1,6 @@
 #version 440
 #extension GL_GOOGLE_include_directive : enable
+#define RHINE_SURFACE_FRAGMENT
 #include "opticalCommon.glsl"
 layout(location = 0) in vec2 v_surfaceUv;
 layout(location = 1) in vec2 v_uv;

@@ -992,6 +992,9 @@ class Renderer {
         if (!archiveHudAtlas) {
             archiveHudAtlas = texture({ArchiveHudLabel::Width, ArchiveHudLabel::Height * 8},
                                       QRhiTexture::RGBA8, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
+            QImage clear(archiveHudAtlas->pixelSize(), QImage::Format_RGBA8888);
+            clear.fill(Qt::transparent);
+            updates->uploadTexture(archiveHudAtlas, clear);
         }
         // 保留仍可见的图块。滚动只上传进入视野或状态发生变化的歌单。
         QJsonArray contents;
