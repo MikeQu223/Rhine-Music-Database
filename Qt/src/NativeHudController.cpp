@@ -1215,6 +1215,17 @@ void NativeHud::action(QString value) {
         }
         return;
     }
+    if (value.startsWith("archive:track-play:")) {
+        if (trackListMode && supportsTrackList() && !m_responsive.compact() && !m_archiveOverviewSelection &&
+            music.desktopArchiveViewing()) {
+            bool ok = false;
+            const auto index = parts.value(2).toInt(&ok);
+            if (ok && index >= 0 && index < music.libraryItems().size()) {
+                music.archiveSelectTrack(index, true);
+            }
+        }
+        return;
+    }
     if (value.startsWith("archive:track:") && modal.isEmpty() && m_music->desktopArchiveViewing()) {
         bool ok = false;
         const auto index = value.mid(14).toInt(&ok);

@@ -1348,7 +1348,7 @@ bool Engine::archiveInputHit(QPointF point) const {
     for (const auto &value : app->hud.hits) {
         const auto hit = value.toObject();
         const auto action = hit["action"].toString();
-        if (list && action.startsWith("archive:track:")) {
+        if (list && (action.startsWith("archive:track:") || action.startsWith("archive:track-play:"))) {
             continue;
         }
         if (QRectF(hit["x"].toDouble(), hit["y"].toDouble(), hit["width"].toDouble(),

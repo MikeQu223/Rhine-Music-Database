@@ -1627,6 +1627,69 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     return true;
 }
 
+bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.setDesktopArchiveEnabled(true);
+    QJsonArray tracks;
+    for (int index = 0; index < 18; ++index) {
+        auto track = song(51 + index);
+        track["provider"] = music.provider;
+        tracks.append(track);
+    }
+    constexpr int selectedIndex = 10;
+    constexpr int targetIndex = 11;
+    const auto target = tracks.at(targetIndex).toObject();
+    if (!music.openArchiveSnapshot("Collection", tracks, tracks.at(selectedIndex).toObject(), false)) {
+        return false;
+    }
+
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    hud.skipDetailOnSwitch = false;
+    int playbackStarts = 0;
+    QObject::connect(&music.player, &MusicPlayer::playbackStarting, &hud, [&] { ++playbackStarts; });
+    const QJsonObject archive{{"mode", "archive"}, {"detail", 1}, {"viewer", false}};
+    const auto directPlay = "archive:track-play:" + QString::number(targetIndex);
+    hud.draw(archive, 1920, 10.);
+    if (hasAction(hud.hits, directPlay)) {
+        qCritical() << "Archive direct play appeared before entering the song list";
+        return false;
+    }
+
+    hud.key("Tab", false);
+    hud.draw(archive, 1920, 11.);
+    const auto row = getHit(hud.hits, "archive:track:" + QString::number(targetIndex));
+    const auto play = getHit(hud.hits, directPlay);
+    const auto bounds = [](const QJsonObject &hit) {
+        return QRectF(hit["x"].toDouble(), hit["y"].toDouble(), hit["width"].toDouble(),
+                      hit["height"].toDouble());
+    };
+    const auto rowBounds = bounds(row);
+    const auto playBounds = bounds(play);
+    if (!rowBounds.isValid() || !playBounds.isValid() || playBounds.left() < rowBounds.right() ||
+        !rowBounds.contains(QPointF(rowBounds.center().x(), playBounds.center().y())) ||
+        hasAction(hud.hits, "archive:track-play:0")) {
+        qCritical() << "Song list play button did not match its visible row" << row << play;
+        return false;
+    }
+    hud.action(play["action"].toString());
+    if (playbackStarts != 1 || music.archiveTrackIndex() != targetIndex ||
+        music.player.current["id"] != target["id"] || !music.archiveSelectionIsPlaybackSource() ||
+        music.frame["mode"] != "archive") {
+        qCritical() << "Song list direct play did not start the absolute track in its collection";
+        return false;
+    }
+
+    hud.key("Tab", false);
+    hud.draw(archive, 1920, 12.);
+    hud.action(directPlay);
+    if (hasAction(hud.hits, directPlay) || playbackStarts != 1) {
+        qCritical() << "Song list direct play remained active after leaving the list";
+        return false;
+    }
+    return true;
+}
+
 bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     ResponsiveHudLayout policy;
     for (const double aspect : {.54, .99, 1., 1.01, .999, 1.}) {
@@ -3763,6 +3826,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     }
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
+    ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));

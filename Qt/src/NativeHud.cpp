@@ -3,6 +3,7 @@
 #include "SentryTelemetry.h"
 #endif
 #include "MusicData.h"
+#include "PlayerBar.h"
 #include "ProviderRegistry.h"
 #include <QDateTime>
 #include <QDebug>
@@ -1611,6 +1612,10 @@ void NativeHud::archiveTrackList(double x, double width) {
     const auto centerY = titleY + bounds["y"].toDouble() + bounds["height"].toDouble() / 2;
     // 标尺与指示使用固定锚点，长歌名只截断显示，不再推动标尺左右跳动。
     const auto rulerX = width - 160;
+    const bool showPlayButtons = m_music->desktopArchiveViewing() && supportsTrackList() &&
+                                 !m_archiveOverviewSelection;
+    const double playX = width - 81.;
+    constexpr double playHitSize = 44.;
     const auto textWidth = std::max(1.0, rulerX - x - 68);
     const auto gray = dark ? QJsonArray{0.61, 0.62, 0.59, 1} : QJsonArray{0.49, 0.49, 0.46, 1};
     QVector<TrackRulerRow> rows;
@@ -1642,11 +1647,17 @@ void NativeHud::archiveTrackList(double x, double width) {
         const auto shown = fit(name, titleSize, textWidth, "bold");
         const auto left = x - m_glyphs->inset(shown, titleSize, "bold");
         const auto rowBounds = m_glyphs->bounds(shown, titleSize, "bold");
-        rows.append({rowY + rowBounds["y"].toDouble() + rowBounds["height"].toDouble() / 2,
-                     left + m_glyphs->width(shown, titleSize, "bold"), emphasis, opacity});
+        const double rowCenter = rowY + rowBounds["y"].toDouble() + rowBounds["height"].toDouble() / 2;
+        rows.append({rowCenter, left + m_glyphs->width(shown, titleSize, "bold"), emphasis, opacity});
         save();
         alpha(opacity);
         text(shown, left, rowY, titleSize, "bold", 0, color);
+        if (showPlayButtons) {
+            auto background = ink();
+            background[3] = dark ? .17 : .1;
+            fill(playX - 16., rowCenter - 16., 32., 32., background);
+            PlayerBar::appendPlayButton(commands, {}, {playX, rowCenter}, 32., color, {});
+        }
         restore();
         if (rowY >= titleY - 270 && rowY <= titleY + 270 && opacity > 0.5) {
             hit(x, rowY - 4, textWidth, 44 + extraHeight,
@@ -1654,6 +1665,10 @@ void NativeHud::archiveTrackList(double x, double width) {
                     ? "archive:track:" + QString::number(index)
                     : (index == selected ? "open" : "music:index:" + QString::number(index)),
                 name);
+            if (showPlayButtons) {
+                hit(playX - playHitSize / 2, rowCenter - playHitSize / 2, playHitSize, playHitSize,
+                    "archive:track-play:" + QString::number(index), QStringLiteral("播放 %1").arg(name));
+            }
         }
     }
     archiveTrackRuler(rulerX, centerY, rows);
