@@ -1624,11 +1624,19 @@ void MusicLibrary::play(bool byUser) {
         player.play(current);
         return;
     }
+    if (directory) {
+        const auto songs = directory->orderedSongs();
+        const auto selected = PlaybackQueue::identity(current);
+        const auto position = std::find_if(songs.cbegin(), songs.cend(), [&selected](const auto &value) {
+            return PlaybackQueue::identity(value.toObject()) == selected;
+        });
+        if (position != songs.cend()) {
+            playDirectoryIndex(int(position - songs.cbegin()));
+            return;
+        }
+    }
     const auto source = currentSource();
-    rememberArchivePlaybackSource(directory && MusicData::indexOfId(directory->orderedSongs(),
-                                                                     current["id"].toString()) >= 0
-                                      ? directory
-                                      : nullptr);
+    rememberArchivePlaybackSource(nullptr);
     player.play(current, source.items);
     player.loadQueue(source.ids, source.items);
 }
@@ -1668,7 +1676,7 @@ void MusicLibrary::playCollection(QJsonObject value) {
     if (isSiren() && value["localCollection"].toBool() && collections) {
         const auto ids = QJsonArray::fromStringList(collections->tracks(value["id"].toString()));
         api.call(
-            "songs", {MusicData::slice(ids, 0, 1)},
+            "songs", {QJsonValue(MusicData::slice(ids, 0, 1))},
             [this, start, ids](MusicReply reply) {
                 if (reply.ok()) {
                     start(reply.value.toArray(), ids);
@@ -1802,11 +1810,16 @@ void MusicLibrary::playDirectory(bool includeAllSongSources) {
     if (source.items.isEmpty()) {
         return;
     }
-    rememberArchivePlaybackSource(directory);
-    if (desktopArchiveViewing() && directory && frame["mode"] == "archive") {
-        archiveSelectTrack(0, false);
+    const auto first = source.items.first().toObject();
+    if (directory) {
+        if (desktopArchiveViewing() && frame["mode"] == "archive") {
+            archiveSelectTrack(0, false);
+        }
+        playDirectoryTrack(first, source, true);
+        return;
     }
-    player.play(source.items.first().toObject(), source.items);
+    rememberArchivePlaybackSource(nullptr);
+    player.play(first, source.items);
     player.loadQueue(source.ids, source.items);
 }
 

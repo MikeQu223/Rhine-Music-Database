@@ -2748,9 +2748,14 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     music.player.queue.replace(tracks);
     music.frame["mode"] = "archive";
     int pageRequests = 0;
+    QStringList overviewRequests;
     host.fixture = [&](QString route, QJsonObject parameters) {
         if (route.endsWith("/detail")) {
             const auto item = parameters["args"].toArray().first().toObject();
+            const int id = item["id"].toString().toInt();
+            if (item["kind"] == "playlist" && id >= 13 && id <= 17) {
+                overviewRequests.append(item["id"].toString());
+            }
             QJsonArray ids{"1", "2", "3"};
             if (item["id"] == "12") {
                 ids.append("unavailable");
@@ -2928,28 +2933,59 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.setArchiveOverviewSelection(std::nullopt);
 
     auto collections = music.lists[2];
-    for (const auto id : {"13", "14", "15", "16"}) {
+    for (const auto id : {"13", "14", "15", "16", "17"}) {
         collections.append(MusicData::item("playlist", id, id, "", music.provider));
     }
     music.lists[2] = collections;
     music.changed();
-    if (!waitFor([&] { return music.archiveColumns().size() == 8; })) {
+    if (!waitFor([&] { return music.archiveColumns().size() == 9; })) {
         return false;
     }
-    auto archiveColumns = music.archiveColumns();
-    for (int position = 2; position <= 5; ++position) {
-        if (archiveColumns[position].loading || !archiveColumns[position].songs.isEmpty()) {
+    const auto coldColumn = [&](int position) {
+        const auto column = music.archiveColumns().at(position);
+        return !column.loading && column.songs.isEmpty();
+    };
+    for (int position = 2; position <= 6; ++position) {
+        if (!coldColumn(position)) {
             qCritical() << "Idle archive fetched a collection without opening or previewing it";
             return false;
         }
     }
+    const auto processFor = [&](int milliseconds) {
+        QElapsedTimer timer;
+        timer.start();
+        waitFor([&] { return timer.elapsed() >= milliseconds; });
+    };
+    for (const int position : {2, 4, 5}) {
+        music.prefetchArchiveOverview(position);
+        music.changed();
+        processFor(120);
+    }
+    if (!overviewRequests.isEmpty() || !coldColumn(2) || !coldColumn(3) || !coldColumn(4) ||
+        !coldColumn(5) || !coldColumn(6)) {
+        qCritical() << "Brief preview positions triggered archive fetches" << overviewRequests;
+        return false;
+    }
+    const int originalPosition = music.archiveColumnPosition();
+    if (!music.archiveSelectColumnAtPosition(6) || !music.archiveColumns().at(6).loading ||
+        !waitFor([&] { return !music.archiveColumns().at(6).loading; }) ||
+        !music.archiveSelectColumnAtPosition(originalPosition)) {
+        qCritical() << "Confirming a column did not start its request without the preview dwell";
+        return false;
+    }
+    // Cancel a new, unconfirmed preview as well. Neither old preview may enqueue any neighbours.
+    music.prefetchArchiveOverview(5);
+    music.prefetchArchiveOverview(std::nullopt);
+    processFor(340);
+    if (overviewRequests != QStringList{QStringLiteral("17")} || !coldColumn(5)) {
+        qCritical() << "An abandoned preview still requested a collection" << overviewRequests;
+        return false;
+    }
     music.prefetchArchiveOverview(3);
-    if (!waitFor([&] {
-            archiveColumns = music.archiveColumns();
-            return !archiveColumns[2].songs.isEmpty() && !archiveColumns[3].songs.isEmpty() &&
-                   !archiveColumns[4].songs.isEmpty();
-        }) || archiveColumns[5].loading || !archiveColumns[5].songs.isEmpty()) {
-        qCritical() << "Archive overview did not fetch just its focus and adjacent collections";
+    if (!waitFor([&] { return !coldColumn(2) && !coldColumn(3) && !coldColumn(4) &&
+                             !music.archiveColumns().at(4).loading; }) ||
+        !coldColumn(5) || overviewRequests != QStringList{"17", "14", "13", "15"}) {
+        qCritical() << "Settled preview did not fetch only focus and adjacent columns" << overviewRequests;
         return false;
     }
     music.prefetchArchiveOverview(std::nullopt);

@@ -10,6 +10,7 @@ namespace {
 const QString DiscoverKey = QStringLiteral("archive:discover");
 const QString SearchKey = QStringLiteral("archive:search");
 constexpr int TemporaryColumnGap = 2;
+constexpr int ArchiveOverviewDwellMs = 300;
 
 int cyclicIndex(qint64 index, int count) {
     return int((index % count + count) % count);
@@ -34,7 +35,7 @@ void MusicLibrary::setDesktopArchiveEnabled(bool enabled) {
         return;
     }
     m_desktopArchiveEnabled = enabled;
-    m_archiveOverviewKey.clear();
+    prefetchArchiveOverview(std::nullopt);
     if (enabled) {
         // The desktop starts in the archive. The separately persisted player session still owns playback.
         directory.reset();
@@ -197,14 +198,26 @@ void MusicLibrary::prefetchArchiveOverview(std::optional<int> position) {
         return;
     }
     m_archiveOverviewKey = key;
-    if (!key.isEmpty()) {
-        scheduleArchiveRefresh();
+    if (key.isEmpty()) {
+        if (m_archiveOverviewTimer) {
+            m_archiveOverviewTimer->stop();
+        }
+        return;
     }
+    if (!m_archiveOverviewTimer) {
+        m_archiveOverviewTimer = new QTimer(this);
+        m_archiveOverviewTimer->setSingleShot(true);
+        m_archiveOverviewTimer->setTimerType(Qt::PreciseTimer);
+        connect(m_archiveOverviewTimer, &QTimer::timeout, this, &MusicLibrary::scheduleArchiveRefresh);
+    }
+    // 每次预览移到另一列都重计停留时间，常规资料库刷新也不能绕过这段等待。
+    m_archiveOverviewTimer->start(ArchiveOverviewDwellMs);
 }
 
 void MusicLibrary::loadArchiveOverview() {
     if (m_archiveKey.isEmpty() || !desktopArchiveViewing() || directoryInfo || directoryLoading ||
-        m_archivePendingTrack || (m_archiveOverviewKey.isEmpty() && directory && !directory->songs.isEmpty()) ||
+        m_archivePendingTrack || (m_archiveOverviewTimer && m_archiveOverviewTimer->isActive()) ||
+        (m_archiveOverviewKey.isEmpty() && directory && !directory->songs.isEmpty()) ||
         std::any_of(m_archiveEntries.cbegin(), m_archiveEntries.cend(),
                     [](const auto &entry) { return entry.loading; })) {
         return;
@@ -278,7 +291,7 @@ void MusicLibrary::refreshDesktopArchive() {
         m_archiveRequestedLanes.clear();
         m_archiveRequestedCursors.clear();
         m_archiveKey.clear();
-        m_archiveOverviewKey.clear();
+        prefetchArchiveOverview(std::nullopt);
         m_archiveReturnKey.clear();
         m_archiveReturnDestination.clear();
         m_archiveLastRegularKey.clear();
@@ -412,6 +425,8 @@ void MusicLibrary::activateArchiveColumn(const QString &key, bool play) {
     if (entry == m_archiveEntries.end()) {
         return;
     }
+    // 确认后停止候选及邻列预取。当前列立即走正常请求，若已有同列请求则沿用。
+    prefetchArchiveOverview(std::nullopt);
     const bool same =
         m_archiveKey == key && directory == entry->folder && !directoryInfo && frame["mode"] == "archive";
     if (!same) {
@@ -482,7 +497,7 @@ void MusicLibrary::loadArchiveColumn(const QString &key) {
             return;
         }
         api.call(
-            "songs", {page},
+            "songs", {QJsonValue(page)},
             [this, key, request, item, ids, page](MusicReply reply) {
                 if (reply.ok()) {
                     reply.value = QJsonArray{item, MusicData::ordered(page, reply.value.toArray()), ids};

@@ -16,7 +16,7 @@
 class PlaybackConnection : public QObject {
     Q_OBJECT
   public:
-    static constexpr int ProtocolVersion = 5;
+    static constexpr int ProtocolVersion = 6;
     using Reply = std::function<void(QJsonObject, QString)>;
     explicit PlaybackConnection(QObject *parent = nullptr);
     ~PlaybackConnection() override;

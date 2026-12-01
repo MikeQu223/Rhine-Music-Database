@@ -43,6 +43,16 @@ void MusicLibrary::setDirectorySort(QString field) {
     changed();
 }
 
+void MusicLibrary::playDirectoryTrack(const QJsonObject &song, const QueueSource &source, bool restart) {
+    rememberArchivePlaybackSource(directory);
+    auto key = archiveItemKey(directory->item);
+    if (!key.isEmpty() && directory->item["virtual"].toBool()) {
+        key += ":" + directory->item["title"].toString();
+    }
+    player.play(song, source.items, std::nullopt, false, std::nullopt,
+                MusicPlayer::CollectionSource{key, source.ids, restart});
+}
+
 /** 从当前歌单显示顺序播放指定曲目，沿用“单曲播放”对队列的替换或保留规则。 */
 bool MusicLibrary::playDirectoryIndex(int index, bool byUser) {
     if (!directory) {
@@ -52,12 +62,10 @@ bool MusicLibrary::playDirectoryIndex(int index, bool byUser) {
     if (index < 0 || index >= songs.size()) {
         return false;
     }
-    const auto source = directorySource();
-    const auto song = songs.at(index).toObject();
+    const auto item = songs.at(index).toObject();
+    const auto song = PlaybackQueue::identity(current) == PlaybackQueue::identity(item) ? current : item;
     if (byUser && host->preference("single-play-mode") != "append") {
-        rememberArchivePlaybackSource(directory);
-        player.play(song, source.items);
-        player.loadQueue(source.ids, source.items);
+        playDirectoryTrack(song, directorySource());
     } else {
         player.play(song);
     }
@@ -84,10 +92,11 @@ bool MusicLibrary::playSourceIndex(int lane, int index, bool byUser) {
     }
     const auto song = songs.at(index).toObject();
     if (byUser && host->preference("single-play-mode") != "append") {
-        const auto entry = m_archiveEntries.constFind(QStringLiteral("archive:source:%1").arg(lane));
+        const auto key = QStringLiteral("archive:source:%1").arg(lane);
+        const auto entry = m_archiveEntries.constFind(key);
         rememberArchivePlaybackSource(entry != m_archiveEntries.cend() ? entry->folder : nullptr);
-        player.play(song, source.items);
-        player.loadQueue(source.ids, source.items);
+        player.play(song, source.items, std::nullopt, false, std::nullopt,
+                    MusicPlayer::CollectionSource{key, source.ids});
     } else {
         player.play(song);
     }

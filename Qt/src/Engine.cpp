@@ -35,6 +35,7 @@
 namespace {
 constexpr qint64 ArchiveHoldMs = 800;
 constexpr qint64 ArchiveHoldHintDelayMs = 95;
+constexpr int ArchiveSwipePlaybackDelayMs = 160;
 constexpr double ArchiveTrackDragPitch = 52.;
 constexpr double ArchiveColumnDragPitch = 146.;
 
@@ -125,6 +126,10 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     });
     timer.setTimerType(Qt::PreciseTimer);
     connect(&timer, &QTimer::timeout, this, &Engine::tick);
+    m_archiveSwipeTimer.setSingleShot(true);
+    m_archiveSwipeTimer.setTimerType(Qt::PreciseTimer);
+    m_archiveSwipeTimer.setInterval(ArchiveSwipePlaybackDelayMs);
+    connect(&m_archiveSwipeTimer, &QTimer::timeout, this, &Engine::submitArchiveSwipePlayback);
     mediaTimer.setInterval(1000);
     connect(&mediaTimer, &QTimer::timeout, this, &Engine::pollMedia);
 #ifdef Q_OS_IOS
@@ -1011,6 +1016,9 @@ void Engine::resize(double width, double height) {
     wake();
 }
 void Engine::action(QString value) {
+    if (m_archiveSwipePlayback) {
+        cancelArchiveSwipePlayback();
+    }
     if (value.startsWith("archive:overview:")) {
         if (m_archiveOverview && archiveInputAvailable()) {
             if (value == "archive:overview:confirm") {
@@ -1405,6 +1413,9 @@ int Engine::ArchiveOverview::lane(int index) const {
 }
 
 void Engine::releaseArchiveGesture() {
+    if (m_archivePress && m_archiveSwipePlayback) {
+        m_archiveSwipeTimer.start();
+    }
     if (m_archivePress || m_archiveWheelEnd >= 0) {
         if (m_archiveOverview) {
             previewArchiveOverview(m_archiveOverview->selected);
@@ -1419,12 +1430,77 @@ void Engine::releaseArchiveGesture() {
 }
 
 void Engine::cancelArchiveInput() {
+    cancelArchiveSwipePlayback();
     if (m_archiveOverview) {
         m_archiveOverview.reset();
         scene.setArchiveGesture(false);
         app->music.prefetchArchiveOverview(std::nullopt);
     }
     releaseArchiveGesture();
+}
+
+void Engine::cancelArchiveSwipePlayback() {
+    m_archiveSwipeTimer.stop();
+    m_archiveSwipePlayback.reset();
+}
+
+void Engine::queueArchiveSwipePlayback(int origin, qint64 target) {
+    auto &music = app->music;
+    if (!music.directory) {
+        return;
+    }
+    const auto songs = music.libraryItems();
+    const auto count = songs.size();
+    if (!count) {
+        return;
+    }
+    const bool waitForPage = target >= count && music.archiveTrackHasMore();
+    if (!waitForPage) {
+        target = (target % count + count) % count;
+    }
+    const auto previousOrigin = m_archiveSwipePlayback && m_archiveSwipePlayback->folder.lock() == music.directory
+                                    ? m_archiveSwipePlayback->origin
+                                    : origin;
+    if (!music.archiveCommitTrackTarget(target, false)) {
+        return;
+    }
+    if (target == previousOrigin) {
+        cancelArchiveSwipePlayback();
+        return;
+    }
+    m_archiveSwipePlayback = ArchiveSwipePlayback{music.directory, previousOrigin, target,
+                                                  waitForPage ? QString{} : PlaybackQueue::identity(songs.at(target).toObject())};
+    m_archiveSwipeTimer.start();
+}
+
+void Engine::submitArchiveSwipePlayback() {
+    auto pending = std::exchange(m_archiveSwipePlayback, std::nullopt);
+    m_archiveSwipeTimer.stop();
+    auto &music = app->music;
+    if (!pending || m_archiveOverview || !archiveInputAvailable() || !music.directory ||
+        pending->folder.lock() != music.directory) {
+        return;
+    }
+    const auto songs = music.libraryItems();
+    if (songs.isEmpty()) {
+        return;
+    }
+    if (!pending->song.isEmpty()) {
+        const auto track = std::find_if(songs.cbegin(), songs.cend(), [&pending](const auto &song) {
+            return PlaybackQueue::identity(song.toObject()) == pending->song;
+        });
+        if (track != songs.cend()) {
+            music.archiveSelectTrack(int(track - songs.cbegin()), true);
+        }
+    } else if (pending->target >= songs.size() && music.archiveTrackHasMore()) {
+        music.archiveCommitTrackTarget(pending->target, true);
+    } else {
+        const auto track = int(pending->target % songs.size());
+        if (track != pending->origin) {
+            music.archiveSelectTrack(track, true);
+        }
+    }
+    wake();
 }
 
 void Engine::syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns) {
@@ -1553,6 +1629,7 @@ void Engine::advanceArchiveInput(qint64 now) {
         return;
     }
     if (m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
+        cancelArchiveSwipePlayback();
         m_archiveOverview.emplace();
         syncArchiveOverview(music.archiveColumns());
         return;
@@ -1600,6 +1677,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
             const auto &music = app->music;
             const int track = music.archiveTrackIndex();
             m_archivePress = ArchivePress{point, clock.elapsed(), music.archiveColumnPosition(), track, track};
+            m_archiveSwipeTimer.stop();
             if (m_archiveOverview) {
                 m_archivePress->overviewIndex = m_archiveOverview->selected;
             }
@@ -1668,11 +1746,12 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
                     scene.setArchiveCommitOffset(0, done.target - done.track);
                     m_archiveDirty = true;
                 }
-                music.archiveCommitTrackTarget(done.target, true);
+                queueArchiveSwipePlayback(done.track, done.target);
             }
         } else if (!archiveInputHit(point)) {
             if (const auto picked = scene.archivePick(point.x(), point.y());
                 picked && picked->x() == done.position) {
+                cancelArchiveSwipePlayback();
                 music.archiveSelectTrack(picked->y(), true);
             }
         }
@@ -1690,6 +1769,7 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
     if (m_archivePress) {
         return true;
     }
+    cancelArchiveSwipePlayback();
     auto &music = app->music;
     const int count = int(music.libraryItems().size());
     if (!count) {
@@ -2302,6 +2382,18 @@ int Engine::selfTest() {
         routeArchivePointer("pointermove", {-ArchiveTrackDragPitch, 0});
         held = held && m_archivePress && m_archivePress->horizontal && !m_archiveOverview &&
                m_archivePress->target == track + 1;
+        const auto playing = PlaybackQueue::identity(app->music.player.current);
+        routeArchivePointer("pointerup", {-ArchiveTrackDragPitch, 0});
+        held = held && m_archiveSwipePlayback && m_archiveSwipeTimer.isActive() &&
+               app->music.archiveTrackIndex() == track + 1 &&
+               PlaybackQueue::identity(app->music.player.current) == playing;
+        queueArchiveSwipePlayback(track + 1, track);
+        held = held && !m_archiveSwipePlayback && !m_archiveSwipeTimer.isActive() &&
+               app->music.archiveTrackIndex() == track &&
+               PlaybackQueue::identity(app->music.player.current) == playing;
+        queueArchiveSwipePlayback(track, track + 1);
+        submitArchiveSwipePlayback();
+        held = held && !m_archiveSwipePlayback && app->music.player.current["id"] == nextSong["id"];
         cancelArchiveInput();
     }
     if (!held) {

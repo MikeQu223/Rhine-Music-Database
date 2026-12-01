@@ -313,6 +313,7 @@ class MusicLibrary : public QObject {
     QHash<int, int> m_archiveRequestedCursors;
     QString m_archiveKey;
     QString m_archiveOverviewKey;
+    QTimer *m_archiveOverviewTimer = nullptr;
     QString m_archiveReturnKey;
     QString m_archiveReturnDestination;
     int m_archiveReturnTrack = 0;
@@ -337,6 +338,7 @@ class MusicLibrary : public QObject {
     void scheduleArchiveRefresh();
     void refreshDesktopArchive();
     QString archiveItemKey(const QJsonObject &item) const;
+    void playDirectoryTrack(const QJsonObject &song, const QueueSource &source, bool restart = false);
     QString archiveKeyAtPosition(int position) const;
     QStringList archiveColumnOrder() const;
     void loadArchiveOverview();

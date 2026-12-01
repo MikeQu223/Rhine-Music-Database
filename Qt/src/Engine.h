@@ -302,6 +302,9 @@ class Engine : public QObject {
     void advanceArchiveInput(qint64 now);
     void releaseArchiveGesture();
     void cancelArchiveInput();
+    void cancelArchiveSwipePlayback();
+    void queueArchiveSwipePlayback(int origin, qint64 target);
+    void submitArchiveSwipePlayback();
     void syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns);
     void previewArchiveOverview(double index);
     void selectArchiveOverviewPosition(int position);
@@ -336,6 +339,14 @@ class Engine : public QObject {
     };
     std::optional<ArchivePress> m_archivePress;
     std::optional<ArchiveOverview> m_archiveOverview;
+    struct ArchiveSwipePlayback {
+        std::weak_ptr<MusicDirectory> folder;
+        int origin;
+        qint64 target;
+        QString song;
+    };
+    std::optional<ArchiveSwipePlayback> m_archiveSwipePlayback;
+    QTimer m_archiveSwipeTimer;
     bool m_archivePointerSequence = false;
     bool m_archiveScene = false;
     bool m_archiveDirty = true;

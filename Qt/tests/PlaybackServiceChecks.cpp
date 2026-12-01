@@ -124,6 +124,17 @@ bool runPlaybackServiceChecks(const QString &sourceResources, const QString &exe
                                  {"path", directory.path() + "/silence.wav"},
                                  {"url", QUrl::fromLocalFile(directory.path() + "/silence.wav").toString()}});
     }
+    const auto collection = QJsonObject{{"key", "fixture-album"}, {"ids", QJsonArray{"0", "1", "2"}}};
+    connection->call("player.play", {{"track", queue[0]}, {"source", queue}, {"collection", collection}});
+    auto next = queue[0].toObject();
+    next["id"] = "inserted-next";
+    connection->call("player.enqueue", {{"track", next}, {"next", true}});
+    connection->call("player.play", {{"track", queue[1]}, {"source", queue}, {"collection", collection}});
+    const auto collectionSnapshot = connection->snapshot();
+    check(collectionSnapshot["current"].toObject()["id"] == "1" &&
+              collectionSnapshot["queue"].toArray().at(1).toObject()["id"] == "inserted-next" &&
+              collectionSnapshot["queue"].toArray().size() == 4,
+          "collection playback IPC preserves the service queue when selecting another song");
     connection->call("player.play", {{"track", queue[0]}, {"source", queue}});
     connection->call("player.loadQueue", {{"ids", QJsonArray{}}, {"known", queue}});
     check(waitFor([&] {

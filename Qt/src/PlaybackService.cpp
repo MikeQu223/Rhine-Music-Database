@@ -589,12 +589,18 @@ QJsonObject PlaybackService::hostCommand(const QString &method, const QJsonObjec
 
 bool PlaybackService::playerCommand(const QString &method, const QJsonObject &arguments) {
     if (method == "play") {
+        const auto collection = arguments["collection"].toObject();
         m_player.play(
             arguments["track"].toObject(),
             arguments.contains("source") ? std::optional(arguments["source"].toArray()) : std::nullopt,
             arguments.contains("index") ? std::optional(arguments["index"].toInt()) : std::nullopt,
             arguments["preview"].toBool(),
-            arguments.contains("resume") ? std::optional(arguments["resume"].toObject()) : std::nullopt);
+            arguments.contains("resume") ? std::optional(arguments["resume"].toObject()) : std::nullopt,
+            collection.isEmpty()
+                ? std::nullopt
+                : std::optional(MusicPlayer::CollectionSource{collection["key"].toString(),
+                                                               collection["ids"].toArray(),
+                                                               collection["restart"].toBool()}));
     } else if (method == "enqueue") {
         m_player.enqueue(arguments["track"].toObject(), arguments["next"].toBool());
     } else if (method == "loadQueue") {

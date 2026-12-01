@@ -84,7 +84,11 @@ int PlaybackQueue::indexOfId(const QString &id) const {
 }
 
 bool PlaybackQueue::isLoading() const {
-    return m_loading;
+    return m_loading && sameRequestScope();
+}
+
+bool PlaybackQueue::sameRequestScope() const {
+    return !m_api || (m_api->provider == m_requestProvider && m_api->accountEpoch() == m_requestEpoch);
 }
 
 void PlaybackQueue::cancelLoad() {
@@ -93,6 +97,8 @@ void PlaybackQueue::cancelLoad() {
     m_ids = {};
     m_missing = {};
     m_resolved.clear();
+    m_collectionKey.clear();
+    m_collectionOrder = {};
     m_selectedKey.clear();
 }
 
@@ -337,11 +343,48 @@ int PlaybackQueue::navigate(int direction, const QString &mode) {
     return selected;
 }
 
+void PlaybackQueue::selectCollectionTrack(const QString &key, const QJsonArray &ids, const QJsonArray &known,
+                                          const QJsonObject &track, bool restart) {
+    auto order = ids;
+    if (order.isEmpty()) {
+        for (const auto &value : known) {
+            order.append(identity(value.toObject()));
+        }
+    }
+    if (!restart && !key.isEmpty() && key == m_collectionKey && order == m_collectionOrder && sameRequestScope()) {
+        const auto id = track["id"];
+        if (m_loading && track["kind"] == "song" && !id.toString().isEmpty()) {
+            if (!m_ids.contains(id)) {
+                m_ids.append(id);
+            }
+            const auto resolvedKey = m_provider + ":" + id.toString();
+            if (!m_resolved.contains(resolvedKey)) {
+                m_resolved.insert(resolvedKey, track);
+            }
+        }
+        selectTrack(track);
+        return;
+    }
+
+    replace(known, track);
+    selectTrack(track);
+    if (m_shuffle) {
+        shuffle();
+    }
+    m_collectionKey = key;
+    m_collectionOrder = std::move(order);
+    loadTracks(ids, known);
+}
+
 void PlaybackQueue::load(const QJsonArray &ids, const QJsonArray &known) {
     cancelLoad();
-    m_provider = m_api && !m_api->provider.isEmpty()
-                     ? m_api->provider
-                     : ProviderRegistry::instance().fallbackId();
+    loadTracks(ids, known);
+}
+
+void PlaybackQueue::loadTracks(const QJsonArray &ids, const QJsonArray &known) {
+    m_requestProvider = m_api ? m_api->provider : QString();
+    m_requestEpoch = m_api ? m_api->accountEpoch() : 0;
+    m_provider = m_requestProvider.isEmpty() ? ProviderRegistry::instance().fallbackId() : m_requestProvider;
     if (m_index >= 0 && m_index < m_items.size()) {
         m_selectedKey = identity(m_items.at(m_index).toObject());
     }
@@ -382,12 +425,12 @@ void PlaybackQueue::load(const QJsonArray &ids, const QJsonArray &known) {
             m_missing.append(value);
         }
     }
+    m_loading = m_api && !m_missing.isEmpty();
+    const auto generation = m_generation;
     publishResolved();
-    if (m_missing.isEmpty()) {
-        return;
+    if (generation == m_generation && m_loading) {
+        fetchNext();
     }
-    m_loading = true;
-    fetchNext();
 }
 
 QJsonArray PlaybackQueue::orderedResolved() const {
@@ -415,29 +458,37 @@ void PlaybackQueue::publishResolved() {
 }
 
 void PlaybackQueue::fetchNext() {
-    if (m_missing.isEmpty()) {
+    QJsonArray batch;
+    QJsonArray rest;
+    for (const auto &id : m_missing) {
+        if (m_resolved.contains(m_provider + ":" + id.toString())) {
+            continue;
+        }
+        if (batch.size() < FetchBatchSize) {
+            batch.append(id);
+        } else {
+            rest.append(id);
+        }
+    }
+    m_missing = rest;
+    if (batch.isEmpty()) {
         m_loading = false;
         publishResolved();
         return;
     }
-    QJsonArray batch;
-    QJsonArray rest;
-    for (int row = 0; row < m_missing.size(); ++row) {
-        if (row < FetchBatchSize) {
-            batch.append(m_missing.at(row));
-        } else {
-            rest.append(m_missing.at(row));
-        }
-    }
-    m_missing = rest;
     const auto generation = m_generation;
     m_api->call(
-        "songs", {batch},
+        "songs", {QJsonValue(batch)},
         [this, generation](MusicReply result) {
             if (generation != m_generation) {
                 return;
             }
-            // 失败的批次直接跳过，未读取到的曲目不会以占位条目进入队列。
+            if (!sameRequestScope()) {
+                cancelLoad();
+                emit changed();
+                return;
+            }
+            // 保留已解析曲目。连续选曲不自动重试失败的补全。
             if (!result.ok()) {
                 m_loading = false;
                 publishResolved();
@@ -446,11 +497,16 @@ void PlaybackQueue::fetchNext() {
             for (const auto &value : result.value.toArray()) {
                 const auto track = value.toObject();
                 if (track["kind"] == "song" && !track["id"].toString().isEmpty()) {
-                    m_resolved.insert(m_provider + ":" + track["id"].toString(), track);
+                    const auto key = m_provider + ":" + track["id"].toString();
+                    if (!m_resolved.contains(key)) {
+                        m_resolved.insert(key, track);
+                    }
                 }
             }
             publishResolved();
-            fetchNext();
+            if (generation == m_generation) {
+                fetchNext();
+            }
         },
         [owner = QPointer(this), generation] { return owner && owner->m_generation == generation; });
 }
