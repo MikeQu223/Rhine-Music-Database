@@ -3893,9 +3893,10 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
                                    {"display", QJsonObject{{"name", "网易云音乐"}}},
                                    {"login", QJsonObject{{"methods", QJsonArray{QJsonObject{
                                        {"id", "qr"}, {"type", "qr"}, {"label", "扫码登录"}}}}}},
-                                   {"capabilities", QJsonObject{{"lyrics", true}, {"search", true}}},
+                                   {"capabilities", QJsonObject{{"lyrics", true}, {"search", true}, {"resolveLink", true}}},
                                    {"operations",
-                                    QJsonObject{{"lyrics", true}, {"search", true}, {"comments", true}}},
+                                    QJsonObject{{"lyrics", true}, {"search", true}, {"comments", true},
+                                                {"resolveLink", true}, {"detail", true}}},
                                    {"library", QJsonObject{{"columns", QJsonArray{"搜索结果"}}, {"lanes", 1}}}};
         QFile manifestFile(directory + "/manifest.json");
         QFile entryFile(directory + "/plugin.cjs");
@@ -3987,6 +3988,28 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
             hud.action("music:login:netease");
             require(hud.modal == "login" && music.provider == "netease" && music.loginMethod == "qr",
                     "plugin opens its provider login from siren");
+            music.setDesktopArchiveEnabled(true);
+            const auto linkedSong = MusicData::item("song", "93", "链接歌曲", "作者", "netease");
+            host.fixture = [linkedSong](QString route, QJsonObject) {
+                QJsonValue value;
+                if (route.endsWith("/resolveLink")) {
+                    value = QJsonObject{{"kind", "song"}, {"id", "93"}};
+                } else if (route.endsWith("/detail")) {
+                    value = QJsonArray{linkedSong};
+                }
+                return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", value}}}};
+            };
+            music.search("https://example.invalid/song/93", "song");
+            elapsed.restart();
+            while (music.lists[0] != QJsonArray{linkedSong} && elapsed.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            if (music.lists[0] != QJsonArray{linkedSong}) {
+                qCritical() << "Resolved link result" << music.provider << music.status << music.lists[0];
+            }
+            require(music.lists[0] == QJsonArray{linkedSong} && !music.searchLoading,
+                    "resolved link populates desktop search results without selecting a track");
         }
         QDir(pluginRoot + "/.backup-netease").removeRecursively();
         QDir(neteaseDir).removeRecursively();

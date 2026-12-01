@@ -741,7 +741,7 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                 const auto id = resolved["id"].toString();
                 if (!id.isEmpty() && QStringList{"song", "album", "playlist", "artist"}.contains(type)) {
                     const auto value = MusicData::item(type, id, "正在读取…", "", provider);
-                    ++m_generation;
+                    const auto detailToken = ++m_generation;
                     searchLoading = false;
                     keyword = text;
                     searchKind = type;
@@ -756,6 +756,25 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                         showSource(0);
                         wantsSongDetails = type == "song";
                         emit modeRequested(type == "song" ? "detail" : "archive");
+                    } else {
+                        // 桌面检索独立于唱片架，直接补全结果，不借用当前选曲的详情请求。
+                        lists[0] = {};
+                        totals[0] = 0;
+                        searchLoading = true;
+                        setSearchStatus(QStringLiteral("正在读取链接…"));
+                        api.call("detail", {value}, [this](MusicReply reply) {
+                            searchLoading = false;
+                            const auto item = reply.value.toArray().at(0).toObject();
+                            if (reply.ok() && !item["id"].toString().isEmpty()) {
+                                lists[0] = {item};
+                                totals[0] = 1;
+                                setSearchStatus(QStringLiteral("找到 1 条结果"));
+                            } else {
+                                setSearchStatus(QStringLiteral("读取链接失败：") +
+                                    (reply.ok() ? QStringLiteral("元数据格式无效") : reply.error));
+                            }
+                            changed();
+                        }, valid(detailToken, &m_generation));
                     }
                     changed();
                     return;
