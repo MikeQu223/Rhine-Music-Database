@@ -489,6 +489,7 @@ QJsonObject NativeHud::sourceState() const {
         {"inputWidth", inputWidth},
         {"inputHeight", inputHeight},
         // QML 手势层与原生结果视口共用同一组舞台坐标。
+        {"resultListHasRows", modal == "saved" ? savedRowCount > 0 : modal == "search" && searchRowCount > 0},
         {"searchListX", bounds.x() + 53},
         {"searchListY", bounds.y() + ResultListTop},
         {"searchListWidth", bounds.width() - 106},

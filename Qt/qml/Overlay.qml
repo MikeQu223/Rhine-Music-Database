@@ -316,7 +316,8 @@ Item {
         // 检索与个人库
         MouseArea {
             id: searchScrollArea
-            visible: rhine.state.modal === "search" || rhine.state.modal === "saved"
+            // 空列表的登录按钮由上面的 Repeater 响应，只有结果行需要拦截拖动。
+            visible: !overlay.compactLayout && rhine.state.resultListHasRows === true
             enabled: visible
             x: rhine.state.searchListX || 0
             y: (rhine.state.searchListY || 0) + (rhine.state.modalOffset || 0)

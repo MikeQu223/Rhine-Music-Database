@@ -4001,6 +4001,16 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
             hud.action("music:login:netease");
             require(hud.modal == "login" && music.provider == "netease" && music.loginMethod == "qr",
                     "plugin opens its provider login from siren");
+            hud.lyricsMode = false;
+            hud.openModal("saved");
+            hud.musicCollection = 4;
+            music.restoringAccount = false;
+            hud.draw({{"mode", "archive"}}, 1920, 13);
+            const auto loginAction = getHit(hud.hits, "music:login");
+            require(!loginAction.isEmpty() && !hud.state()["resultListHasRows"].toBool(),
+                    "logged-out saved albums expose the login button without a list gesture overlay");
+            hud.action(loginAction["action"].toString());
+            require(hud.modal == "login" && music.provider == "netease", "saved albums open provider login");
             music.setDesktopArchiveEnabled(true);
             const auto linkedSong = MusicData::item("song", "93", "链接歌曲", "作者", "netease");
             host.fixture = [linkedSong](QString route, QJsonObject) {
