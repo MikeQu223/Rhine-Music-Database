@@ -3349,6 +3349,22 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Permanent columns did not flatten or remember their selected tracks";
         return false;
     }
+    music.frame["mode"] = "detail";
+    music.current = makeTrack(91);
+    music.wantsSongDetails = true;
+    music.lists[1].append(makeTrack(91));
+    music.changed();
+    if (!waitFor([&] { return music.libraryItems().size() == 4; }) ||
+        music.current["id"] != "91" || !music.wantsSongDetails) {
+        qCritical() << "Refreshing favorites replaced the song being inspected";
+        return false;
+    }
+    music.frame["mode"] = "archive";
+    music.lists[1] = tracks;
+    music.changed();
+    if (!waitFor([&] { return music.libraryItems().size() == tracks.size(); })) {
+        return false;
+    }
     if (!music.openArchiveCollection(discovered, false, true) ||
         !music.openArchiveCollection(nextDiscovery, false, true) ||
         music.archiveColumns().size() != 3 || music.archiveColumnPosition() != 4 ||

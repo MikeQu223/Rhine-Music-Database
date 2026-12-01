@@ -401,7 +401,7 @@ void MusicLibrary::refreshDesktopArchive() {
         m_archiveOrder = std::move(order);
         const auto active = m_archiveEntries.constFind(m_archiveKey);
         if (active != m_archiveEntries.cend() && active->lane > 0 && desktopArchiveViewing() &&
-            !directoryInfo) {
+            !directoryInfo && frame["mode"] != "detail") {
             const auto song = active->folder->orderedSongs().at(active->folder->index).toObject();
             if (song.isEmpty() != current.isEmpty() ||
                 PlaybackQueue::identity(song) != PlaybackQueue::identity(current)) {
