@@ -97,6 +97,9 @@ class NativeHud : public QObject {
         m_archiveGestureHint = std::move(hint);
         m_archiveGestureProgress = progress;
     }
+    void setArchiveOverviewSelection(std::optional<int> position) {
+        m_archiveOverviewSelection = position;
+    }
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
     bool enterPlaysSelection() const;
     QVector<Row> rows(int lane);
@@ -311,6 +314,7 @@ class NativeHud : public QObject {
     std::optional<QPointF> m_archiveHover;
     QString m_archiveGestureHint;
     double m_archiveGestureProgress = 0.;
+    std::optional<int> m_archiveOverviewSelection;
     struct ArchiveCalloutLayout {
         int direction = 0;
         double rise = 0;
@@ -463,6 +467,7 @@ class NativeHud : public QObject {
     void archive(double width);
     void archiveTabButton(double width);
     void archiveCallouts(double width);
+    void archiveOverviewList(double width);
     void archiveGestureHint(double width);
     void archiveChrome(double dx, double dy, const std::function<void()> &draw);
     void archiveTrackList(double x, double width);

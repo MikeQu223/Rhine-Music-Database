@@ -2884,6 +2884,18 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         return false;
     }
     const int started = playRequests;
+    hud.key("ArrowDown", false);
+    if (music.archiveTrackIndex() != 1 || playRequests != started) {
+        qCritical() << "Keyboard browsing started playback with the direct-play preference off";
+        return false;
+    }
+    hud.key("ArrowUp", false);
+    hud.key("Enter", false);
+    if (music.archiveTrackIndex() != 0 || playRequests != started) {
+        qCritical() << "Enter did not respect the detail autoplay preference";
+        return false;
+    }
+    hud.skipDetailOnSwitch = true;
     hud.key("PageDown", false);
     const bool pageDown = music.archiveTrackIndex() == 2;
     hud.key("PageUp", false);
@@ -2896,6 +2908,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Archive keyboard paging or single-track playback did not wrap";
         return false;
     }
+    hud.skipDetailOnSwitch = false;
     auto zoom = archive;
     zoom["archiveOverview"] = .4;
     hud.draw(zoom, 1920, 55.1);
@@ -2904,11 +2917,15 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         return command.at(0) == "translate" && command.at(1).toDouble() < -1;
     });
     zoom["archiveOverview"] = 1.;
+    hud.setArchiveOverviewSelection(music.archiveColumnPosition());
     hud.draw(zoom, 1920, 55.2);
-    if (!translated || hasText("Tab") || hasAction(hud.hits, "settings")) {
-        qCritical() << "Archive HUD did not disperse outward and release hit regions during overview";
+    if (!translated || hasText("Tab") || hasAction(hud.hits, "settings") ||
+        !hasAction(hud.hits, "archive:overview:confirm") ||
+        !hasAction(hud.hits, "archive:overview:select:" + QString::number(music.archiveColumnPosition()))) {
+        qCritical() << "Archive HUD did not show the overview controls and release older hit regions";
         return false;
     }
+    hud.setArchiveOverviewSelection(std::nullopt);
 
     auto collections = music.lists[2];
     for (const auto id : {"13", "14", "15", "16"}) {

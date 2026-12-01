@@ -17,6 +17,10 @@
 #include <cmath>
 
 namespace {
+double archiveOverviewListLeft(double width) {
+    return width - 59. - std::clamp(width * 0.27, 300., 540.);
+}
+
 QJsonArray colorArray(const QColor &color) {
     return {color.redF(), color.greenF(), color.blueF(), color.alphaF()};
 }
@@ -1156,8 +1160,8 @@ void NativeHud::empty(double width) {
 }
 void NativeHud::archiveChrome(double dx, double dy, const std::function<void()> &draw) {
     const double overview = frame.value("archiveOverview").toDouble();
-    if (overview <= .001 || !m_music->desktopArchiveEnabled() || !modal.isEmpty() ||
-        frame["mode"] != "archive" || lyricsMode) {
+    if ((overview <= .001 && !m_archiveOverviewSelection) || !m_music->desktopArchiveEnabled() ||
+        !modal.isEmpty() || frame["mode"] != "archive" || lyricsMode) {
         draw();
         return;
     }
@@ -1269,6 +1273,9 @@ void NativeHud::archive(double width) {
         }
         if (modal.isEmpty() && !lyricsMode) {
             archiveCallouts(width);
+            if (m_archiveOverviewSelection) {
+                archiveOverviewList(width);
+            }
         }
         return;
     }
@@ -1346,6 +1353,71 @@ void NativeHud::archiveTabButton(double width) {
     op({"path", symbol, 1.2, color});
 }
 
+void NativeHud::archiveOverviewList(double width) {
+    const auto columns = m_music->archiveColumns();
+    const auto selected = std::find_if(columns.cbegin(), columns.cend(), [this](const auto &column) {
+        return column.position == *m_archiveOverviewSelection;
+    });
+    if (selected == columns.cend()) {
+        return;
+    }
+
+    const double zoom = frame["archiveOverview"].toDouble();
+    const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
+    const double left = archiveOverviewListLeft(width);
+    const double right = width - 59.;
+    const double rulerX = right - 31.;
+    constexpr double centerY = 520.;
+    const double rowHeight = std::max(62., 34. * textScale());
+    const double titleWidth = rulerX - left - 65.;
+    const auto foreground = ink();
+    const auto playingKey = m_music->archivePlaybackKey();
+    const auto playingInk = dark ? QJsonArray{1., .81, .42, 1} : QJsonArray{.47, .28, .035, 1};
+    const auto previewInk = dark ? QJsonArray{.68, .95, .94, 1} : QJsonArray{.07, .35, .37, 1};
+    const auto background = dark ? QJsonArray{.055, .075, .08, .93} : QJsonArray{.93, .91, .87, .94};
+
+    save();
+    alpha(opacity);
+    op({"right-mask", background, left - 124., left - 24., width, 984.});
+    text("选择歌单", left, 209., 21., "demibold");
+    rule(left, 249., right - left, .32);
+    hit(left - 14., 189., right - left + 28., 751., "archive:overview:panel", QStringLiteral(""));
+
+    const int count = int(columns.size());
+    const int current = int(selected - columns.cbegin());
+    // Keep the focused title on the ruler and show each nearby collection at most once.
+    const int before = std::min(3, (count - 1) / 2);
+    const int after = std::min(3, count - before - 1);
+    QVector<TrackRulerRow> rulerRows;
+    for (int offset = -before; offset <= after; ++offset) {
+        const auto &column = columns.at((current + offset + count) % count);
+        const bool focused = offset == 0;
+        const double y = centerY + (offset == 0 ? 0. : std::copysign(16. + rowHeight * std::abs(offset), offset));
+        const double size = focused ? 26. : 20.;
+        const double rowOpacity = focused ? 1. : 1. - .18 * std::abs(offset);
+        auto color = column.key == playingKey ? playingInk : (focused ? previewInk : foreground);
+        color[3] = rowOpacity;
+        if (focused) {
+            auto backdrop = previewInk;
+            backdrop[3] = .1;
+            fill(left - 8., y - rowHeight / 2. + 4., rulerX - left + 8., rowHeight - 8., backdrop);
+            fill(left - 8., y - rowHeight / 2. + 4., 2., rowHeight - 8., previewInk);
+        }
+        const auto name = column.title.isEmpty() ? QStringLiteral("未命名歌单") : column.title;
+        const auto shown = fit(name, size, titleWidth, "bold");
+        const auto titleBounds = m_glyphs->bounds(shown, size, "bold");
+        const auto titleX = left - titleBounds["x"].toDouble();
+        const auto titleY = y - titleBounds["y"].toDouble() - titleBounds["height"].toDouble() / 2.;
+        text(shown, titleX, titleY, size, "bold", 0., color);
+        rulerRows.append({y, titleX + m_glyphs->width(shown, size, "bold"), focused ? 1. : 0., rowOpacity});
+        hit(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight,
+            "archive:overview:select:" + QString::number(column.position), name);
+    }
+    archiveTrackRuler(rulerX, centerY, rulerRows);
+    control("确认 →", right - 138., 873., 128., "archive:overview:confirm", true);
+    restore();
+}
+
 void NativeHud::archiveCallouts(double width) {
     const double overview = frame["archiveOverview"].toDouble();
     if (overview <= .06) {
@@ -1356,7 +1428,8 @@ void NativeHud::archiveCallouts(double width) {
     if (anchors.isEmpty() || overviewOpacity <= 0.) {
         return;
     }
-    const QRectF safe(50, 222, width - 100, 710);
+    const double safeRight = m_archiveOverviewSelection ? archiveOverviewListLeft(width) - 40. : width - 50.;
+    const QRectF safe(50., 222., safeRight - 50., 710.);
     const double titleWidth = std::clamp(width * .18, 175., 340.);
     const auto foreground = dark ? QJsonArray{0.94, 0.93, 0.88, 1} : QJsonArray{0.10, 0.10, 0.08, 1};
     const auto reversed = dark ? QJsonArray{0.08, 0.10, 0.11, 1} : QJsonArray{0.99, 0.98, 0.95, 1};

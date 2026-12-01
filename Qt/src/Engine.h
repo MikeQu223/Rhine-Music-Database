@@ -300,7 +300,12 @@ class Engine : public QObject {
     bool routeArchivePointer(const QString &type, QPointF point);
     bool routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase);
     void advanceArchiveInput(qint64 now);
+    void releaseArchiveGesture();
     void cancelArchiveInput();
+    void syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns);
+    void previewArchiveOverview(double index);
+    void selectArchiveOverviewPosition(int position);
+    void confirmArchiveOverview();
     void updateArchiveGestureHint(qint64 now);
     void syncArchiveScene();
 
@@ -310,15 +315,27 @@ class Engine : public QObject {
         int position;
         int track;
         int target;
-        QVector<int> positions;
         QPointF lastDragPoint = origin;
-        double overviewDistance = 0;
-        double laneOffset = 0;
+        double overviewIndex = 0;
         bool moving = false;
-        bool overview = false;
         bool horizontal = false;
     };
+    struct ArchiveOverview {
+        struct Column {
+            QString key;
+            int position;
+            bool operator==(const Column &) const = default;
+        };
+        QVector<Column> columns;
+        int anchor = 0;
+        int selected = 0;
+
+        int wrapped(int index) const;
+        int lane(int index) const;
+        int position() const { return columns.at(wrapped(selected)).position; }
+    };
     std::optional<ArchivePress> m_archivePress;
+    std::optional<ArchiveOverview> m_archiveOverview;
     bool m_archivePointerSequence = false;
     bool m_archiveScene = false;
     bool m_archiveDirty = true;

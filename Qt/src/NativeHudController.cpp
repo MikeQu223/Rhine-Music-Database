@@ -1583,7 +1583,7 @@ void NativeHud::action(QString value) {
             return;
         }
         if (value == "prev" || value == "next") {
-            music.archiveMoveTrack(value == "next" ? 1 : -1, true);
+            music.archiveMoveTrack(value == "next" ? 1 : -1, skipDetailOnSwitch);
             return;
         }
     }
@@ -2033,11 +2033,10 @@ void NativeHud::key(QString value, bool command) {
     // “切歌不打开详情”开启后，资料库回车直接播放当前曲目。
     if (frame["mode"] == "archive" && m_music->desktopArchiveViewing() &&
         (value == "PageUp" || value == "PageDown")) {
-        m_music->archiveMoveTrack(value == "PageUp" ? -8 : 8, true);
+        m_music->archiveMoveTrack(value == "PageUp" ? -8 : 8, skipDetailOnSwitch);
         return;
     }
-    if (value == "Enter" &&
-        (enterPlaysSelection() || (frame["mode"] == "archive" && m_music->desktopArchiveViewing()))) {
+    if (value == "Enter" && enterPlaysSelection()) {
         action("music:play");
         return;
     }

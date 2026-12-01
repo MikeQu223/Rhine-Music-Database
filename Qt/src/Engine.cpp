@@ -318,7 +318,7 @@ bool Engine::eventFilter(QObject *watched, QEvent *event) {
     if (watched == m_window && event->type() == QEvent::WindowDeactivate) {
         m_pointerPending = false;
         m_pressed = false;
-        cancelArchiveInput();
+        releaseArchiveGesture();
     }
     // 原生文本框和滑块也属于用户输入，不能只依赖资料库 MouseArea 的事件。
     switch (event->type()) {
@@ -1011,6 +1011,21 @@ void Engine::resize(double width, double height) {
     wake();
 }
 void Engine::action(QString value) {
+    if (value.startsWith("archive:overview:")) {
+        if (m_archiveOverview && archiveInputAvailable()) {
+            if (value == "archive:overview:confirm") {
+                confirmArchiveOverview();
+            } else if (value.startsWith("archive:overview:select:")) {
+                bool ok = false;
+                const int position = value.mid(24).toInt(&ok);
+                if (ok) {
+                    selectArchiveOverviewPosition(position);
+                }
+            }
+            wake();
+        }
+        return;
+    }
     if (value == "performance:toggle") {
         emit performanceRequested();
         return;
@@ -1219,6 +1234,22 @@ void Engine::query(QString value) {
     wake();
 }
 void Engine::key(QString value, bool command) {
+    if (m_archiveOverview && archiveInputAvailable()) {
+        if (!command) {
+            if (value == "Enter") {
+                confirmArchiveOverview();
+            } else if (value == "Escape") {
+                cancelArchiveInput();
+            } else if (value == "ArrowUp" || value == "ArrowDown" || value == "ArrowLeft" ||
+                       value == "ArrowRight") {
+                releaseArchiveGesture();
+                const int direction = value == "ArrowUp" || value == "ArrowLeft" ? -1 : 1;
+                previewArchiveOverview(m_archiveOverview->selected + direction);
+            }
+        }
+        wake();
+        return;
+    }
     cancelArchiveInput();
     if (archiveInputAvailable() && scene.hasArchiveTracks() && !command) {
         auto &music = app->music;
@@ -1338,8 +1369,9 @@ void Engine::syncArchiveScene() {
         return;
     }
     m_archivePlayingKey = playingKey;
+    const auto archiveColumns = music.archiveColumns();
     QJsonArray columns;
-    for (const auto &column : app->music.archiveColumns()) {
+    for (const auto &column : archiveColumns) {
         columns.append(QJsonObject{{"key", column.key},
                                    {"title", column.title},
                                    {"kind", column.kind},
@@ -1354,17 +1386,31 @@ void Engine::syncArchiveScene() {
                             app->music.archiveTrackIndex());
     if (!scene.hasArchiveTracks()) {
         cancelArchiveInput();
+    } else if (m_archiveOverview) {
+        syncArchiveOverview(archiveColumns);
     }
     m_archiveScene = true;
     m_archiveDirty = false;
 }
 
-void Engine::cancelArchiveInput() {
-    if (m_archivePress && m_archivePress->overview) {
-        app->music.prefetchArchiveOverview(std::nullopt);
-    }
+int Engine::ArchiveOverview::wrapped(int index) const {
+    const int count = int(columns.size());
+    return (index % count + count) % count;
+}
+
+int Engine::ArchiveOverview::lane(int index) const {
+    const int wrappedIndex = wrapped(index);
+    const int pitch = columns.back().position - columns.front().position + 1;
+    return columns.at(wrappedIndex).position + (index - wrappedIndex) / int(columns.size()) * pitch;
+}
+
+void Engine::releaseArchiveGesture() {
     if (m_archivePress || m_archiveWheelEnd >= 0) {
-        scene.setArchiveGesture(false);
+        if (m_archiveOverview) {
+            previewArchiveOverview(m_archiveOverview->selected);
+        } else {
+            scene.setArchiveGesture(false);
+        }
     }
     m_archivePress.reset();
     m_archivePointerSequence = false;
@@ -1372,15 +1418,107 @@ void Engine::cancelArchiveInput() {
     m_archiveWheelDistance = 0;
 }
 
-void Engine::updateArchiveGestureHint(qint64 now) {
-    if (const auto &press = m_archivePress) {
-        if (press->overview) {
-            const auto hint = press->target != press->position
-                                  ? QStringLiteral("松手切换专辑")
-                                  : QStringLiteral("左右拖动切换专辑");
-            app->hud.setArchiveGestureHint(hint, 1.);
-            return;
+void Engine::cancelArchiveInput() {
+    if (m_archiveOverview) {
+        m_archiveOverview.reset();
+        scene.setArchiveGesture(false);
+        app->music.prefetchArchiveOverview(std::nullopt);
+    }
+    releaseArchiveGesture();
+}
+
+void Engine::syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns) {
+    auto &overview = *m_archiveOverview;
+    QVector<ArchiveOverview::Column> positions;
+    positions.reserve(columns.size());
+    for (const auto &column : columns) {
+        positions.append({column.key, column.position});
+    }
+    const int position = app->music.archiveColumnPosition();
+    const auto anchor = std::find_if(positions.cbegin(), positions.cend(), [position](const auto &column) {
+        return column.position == position;
+    });
+    if (anchor == positions.cend() || (!overview.columns.isEmpty() &&
+                                       overview.columns.at(overview.anchor).key != anchor->key)) {
+        cancelArchiveInput();
+        return;
+    }
+    if (overview.columns == positions) {
+        return;
+    }
+    const int baseIndex = int(anchor - positions.cbegin());
+    int selected = baseIndex;
+    const bool first = overview.columns.isEmpty();
+    if (!first) {
+        const auto &selectedKey = overview.columns.at(overview.wrapped(overview.selected)).key;
+        const auto target = std::find_if(positions.cbegin(), positions.cend(), [&selectedKey](const auto &column) {
+            return column.key == selectedKey;
+        });
+        if (target != positions.cend()) {
+            selected = int(target - positions.cbegin());
+            const int count = int(positions.size());
+            const int previousStep = overview.selected - overview.anchor;
+            selected += qRound(double(baseIndex + previousStep - selected) / count) * count;
         }
+        releaseArchiveGesture();
+    }
+    overview.columns = std::move(positions);
+    overview.anchor = baseIndex;
+    overview.selected = selected;
+    previewArchiveOverview(selected);
+    app->music.prefetchArchiveOverview(overview.position());
+    if (first && m_archivePress) {
+        m_archivePress->overviewIndex = selected;
+    }
+}
+
+void Engine::previewArchiveOverview(double index) {
+    auto &overview = *m_archiveOverview;
+    const int lower = int(std::floor(index));
+    const int previous = overview.position();
+    overview.selected = overview.anchor + qRound(index - overview.anchor);
+    const double lane = std::lerp(double(overview.lane(lower)), double(overview.lane(lower + 1)), index - lower);
+    scene.setArchiveGesture(true, lane - overview.lane(overview.anchor));
+    if (overview.position() != previous) {
+        app->music.prefetchArchiveOverview(overview.position());
+    }
+}
+
+void Engine::selectArchiveOverviewPosition(int position) {
+    releaseArchiveGesture();
+    auto &overview = *m_archiveOverview;
+    const auto target = std::find_if(overview.columns.cbegin(), overview.columns.cend(), [position](const auto &column) {
+        return column.position == position;
+    });
+    if (target != overview.columns.cend()) {
+        const int index = int(target - overview.columns.cbegin());
+        const int count = int(overview.columns.size());
+        // 跳到列表附近的同一排，避免跨过首尾时镜头绕完整一圈。
+        const int repeat = qRound(double(overview.selected - index) / count);
+        previewArchiveOverview(index + repeat * count);
+    }
+}
+
+void Engine::confirmArchiveOverview() {
+    const auto &overview = *m_archiveOverview;
+    const int position = overview.position();
+    const int offset = overview.lane(overview.selected) - overview.lane(overview.anchor);
+    cancelArchiveInput();
+    if (offset != 0) {
+        scene.setArchiveCommitOffset(offset, 0);
+        m_archiveDirty = true;
+        app->music.archiveSelectColumnAtPosition(position);
+    }
+}
+
+void Engine::updateArchiveGestureHint(qint64 now) {
+    app->hud.setArchiveOverviewSelection(m_archiveOverview ? std::optional{m_archiveOverview->position()}
+                                                          : std::nullopt);
+    if (m_archiveOverview) {
+        app->hud.setArchiveGestureHint(QStringLiteral("↑ ↓ 或拖动选择歌单"), 1.);
+        return;
+    }
+    if (const auto &press = m_archivePress) {
         if (press->moving) {
             app->hud.setArchiveGestureHint(QStringLiteral("正在选歌中"), 1.);
             return;
@@ -1395,23 +1533,29 @@ void Engine::updateArchiveGestureHint(qint64 now) {
 }
 
 void Engine::advanceArchiveInput(qint64 now) {
-    if (!m_archivePress && m_archiveWheelEnd < 0) {
+    if (!m_archivePress && !m_archiveOverview && m_archiveWheelEnd < 0) {
         return;
     }
-    const auto &music = app->music;
-    if (!archiveInputAvailable() ||
-        (m_archivePress && (m_archivePress->position != music.archiveColumnPosition() ||
-                            m_archivePress->track != music.archiveTrackIndex())) ||
-        (m_archiveWheelEnd >= 0 && (m_archiveWheelColumn != music.archiveColumnPosition() ||
-                                    m_archiveWheelTrack != music.archiveTrackIndex()))) {
+    if (!archiveInputAvailable() || (m_archiveOverview && !scene.hasArchiveTracks())) {
         cancelArchiveInput();
         return;
     }
-    if (m_archivePress && !m_archivePress->moving && !m_archivePress->overview &&
-        now - m_archivePress->started >= ArchiveHoldMs) {
-        m_archivePress->overview = true;
-        app->music.prefetchArchiveOverview(m_archivePress->position);
-        scene.setArchiveGesture(true);
+    if (m_archiveOverview) {
+        // 正常播放和加载会同步同列曲目，远景只跟随列的选择。
+        return;
+    }
+    const auto &music = app->music;
+    if ((m_archivePress && (m_archivePress->position != music.archiveColumnPosition() ||
+                            m_archivePress->track != music.archiveTrackIndex())) ||
+        (m_archiveWheelEnd >= 0 && (m_archiveWheelColumn != music.archiveColumnPosition() ||
+                                    m_archiveWheelTrack != music.archiveTrackIndex()))) {
+        releaseArchiveGesture();
+        return;
+    }
+    if (m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
+        m_archiveOverview.emplace();
+        syncArchiveOverview(music.archiveColumns());
+        return;
     }
     if (m_archiveWheelEnd >= 0 && now >= m_archiveWheelEnd) {
         const auto offset = qRound(m_archiveWheelDistance / ArchiveTrackDragPitch);
@@ -1438,7 +1582,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
     }
     if (type == "pointercancel" || type == "lostpointercapture") {
         const bool handled = m_archivePointerSequence;
-        cancelArchiveInput();
+        releaseArchiveGesture();
         return handled;
     }
     if (!archiveInputAvailable()) {
@@ -1450,21 +1594,15 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         return true;
     }
     if (type == "pointerdown") {
-        cancelArchiveInput();
+        releaseArchiveGesture();
         m_archivePointerSequence = true;
-        if (!archiveInputHit(point) && app->music.archiveColumnPosition() >= 0) {
-            auto &music = app->music;
-            const int position = music.archiveColumnPosition();
-            QVector<int> positions;
-            for (const auto &column : music.archiveColumns()) {
-                positions.append(column.position);
+        if (!archiveInputHit(point)) {
+            const auto &music = app->music;
+            const int track = music.archiveTrackIndex();
+            m_archivePress = ArchivePress{point, clock.elapsed(), music.archiveColumnPosition(), track, track};
+            if (m_archiveOverview) {
+                m_archivePress->overviewIndex = m_archiveOverview->selected;
             }
-            m_archivePress = ArchivePress{point,
-                                          clock.elapsed(),
-                                          position,
-                                          music.archiveTrackIndex(),
-                                          position,
-                                          std::move(positions)};
         }
         return true;
     }
@@ -1475,7 +1613,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         return true;
     }
     if (!m_archivePress) {
-        if (type == "pointermove" && !m_archivePointerSequence && !archiveInputHit(point)) {
+        if (type == "pointermove" && !m_archiveOverview && !m_archivePointerSequence && !archiveInputHit(point)) {
             scene.pointer(type, point.x(), point.y());
         }
         if (type == "pointerup") {
@@ -1497,31 +1635,15 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         auto &music = app->music;
         if (!press.moving) {
             press.moving = true;
-            press.horizontal = !press.overview && std::abs(displacement.x()) > std::abs(displacement.y());
+            press.horizontal = std::abs(displacement.x()) > std::abs(displacement.y());
         }
-        if (press.overview && !press.positions.isEmpty()) {
-            const auto index = press.positions.indexOf(press.position);
-            if (index >= 0) {
-                const int count = int(press.positions.size());
-                const int pitch = press.positions.back() - press.positions.front() + 1;
-                // 每次只投影新增的位移，镜头缩放时已经预览的列不会随投影轴一起跳动。
-                press.overviewDistance += QPointF::dotProduct(point - press.lastDragPoint, scene.archiveColumnAxis());
+        if (m_archiveOverview) {
+            if (m_archiveOverview->columns.size() > 1) {
+                // 只累计新的屏幕位移，避免镜头缩放导致已有拖动量跳变。
+                const auto delta = QPointF::dotProduct(point - press.lastDragPoint, scene.archiveColumnAxis());
+                press.overviewIndex -= delta / ArchiveColumnDragPitch;
                 press.lastDragPoint = point;
-                const double next = index - press.overviewDistance / ArchiveColumnDragPitch;
-                const auto laneAt = [&](int virtualIndex) {
-                    const int wrapped = (virtualIndex % count + count) % count;
-                    return press.positions.at(wrapped) + (virtualIndex - wrapped) / count * pitch;
-                };
-                const int selected = qRound(next);
-                const int target = press.positions.at((selected % count + count) % count);
-                if (target != press.target) {
-                    press.target = target;
-                    music.prefetchArchiveOverview(target);
-                }
-                press.laneOffset = laneAt(selected) - press.position;
-                const int lower = int(std::floor(next));
-                const double lane = std::lerp(double(laneAt(lower)), double(laneAt(lower + 1)), next - lower);
-                scene.setArchiveGesture(true, count > 1 ? lane - press.position : 0);
+                previewArchiveOverview(press.overviewIndex);
             }
         } else if (!music.libraryItems().isEmpty()) {
             const double distance = press.horizontal ? displacement.x() : displacement.y();
@@ -1533,16 +1655,13 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         }
     }
     if (type == "pointerup") {
-        const auto done = std::move(press);
-        cancelArchiveInput();
+        const auto done = press;
+        releaseArchiveGesture();
+        if (m_archiveOverview) {
+            return true;
+        }
         auto &music = app->music;
-        if (done.overview) {
-            if (done.laneOffset != 0 && done.positions.size() > 1) {
-                scene.setArchiveCommitOffset(done.laneOffset, 0);
-                m_archiveDirty = true;
-                music.archiveSelectColumnAtPosition(done.target);
-            }
-        } else if (done.moving) {
+        if (done.moving) {
             if (done.target != done.track && !music.libraryItems().isEmpty()) {
                 const int count = int(music.libraryItems().size());
                 if (!music.archiveTrackHasMore() || done.target < count) {
@@ -1562,6 +1681,9 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
 }
 
 bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase) {
+    if (m_archiveOverview && archiveInputAvailable()) {
+        return true;
+    }
     if (!archiveInputAvailable() || (!m_archivePress && archiveInputHit(point) && m_archiveWheelEnd < 0)) {
         return false;
     }
@@ -2138,7 +2260,8 @@ int Engine::selfTest() {
     auto nextSong = song;
     nextSong["id"] = QStringLiteral("archive-drag");
     nextSong["key"] = QStringLiteral("archive-drag");
-    bool held = app->music.openArchiveSnapshot("Archive hold", QJsonArray{song, nextSong}, song, false, true);
+    bool held = app->music.openArchiveSnapshot("Archive hold", QJsonArray{song, nextSong}, song, false) &&
+                app->music.openArchiveSnapshot("Keyboard overview", QJsonArray{song, nextSong}, song, false, true);
     if (held) {
         scene.review("archive");
         app->hud.modal.clear();
@@ -2146,21 +2269,43 @@ int Engine::selfTest() {
         const int position = app->music.archiveColumnPosition();
         const int track = app->music.archiveTrackIndex();
         const auto now = clock.elapsed();
-        m_archivePress = ArchivePress{{}, now, position, track, position, QVector<int>{position}};
+        m_archivePress = ArchivePress{{}, now, position, track, track};
         advanceArchiveInput(now + 799);
-        held = m_archivePress && !m_archivePress->overview;
+        held = m_archivePress && !m_archiveOverview;
         advanceArchiveInput(now + 800);
-        held = held && m_archivePress && m_archivePress->overview;
-        cancelArchiveInput();
-        held = held && app->music.archiveColumnPosition() == position && app->music.archiveTrackIndex() == track;
-        m_archivePress = ArchivePress{{}, clock.elapsed(), position, track, track, QVector<int>{position}};
+        routeArchivePointer("pointerup", {});
+        held = held && !m_archivePress && m_archiveOverview && m_archiveOverview->position() == position;
+
+        key("ArrowDown", false);
+        held = held && m_archiveOverview && m_archiveOverview->position() != position &&
+               app->music.archiveColumnPosition() == position;
+        const auto keySelection = m_archiveOverview ? m_archiveOverview->position() : position;
+        routeArchivePointer("pointerdown", {});
+        routeArchivePointer("pointermove", scene.archiveColumnAxis() * -ArchiveColumnDragPitch);
+        routeArchivePointer("pointerup", scene.archiveColumnAxis() * -ArchiveColumnDragPitch);
+        held = held && !m_archivePress && m_archiveOverview && m_archiveOverview->position() != keySelection &&
+               app->music.archiveColumnPosition() == position;
+
+        action(QStringLiteral("archive:overview:select:%1").arg(keySelection));
+        held = held && m_archiveOverview && m_archiveOverview->position() == keySelection;
+        action("archive:overview:confirm");
+        held = held && !m_archiveOverview && app->music.archiveColumnPosition() == keySelection &&
+               app->music.archiveTrackIndex() == track;
+        syncArchiveScene();
+        m_archivePress = ArchivePress{{}, clock.elapsed() - ArchiveHoldMs, keySelection, track, track};
+        advanceArchiveInput(clock.elapsed());
+        key("ArrowUp", false);
+        key("Escape", false);
+        held = held && !m_archiveOverview && app->music.archiveColumnPosition() == keySelection;
+
+        m_archivePress = ArchivePress{{}, clock.elapsed(), keySelection, track, track};
         routeArchivePointer("pointermove", {-ArchiveTrackDragPitch, 0});
-        held = held && m_archivePress && m_archivePress->horizontal && !m_archivePress->overview &&
+        held = held && m_archivePress && m_archivePress->horizontal && !m_archiveOverview &&
                m_archivePress->target == track + 1;
         cancelArchiveInput();
     }
     if (!held) {
-        qCritical() << "Desktop archive hold, horizontal drag or cancel failed";
+        qCritical() << "Desktop archive hold, overview navigation, or short drag failed";
     }
     ok &= held;
 #endif

@@ -279,18 +279,20 @@ Item {
             model: rhine.hits
             delegate: Item {
                 required property var modelData
+                readonly property bool overviewShield: modelData.action === "archive:overview:panel"
                 property rect area: overlay.hitArea(modelData)
                 x: area.x
                 y: area.y + (rhine.state.modal && !modelData.fixed ? rhine.state.modalOffset || 0 : 0)
                 width: area.width
                 height: area.height
+                Accessible.ignored: overviewShield
                 Accessible.role: Accessible.Button
                 Accessible.name: modelData.label
                 Accessible.onPressAction: rhine.action(modelData.action)
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: overviewShield ? Qt.ArrowCursor : Qt.PointingHandCursor
                     onEntered: rhine.pointer("pointerleave", 0, 0)
                     onPressed: {
                         inputLayer.forceActiveFocus();
