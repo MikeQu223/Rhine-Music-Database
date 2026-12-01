@@ -3875,6 +3875,8 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
                                    {"version", "2.1.2"},
                                    {"entry", QJsonObject{{"file", "plugin.cjs"}}},
                                    {"display", QJsonObject{{"name", "网易云音乐"}}},
+                                   {"login", QJsonObject{{"methods", QJsonArray{QJsonObject{
+                                       {"id", "qr"}, {"type", "qr"}, {"label", "扫码登录"}}}}}},
                                    {"capabilities", QJsonObject{{"lyrics", true}, {"search", true}}},
                                    {"operations",
                                     QJsonObject{{"lyrics", true}, {"search", true}, {"comments", true}}},
@@ -3961,6 +3963,14 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
             }
             require(sirenLyricCalls > 0, "manual switch to official siren lyrics");
             require(music.player.lyrics.sirenSource == "siren", "sirenSource updated to siren");
+            hud.action("plugin:detail:netease");
+            hud.draw({{"mode", "archive"}}, 1920, 12);
+            require(hasAction(hud.hits, "music:login:netease"), "installed plugin offers account login");
+            hud.action("music:login:missing");
+            require(hud.modal == "plugin-detail" && music.provider == "siren", "unavailable login stays on detail");
+            hud.action("music:login:netease");
+            require(hud.modal == "login" && music.provider == "netease" && music.loginMethod == "qr",
+                    "plugin opens its provider login from siren");
         }
         QDir(pluginRoot + "/.backup-netease").removeRecursively();
         QDir(neteaseDir).removeRecursively();

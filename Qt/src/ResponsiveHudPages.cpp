@@ -1202,6 +1202,10 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
         }
         c.button({261, y + 10, 112, 40}, label, busy ? QString() : "plugin:market:" + id,
                  !busy && (current.isEmpty() || canUpdate));
+        if (value["canLogin"].toBool()) {
+            c.button({261, y + 56, 112, 40}, "账号登录", "music:login:" + id);
+            y += 46;
+        }
         c.fill({20, y + 76, 353, .6}, c.line);
         y += 78;
     }
@@ -1322,6 +1326,10 @@ double ResponsiveHudLayout::pluginDetailPage(ResponsiveHudCanvas &c, const QJson
         c.button({20, y, 172, 44}, enabled ? "禁用插件" : "启用插件", "plugin:toggle:" + id);
         c.button({201, y, 172, 44}, "回滚上一版本", "plugin:rollback:" + id);
         y += 56;
+        if (detail["canLogin"].toBool()) {
+            c.button({20, y, 353, 44}, "账号登录", "music:login:" + id);
+            y += 56;
+        }
         if (userInstalled) {
             c.button({20, y, 353, 44}, "卸载插件", "plugin:uninstall:" + id);
             y += 56;

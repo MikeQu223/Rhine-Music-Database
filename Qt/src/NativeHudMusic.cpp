@@ -70,6 +70,15 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     auto &music = *m_music;
     const auto name = parts.value(1);
     const auto last = parts.constLast().toInt();
+    if (name == "login" && parts.size() > 2) {
+        const auto target = parts.value(2);
+        if (!m_host->pluginSupportsLogin(target)) {
+            return;
+        }
+        if (target != music.provider) {
+            music.switchProvider(target);
+        }
+    }
     // 塞壬唱片本地操作
     if (music.isSiren() && QStringList{"login", "logout", "qr", "login-method", "variant", "subscribe",
                                        "refresh-personal", "activate"}

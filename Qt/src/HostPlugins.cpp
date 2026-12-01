@@ -213,6 +213,7 @@ QJsonObject Host::pluginDetail(QString id) const {
             result["enabled"] = pluginEnabled(id);
             result["compatibilityProblem"] = pluginProblem(id);
             result["installed"] = true;
+            result["canLogin"] = pluginSupportsLogin(id);
             result["userInstalled"] = QDir(AppStorage::dataDirectory() + "/plugins/" + id).exists();
             for (const auto &entry : marketplacePlugins) {
                 const auto market = entry.toObject();
@@ -257,6 +258,7 @@ QJsonObject Host::pluginMarketplaceState() const {
         const auto installedVersion = installedVersions.value(id);
         const auto updateAvailable = m_marketComparisons[id].toInt() > 0;
         value["installedVersion"] = installedVersion;
+        value["canLogin"] = pluginSupportsLogin(id);
         value["updateAvailable"] = updateAvailable;
         if (updateAvailable) {
             ++updatesAvailable;
@@ -807,6 +809,10 @@ QString Host::installMarketplacePlugin(QString id) {
                             preparePlugin(directory, "directory", QStringLiteral("插件市场"), expected);
                         });
     return {};
+}
+
+bool Host::pluginSupportsLogin(const QString &id) const {
+    return !ProviderRegistry::instance().loginMethods(id).isEmpty() && pluginEnabled(id);
 }
 
 bool Host::pluginEnabled(QString id) const {

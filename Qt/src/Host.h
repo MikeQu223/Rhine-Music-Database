@@ -59,6 +59,7 @@ class Host : public QObject {
     Q_INVOKABLE void refreshPluginMarketplace();
     Q_INVOKABLE QString installMarketplacePlugin(QString id);
     Q_INVOKABLE bool pluginEnabled(QString id) const;
+    bool pluginSupportsLogin(const QString &id) const;
     Q_INVOKABLE bool pluginUpdateAvailable(QString id) const;
     Q_INVOKABLE QString setPluginEnabled(QString id, bool enabled);
     Q_INVOKABLE QString rollbackPlugin(QString id);
