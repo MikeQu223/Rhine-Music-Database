@@ -31,7 +31,7 @@ double NativeScene::field(double row, double lane) const {
     if (found != m_fieldCache.cend()) {
         return *found;
     }
-    auto value = m_field.sample(row, lane) +
+    auto value = m_field.sample(row, lane, m_reduced ? double(m_archiveOverviewTarget) : m_archiveOverview) +
                  (archiveLayout() && !m_cinema ? m_archiveLift.value(int(lane) + m_origin.lane) : 0);
     if (m_cinema) {
         const auto cinematic =
