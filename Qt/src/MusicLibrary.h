@@ -54,6 +54,7 @@ class MusicLibrary : public QObject {
         int selected = 0;
         QJsonArray songs;
         bool loading = false;
+        int total = -1;
     };
     void setDesktopArchiveEnabled(bool enabled);
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }

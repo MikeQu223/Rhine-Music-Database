@@ -128,10 +128,11 @@ double ArchiveField::sample(double row, double lane) const {
     const auto globalLane = lane + origin.lane;
     const auto height = archiveWave(globalRow, globalLane, scanTime) * scanBlend;
     const auto strength = 0.25 + 0.75 * bell(lane - laneFocus, 0.55);
+    const double waveTime = breathingTime >= 0 ? breathingTime : time;
     const auto breathing =
-        (0.075 * std::sin(time * 3.14159265358979323846 * 2 / 8 + globalRow * 0.3 - globalLane * 0.45) +
-         0.027 * std::sin(time * 3.14159265358979323846 * 2 / 13 - globalRow * 0.17 + globalLane * 0.3)) *
-        idleGain;
+        (0.075 * std::sin(waveTime * 3.14159265358979323846 * 2 / 8 + globalRow * 0.3 - globalLane * 0.45) +
+         0.027 * std::sin(waveTime * 3.14159265358979323846 * 2 / 13 - globalRow * 0.17 + globalLane * 0.3)) *
+        idleGain * breathingScale;
     double ripple = 0;
     if (selectionWave) {
         for (const auto &pulse : pulses) {

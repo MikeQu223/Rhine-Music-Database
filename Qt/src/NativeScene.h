@@ -49,8 +49,10 @@ class NativeScene {
     void musicClear();
     void setArchiveColumns(QJsonArray columns, int position, int track);
     void clearArchiveColumns();
-    void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0);
+    void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0,
+                           bool directLane = false);
     void setArchiveCommitOffset(double laneOffset, double rowOffset);
+    double archiveLaneCameraOffset() const;
     bool hasArchiveColumns() const {
         return m_archiveEnabled;
     }
@@ -140,14 +142,23 @@ class NativeScene {
     double m_archiveNextRackDrop = 0;
     bool m_archiveRacksDropping = false;
     QHash<int, double> m_archiveLift;
+    QHash<QString, SceneMotion::Spring> m_archivePreviewLifts;
+    SceneMotion::Spring m_overviewLightLane{2, 0};
+    SceneMotion::Spring m_overviewLightY{0, 0};
+    Vector m_overviewLightPosition;
+    double m_overviewSelectedEmission = 1.;
+    double m_breathingPhase = 0.;
+    bool m_overviewLightInitialized = false;
     Cell m_archiveCell{2, 12};
     Cell m_archivePreviewCell{2, 12};
     int m_archiveFirstLane = 2;
     int m_archiveLanePeriod = 1;
     std::optional<QPointF> m_archiveCommitOffset;
+    static constexpr double ArchiveOverviewRailShiftZ = 7.4;
     double m_archiveLaneOffset = 0;
     double m_archiveRowOffset = 0;
     double m_archiveOverview = 0;
+    bool m_archiveLaneDirect = false;
     bool m_archiveEnabled = false;
     bool m_archiveHasTracks = false;
     bool m_archiveOverviewTarget = false;
@@ -261,6 +272,7 @@ class NativeScene {
     void pulse(Cell cell);
     double field(double row, double lane) const;
     double hoverLift(Cell cell) const;
+    double archivePreviewLift(Cell cell) const;
     QVector<Cell> visibleCells(double trackX, double trackZ, const QVector<int> &lanes) const;
     bool intersectsCard(const SceneMath::Frustum &frustum, Vector position) const;
     static QJsonObject read(QString path);

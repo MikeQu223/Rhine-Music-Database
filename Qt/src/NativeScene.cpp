@@ -156,6 +156,12 @@ void NativeScene::selectCell(Cell cell) {
         m_actor.returnY = returning->returnY;
         m_decryption.select(returning->clarity);
         m_returning.erase(returning);
+    } else if (archiveLayout()) {
+        // 俯瞰确认切到已抬升的预览唱片时接管其弹簧状态，避免先归零再弹起。
+        const auto key = archiveStableCell(cell).key();
+        if (m_archivePreviewLifts.contains(key)) {
+            m_actor.lift = m_archivePreviewLifts.take(key);
+        }
     }
     pulse(cell);
     m_targetRotation = 0;
@@ -200,6 +206,8 @@ void NativeScene::setMode(QString mode) {
         if (m_archiveEnabled) {
             m_archiveCell.lane = canonicalArchiveLane(m_archiveCell.lane);
             m_archiveLift.clear();
+            m_archivePreviewLifts.clear();
+            m_overviewLightInitialized = false;
             m_archiveCommitOffset.reset();
         }
         m_actor.cell = fileLocation(m_selected);
@@ -382,6 +390,8 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
         m_pulses.clear();
         m_hoverLifts.clear();
         m_archiveLift.clear();
+        m_archivePreviewLifts.clear();
+        m_overviewLightInitialized = false;
         m_archiveOverview = 0;
         setArchiveGesture(false);
     }
@@ -397,6 +407,8 @@ void NativeScene::clearArchiveColumns() {
     m_archiveColumns.clear();
     m_archiveLaneOrder.clear();
     m_archiveLift.clear();
+    m_archivePreviewLifts.clear();
+    m_overviewLightInitialized = false;
     m_archiveCommitOffset.reset();
     m_archiveFirstLane = 2;
     m_archiveLanePeriod = 1;
@@ -409,17 +421,19 @@ void NativeScene::clearArchiveColumns() {
     m_changed = true;
 }
 
-void NativeScene::setArchiveGesture(bool overview, double laneOffset, double rowOffset) {
+void NativeScene::setArchiveGesture(bool overview, double laneOffset, double rowOffset, bool directLane) {
     if (!archiveLayout() && (overview || laneOffset != 0 || rowOffset != 0)) {
         return;
     }
+    directLane = overview && directLane;
     if (m_archiveOverviewTarget == overview && m_archiveLaneOffset == laneOffset &&
-        m_archiveRowOffset == rowOffset) {
+        m_archiveRowOffset == rowOffset && m_archiveLaneDirect == directLane) {
         return;
     }
     m_archiveOverviewTarget = overview;
     m_archiveLaneOffset = laneOffset;
     m_archiveRowOffset = rowOffset;
+    m_archiveLaneDirect = directLane;
     m_lastInteraction = m_clock;
     m_hover.reset();
     m_changed = true;
@@ -427,6 +441,10 @@ void NativeScene::setArchiveGesture(bool overview, double laneOffset, double row
 
 void NativeScene::setArchiveCommitOffset(double laneOffset, double rowOffset) {
     m_archiveCommitOffset = QPointF(laneOffset, rowOffset);
+}
+
+double NativeScene::archiveLaneCameraOffset() const {
+    return (m_columnCamera.value - cellPosition(m_actor.cell).x) / 5.2;
 }
 
 int NativeScene::canonicalArchiveLane(int lane) const {
@@ -511,6 +529,7 @@ void NativeScene::rebaseArchive() {
     m_origin.lane += shift.lane;
     m_origin.row += shift.row;
     m_laneFocus.value -= shift.lane;
+    m_overviewLightLane.value -= shift.lane;
     m_shoulder.value -= shift.row;
     m_columnCamera.value -= shift.lane * 5.2;
     m_rail.value += shift.row * 0.62;
@@ -544,6 +563,7 @@ void NativeScene::freeze(std::optional<double> time) {
 void NativeScene::trimMemory() {
     m_fieldCache.squeeze();
     m_hoverLifts.squeeze();
+    m_archivePreviewLifts.squeeze();
     m_returning.squeeze();
     m_viewer->trimMemory();
     m_picking.trimMemory();

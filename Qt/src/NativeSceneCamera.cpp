@@ -1,5 +1,4 @@
 #include "NativeScene.h"
-#include "ArchiveOverviewLayout.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -93,7 +92,13 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         detailAim = detailAim + up * ((anchorY - 0.5) * m_height / pixelScale);
         cameraAim = cameraAim.lerp(detailAim, cinema ? detailHandoff : m_detail);
     }
-    cameraAim = cameraAim.lerp({0, -1.2, -2.17}, m_archiveOverview);
+    const auto overviewBaseline = SceneMotion::cinematicField(12, 2, 26.56);
+    // 与下对齐的 3D 歌单文字视觉锚点保持一致，确保激活行文字始终居中。
+    const Vector overviewAim{
+        m_appearance.boundsTopCenter.x - 1.85,
+        -4.6 + overviewBaseline + 0.28 + 0.70 + m_appearance.boundsTopCenter.y + 0.92,
+        -2.17 + m_appearance.boundsTopCenter.z};
+    cameraAim = cameraAim.lerp(overviewAim, m_archiveOverview);
     viewSpan *= lerp(1, 2.6, m_archiveOverview);
     auto position = cameraAim + direction * distance;
     if (!cinema && !m_reduced) {
@@ -119,11 +124,9 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
     m_projection.values[8] += 0.16 * archiveOffset;
     m_projection.values[9] += 0.20 * archiveOffset;
     if (m_archiveOverview > 0) {
-        const double stageWidth = aspect * 1080.;
-        const double leftCenter = ArchiveOverviewLayout::listLeft(stageWidth) / (2 * stageWidth);
-        // 远景锚点对齐列表左侧的画面中心，并为底部播放栏留出空间。
-        m_projection.values[8] += (1 - 2 * leftCenter) * m_archiveOverview;
-        m_projection.values[9] += (2 * .42 - 1) * m_archiveOverview;
+        // 底部播放栏占 96/1080 高度，将激活歌单的文字中心对齐到可见舞台正中。
+        constexpr double visibleCenterY = 492. / 1080.;
+        m_projection.values[9] += (2 * visibleCenterY - 1) * m_archiveOverview;
     }
     m_aoProjection.values[8] = m_projection.values[8];
     m_aoProjection.values[9] = m_projection.values[9];

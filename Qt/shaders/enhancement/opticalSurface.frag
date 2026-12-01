@@ -78,6 +78,13 @@ void main() {
     velocityOut = vec4(v_velocity, 0.0, 1.0);
 #endif
 #endif
+    if (m.flags.x == 11.0) {
+        fragColor = archiveHudColor(label, v_quality, v_uv, m.color.a);
+        if (v_quality < 0.0 || fragColor.a < 0.003) {
+            discard;
+        }
+        return;
+    }
     if (m.flags.x == 10.0) {
         if (v_quality < 0.0) {
             discard;

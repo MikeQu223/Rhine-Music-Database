@@ -306,9 +306,7 @@ class Engine : public QObject {
     void queueArchiveSwipePlayback(int origin, qint64 target);
     void submitArchiveSwipePlayback();
     void syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns);
-    void previewArchiveOverview(double index, bool animate = false);
-    void applyArchiveOverviewPreview(double index);
-    void advanceArchiveOverviewPreview(qint64 now);
+    void previewArchiveOverview(double index, bool direct = false);
     void selectArchiveOverviewPosition(int position);
     void confirmArchiveOverview();
     void updateArchiveGestureHint(qint64 now);
@@ -321,6 +319,8 @@ class Engine : public QObject {
         int track;
         int target;
         QPointF lastDragPoint = origin;
+        qint64 lastDragMs = started;
+        double dragBudget = 1.0;
         double overviewIndex = 0;
         bool moving = false;
         bool horizontal = false;
@@ -334,15 +334,11 @@ class Engine : public QObject {
         QVector<Column> columns;
         int anchor = 0;
         int selected = 0;
-        double displayed = 0;
-        struct Transition {
-            double from;
-            qint64 started;
-        };
-        std::optional<Transition> transition;
+        qint64 lastStepMs = -1;
 
         int wrapped(int index) const;
         int lane(int index) const;
+        double indexForLane(double targetLane) const;
         int position() const { return columns.at(wrapped(selected)).position; }
     };
     std::optional<ArchivePress> m_archivePress;

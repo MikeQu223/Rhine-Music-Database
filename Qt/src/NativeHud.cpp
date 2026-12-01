@@ -1,5 +1,4 @@
 #include "NativeHud.h"
-#include "ArchiveOverviewLayout.h"
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
 #endif
@@ -681,6 +680,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         m_trackListCurve.reset();
         m_trackListScope.clear();
     }
+    if (!m_archiveOverviewSelection || frame["mode"] != "archive" || frame["viewer"].toBool()) {
+        m_overviewListCurve.reset();
+        m_overviewListCount = 0;
+    }
     motion.sample(time);
     m_playerModeMotion.sample(time);
     m_lyricsControlsMotion.sample(time);
@@ -1021,7 +1024,8 @@ void NativeHud::archiveGestureHint(double width) {
     constexpr double size = 17.;
     constexpr double y = 63.;
     const auto labelWidth = m_glyphs->width(m_archiveGestureHint, size, "medium");
-    const auto cx = (width - labelWidth - 2 * radius - 12.) / 2 + radius;
+    const double cx = m_archiveOverviewSelection ? width - 59. - labelWidth - radius - 12.
+                                                 : (width - labelWidth - 2 * radius - 12.) / 2 + radius;
     const auto color = ink();
     save();
     translate(cx, y);
@@ -1272,8 +1276,8 @@ void NativeHud::archive(double width) {
             archiveChrome(82, 58, [&] { archiveTabButton(width); });
         }
         if (modal.isEmpty() && !lyricsMode) {
-            archiveCallouts(width);
             if (m_archiveOverviewSelection) {
+                archiveOverviewHeader();
                 archiveOverviewList(width);
             }
         }
@@ -1353,224 +1357,128 @@ void NativeHud::archiveTabButton(double width) {
     op({"path", symbol, 1.2, color});
 }
 
+void NativeHud::archiveOverviewHeader() {
+    const double zoom = frame["archiveOverview"].toDouble();
+    const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
+    const auto top = 115.425 - 40 * (textScale() - 1);
+    save();
+    alpha(opacity);
+    aligned(QStringLiteral("俯瞰模式"), 59, top, 44, "bold");
+    aligned(QStringLiteral("RHINE LAB / MUSIC DATABASE"), 59, 173, 14, "demibold", 1);
+    control(QStringLiteral("← 返回"), 59, 211, 200, "archive:overview:cancel");
+    restore();
+}
+
+/** 用连续歌单索引驱动右侧列表滚动，与孤星模式共用同款速度衔接曲线。 */
+double NativeHud::archiveOverviewPosition(int selectedIndex, int count) {
+    auto position = m_overviewListCurve ? m_overviewListCurve->sample(lastTime)
+                                        : std::array<double, 2>{double(selectedIndex), 0.};
+    if (reduced || !m_overviewListCurve || m_overviewListCount != count ||
+        std::abs(selectedIndex - position[0]) > 8.) {
+        m_overviewListCurve = UiMotion::ReelCurve(selectedIndex, selectedIndex, 0., lastTime - 0.56, 0.56);
+        position = {double(selectedIndex), 0.};
+    } else if (m_overviewListTarget != selectedIndex) {
+        m_overviewListCurve = UiMotion::ReelCurve(position[0], selectedIndex, position[1], lastTime, 0.56);
+    }
+    m_overviewListTarget = selectedIndex;
+    m_overviewListCount = count;
+    return position[0];
+}
+
 void NativeHud::archiveOverviewList(double width) {
-    const auto columns = m_music->archiveColumns();
-    const auto selected = std::find_if(columns.cbegin(), columns.cend(), [this](const auto &column) {
-        return column.position == *m_archiveOverviewSelection;
-    });
-    if (selected == columns.cend()) {
+    const auto &columns = m_archiveNavigation;
+    const auto selected = std::lower_bound(columns.cbegin(), columns.cend(), *m_archiveOverviewSelection,
+                                           [](const auto &column, int value) { return column.position < value; });
+    if (selected == columns.cend() || selected->position != *m_archiveOverviewSelection) {
         return;
     }
 
     const double zoom = frame["archiveOverview"].toDouble();
     const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
-    const double left = ArchiveOverviewLayout::listLeft(width);
+    const double left = width - 209.;
     const double right = width - 59.;
     const double rulerX = right - 31.;
     constexpr double centerY = 520.;
     const double rowHeight = std::max(62., 34. * textScale());
-    const double titleWidth = rulerX - left - 65.;
+    const double adjacentStep = rowHeight + 16.;
     const auto foreground = ink();
-    const auto playingKey = m_music->archivePlaybackKey();
-    const auto playingInk = dark ? QJsonArray{1., .81, .42, 1} : QJsonArray{.47, .28, .035, 1};
-    const auto previewInk = dark ? QJsonArray{.68, .95, .94, 1} : QJsonArray{.07, .35, .37, 1};
-    const auto background = dark ? QJsonArray{.055, .075, .08, .93} : QJsonArray{.93, .91, .87, .94};
+    const auto previewInk = dark ? QJsonArray{1., .81, .42, 1} : QJsonArray{128. / 255., 86. / 255., 0., 1};
+
+    const int count = int(columns.size());
+    const int current = int(selected - columns.cbegin());
+    int selectedIndex = current;
+    if (m_archiveOverviewIndex) {
+        selectedIndex = *m_archiveOverviewIndex;
+    } else if (m_overviewListCurve && m_overviewListCount == count && count > 0) {
+        const int wrappedTarget = (m_overviewListTarget % count + count) % count;
+        int delta = (current - wrappedTarget + count) % count;
+        if (delta > count / 2) {
+            delta -= count;
+        }
+        selectedIndex = m_overviewListTarget + delta;
+    }
+    const double position = archiveOverviewPosition(selectedIndex, count);
 
     save();
     alpha(opacity);
-    op({"right-mask", background, left - 124., left - 24., width, 984.});
     text("选择歌单", left, 209., 21., "demibold");
     rule(left, 249., right - left, .32);
     hit(left - 14., 189., right - left + 28., 751., "archive:overview:panel", QStringLiteral(""));
 
-    const int count = int(columns.size());
-    const int current = int(selected - columns.cbegin());
-    // Keep the focused title on the ruler and show each nearby collection at most once.
-    const int before = std::min(3, (count - 1) / 2);
-    const int after = std::min(3, count - before - 1);
+    const int before = count >= 7 ? 4 : (count - 1) / 2;
+    const int after = count >= 7 ? 4 : count - before - 1;
+    const int first = int(std::floor(position)) - before;
+    const int last = int(std::ceil(position)) + after;
     QVector<TrackRulerRow> rulerRows;
-    for (int offset = -before; offset <= after; ++offset) {
-        const auto &column = columns.at((current + offset + count) % count);
-        const bool focused = offset == 0;
-        const double y = centerY + (offset == 0 ? 0. : std::copysign(16. + rowHeight * std::abs(offset), offset));
-        const double size = focused ? 26. : 20.;
-        const double rowOpacity = focused ? 1. : 1. - .18 * std::abs(offset);
-        auto color = column.key == playingKey ? playingInk : (focused ? previewInk : foreground);
-        color[3] = rowOpacity;
-        if (focused) {
+    save();
+    clip(left - 16., 254., right - left + 32., 580.);
+    for (int index = first; index <= last; ++index) {
+        const double relative = index - position;
+        const double distance = std::abs(relative);
+        const double fade = std::clamp(3.6 - distance, 0., 1.);
+        if (fade <= 0.001) {
+            continue;
+        }
+        const auto &column = columns.at((index % count + count) % count);
+        const double offset =
+            distance <= 1. ? distance * adjacentStep : adjacentStep + (distance - 1.) * rowHeight;
+        const double y = centerY + std::copysign(offset, relative);
+        const double emphasis = std::max(0., 1. - distance);
+        const double size = 20. + 6. * emphasis;
+        const double rowOpacity = std::clamp((1. - .18 * distance) * fade, 0., 1.);
+        const QRectF bounds(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight);
+        const bool hovered = m_archiveHover && bounds.contains(*m_archiveHover);
+        const double accentWeight = hovered ? 1. : emphasis;
+        QJsonArray color;
+        for (int channel = 0; channel < 3; ++channel) {
+            color.append(foreground.at(channel).toDouble() * (1. - accentWeight) +
+                         previewInk.at(channel).toDouble() * accentWeight);
+        }
+        color.append(hovered ? 1. : rowOpacity);
+        if (emphasis > 0.001) {
             auto backdrop = previewInk;
-            backdrop[3] = .1;
+            backdrop[3] = .1 * emphasis;
             fill(left - 8., y - rowHeight / 2. + 4., rulerX - left + 8., rowHeight - 8., backdrop);
-            fill(left - 8., y - rowHeight / 2. + 4., 2., rowHeight - 8., previewInk);
+            auto bar = previewInk;
+            bar[3] = emphasis;
+            fill(left - 8., y - rowHeight / 2. + 4., 2., rowHeight - 8., bar);
         }
         const auto name = column.title.isEmpty() ? QStringLiteral("未命名歌单") : column.title;
-        const auto shown = fit(name, size, titleWidth, "bold");
+        const auto shown = QStringLiteral("%1").arg(column.position + 1, 3, 10, QLatin1Char('0'));
         const auto titleBounds = m_glyphs->bounds(shown, size, "bold");
         const auto titleX = left - titleBounds["x"].toDouble();
         const auto titleY = y - titleBounds["y"].toDouble() - titleBounds["height"].toDouble() / 2.;
         text(shown, titleX, titleY, size, "bold", 0., color);
-        rulerRows.append({y, titleX + m_glyphs->width(shown, size, "bold"), focused ? 1. : 0., rowOpacity});
-        hit(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight,
-            "archive:overview:select:" + QString::number(column.position), name);
+        rulerRows.append({y, titleX + m_glyphs->width(shown, size, "bold"), emphasis, rowOpacity});
+        if (y >= 260. && y <= 820. && fade > 0.5) {
+            hit(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight,
+                "archive:overview:select:" + QString::number(column.position), name);
+        }
     }
     archiveTrackRuler(rulerX, centerY, rulerRows);
+    restore();
     control("确认 →", right - 138., 873., 128., "archive:overview:confirm", true);
     restore();
-}
-
-void NativeHud::archiveCallouts(double width) {
-    const double overview = frame["archiveOverview"].toDouble();
-    if (overview <= .06) {
-        m_archiveCalloutLayouts.clear();
-    }
-    const double overviewOpacity = std::clamp((overview - .16) / .68, 0., 1.);
-    const auto anchors = frame["archiveAnchors"].toArray();
-    if (anchors.isEmpty() || overviewOpacity <= 0.) {
-        return;
-    }
-    const double safeRight = m_archiveOverviewSelection ? ArchiveOverviewLayout::listLeft(width) - 40. : width - 50.;
-    const QRectF safe(50., 222., safeRight - 50., 710.);
-    const double titleWidth = std::clamp(width * .18, 175., 340.);
-    const auto foreground = dark ? QJsonArray{0.94, 0.93, 0.88, 1} : QJsonArray{0.10, 0.10, 0.08, 1};
-    const auto reversed = dark ? QJsonArray{0.08, 0.10, 0.11, 1} : QJsonArray{0.99, 0.98, 0.95, 1};
-    const auto gold = dark ? QJsonArray{1., 0.81, 0.42, 1} : QJsonArray{0.47, 0.28, 0.035, 1};
-    const auto goldGlow = dark ? QJsonArray{1., 0.66, 0.21, 0.43} : QJsonArray{0.83, 0.52, 0.12, 0.32};
-    const auto preview = dark ? QJsonArray{0.68, 0.95, 0.94, 1} : QJsonArray{0.07, 0.35, 0.37, 1};
-    QVector<QRectF> placed;
-    for (const auto &value : anchors) {
-        const auto entry = value.toObject();
-        const QPointF point(entry["x"].toDouble(), entry["y"].toDouble());
-        const double edge = std::min({point.x(), width - point.x(), point.y() - 176., 994. - point.y()});
-        if (edge <= 0) {
-            continue;
-        }
-        const auto key = entry["key"].toString();
-        auto &layout = m_archiveCalloutLayouts[key];
-        if (lastTime < layout.lastSeen || lastTime - layout.lastSeen > .18) {
-            layout.firstSeen = lastTime;
-        }
-        layout.lastSeen = lastTime;
-        const auto title = entry["title"].toString();
-        auto first = fit(title, 22, titleWidth, "bold");
-        QString second;
-        if (first != title) {
-            if (first.endsWith(QChar(0x2026))) {
-                first.chop(1);
-            }
-            const auto split = first.lastIndexOf(' ');
-            if (split > first.size() * .6) {
-                first.truncate(split);
-            }
-            if (!first.isEmpty() && first.back().isHighSurrogate()) {
-                first.chop(1);
-            }
-            second = fit(title.mid(first.size()).trimmed(), 22, titleWidth, "bold");
-        }
-        const bool playing = entry["playing"].toBool();
-        const bool target = entry["preview"].toBool();
-        const auto kind = entry["kind"].toString();
-        QString category = kind == "album" ? "专辑" : (kind == "search" ? "检索" : "歌单");
-        if (target) {
-            category = "即将切换";
-        } else if (playing) {
-            category = "正在播放";
-        }
-        auto detail = entry["artist"].toString();
-        if (detail.isEmpty() && entry["total"].toInt() > 0) {
-            detail = QString::number(entry["total"].toInt()) + " 首";
-        }
-        const double textWidth =
-            std::max({82., m_glyphs->width(first, 22, "bold"), m_glyphs->width(second, 22, "bold")});
-        const double lineY = second.isEmpty() ? 58. : 87.;
-        const double labelHeight = lineY + (detail.isEmpty() ? 8 : 30);
-        if (safe.width() < textWidth) {
-            continue;
-        }
-        QRectF box;
-        const auto tryRoute = [&](int direction, double rise) {
-            const double run = std::abs(rise) * 1.34;
-            const double x = direction > 0 ? point.x() + run : point.x() - run - textWidth;
-            const QRectF requested(x, point.y() + rise - lineY, textWidth, labelHeight);
-            const QRectF candidate(std::clamp(x, safe.left(), safe.right() - textWidth),
-                                   std::clamp(requested.y(), safe.top(), safe.bottom() - labelHeight),
-                                   textWidth, labelHeight);
-            if (std::abs(candidate.x() - requested.x()) > 36 ||
-                std::abs(candidate.y() - requested.y()) > 36 ||
-                std::any_of(placed.cbegin(), placed.cend(),
-                            [&](const QRectF &other) { return candidate.intersects(other); })) {
-                return false;
-            }
-            box = candidate;
-            layout.direction = direction;
-            layout.rise = rise;
-            return true;
-        };
-        // 先沿用同一歌单的引线方向。跨过中线或相邻标签变化时保留布局，直到实际发生碰撞。
-        if (layout.direction != 0) {
-            tryRoute(layout.direction, layout.rise);
-        }
-        const int side = point.x() >= width / 2 ? 1 : -1;
-        for (const int direction : {side, -side}) {
-            if (!box.isEmpty()) {
-                break;
-            }
-            for (const double rise : {-66., 66., -122., 122., -186., 186.}) {
-                if (tryRoute(direction, rise)) {
-                    break;
-                }
-            }
-        }
-        if (box.isEmpty() && entry["selected"].toBool()) {
-            box = {std::clamp(point.x() + 80., safe.left(), safe.right() - textWidth),
-                   std::clamp(point.y() - 78. - lineY, safe.top(), safe.bottom() - labelHeight), textWidth,
-                   labelHeight};
-        }
-        if (box.isEmpty()) {
-            continue;
-        }
-        placed.append(box.adjusted(-14, -12, 14, 12));
-        const bool right = box.center().x() >= point.x();
-        const double underline = box.y() + lineY;
-        const auto route = QString("M %1 %2 L %3 %4 L %5 %4")
-                               .arg(point.x())
-                               .arg(point.y())
-                               .arg(right ? box.left() : box.right())
-                               .arg(underline)
-                               .arg(right ? box.right() : box.left());
-        const auto titleInk = playing ? gold : (target ? preview : foreground);
-        const auto accent = target ? preview : titleInk;
-
-        save();
-        const double arrival = reduced ? 1. : std::clamp((lastTime - layout.firstSeen) / .12, 0., 1.);
-        alpha(overviewOpacity * std::clamp(edge / 45., 0., 1.) * arrival);
-        if (playing) {
-            op({"path", route, 5.0, goldGlow});
-            op({"ellipse", goldGlow, point.x() - 7.5, point.y() - 7.5, 15, 15});
-            if (!m_contentSink) {
-                blurText(first, box.x(), box.y() + 24, 22, "bold", 0, goldGlow, 5);
-                if (!second.isEmpty()) {
-                    blurText(second, box.x(), box.y() + 53, 22, "bold", 0, goldGlow, 5);
-                }
-            }
-        }
-        op({"path", route, target ? 2. : 1.25, accent});
-        op({"ellipse", accent, point.x() - 3.5, point.y() - 3.5, 7, 7});
-        const auto corner = dark ? QJsonArray{0.66, 0.69, 0.66, 1} : QJsonArray{1, 1, 1, 1};
-        const auto cornerInk = playing || target ? accent : corner;
-        fill(box.x() - 9, box.y() - 5, 23, 4, cornerInk);
-        fill(box.x() - 9, box.y() - 5, 4, 21, cornerInk);
-        const auto barWidth = std::max(58., m_glyphs->width(category, 11, "bold") + 14.);
-        fill(box.x(), box.y() + 2, barWidth, 18, accent);
-        text(category, box.x() + 6, box.y() + 4, 11, "bold", 0, reversed);
-        text(first, box.x(), box.y() + 24, 22, "bold", 0, titleInk);
-        if (!second.isEmpty()) {
-            text(second, box.x(), box.y() + 53, 22, "bold", 0, titleInk);
-        }
-        if (!detail.isEmpty()) {
-            text(fit(detail, 12, textWidth), box.x(), underline + 7, 12, "regular", 0, titleInk);
-        }
-        restore();
-    }
 }
 
 /** 用连续曲目索引驱动整行位移；快速反向选曲接续当前的位置和速度。 */

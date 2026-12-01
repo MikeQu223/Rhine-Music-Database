@@ -41,8 +41,11 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     emitFrame(elapsed);
     if (m_viewer->isOpen()) {
         frame.remove("archiveSpines");
-        frame.remove("archiveAnchors");
+        frame.remove("archiveHudLabels");
+        drawBuffers.remove(ArchiveHudDrawId);
         frame.remove("archiveOverview");
+        frame.remove("lightEmitter");
+        frame.remove("selectedEmission");
         drawBuffers.remove(ArchiveSpineDrawId);
         frame = m_viewer->frame(frame, m_appearance, drawBuffers);
     }
@@ -58,9 +61,18 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     // 把「详情淡入未收敛」也算作场景有变化，让所有依赖 scene.changed() 的判据
     // （reuse / workPending / m_sceneSleeping）自动保持工作，不另设定时器。
     const bool detailFading = m_mode == "detail" && frame.value("detail").toDouble() < 0.99;
-    const bool archiveMoving = archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
-                               (std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
-                                m_archiveRacksDropping || time - m_lastInteraction < 1.0);
+    const double targetColumnX = cellPosition(m_actor.cell).x + m_archiveLaneOffset * 5.2;
+    const double targetRailZ =
+        -2.17 - cellPosition(m_actor.cell).z - m_archiveRowOffset * 0.62 -
+        ArchiveOverviewRailShiftZ * m_archiveOverview;
+    const bool archiveColumnMoving =
+        std::abs(m_columnCamera.value - targetColumnX) > 0.002 || std::abs(m_columnCamera.velocity) > 0.002 ||
+        std::abs(m_rail.value - targetRailZ) > 0.002 || std::abs(m_rail.velocity) > 0.002;
+    const bool archiveMoving =
+        archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
+        (m_archiveOverviewTarget || std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
+         m_archiveRacksDropping || !m_archivePreviewLifts.isEmpty() || archiveColumnMoving ||
+         time - m_lastInteraction < 1.0);
     m_changed = detailFading || archiveMoving;
     return frame;
 }
@@ -202,7 +214,7 @@ void NativeScene::emitFrame(double time) {
         return QJsonArray{rounded(value.x), rounded(value.y), rounded(value.z)};
     };
     if (archiveLayout()) {
-        emitArchiveMetadata(archiveOverviewLanes(1));
+        emitArchiveMetadata(archiveOverviewLanes(3));
     }
     const auto cell = [](Cell value) { return QJsonObject{{"lane", value.lane}, {"row", value.row}}; };
     QJsonArray pulses;
@@ -241,9 +253,12 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
     QJsonArray titles;
     SceneDrawData spineBuffer;
     spineBuffer.matrices.reserve((m_drawnCells.size() + m_returning.size() + 1) * 64);
-    const auto project = m_projection * m_view;
-    QHash<int, QPointF> anchors;
+    QHash<int, Matrix> rackTransforms;
     const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity) {
+        // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
+        if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
+            rackTransforms.insert(cell.lane, matrix);
+        }
         const auto song = archiveSong(cell);
         if (song.isEmpty() || (!identity.isEmpty() && song["key"].toString() != identity)) {
             return;
@@ -254,18 +269,6 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
             spineBuffer.matrices.append(matrix.bytes());
             const auto stableCell = archiveStableCell(cell);
             spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
-        }
-        // 用镜头当前深度对应的 CD 顶边。镜头移动时锚点跟随同一张 CD，避免在相邻 CD 之间跳动。
-        if (cell.row != m_archivePreviewCell.row || !overviewLanes.contains(cell.lane)) {
-            return;
-        }
-        const auto world = matrix.point(m_appearance.boundsTopCenter);
-        if (m_view.point(world).z >= -5) {
-            return;
-        }
-        const auto point = project.point(world);
-        if (std::abs(point.x) <= 1 && std::abs(point.y) <= 1 && std::abs(point.z) <= 1) {
-            anchors.insert(cell.lane, {(point.x + 1) * m_width / 2, (1 - point.y) * m_height / 2});
         }
     };
     for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
@@ -296,32 +299,61 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         frame["archiveSpines"] = titles;
         drawBuffers.insert(ArchiveSpineDrawId, std::move(spineBuffer));
     }
-    QJsonArray callouts;
-    QSet<int> labelledColumns;
+    // 标识沿唱片顶面展开，贴近架位下沿（-X 唱片脊一侧）对齐，并沿 +Z 留足全名展开空间。
+    // 3D 架位整体沿 -Z 左移后，文字层按等量反向补偿，使文字屏幕位置不变、取出的唱片位于文字左方。
+    constexpr double height = 2.9;
+    constexpr double width = height * (2048. / 192.);
+    constexpr double bottomAlignX = -1.85;
+    const double anchorLeftZ = -5.8 + ArchiveOverviewRailShiftZ * m_archiveOverview;
+    const auto top = m_appearance.boundsTopCenter;
+    const Matrix local{{0, 0, width, 0, height, 0, 0, 0, 0, 1, 0, 0,
+                        top.x + bottomAlignX, top.y + .92, top.z + anchorLeftZ + width / 2., 1}};
+    const SceneMath::Frustum frustum(m_projection * m_view);
+    const double radius = std::hypot(width, height) / 2.;
     const int focusLane = m_archivePreviewCell.lane;
-    const int currentColumn = canonicalArchiveLane(m_archiveCell.lane);
-    auto orderedLanes = overviewLanes;
-    // 只有两个歌单时另一歌单可能在两侧重复，优先使用离中心更近的那一列。
-    std::stable_sort(orderedLanes.begin(), orderedLanes.end(),
-                     [focusLane](int a, int b) { return std::abs(a - focusLane) < std::abs(b - focusLane); });
-    for (const int lane : orderedLanes) {
+    QSet<int> labelledColumns;
+    QJsonArray labels;
+    SceneDrawData labelBuffer;
+    for (const int lane : overviewLanes) {
         const int logicalLane = canonicalArchiveLane(lane);
-        const auto point = anchors.constFind(lane);
+        const auto rack = rackTransforms.constFind(lane);
         const auto column = m_archiveColumns.constFind(logicalLane);
-        if (point == anchors.cend() || column == m_archiveColumns.cend() ||
+        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend() ||
             labelledColumns.contains(logicalLane)) {
             continue;
         }
+        const auto model = *rack * local;
+        if (!frustum.intersectsSphere(model.point({}), radius)) {
+            continue;
+        }
         labelledColumns.insert(logicalLane);
-        auto callout = column->metadata;
-        callout["position"] = logicalLane - 2;
-        callout["x"] = point->x();
-        callout["y"] = point->y();
-        callout["selected"] = lane == focusLane;
-        callout["preview"] = m_archiveOverviewTarget && lane == focusLane && logicalLane != currentColumn;
-        callout["total"] = callout["total"].toInt(int(column->songs.size()));
-        callouts.append(callout);
+        auto label = column->metadata;
+        label["position"] = logicalLane - 2;
+        label["selected"] = lane == focusLane;
+        labels.append(label);
+        labelBuffer.matrices.append(model.bytes());
+        labelBuffer.ids.append(quint32(archiveStableCell({lane, m_archivePreviewCell.row}).lane));
     }
-    frame["archiveAnchors"] = callouts;
+    if (!labels.isEmpty()) {
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveHudDrawId},
+                                 {"mesh", ArchiveHudMesh},
+                                 {"name", "Archive_HUD"},
+                                 {"count", labels.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthTest", false},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", m_archiveOverview},
+                                 {"order", 100}});
+        frame["draws"] = draws;
+        frame["archiveHudLabels"] = labels;
+        drawBuffers.insert(ArchiveHudDrawId, std::move(labelBuffer));
+    }
     frame["archiveOverview"] = m_archiveOverview;
+    if (m_archiveOverview > 0.001) {
+        frame["lightEmitter"] = Matrix::compose(m_overviewLightPosition, {0, 0, 0}).json();
+        frame["selectedEmission"] = m_overviewSelectedEmission;
+    }
 }

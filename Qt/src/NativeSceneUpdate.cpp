@@ -11,6 +11,7 @@ namespace {
 constexpr int ArchiveCoreRackCount = 5;
 constexpr int ArchiveOverviewRacksPerSide = 4;
 constexpr double ArchiveRackDropSeconds = 0.30;
+constexpr double ArchiveRackDropStaggerSeconds = 0.14;
 constexpr double ArchiveRackDropHeight = 4.2;
 
 double lerp(double from, double to, double amount) {
@@ -45,6 +46,9 @@ double NativeScene::field(double row, double lane) const {
 double NativeScene::hoverLift(Cell cell) const {
     return m_hoverLifts.value(archiveStableCell(cell).key());
 }
+double NativeScene::archivePreviewLift(Cell cell) const {
+    return m_archivePreviewLifts.value(archiveStableCell(cell).key()).value;
+}
 
 void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time) {
     m_archiveRackOffsets.clear();
@@ -78,7 +82,7 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
                         continue;
                     }
                     start = time;
-                    m_archiveNextRackDrop = time + ArchiveRackDropSeconds;
+                    m_archiveNextRackDrop = time + ArchiveRackDropStaggerSeconds;
                 }
             }
             drop = m_archiveRackDropStarts.insert(stableLane, start);
@@ -162,12 +166,17 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     const auto selectedLane = m_actor.cell.lane;
     const double previewLane = selectedLane + (archive ? m_archiveLaneOffset : 0);
     const double previewRow = selectedRow + (archive ? m_archiveRowOffset : 0);
+    const int previousPreviewLane = m_archivePreviewCell.lane;
     m_archivePreviewCell = m_actor.cell;
     if (archive) {
         if (m_archiveLaneOffset != 0) {
             m_archivePreviewCell.lane = nearestArchiveLane(previewLane);
         }
         m_archivePreviewCell.row = int(std::round(previewRow));
+        if (m_archiveOverviewTarget && !m_archiveLaneDirect &&
+            m_archivePreviewCell.lane != previousPreviewLane) {
+            pulse(m_archivePreviewCell);
+        }
         const int liftedLane = archiveStableCell(m_archivePreviewCell).lane;
         m_archiveLift.try_emplace(liftedLane, 0.);
         const auto liftBlend = m_reduced ? 1. : 1 - std::exp(-seconds * 12);
@@ -180,17 +189,47 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
                 ++it;
             }
         }
+        // 俯瞰切换行时，新旧预览唱片的取出与放回均使用与主唱片一致的弹簧曲线，避免瞬移。
+        const bool liftPreviewCell =
+            m_archivePreviewCell != m_actor.cell && archiveTrackIndex(m_archivePreviewCell) >= 0;
+        const QString previewLiftKey =
+            liftPreviewCell ? archiveStableCell(m_archivePreviewCell).key() : QString();
+        if (!previewLiftKey.isEmpty() && !m_archivePreviewLifts.contains(previewLiftKey)) {
+            m_archivePreviewLifts.insert(previewLiftKey, {});
+        }
+        for (auto it = m_archivePreviewLifts.begin(); it != m_archivePreviewLifts.end();) {
+            const double target = it.key() == previewLiftKey ? 0.70 : 0.;
+            if (m_reduced) {
+                it.value() = {target, 0.};
+            } else {
+                it.value().damp(target, 4.2, seconds);
+            }
+            if (target == 0. && std::abs(it.value().value) < 0.0005 &&
+                std::abs(it.value().velocity) < 0.0005) {
+                it = m_archivePreviewLifts.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    } else {
+        m_archivePreviewLifts.clear();
     }
     m_shoulder.damp(previewRow, m_reduced ? 35 : 5, seconds);
     m_laneFocus.damp(previewLane, m_reduced ? 35 : 4, seconds);
     if (!m_holding && !m_momentum) {
         const double targetX = chosen.x + (previewLane - selectedLane) * 5.2;
-        const double targetZ = cinema ? 0 : -2.17 - chosen.z - (previewRow - selectedRow) * 0.62;
-        if (archive && (m_reduced || m_archiveLaneOffset != 0 || m_archiveRowOffset != 0)) {
+        const double overviewShiftZ = archive ? -ArchiveOverviewRailShiftZ * m_archiveOverview : 0.;
+        const double targetZ =
+            cinema ? 0 : -2.17 - chosen.z - (previewRow - selectedRow) * 0.62 + overviewShiftZ;
+        if (archive && (m_reduced || m_archiveLaneDirect)) {
             m_columnCamera = {targetX, 0};
+        } else {
+            // 俯瞰切列与拖拽回弹沿用普通模式切列的临界阻尼曲线，保持速度衔接。
+            m_columnCamera.damp(targetX, m_reduced ? 35 : 3.7, seconds);
+        }
+        if (archive && (m_reduced || m_archiveRowOffset != 0)) {
             m_rail = {targetZ, 0};
         } else {
-            m_columnCamera.damp(targetX, m_reduced ? 35 : 3.7, seconds);
             m_rail.damp(targetZ, m_reduced ? 35 : 3.7, seconds);
         }
     }
@@ -222,10 +261,16 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     m_pulses.removeIf([time](const Pulse &pulse) { return time - pulse.time >= 3.2; });
     const bool aligningCopy = std::any_of(m_returning.cbegin(), m_returning.cend(),
                                           [](const Actor &actor) { return actor.returnY.has_value(); });
-    const bool idle = !archive && !cinema && !m_reduced && !m_energyIdle && m_targetReveal > 0 &&
-                      m_targetDetail == 0 && m_detail < 0.01 && !m_actor.returnY && !aligningCopy &&
-                      time - m_lastInteraction > 2.5;
-    m_idleGain = cinema ? 0 : lerp(m_idleGain, idle ? 1 : 0, 1 - std::exp(-seconds * (idle ? 0.8 : 4)));
+    // 普通模式保留休眠前的唱片呼吸，俯瞰模式持续呼吸并放大振幅与节奏，由引擎跳过自动休眠。
+    const bool overviewBreathing = archive && m_archiveOverviewTarget;
+    const bool idle = !cinema && !m_reduced && m_targetReveal > 0 && m_targetDetail == 0 &&
+                      m_detail < 0.01 && !m_actor.returnY && !aligningCopy &&
+                      (overviewBreathing || (!m_energyIdle && time - m_lastInteraction > 2.5));
+    const double idleRate = idle ? (overviewBreathing ? 2.2 : 0.8) : 4.0;
+    m_idleGain = cinema ? 0 : lerp(m_idleGain, idle ? 1 : 0, 1 - std::exp(-seconds * idleRate));
+    if (archive && !m_reduced) {
+        m_breathingPhase += seconds * lerp(1.0, 1.85, m_archiveOverview);
+    }
     m_pulseGain = lerp(m_pulseGain, m_targetDetail != 0 || m_actor.returnY || aligningCopy ? 0 : 1,
                        1 - std::exp(-seconds * 8));
     m_field.origin = m_origin;
@@ -234,6 +279,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     m_field.shoulder = m_shoulder.value;
     m_field.laneFocus = m_laneFocus.value;
     m_field.idleGain = m_idleGain;
+    m_field.breathingScale = archive ? lerp(1.0, 4.2, m_archiveOverview) : 1.0;
+    m_field.breathingTime = archive ? m_breathingPhase : -1.0;
     m_field.time = time;
     m_field.pulseGain = m_pulseGain;
     m_field.selectionWave = !m_reduced;
@@ -332,6 +379,41 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     for (auto &actor : m_returning) {
         actor.position.y += m_archiveRackOffsets.value(actor.cell.lane);
     }
+    if (archive && (m_archiveOverviewTarget || m_archiveOverview > 0.001)) {
+        if (!m_overviewLightInitialized) {
+            m_overviewLightLane = {double(m_actor.cell.lane), 0.};
+            m_overviewLightY = {m_actor.position.y, 0.};
+            m_overviewLightInitialized = true;
+        }
+        const double targetLightLane =
+            m_archiveOverviewTarget ? (m_archiveLaneDirect ? previewLane : double(m_archivePreviewCell.lane))
+                                    : double(m_actor.cell.lane);
+        const double targetLightY =
+            m_archivePreviewCell == m_actor.cell
+                ? m_actor.position.y
+                : (-4.6 + field(m_archivePreviewCell.row, m_archivePreviewCell.lane) +
+                   m_archiveRackOffsets.value(m_archivePreviewCell.lane) +
+                   archivePreviewLift(m_archivePreviewCell));
+        if (m_reduced) {
+            m_overviewLightLane = {targetLightLane, 0.};
+            m_overviewLightY = {targetLightY, 0.};
+        } else {
+            // 俯瞰切行时光学光源沿架位平滑过渡，不瞬移也不滞留在原歌单。
+            m_overviewLightLane.damp(targetLightLane, 3.7, seconds);
+            m_overviewLightY.damp(targetLightY, 4.2, seconds);
+        }
+        const Vector smoothLight{(m_overviewLightLane.value - 2) * 5.2 - trackX, m_overviewLightY.value,
+                                 (m_archivePreviewCell.row - 15.5) * 0.62 + entryZ + m_rail.value};
+        m_overviewLightPosition = m_actor.position.lerp(smoothLight, m_archiveOverview);
+        const double laneDistance = std::abs(m_overviewLightLane.value - double(m_actor.cell.lane));
+        m_overviewSelectedEmission = lerp(1.0, std::clamp(1.0 - laneDistance, 0.0, 1.0), m_archiveOverview);
+    } else {
+        m_overviewLightLane = {double(m_actor.cell.lane), 0.};
+        m_overviewLightY = {m_actor.position.y, 0.};
+        m_overviewLightPosition = m_actor.position;
+        m_overviewSelectedEmission = 1.0;
+        m_overviewLightInitialized = false;
+    }
     const SceneMath::Frustum coverage(m_projection * m_view);
     QByteArray visibleMatrices;
     QByteArray themes;
@@ -354,10 +436,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         }
         const Vector position{(cell.lane - 2) * 5.2 - trackX,
                               -4.6 + field(cell.row, cell.lane) + hoverLift(cell) +
-                                  m_archiveRackOffsets.value(cell.lane) +
-                                  (archive && cell == m_archivePreviewCell && archiveTrackIndex(cell) >= 0
-                                       ? 0.70
-                                       : 0.),
+                                  m_archiveRackOffsets.value(cell.lane) + archivePreviewLift(cell),
                               (cell.row - 15.5) * 0.62 + entryZ + m_rail.value};
         // 候选范围的视锥比颜色覆盖更宽，保留屏幕外的投影物体。
         if (!fixed && !intersectsCard(candidates, position)) {

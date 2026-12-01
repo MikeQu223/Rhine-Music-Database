@@ -143,11 +143,16 @@ QVector<MusicLibrary::ArchiveColumn> MusicLibrary::archiveColumns() const {
             if (subtitle.isEmpty() && count > 0) {
                 subtitle = QStringLiteral("%1 首").arg(count);
             }
+            int total = item["trackCount"].toInt(-1);
+            if (total < 0 && folder && entry->loaded && (entry->lane <= 0 || !hasMore[entry->lane])) {
+                total = int(std::max(folder->ids.size(), folder->songs.size()));
+            }
             result.append(ArchiveColumn{key, item["title"].toString(),
                                         key == SearchKey ? QStringLiteral("search") : item["kind"].toString(),
                                         subtitle, position, folder ? folder->index : 0,
                                         folder ? folder->orderedSongs() : QJsonArray{},
-                                        entry->loading || (directoryLoading && key == m_archiveKey)});
+                                        entry->loading || (directoryLoading && key == m_archiveKey),
+                                        total});
         }
     };
     for (int i = 0; i < m_archiveOrder.size(); ++i) {

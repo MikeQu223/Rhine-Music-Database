@@ -2089,12 +2089,15 @@ bool NativeHud::animating(double time) const {
                         time - m_lyricsCurve->start < m_lyricsCurve->duration;
     const bool trackList = trackListMode && frame["mode"] == "archive" && modal.isEmpty() &&
                            m_trackListCurve && time - m_trackListCurve->start < m_trackListCurve->duration;
+    const bool overviewList = m_archiveOverviewSelection && frame["mode"] == "archive" && modal.isEmpty() &&
+                              m_overviewListCurve &&
+                              time - m_overviewListCurve->start < m_overviewListCurve->duration;
     const bool adaptiveColors = m_lyricsColorStart >= 0 && time - m_lyricsColorStart < .34;
     // 播放键变形期间保持出帧，否则引擎休眠会让图标停在半变形状态。
     const bool playMorphing = m_playMorphStart >= 0 && time - m_playMorphStart < PlayMorphDuration;
     if (marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
-        !m_lyricsControlsMotion.finished() || lyrics || adaptiveColors || trackList || playMorphing ||
-        closing || time - m_resultStart < 0.5) {
+        !m_lyricsControlsMotion.finished() || lyrics || adaptiveColors || trackList || overviewList ||
+        playMorphing || closing || time - m_resultStart < 0.5) {
         return true;
     }
     return std::any_of(m_rolling.cbegin(), m_rolling.cend(),

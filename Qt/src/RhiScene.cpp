@@ -12,6 +12,7 @@
 #include "render/FrameGenerationHistory.h"
 #include "render/MetalTemporalResolve.h"
 #endif
+#include "render/ArchiveHudLabel.h"
 #include "render/CoverPrepBudget.h"
 #include "render/HotPathProbe.h"
 #include "render/MaterialSlotKey.h"
@@ -359,6 +360,12 @@ class Renderer {
         qint64 revision;
         QColor color;
     };
+    QRhiBuffer *archiveHudPlane = nullptr;
+    QRhiTexture *archiveHudAtlas = nullptr;
+    std::array<QJsonObject, 8> archiveHudTiles;
+    QVector<float> archiveHudSlots;
+    QJsonArray archiveHudContents;
+    float selectedEmission = 1.f;
     QRhiTexture *archiveSpineAtlas = nullptr;
     QHash<QString, int> archiveSpineIndices;
     QCache<QString, SpinePalette> archiveSpinePalettes{256};
@@ -894,6 +901,73 @@ class Renderer {
         placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
         uploadMipped(placeholderCover, placeholder);
     }
+    float instanceQuality(int drawId, int index, float quality) const {
+        if (drawId == ArchiveHudDrawId) {
+            return archiveHudSlots.value(index, -1.f);
+        }
+        if (drawId == ArchiveSpineDrawId) {
+            return archiveSpineSlots.value(index, -1.f);
+        }
+        return quality;
+    }
+
+    void updateArchiveHud(const QJsonArray &labels) {
+        if (labels == archiveHudContents) {
+            return;
+        }
+        archiveHudContents = labels;
+        archiveHudSlots.clear();
+        if (labels.isEmpty()) {
+            return;
+        }
+        if (!archiveHudAtlas) {
+            archiveHudAtlas = texture({ArchiveHudLabel::Width, ArchiveHudLabel::Height * 8},
+                                      QRhiTexture::RGBA8, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
+            constexpr float l = -.5f, r = .5f;
+            const float vertices[] = {
+                l,l,0, 0,0,1, 0,0, r,l,0, 0,0,1, 1,0, r,r,0, 0,0,1, 1,1,
+                l,l,0, 0,0,1, 0,0, r,r,0, 0,0,1, 1,1, l,r,0, 0,0,1, 0,1
+            };
+            archiveHudPlane = buffer(QByteArray(reinterpret_cast<const char *>(vertices), sizeof(vertices)),
+                                     QRhiBuffer::VertexBuffer);
+        }
+        // 保留仍可见的图块。滚动只上传进入视野或状态发生变化的歌单。
+        QJsonArray contents;
+        for (const auto &value : labels) {
+            auto row = value.toObject();
+            row.remove("selected");
+            contents.append(row);
+        }
+        bool dirty = false;
+        const auto tileCount = int(archiveHudTiles.size());
+        for (int i = 0; i < contents.size(); ++i) {
+            const auto row = contents.at(i).toObject();
+            auto tile = std::find(archiveHudTiles.begin(), archiveHudTiles.end(), row);
+            if (tile == archiveHudTiles.end()) {
+                tile = std::find_if(archiveHudTiles.begin(), archiveHudTiles.end(),
+                                    [&](const auto &cached) { return !contents.contains(cached); });
+                if (tile == archiveHudTiles.end()) {
+                    archiveHudSlots.append(-1.f);
+                    continue;
+                }
+                *tile = row;
+                const auto name = row["title"].toString();
+                auto pixels = ArchiveHudLabel::rasterize(name.isEmpty() ? QStringLiteral("未命名歌单") : name,
+                    row["total"].toInt(-1), row["position"].toInt(), row["kind"].toString(),
+                    row["playing"].toBool());
+                QRhiTextureSubresourceUploadDescription upload(pixels);
+                upload.setDestinationTopLeft({0, int(tile - archiveHudTiles.begin()) * ArchiveHudLabel::Height});
+                updates->uploadTexture(archiveHudAtlas, QRhiTextureUploadDescription({0, 0, upload}));
+                dirty = true;
+            }
+            const int selectedOffset = labels.at(i).toObject()["selected"].toBool() ? tileCount : 0;
+            archiveHudSlots.append(float(tile - archiveHudTiles.begin() + selectedOffset));
+        }
+        if (dirty) {
+            updates->generateMips(archiveHudAtlas);
+        }
+    }
+
     void initializeArchiveSpines() {
         if (archiveSpineAtlas) {
             return;
@@ -1617,17 +1691,24 @@ class Renderer {
         auto theme = drawsForTheme.isEmpty() ? 0.f : n(drawsForTheme.first().toObject(), "theme");
         QMatrix4x4 emitter;
         bool hasEmitter = false;
-        for (const auto &entry : f["draws"].toArray()) {
-            const auto draw = entry.toObject();
-            // 查看封面页的装配体部件不带"选中"标记，但同样是唱片壳，
-            // 只认 musicSelected 会让整页 lightPower 归零、光照全丢。
-            if (draw["name"] == "Frosted_Polymer" && !draw["shadowOnly"].toBool() &&
-                (draw["musicSelected"].toBool() || f["viewer"].toBool())) {
-                const auto bytes = matrixBytes(draw);
-                if (bytes.size() >= 64) {
-                    memcpy(emitter.data(), bytes.constData(), 64);
-                    hasEmitter = true;
-                    break;
+        selectedEmission = float(f.value("selectedEmission").toDouble(1.0));
+        const auto customEmitter = f["lightEmitter"].toArray();
+        if (!f["viewer"].toBool() && customEmitter.size() == 16) {
+            emitter = matrix(customEmitter);
+            hasEmitter = true;
+        } else {
+            for (const auto &entry : f["draws"].toArray()) {
+                const auto draw = entry.toObject();
+                // 查看封面页的装配体部件不带"选中"标记，但同样是唱片壳，
+                // 只认 musicSelected 会让整页 lightPower 归零、光照全丢。
+                if (draw["name"] == "Frosted_Polymer" && !draw["shadowOnly"].toBool() &&
+                    (draw["musicSelected"].toBool() || f["viewer"].toBool())) {
+                    const auto bytes = matrixBytes(draw);
+                    if (bytes.size() >= 64) {
+                        memcpy(emitter.data(), bytes.constData(), 64);
+                        hasEmitter = true;
+                        break;
+                    }
                 }
             }
         }
@@ -1651,7 +1732,7 @@ class Renderer {
                 // 查看封面页不再叠加原版像素，光照强度无需再压低，否则整页偏暗发平。
                 {lightPower, 1.f, 0.62f, 0.f},
                 {1.f, 0.72f, 0.38f, 1.f},
-                {normalAtlasRgba8 ? 1.f : 0.f, 0.f, 0.f, 0.f}};
+                {normalAtlasRgba8 ? 1.f : 0.f, n(f, "archiveOverview"), 0.f, 0.f}};
     }
     QVector3D dark(QString name) {
         static const QHash<QString, uint32_t> colors = {
@@ -1680,6 +1761,7 @@ class Renderer {
         float type = isCoverMesh(mesh)                                     ? 6
                      : mesh == -3 || mesh == -4                            ? 8
                      : mesh == -6 || mesh == -7                            ? 7
+                     : mesh == ArchiveHudMesh                              ? 11
                      : mesh == ArchiveSpineMesh                            ? 10
                      : d["label"].toBool()                                 ? 1
                      : name == "Frosted_Polymer" || name == "Optical_Film" ? 3
@@ -1707,7 +1789,7 @@ class Renderer {
                  type == 6 ? float(std::sin(n(d, "discAngle"))) : 0.f},
                 {type, n(d, "side"), n(d, "subdued"), d["floor"].toBool() ? 1.f : 0.f},
                 v4(darkColor, d["instanced"].toBool() ? 1.f : 0.f),
-                {d["musicSelected"].toBool() ? 1.f : 0.f, 0, 0, 0}};
+                {d["musicSelected"].toBool() ? selectedEmission : 0.f, 0, 0, 0}};
     }
     QList<QJsonObject> musicDraws(QJsonObject f) {
         // Optical_Film 是包在唱片外的一层光学薄膜，详情页与查看封面页靠它出玻璃反射；
@@ -2455,17 +2537,18 @@ class Renderer {
     }
     QRhiGraphicsPipeline *pipeline(QString kind, QRhiShaderResourceBindings *srb,
                                    QRhiRenderPassDescriptor *rp, bool back = false, bool doubleSided = false,
-                                   bool depthWrite = true, bool blend = false) {
+                                   bool depthWrite = true, bool blend = false, bool depthTest = true) {
         const bool geo = kind == "surface";
         // E05a：紧凑实例是另一条顶点接口，必须与普通管线分开缓存，否则会拿到旧布局的管线。
         const bool compact = geo && compactInstances;
-        auto key = kind + QString("/%1/%2/%3/%4/%5/%6")
+        auto key = kind + QString("/%1/%2/%3/%4/%5/%6/%7")
                               .arg(quintptr(rp))
                               .arg(back)
                               .arg(doubleSided)
                               .arg(depthWrite)
                               .arg(blend)
-                              .arg(compact);
+                              .arg(compact)
+                              .arg(depthTest);
         if (pipelines.contains(key)) {
             return pipelines[key];
         }
@@ -2515,7 +2598,7 @@ class Renderer {
 #endif
             layout.setAttributes(attributes.begin(), attributes.end());
             p->setVertexInputLayout(layout);
-            p->setDepthTest(true);
+            p->setDepthTest(depthTest);
             p->setDepthWrite(depthWrite);
             p->setDepthOp(QRhiGraphicsPipeline::LessOrEqual);
             p->setCullMode(back          ? QRhiGraphicsPipeline::Front
@@ -2698,7 +2781,7 @@ class Renderer {
             }
             // state.w 标记"被聚焦的主体"：详情页与查看封面页只有焦点唱片用玻璃壳与主光。
             // 判断依据是 draw 的 id 与当前曲目 key 对应的装配体 id 是否匹配。
-            const float level = drawId == ArchiveSpineDrawId ? archiveSpineSlots.value(i, -1.f) : quality;
+            const float level = instanceQuality(drawId, i, quality);
             value.state = {level, clarity, theme, hero ? 1.f : 0.f};
             if (motionTarget) {
                 const auto previous = metalHistory.previousMatrix(drawId, i, motionIds);
@@ -2785,8 +2868,7 @@ class Renderer {
             // 详情页背景卡与焦点卡一样是非实例化 draw，再按 musicSelected 收一次；
             // 查看封面页只有一张卡，viewer 打开时直接放行。
             const bool hero = isFocusedSceneCard(draw, detailMode, viewerMode);
-            const float quality =
-                drawId == ArchiveSpineDrawId ? archiveSpineSlots.value(i, -1.f) : n(draw, "quality");
+            const float quality = instanceQuality(drawId, i, n(draw, "quality"));
             value.state = {quality, n(draw, "clarity"), theme, hero ? 1.f : 0.f};
 #ifdef Q_OS_LINUX
             value.previousModel = PackedMatrix();
@@ -2920,6 +3002,8 @@ class Renderer {
                 vertices = caseLetteringSpine;
             } else if (mesh == ArchiveSpineMesh) {
                 vertices = archiveSpinePlane;
+            } else if (mesh == ArchiveHudMesh) {
+                vertices = archiveHudPlane;
             } else if (mesh >= 0 && meshes.contains(d["asset"].toString()) &&
                        mesh < meshes[d["asset"].toString()].parts.size()) {
                 auto m = meshes[d["asset"].toString()];
@@ -2952,6 +3036,8 @@ class Renderer {
                 label = letteringTextureSpine;
             } else if (mesh == ArchiveSpineMesh) {
                 label = archiveSpineAtlas;
+            } else if (mesh == ArchiveHudMesh) {
+                label = archiveHudAtlas;
             } else if (d["label"].toBool()) {
                 // B02：只有当前曲目可以回落到 labelTexture；归位卡片缺标签用白色占位，
                 // 不许借别人的文字，否则滚动时上一首的标题会跟着卡片飞。
@@ -3230,15 +3316,18 @@ class Renderer {
             }
             const bool hashed = draw.material.flags.x() == 2;
             const bool blend = hashed || data["transparent"].toBool();
-            const bool depthWrite = hashed || !blend || data["depthWrite"].toBool();
+            const bool depthTest = data["depthTest"].toBool(true);
+            const bool depthWrite = depthTest && (hashed || !blend || data["depthWrite"].toBool());
 #ifdef Q_OS_DARWIN
             const bool doubleSided = data["side"].toInt() == 2;
-            auto *pass = pipeline("surface", draw.bindings, color.rp, false, doubleSided, depthWrite, blend);
-            const auto stateKey = quint8(int(doubleSided) | (int(depthWrite) << 1) | (int(blend) << 2));
+            auto *pass =
+                pipeline("surface", draw.bindings, color.rp, false, doubleSided, depthWrite, blend, depthTest);
+            const auto stateKey = quint8(int(doubleSided) | (int(depthWrite) << 1) | (int(blend) << 2) |
+                                         (int(depthTest) << 3));
             items.append({&draw, pass, data["transparent"].toBool(), stateKey});
 #else
             auto *pass = pipeline("surface", draw.bindings, color.rp, false,
-                                  data["side"].toInt() == 2, depthWrite, blend);
+                                  data["side"].toInt() == 2, depthWrite, blend, depthTest);
             items.append({&draw, pass, data["transparent"].toBool()});
 #endif
         }
@@ -3652,6 +3741,7 @@ class Renderer {
         const auto mode = frame["mode"].toString();
         viewerMode = frame["viewer"].toBool();
         detailMode = mode == "detail" || mode == "boot" || viewerMode;
+        updateArchiveHud(frame["archiveHudLabels"].toArray());
         updateArchiveSpines(frame["archiveSpines"].toArray(), item, cover, musicTextures);
         auto draws = musicDraws(frame);
 #ifdef Q_OS_LINUX
