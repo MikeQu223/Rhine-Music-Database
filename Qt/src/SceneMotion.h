@@ -43,7 +43,7 @@ struct ArchiveField {
     double pulseGain = 1;
     bool selectionWave = true;
     QVector<FieldPulse> pulses;
-    double sample(double row, double lane) const;
+    double sample(double row, double lane, double overview = 0.) const;
 };
 
 class ThemeWave {

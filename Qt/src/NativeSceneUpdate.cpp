@@ -9,7 +9,6 @@
 
 namespace {
 constexpr int ArchiveCoreRackCount = 5;
-constexpr int ArchiveOverviewRacksPerSide = 4;
 constexpr double ArchiveRackDropSeconds = 0.30;
 constexpr double ArchiveRackDropStaggerSeconds = 0.14;
 constexpr double ArchiveRackDropHeight = 4.2;
@@ -32,7 +31,7 @@ double NativeScene::field(double row, double lane) const {
     if (found != m_fieldCache.cend()) {
         return *found;
     }
-    auto value = m_field.sample(row, lane) +
+    auto value = m_field.sample(row, lane, m_reduced ? double(m_archiveOverviewTarget) : m_archiveOverview) +
                  (archiveLayout() && !m_cinema ? m_archiveLift.value(int(lane) + m_origin.lane) : 0);
     if (m_cinema) {
         const auto cinematic =
@@ -89,7 +88,12 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
         }
         const double height = m_reduced ? 0. : ArchiveRackDropHeight *
                                                    (1 - SceneMotion::smooth((time - *drop) / ArchiveRackDropSeconds));
-        m_archiveRackOffsets.insert(lane, height);
+        // +X projects toward the top of the overview. The central rack stays at its normal
+        // height while the rows behind it step up, including across the looping seam.
+        const double cameraLane = m_columnCamera.value / 5.2 + 2.;
+        const double reach = ArchiveOverviewRacksPerSide;
+        const double step = std::clamp(lane - cameraLane, -reach, reach) * ArchiveOverviewRackStep * m_archiveOverview;
+        m_archiveRackOffsets.insert(lane, height + step);
         m_archiveRacksDropping |= height > 0.;
     }
 }
@@ -191,7 +195,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         }
         // 俯瞰切换行时，新旧预览唱片的取出与放回均使用与主唱片一致的弹簧曲线，避免瞬移。
         const bool liftPreviewCell =
-            m_archivePreviewCell != m_actor.cell && archiveTrackIndex(m_archivePreviewCell) >= 0;
+            (m_archivePreviewCell != m_actor.cell || !archiveActorInSlot(m_actor.cell.lane)) &&
+            archiveTrackIndex(m_archivePreviewCell) >= 0;
         const QString previewLiftKey =
             liftPreviewCell ? archiveStableCell(m_archivePreviewCell).key() : QString();
         if (!previewLiftKey.isEmpty() && !m_archivePreviewLifts.contains(previewLiftKey)) {
@@ -223,8 +228,19 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
             cinema ? 0 : -2.17 - chosen.z - (previewRow - selectedRow) * 0.62 + overviewShiftZ;
         if (archive && (m_reduced || m_archiveLaneDirect)) {
             m_columnCamera = {targetX, 0};
+        } else if (archive && m_archiveOverviewTarget) {
+            // Underdamped snap to the selected rack, integrated analytically for variable frame times.
+            constexpr double decay = 17.;
+            constexpr double frequency = 20.;
+            const double offset = m_columnCamera.value - targetX;
+            const double velocity = m_columnCamera.velocity;
+            const double envelope = std::exp(-decay * seconds);
+            const double sine = std::sin(frequency * seconds);
+            const double cosine = std::cos(frequency * seconds);
+            const double b = (velocity + decay * offset) / frequency;
+            m_columnCamera.value = targetX + envelope * (offset * cosine + b * sine);
+            m_columnCamera.velocity = envelope * (velocity * cosine - (frequency * offset + decay * b) * sine);
         } else {
-            // 俯瞰切列与拖拽回弹沿用普通模式切列的临界阻尼曲线，保持速度衔接。
             m_columnCamera.damp(targetX, m_reduced ? 35 : 3.7, seconds);
         }
         if (archive && (m_reduced || m_archiveRowOffset != 0)) {
@@ -365,7 +381,11 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
                         cinema ? 0 : m_rotation, 0};
     updateCamera(seconds, cinema);
     const bool fixed = cinema.has_value() || !m_looping;
-    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide);
+    // Keep visible racks under their labels throughout the camera's return from a distant column.
+    const int rackCenter = !m_archiveOverviewTarget && m_archiveOverview > .01
+                               ? nearestArchiveLane(m_columnCamera.value / 5.2 + 2.)
+                               : m_archivePreviewCell.lane;
+    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide, rackCenter);
     if (fixed) {
         m_cells.clear();
         for (int index = 0; index < 160; ++index) {
@@ -426,12 +446,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     candidateProjection.values[0] /= 1.18;
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
-    const bool activeCard = !archive || !archiveSong(m_actor.cell).isEmpty();
+    const bool activeCard = !archive || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty());
     for (const auto cell : m_cells) {
         if ((!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(cell.lane)) ||
-            (archive && !m_archiveColumns.contains(canonicalArchiveLane(cell.lane))) ||
+            (archive && (m_archiveLaneOrder.isEmpty() || !m_archiveColumns.contains(displayArchiveLane(cell.lane)))) ||
             (activeCard && cell == m_actor.cell) || std::any_of(m_returning.cbegin(), m_returning.cend(),
-                        [cell](const Actor &actor) { return actor.cell == cell; })) {
+                        [this, cell](const Actor &actor) { return actor.cell == cell && archiveActorInSlot(cell.lane); })) {
             continue;
         }
         const Vector position{(cell.lane - 2) * 5.2 - trackX,

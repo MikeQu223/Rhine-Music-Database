@@ -1116,7 +1116,7 @@ bool checkDesktopArchiveScene(const QString &root) {
     const auto labels = frame["archiveHudLabels"].toArray();
     const auto surfaces = scene.drawBuffers.value(ArchiveHudDrawId);
     const auto rackInstances = scene.drawBuffers.value(ArchiveSpineDrawId);
-    if (labels.size() != 2 || surfaces.matrices.size() != labels.size() * 64 ||
+    if (labels.size() <= 2 || surfaces.matrices.size() != labels.size() * 64 ||
         surfaces.ids.size() != labels.size()) {
         return false;
     }
@@ -1131,7 +1131,8 @@ bool checkDesktopArchiveScene(const QString &root) {
         const auto label = labels.at(i).toObject();
         const int rack = rackInstances.ids.indexOf((surfaces.ids.at(i) << 16) | 12);
         if (rack < 0 || label.contains("x") || label.contains("y") ||
-            label["selected"].toBool() != (label["key"] == "rack-a")) {
+            label["selected"].toBool() != (surfaces.ids.at(i) == 2u) ||
+            (label["key"] == "rack-a") != (surfaces.ids.at(i) % 2u == 0u)) {
             return false;
         }
         const auto local = matrixAt(rackInstances.matrices, rack).inverse() * matrixAt(surfaces.matrices, i);
@@ -1156,6 +1157,54 @@ bool checkDesktopArchiveScene(const QString &root) {
     if (!highlighted || frame["archiveOverview"].toDouble() < .9) {
         return false;
     }
+    scene.setArchiveOverviewPositions(QSet<int>{1});
+    const auto single = scene.sample(1.065)["archiveHudLabels"].toArray();
+    if (single.size() < 2 || !std::all_of(single.cbegin(), single.cend(), [](const auto &entry) {
+            return entry.toObject()["position"].toInt(-1) == 1;
+        })) {
+        qCritical() << "Filtered archive should show only its matching rack";
+        return false;
+    }
+    // Three widely separated source rows must occupy adjacent slots, retaining the source IDs on their tags.
+    NativeScene compact(root);
+    compact.resize(1920, 1080);
+    compact.setMode("archive");
+    compact.reduced(true);
+    QJsonArray sparse;
+    for (int position : {0, 4, 8, 12}) {
+        sparse.append(QJsonObject{{"position", position}, {"key", QString::number(position)}, {"songs", tracks}});
+    }
+    compact.setArchiveColumns(sparse, 4, 0);
+    compact.setArchiveOverviewPositions(QSet<int>{0, 8, 12}, 1);
+    compact.setArchiveGesture(true);
+    const auto packed = compact.sample(1.1)["archiveHudLabels"].toArray();
+    const auto tags = compact.drawBuffers.value(ArchiveHudDrawId);
+    const auto spinesBySlot = compact.drawBuffers.value(ArchiveSpineDrawId);
+    double lastHeight = 0.;
+    for (int i = -1; i <= 1; ++i) {
+        const int slot = (2 - 4) + i;
+        const int tag = tags.ids.indexOf(quint32(slot));
+        const int spine = spinesBySlot.ids.indexOf((quint32(quint16(slot)) << 16) | 13u);
+        const int expectedSource = i == -1 ? 12 : (i == 0 ? 8 : 0);
+        if (tag < 0 || spine < 0 || packed.at(tag).toObject()["position"].toInt(-1) != expectedSource) {
+            qCritical() << "Filtered racks left an empty slot or lost their source ID" << slot;
+            return false;
+        }
+        const double height = matrixAt(spinesBySlot.matrices, spine).point({}).y;
+        if (i > -1 && height <= lastHeight) {
+            qCritical() << "Upper rack did not expose its spine above the preceding rack" << slot << lastHeight << height;
+            return false;
+        }
+        lastHeight = height;
+    }
+    scene.setArchiveOverviewPositions(QSet<int>{});
+    const auto empty = scene.sample(1.075);
+    if (!empty["archiveHudLabels"].toArray().isEmpty() || !empty["archiveSpines"].toArray().isEmpty() ||
+        !empty["archiveIndexItems"].toArray().isEmpty()) {
+        qCritical() << "Empty filter retained a rack or index";
+        return false;
+    }
+    scene.setArchiveOverviewPositions(std::nullopt);
     scene.setArchiveGesture(false);
     columns.append(QJsonObject{{"position", 4}, {"key", "archive:search"}, {"title", "Search"},
                                {"songs", tracks}, {"selected", 9}});
@@ -1284,9 +1333,9 @@ bool checkDesktopArchiveScene(const QString &root) {
         const auto badge = matrixAt(indexSurfaces.matrices, i);
         const auto badgeClip = screenMatrix.point(badge.point({}));
         const double badgeScreenY = (1. - badgeClip.y) * 540.;
-        if (item["position"].toInt(-1) == 0) {
+        if (item["selected"].toBool()) {
             pos0ScreenY = badgeScreenY;
-        } else if (item["position"].toInt(-1) == 1) {
+        } else if (item["position"].toInt(-1) == 1 && badgeScreenY >= 0. && badgeScreenY <= 1080.) {
             pos1ScreenY = badgeScreenY;
         }
         if (item["selected"].toBool()) {
@@ -1300,7 +1349,7 @@ bool checkDesktopArchiveScene(const QString &root) {
             }
             const double pickX = (badgeClip.x + 1.) * 960.;
             const auto picked = scene.archiveIndexPick(pickX, badgeScreenY);
-            indexPickMatched = picked.has_value() && *picked == item["position"].toInt(-1);
+            indexPickMatched = picked.has_value() && picked->position == item["position"].toInt(-1);
         }
     }
     const bool railExtendsOffscreen = railMaxClipY > 1.0 && railMinClipY < -1.0;
@@ -1315,7 +1364,7 @@ bool checkDesktopArchiveScene(const QString &root) {
             const double titleX = (titleClip.x + 1.) * 960.;
             const double titleY = (1. - titleClip.y) * 540.;
             const auto picked = scene.archiveIndexPick(titleX, titleY);
-            titlePickMatched = picked.has_value() && *picked == obj["position"].toInt(-1);
+            titlePickMatched = picked.has_value() && picked->position == obj["position"].toInt(-1);
             if (titlePickMatched) {
                 break;
             }
@@ -3437,7 +3486,8 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.setArchiveOverviewSelection(music.archiveColumnPosition());
     hud.draw(zoom, 1920, 55.2);
     if (!translated || hasText("Tab") || hasText("选择歌单") || hasAction(hud.hits, "settings") ||
-        !hasText("俯瞰模式") || !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
+        !hasText("选择专辑") || !hasAction(hud.hits, "archive:overview:albums") ||
+        !hasAction(hud.hits, "archive:overview:playlists") || !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
         !hasAction(hud.hits, "archive:overview:confirm") || hasAction(hud.hits, "archive:overview:panel") ||
         hasAction(hud.hits, "archive:overview:select:" + QString::number(music.archiveColumnPosition()))) {
         qCritical() << "Archive HUD did not remove the 2D right-hand index list or keep overview actions";

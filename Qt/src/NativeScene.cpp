@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 int wrap(int value, int count) {
@@ -191,7 +192,7 @@ void NativeScene::setMode(QString mode) {
     }
     if (archiveLayout() && (m_mode != "detail" || m_actor.cell != m_archiveCell)) {
         m_actor.cell = m_archiveCell;
-        m_actor.musicKey = archiveSong(m_archiveCell)["key"].toString();
+        m_actor.musicKey = archiveSong(m_archiveCell, true)["key"].toString();
     }
     m_hover.reset();
     if (mode == "detail") {
@@ -341,10 +342,9 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     if (m_archiveEnabled && m_archiveCell == Cell{lane, row} && m_archiveColumns == next) {
         return;
     }
-    const auto priorKey = archiveSong(m_archiveCell)["key"].toString();
+    const auto priorKey = archiveSong(m_archiveCell, true)["key"].toString();
     m_archiveColumns = std::move(next);
-    m_archiveLaneOrder = m_archiveColumns.keys();
-    std::sort(m_archiveLaneOrder.begin(), m_archiveLaneOrder.end());
+    rebuildArchiveLaneOrder();
     m_archiveFirstLane = firstLane;
     m_archiveLanePeriod = period;
     m_archiveEnabled = true;
@@ -367,13 +367,13 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
                 m_columnCamera = {cellPosition(m_archiveCell).x, 0};
             }
         }
-        const auto songKey = archiveSong(m_archiveCell)["key"].toString();
+        const auto songKey = archiveSong(m_archiveCell, true)["key"].toString();
         if (priorKey != songKey) {
             m_decryption.select();
         }
         m_actor.musicKey = songKey;
         m_returning.removeIf([this](const Actor &actor) {
-            const auto key = archiveSong(actor.cell)["key"].toString();
+            const auto key = archiveSong(actor.cell, true)["key"].toString();
             return key.isEmpty() || key != actor.musicKey;
         });
     } else if (decorativeArchive() && wasArchiveLayout) {
@@ -461,11 +461,46 @@ int NativeScene::canonicalArchiveLane(int lane) const {
     return m_archiveFirstLane + wrap(lane + m_origin.lane - m_archiveFirstLane, m_archiveLanePeriod);
 }
 
+int NativeScene::displayArchiveLane(int lane) const {
+    if (!m_archiveOverviewPositions || m_archiveLaneOrder.isEmpty()) {
+        return canonicalArchiveLane(lane);
+    }
+    // Slot zero belongs to the first surviving collection. Source keys run in reverse lane order.
+    const int index = wrap(m_archiveCell.lane + m_archiveFilterAnchor - lane, int(m_archiveLaneOrder.size()));
+    return m_archiveLaneOrder.at(m_archiveLaneOrder.size() - 1 - index);
+}
+
+bool NativeScene::archiveActorInSlot(int lane) const {
+    return !m_archiveOverviewPositions ||
+           (!m_archiveLaneOrder.isEmpty() && displayArchiveLane(lane) == canonicalArchiveLane(lane));
+}
+
+void NativeScene::rebuildArchiveLaneOrder() {
+    m_archiveLaneOrder = m_archiveColumns.keys();
+    if (m_archiveOverviewPositions) {
+        m_archiveLaneOrder.removeIf([this](int key) { return !m_archiveOverviewPositions->contains(2 - key); });
+    }
+    std::sort(m_archiveLaneOrder.begin(), m_archiveLaneOrder.end());
+}
+
+void NativeScene::setArchiveOverviewPositions(std::optional<QSet<int>> positions, int anchorIndex) {
+    if (m_archiveOverviewPositions == positions && m_archiveFilterAnchor == anchorIndex) { return; }
+    m_archiveFilterAnchor = anchorIndex;
+    m_archiveRackDropStarts.clear();
+    m_archivePreviewLifts.clear();
+    m_archiveOverviewPositions = std::move(positions);
+    rebuildArchiveLaneOrder();
+    m_archiveIndexHits.clear();
+    m_archiveIndexHover.reset();
+    m_changed = true;
+}
+
 int NativeScene::nearestArchiveLane(double lane) const {
+    if (m_archiveOverviewPositions) { return qRound(lane); }
     int result = m_archiveCell.lane;
-    double nearest = std::abs(lane - result);
-    for (auto it = m_archiveColumns.cbegin(); it != m_archiveColumns.cend(); ++it) {
-        const int copy = nearestCopy(it.key() - m_origin.lane, lane, m_archiveLanePeriod);
+    double nearest = std::numeric_limits<double>::infinity();
+    for (int key : m_archiveLaneOrder) {
+        const int copy = nearestCopy(key - m_origin.lane, lane, m_archiveLanePeriod);
         const double distance = std::abs(lane - copy);
         if (distance < nearest ||
             (distance == nearest && (lane > m_archiveCell.lane ? copy > result : copy < result))) {
@@ -481,7 +516,8 @@ QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide, std::optional<i
         return {};
     }
     const int preview = centerLane.value_or(m_archivePreviewCell.lane);
-    const int canonical = canonicalArchiveLane(preview);
+    if (m_archiveOverviewPositions && m_archiveLaneOrder.isEmpty()) { return {}; }
+    const int canonical = displayArchiveLane(preview);
     const int count = int(m_archiveLaneOrder.size());
     const auto focused = std::lower_bound(m_archiveLaneOrder.cbegin(), m_archiveLaneOrder.cend(), canonical);
     if (focused == m_archiveLaneOrder.cend() || *focused != canonical) {
@@ -489,6 +525,7 @@ QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide, std::optional<i
     }
     const int center = int(focused - m_archiveLaneOrder.cbegin());
     const auto physicalLane = [&](int index) {
+        if (m_archiveOverviewPositions) { return preview + index - center; }
         const int wrapped = wrap(index, count);
         return preview + m_archiveLaneOrder.at(wrapped) - canonical + (index - wrapped) / count * m_archiveLanePeriod;
     };
@@ -502,14 +539,16 @@ QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide, std::optional<i
 }
 
 int NativeScene::archiveTrackIndex(Cell cell) const {
-    const auto column = m_archiveColumns.constFind(canonicalArchiveLane(cell.lane));
+    if (m_archiveLaneOrder.isEmpty()) { return -1; }
+    const auto column = m_archiveColumns.constFind(displayArchiveLane(cell.lane));
     return column == m_archiveColumns.cend() || column->songs.isEmpty()
                ? -1
                : wrap(cell.row - column->firstRow, int(column->songs.size()));
 }
 
-QJsonObject NativeScene::archiveSong(Cell cell) const {
-    const auto column = m_archiveColumns.constFind(canonicalArchiveLane(cell.lane));
+QJsonObject NativeScene::archiveSong(Cell cell, bool sourceLane) const {
+    if (!sourceLane && m_archiveLaneOrder.isEmpty()) { return {}; }
+    const auto column = m_archiveColumns.constFind(sourceLane ? canonicalArchiveLane(cell.lane) : displayArchiveLane(cell.lane));
     if (column == m_archiveColumns.cend() || column->songs.isEmpty()) {
         return {};
     }
@@ -566,7 +605,7 @@ std::optional<QPoint> NativeScene::archivePick(double x, double y) {
     if (track < 0) {
         return std::nullopt;
     }
-    return QPoint(2 - canonicalArchiveLane(cell->lane), track);
+    return QPoint(2 - displayArchiveLane(cell->lane), track);
 }
 
 void NativeScene::freeze(std::optional<double> time) {

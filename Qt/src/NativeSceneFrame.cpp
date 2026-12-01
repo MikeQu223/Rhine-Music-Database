@@ -196,11 +196,11 @@ void NativeScene::emitFrame(double time) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    if (!archiveLayout() || !archiveSong(m_actor.cell).isEmpty()) {
+    if (!archiveLayout() || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty())) {
         add(m_actor, true);
     }
     for (const auto &actor : m_returning) {
-        add(actor, false);
+        if (archiveActorInSlot(actor.cell.lane)) { add(actor, false); }
     }
     frame["culledCards"] = culled;
     frame["shadowCards"] = shadowOnly;
@@ -300,7 +300,8 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         append(m_drawnCells[i], m_drawnMatrices[i], {}, true);
     }
     const auto appendActor = [&](const Actor &actor) {
-        if (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane)) {
+        if (archiveActorInSlot(actor.cell.lane) &&
+            (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
             append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey,
                    visibleActors.contains(&actor));
         }
@@ -363,7 +364,6 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     const SceneMath::Frustum frustum(m_projection * m_view);
     const double radius = std::hypot(width, height) / 2.;
     const int focusLane = m_archivePreviewCell.lane;
-    QSet<int> labelledColumns;
     QJsonArray labels;
     SceneDrawData labelBuffer;
     struct IndexBadge {
@@ -377,18 +377,16 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     QVector<IndexBadge> badges;
     m_archiveIndexHits.clear();
     for (const int lane : overviewLanes) {
-        const int logicalLane = canonicalArchiveLane(lane);
+        const int logicalLane = displayArchiveLane(lane);
         const auto rack = rackTransforms.constFind(lane);
         const auto column = m_archiveColumns.constFind(logicalLane);
-        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend() ||
-            labelledColumns.contains(logicalLane)) {
+        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend()) {
             continue;
         }
         const auto model = *rack * local;
         if (!frustum.intersectsSphere(model.point({}), radius)) {
             continue;
         }
-        labelledColumns.insert(logicalLane);
         const int stableLane = archiveStableCell({lane, m_archivePreviewCell.row}).lane;
         const int position = 2 - logicalLane;
         const float fade = edgeFade(lane);

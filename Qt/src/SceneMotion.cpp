@@ -123,11 +123,11 @@ void Spring::damp(double target, double rate, double seconds) {
 QString Cell::key() const {
     return QString::number(lane) + ":" + QString::number(row);
 }
-double ArchiveField::sample(double row, double lane) const {
+double ArchiveField::sample(double row, double lane, double overview) const {
     const auto globalRow = row + origin.row;
     const auto globalLane = lane + origin.lane;
     const auto height = archiveWave(globalRow, globalLane, scanTime) * scanBlend;
-    const auto strength = 0.25 + 0.75 * bell(lane - laneFocus, 0.55);
+    const auto strength = std::lerp(0.25 + 0.75 * bell(lane - laneFocus, 0.55), 1., overview);
     const double waveTime = breathingTime >= 0 ? breathingTime : time;
     const auto breathing =
         (0.075 * std::sin(waveTime * 3.14159265358979323846 * 2 / 8 + globalRow * 0.3 - globalLane * 0.45) +

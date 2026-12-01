@@ -791,9 +791,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     }
     if (frame["mode"] == "archive" && modal.isEmpty() && !frame["viewer"].toBool() && !lyricsMode &&
         !commentsMode &&
-        (!m_archiveGestureHint.isEmpty() ||
-         (!reduced && !m_archiveOverviewSelection && !m_lastOverviewHint.isEmpty() &&
-          frame["archiveOverview"].toDouble() > 0.01))) {
+        !m_archiveOverviewSelection && !m_archiveGestureHint.isEmpty()) {
         archiveGestureHint(width);
     }
     if (frame["mode"] == "boot") {
@@ -1018,29 +1016,16 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
 }
 
 void NativeHud::archiveGestureHint(double width) {
-    const bool exitingOverview = !m_archiveOverviewSelection && m_archiveGestureHint.isEmpty();
-    const QString &hintText = exitingOverview ? m_lastOverviewHint : m_archiveGestureHint;
-    const double zoom = frame["archiveOverview"].toDouble();
-    const double progress = std::clamp(zoom / .74, 0., 1.);
-    const double ease = progress * progress * (3. - 2. * progress);
-    const double hintOpacity = exitingOverview ? ease : 1.;
-    if (hintText.isEmpty() || hintOpacity <= 0.001) {
-        return;
-    }
-    const double ringProgress = exitingOverview ? 1. : m_archiveGestureProgress;
-    const bool overviewAnchor = m_archiveOverviewSelection || exitingOverview;
+    const auto &hintText = m_archiveGestureHint;
+    const double ringProgress = m_archiveGestureProgress;
     constexpr double full = 6.283185307179586;
     constexpr double radius = 11.;
     constexpr double size = 17.;
     constexpr double y = 63.;
     const auto labelWidth = m_glyphs->width(hintText, size, "medium");
-    const double cx = overviewAnchor ? width - 59. - labelWidth - radius - 12.
-                                     : (width - labelWidth - 2 * radius - 12.) / 2 + radius;
+    const double cx = (width - labelWidth - 2 * radius - 12.) / 2 + radius;
     const auto color = ink();
     save();
-    if (hintOpacity < .999) {
-        alpha(hintOpacity);
-    }
     save();
     translate(cx, y);
     auto track = color;
@@ -1275,6 +1260,10 @@ void NativeHud::archive(double width) {
             }
         });
         archiveChrome(-42, 64, [&] {
+            if (desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
+                !trackListMode && modal.isEmpty()) {
+                archiveShortcutGuide();
+            }
             text("TRACK / SELECT", 60, 865, 11);
             const auto number = MusicData::pad(music.libraryIndex() + 1);
             const auto numberSize =
@@ -1334,6 +1323,44 @@ void NativeHud::archive(double width) {
          nav, 850, 12);
 }
 
+void NativeHud::archiveShortcutGuide() {
+    const double scale = textScale();
+    const double rowHeight = 32. * scale;
+    const double keyHeight = 23. * scale;
+    const double keyX = 60. + m_glyphs->width("切换歌单 / 专辑", 15., "demibold") + 18.;
+    const auto color = ink();
+    const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
+    const auto row = [&](int index, const QString &label, const QStringList &keys) {
+        const double cy = 827. - (3 - index) * rowHeight;
+        const double top = cy - keyHeight / 2.;
+        double x = keyX;
+        for (const auto &key : keys) {
+            const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
+            fill(x, top, width, keyHeight, backing);
+            op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
+            centeredText(key, x + width / 2., cy, 14., "demibold", true);
+            x += width + 4.;
+        }
+        if (keys.isEmpty()) {
+            save();
+            translate(keyX, top);
+            op({"path", "M 3 9 Q 3 1 11 1 Q 19 1 19 9 L 19 16 Q 19 23 11 23 Q 3 23 3 16 Z", 1.4, color});
+            op({"fill-path", "M 4 10 L 4 8 Q 4 2 10 2 L 10 10 Z", color});
+            restore();
+        }
+        fill(55., top, keyX - 62., keyHeight, backing);
+        centeredText(label, 60., cy, 15., "demibold");
+    };
+    row(0, "上下选曲", {"↑", "↓"});
+    row(1, "切换歌单 / 专辑", {"←", "→"});
+#ifdef Q_OS_MACOS
+    row(2, "前后跳 8 首", {"Option", "↑ / ↓"});
+#else
+    row(2, "前后跳 8 首", {"PgUp", "PgDn"});
+#endif
+    row(3, "点击唱片切歌", {});
+}
+
 /** Tab 按钮 */
 void NativeHud::archiveTabButton(double width) {
     const auto x = width - 340;
@@ -1384,10 +1411,30 @@ void NativeHud::archiveOverviewHeader(double width) {
     const auto oldHits = hits.size();
     save();
     alpha(opacity);
-    aligned(QStringLiteral("俯瞰模式"), 59, top, 44, "bold");
+    aligned(QStringLiteral("选择专辑"), 59, top, 44, "bold");
     aligned(QStringLiteral("RHINE LAB / MUSIC DATABASE"), 59, 173, 14, "demibold", 1);
     control(QStringLiteral("← 返回"), 59, 211, 200, "archive:overview:cancel");
-    control(QStringLiteral("确认 →"), right - 138., 873., 128., "archive:overview:confirm", true);
+    const auto filter = [&](double x, const QString &label, const QString &action, bool checked) {
+        save();
+        translate(x, top);
+        const auto color = ink();
+        op({"path", "M 0 0 L 108 0 L 108 44 L 0 44 Z", 1.4, color});
+        centeredText(label, 14., 22., 17., "demibold");
+        if (checked) {
+            op({"fill-path", "M 78 0 L 108 0 L 108 30 Z", color});
+            op({"path", "M 91 8 L 96 13 L 103 4", 2.5,
+                dark ? QJsonArray{.09,.1,.1,1} : QJsonArray{1,1,1,1}});
+        }
+        restore();
+        hit(x, top, 108., 44., action, label + (checked ? QStringLiteral("，已选中") : QStringLiteral("，未选中")));
+    };
+    filter(right - 228., QStringLiteral("歌单"), "archive:overview:playlists", m_filterPlaylists);
+    filter(right - 108., QStringLiteral("专辑"), "archive:overview:albums", m_filterAlbums);
+    if (m_archiveOverviewSelection.value_or(0) >= 0) {
+        control(QStringLiteral("确认 →"), right - 138., 873., 128., "archive:overview:confirm", true);
+    } else {
+        aligned(QStringLiteral("没有符合条件的收藏"), 59, 330, 20, "regular");
+    }
     restore();
     if (!m_archiveOverviewSelection) {
         while (hits.size() > oldHits) {

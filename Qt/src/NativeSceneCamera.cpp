@@ -100,6 +100,8 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         -2.17 + m_appearance.boundsTopCenter.z};
     cameraAim = cameraAim.lerp(overviewAim, m_archiveOverview);
     viewSpan *= lerp(1, 2.6, m_archiveOverview);
+    // Frame the upper and lower tiers, including the edge where labels fade out.
+    viewSpan += 2. * ArchiveOverviewRacksPerSide * ArchiveOverviewRackStep * up.y * m_archiveOverview;
     auto position = cameraAim + direction * distance;
     if (!cinema && !m_reduced) {
         // 详情停稳后消除鼠标视差，确保竖屏正视角不会随指针再次倾斜。
@@ -153,6 +155,14 @@ QPointF NativeScene::archiveColumnAxis() const {
     return QPointF::dotProduct(axis, across) < 0 ? -axis : axis;
 }
 
+double NativeScene::archiveColumnPitch() const {
+    const auto projected = m_projection * m_view;
+    const Vector halfPitch{2.6, ArchiveOverviewRackStep * m_archiveOverview / 2., 0};
+    const auto delta = projected.point(m_aim + halfPitch) - projected.point(m_aim - halfPitch);
+    const QPointF screenDelta(delta.x * m_width / 2., -delta.y * m_height / 2.);
+    return std::max(1., std::abs(QPointF::dotProduct(screenDelta, archiveColumnAxis())));
+}
+
 QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double trackZ,
                                                    const QVector<int> &lanes) const {
     auto projection =
@@ -175,8 +185,9 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
         minimum = {std::min(minimum.x, point.x), std::min(minimum.y, point.y), std::min(minimum.z, point.z)};
         maximum = {std::max(maximum.x, point.x), std::max(maximum.y, point.y), std::max(maximum.z, point.z)};
     };
+    const double yExtent = 6.5 + ArchiveOverviewRacksPerSide * ArchiveOverviewRackStep * m_archiveOverview;
     for (const auto vertex : vertices) {
-        if (vertex.y >= -6.5 && vertex.y <= 6.5) {
+        if (vertex.y >= -yExtent && vertex.y <= yExtent) {
             include(vertex);
         }
     }
@@ -189,7 +200,7 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
         if (std::abs(dy) < 1e-9) {
             continue;
         }
-        for (const auto height : {-6.5, 6.5}) {
+        for (const auto height : {-yExtent, yExtent}) {
             const auto amount = (height - start.y) / dy;
             if (amount >= 0 && amount <= 1) {
                 include(start.lerp(end, amount));
@@ -211,7 +222,7 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
         for (int row = minRow; row <= maxRow; ++row) {
             const auto x = (lane - 2) * 5.2 - trackX;
             const auto z = (row - 15.5) * 0.62 + trackZ;
-            if (frustum.intersects({x - 2.8, -6.5, z - 1.2}, {x + 2.8, 6.5, z + 1.2})) {
+            if (frustum.intersects({x - 2.8, -yExtent, z - 1.2}, {x + 2.8, yExtent, z + 1.2})) {
                 result.append({lane, row});
             }
         }

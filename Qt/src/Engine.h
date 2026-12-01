@@ -325,9 +325,7 @@ class Engine : public QObject {
         int track;
         int target;
         QPointF lastDragPoint = origin;
-        qint64 lastDragMs = started;
-        double dragBudget = 1.0;
-        double overviewIndex = 0;
+        double overviewLane = 0;
         bool moving = false;
         bool horizontal = false;
         bool enteredInOverview = false;
@@ -339,14 +337,17 @@ class Engine : public QObject {
             bool operator==(const Column &) const = default;
         };
         QVector<Column> columns;
-        int anchor = 0;
+        int basePosition = 0;
+        int period = 1;
+        int compactOrigin = 0;
+        bool playlists = true;
+        bool albums = true;
         int selected = 0;
-        qint64 lastStepMs = -1;
 
         int wrapped(int index) const;
         int lane(int index) const;
         double indexForLane(double targetLane) const;
-        int position() const { return columns.at(wrapped(selected)).position; }
+        int position() const { return columns.isEmpty() ? -1 : columns.at(wrapped(selected)).position; }
     };
     std::optional<ArchivePress> m_archivePress;
     std::optional<ArchiveOverview> m_archiveOverview;
