@@ -190,11 +190,11 @@ void NativeScene::emitFrame(double time) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    if (!archiveLayout() || (archiveLaneIncluded(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty())) {
+    if (!archiveLayout() || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty())) {
         add(m_actor, true);
     }
     for (const auto &actor : m_returning) {
-        if (archiveLaneIncluded(actor.cell.lane)) { add(actor, false); }
+        if (archiveActorInSlot(actor.cell.lane)) { add(actor, false); }
     }
     frame["culledCards"] = culled;
     frame["shadowCards"] = shadowOnly;
@@ -282,7 +282,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         append(m_drawnCells[i], m_drawnMatrices[i], {});
     }
     const auto appendActor = [&](const Actor &actor) {
-        if (archiveLaneIncluded(actor.cell.lane) && (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
+        if (archiveActorInSlot(actor.cell.lane) && (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
             append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey);
         }
     };
@@ -353,7 +353,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
     QVector<IndexBadge> badges;
     m_archiveIndexHits.clear();
     for (const int lane : overviewLanes) {
-        const int logicalLane = canonicalArchiveLane(lane);
+        const int logicalLane = displayArchiveLane(lane);
         const auto rack = rackTransforms.constFind(lane);
         const auto column = m_archiveColumns.constFind(logicalLane);
         if (rack == rackTransforms.cend() || column == m_archiveColumns.cend() ||

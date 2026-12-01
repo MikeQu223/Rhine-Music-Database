@@ -43,6 +43,7 @@ std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
     double nearest = 1e100;
     std::optional<Cell> result;
     const auto card = [&](const Matrix &matrix, Cell cell, bool allMeshes) {
+        if (allMeshes && !archiveActorInSlot(cell.lane)) { return; }
         if (archiveLayout() && m_mode == "archive" && archiveTrackIndex(cell) < 0) {
             return;
         }

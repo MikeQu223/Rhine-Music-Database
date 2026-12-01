@@ -191,7 +191,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         }
         // 俯瞰切换行时，新旧预览唱片的取出与放回均使用与主唱片一致的弹簧曲线，避免瞬移。
         const bool liftPreviewCell =
-            m_archivePreviewCell != m_actor.cell && archiveTrackIndex(m_archivePreviewCell) >= 0;
+            (m_archivePreviewCell != m_actor.cell || !archiveActorInSlot(m_actor.cell.lane)) &&
+            archiveTrackIndex(m_archivePreviewCell) >= 0;
         const QString previewLiftKey =
             liftPreviewCell ? archiveStableCell(m_archivePreviewCell).key() : QString();
         if (!previewLiftKey.isEmpty() && !m_archivePreviewLifts.contains(previewLiftKey)) {
@@ -441,12 +442,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     candidateProjection.values[0] /= 1.18;
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
-    const bool activeCard = !archive || !archiveSong(m_actor.cell).isEmpty();
+    const bool activeCard = !archive || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty());
     for (const auto cell : m_cells) {
         if ((!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(cell.lane)) ||
-            (archive && (!archiveLaneIncluded(cell.lane) || !m_archiveColumns.contains(canonicalArchiveLane(cell.lane)))) ||
+            (archive && (m_archiveLaneOrder.isEmpty() || !m_archiveColumns.contains(displayArchiveLane(cell.lane)))) ||
             (activeCard && cell == m_actor.cell) || std::any_of(m_returning.cbegin(), m_returning.cend(),
-                        [cell](const Actor &actor) { return actor.cell == cell; })) {
+                        [this, cell](const Actor &actor) { return actor.cell == cell && archiveActorInSlot(cell.lane); })) {
             continue;
         }
         const Vector position{(cell.lane - 2) * 5.2 - trackX,

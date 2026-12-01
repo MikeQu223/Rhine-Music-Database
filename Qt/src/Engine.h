@@ -333,6 +333,7 @@ class Engine : public QObject {
         QVector<Column> columns;
         int basePosition = 0;
         int period = 1;
+        std::optional<int> compactOrigin;
         bool playlists = true;
         bool albums = true;
         int selected = 0;

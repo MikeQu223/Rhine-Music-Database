@@ -49,7 +49,7 @@ class NativeScene {
     void musicClear();
     void setArchiveColumns(QJsonArray columns, int position, int track);
     void clearArchiveColumns();
-    void setArchiveOverviewPositions(std::optional<QSet<int>> positions);
+    void setArchiveOverviewPositions(std::optional<QSet<int>> positions, int anchorIndex = 0);
     void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0,
                            bool directLane = false);
     void setArchiveCommitOffset(double laneOffset, double rowOffset);
@@ -142,7 +142,9 @@ class NativeScene {
     QHash<int, ArchiveColumn> m_archiveColumns;
     QVector<int> m_archiveLaneOrder;
     std::optional<QSet<int>> m_archiveOverviewPositions;
-    bool archiveLaneIncluded(int lane) const;
+    int m_archiveFilterAnchor = 0;
+    int displayArchiveLane(int lane) const;
+    bool archiveActorInSlot(int lane) const;
     void rebuildArchiveLaneOrder();
     QHash<int, double> m_archiveRackDropStarts;
     QHash<int, double> m_archiveRackOffsets;
@@ -196,7 +198,7 @@ class NativeScene {
     int archiveTrackIndex(Cell cell) const;
     Cell archiveStableCell(Cell cell) const;
     void rebaseArchive();
-    QJsonObject archiveSong(Cell cell) const;
+    QJsonObject archiveSong(Cell cell, bool sourceLane = false) const;
     void selectCell(Cell cell);
     void emitArchiveMetadata(const QVector<int> &overviewLanes);
     std::array<QVector<int>, 5> m_columns;

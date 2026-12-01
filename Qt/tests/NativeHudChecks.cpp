@@ -1162,6 +1162,31 @@ bool checkDesktopArchiveScene(const QString &root) {
         qCritical() << "Filtered archive should show only its matching rack";
         return false;
     }
+    // Three widely separated source rows must occupy adjacent slots, retaining the source IDs on their tags.
+    NativeScene compact(root);
+    compact.resize(1920, 1080);
+    compact.setMode("archive");
+    compact.reduced(true);
+    QJsonArray sparse;
+    for (int position : {0, 4, 8, 12}) {
+        sparse.append(QJsonObject{{"position", position}, {"key", QString::number(position)}, {"songs", tracks}});
+    }
+    compact.setArchiveColumns(sparse, 4, 0);
+    compact.setArchiveOverviewPositions(QSet<int>{0, 8, 12}, 1);
+    compact.setArchiveGesture(true);
+    const auto packed = compact.sample(1.1)["archiveHudLabels"].toArray();
+    const auto tags = compact.drawBuffers.value(ArchiveHudDrawId);
+    const auto spinesBySlot = compact.drawBuffers.value(ArchiveSpineDrawId);
+    for (int i = -1; i <= 1; ++i) {
+        const int slot = (2 - 4) + i;
+        const int tag = tags.ids.indexOf(quint32(slot));
+        const int spine = spinesBySlot.ids.indexOf((quint32(quint16(slot)) << 16) | 13u);
+        const int expectedSource = i == -1 ? 12 : (i == 0 ? 8 : 0);
+        if (tag < 0 || spine < 0 || packed.at(tag).toObject()["position"].toInt(-1) != expectedSource) {
+            qCritical() << "Filtered racks left an empty slot or lost their source ID" << slot;
+            return false;
+        }
+    }
     scene.setArchiveOverviewPositions(QSet<int>{});
     const auto empty = scene.sample(1.075);
     if (!empty["archiveHudLabels"].toArray().isEmpty() || !empty["archiveSpines"].toArray().isEmpty() ||
