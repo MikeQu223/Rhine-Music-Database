@@ -320,7 +320,7 @@ void MusicLibrary::refreshDesktopArchive() {
             }
             const auto &items = lists[lane];
             const bool trackSource = !items.isEmpty() && items.first().toObject()["kind"] == "song";
-            if (trackSource || (lane == 1 && (isLocal() || !uid.isEmpty()))) {
+            if (trackSource || (lane == 1 && (isLocal() || isSiren() || !uid.isEmpty()))) {
                 const auto key = QStringLiteral("archive:source:%1").arg(lane);
                 auto &entry = m_archiveEntries[key];
                 if (!entry.folder) {
@@ -431,10 +431,13 @@ void MusicLibrary::refreshDesktopArchive() {
         ++revision;
         emit invalidated();
     }
-    if (!isLocal() && !uid.isEmpty() && !accountLoading && !restoringAccount && !personalLoading) {
+    if (!isLocal() && (isSiren() || !uid.isEmpty()) && !accountLoading && !restoringAccount && !personalLoading) {
         const auto currentColumn = m_archiveOrder.indexOf(m_archiveKey);
         const bool atEnd = currentColumn >= 0 && currentColumn + 2 >= m_archiveOrder.size();
         for (const auto lane : {1, 2, 4}) {
+            if (isSiren() && lane != 1) {
+                continue;
+            }
             const auto cursor = lane == 1 ? likedCursor : (lane == 2 ? playlistCursor : albumCursor);
             const bool first = lists[lane].isEmpty() && !m_archiveRequestedLanes.contains(lane);
             const bool append = atEnd && lane > 1 && !lists[lane].isEmpty() &&
