@@ -113,7 +113,7 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
     discover = std::make_unique<MusicDiscover>(this);
     // 播放进度与歌词通知只刷新可见播放界面，不作废资源库场景。
     connect(&player, &MusicPlayer::changed, this, [this] {
-        if (followPlaybackForLyrics && current.value("kind") == "song" && !player.current.isEmpty() &&
+        if (!archiveOverviewActive && followPlaybackForLyrics && current.value("kind") == "song" && !player.current.isEmpty() &&
             PlaybackQueue::identity(current) != PlaybackQueue::identity(player.current) &&
             player.queue.indexOfId(player.current["id"].toString()) >= 0) {
             followPlayback(player.current, true);
@@ -132,10 +132,10 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
         emit playbackInvalidated();
     });
     connect(&player, &MusicPlayer::trackSelected, this, [this](QJsonObject track) {
-        // 切歌默认跟随进入详情；开启“切歌不打开详情”后只同步列表选择。
-        followPlayback(track, followPlaybackForLyrics ||
-                                  (!(desktopArchiveViewing() && frame["mode"] == "archive") &&
-                                   followPlaybackDetails && !skipDetailOnSwitch));
+        const bool openDetails = !archiveOverviewActive &&
+            (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch &&
+                                         !(desktopArchiveViewing() && frame["mode"] == "archive")));
+        followPlayback(track, openDetails);
     });
     connect(this, &MusicLibrary::invalidated, this, [this] {
         if (!m_sourcePlayback || m_sourcePlaybackScheduled) {

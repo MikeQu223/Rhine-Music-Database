@@ -1466,6 +1466,7 @@ void Engine::cancelArchiveInput() {
     cancelArchiveSwipePlayback();
     if (m_archiveOverview) {
         scene.setArchiveOverviewPositions(std::nullopt);
+        app->music.archiveOverviewActive = false;
         m_archiveOverview.reset();
         scene.setArchiveGesture(false);
         app->music.prefetchArchiveOverview(std::nullopt);
@@ -1694,6 +1695,7 @@ void Engine::advanceArchiveInput(qint64 now) {
     if (m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
         cancelArchiveSwipePlayback();
         m_archiveOverview.emplace();
+        app->music.archiveOverviewActive = true;
         syncArchiveOverview(music.archiveColumns());
         return;
     }
@@ -2445,6 +2447,27 @@ int Engine::selfTest() {
         held = held && m_archiveOverview && m_archiveOverview->position() != position &&
                app->music.archiveColumnPosition() == position;
         const auto keySelection = m_archiveOverview ? m_archiveOverview->position() : position;
+        // Playback notifications may arrive before the HUD has cleared its previous lyrics state.
+        auto &music = app->music;
+        const bool previousSkip = music.skipDetailOnSwitch;
+        const bool previousLyrics = music.followPlaybackForLyrics;
+        music.followPlaybackForLyrics = true;
+        const auto previousQueue = music.player.queue.items();
+        const int previousRow = music.player.queue.index();
+        const auto previousTrack = music.player.current;
+        music.player.queue.syncSnapshot({song, nextSong}, 1);
+        for (bool skip : {false, true}) {
+            music.skipDetailOnSwitch = skip;
+            music.player.current = nextSong;
+            music.player.changed();
+            music.player.trackSelected(nextSong);
+            held = held && scene.mode() == "archive" && m_archiveOverview &&
+                   m_archiveOverview->position() == keySelection;
+        }
+        music.followPlaybackForLyrics = previousLyrics;
+        music.skipDetailOnSwitch = previousSkip;
+        music.player.current = previousTrack;
+        music.player.queue.syncSnapshot(previousQueue, previousRow);
         // Each distinct key press advances a rack.
         key("ArrowDown", false);
         held = held && m_archiveOverview && m_archiveOverview->position() != keySelection;
