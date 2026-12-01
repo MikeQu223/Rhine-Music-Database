@@ -335,7 +335,7 @@ void NativeHud::closeModal() {
     }
 }
 
-void NativeHud::setQuery(QString value) {
+void NativeHud::setQuery(QString value, bool submit) {
     if (isPlaylistSearchScoped()) {
         m_playlistSearchQuery = value;
         listOffset = 0;
@@ -367,7 +367,7 @@ void NativeHud::setQuery(QString value) {
     const auto token = ++m_searchGeneration;
     if (modal == "search") {
         const QPointer<NativeHud> owner(this);
-        m_host->schedule(700, [owner, token, value]() {
+        const auto search = [owner, token, value]() {
             if (!owner || token != owner->m_searchGeneration) {
                 return;
             }
@@ -376,7 +376,12 @@ void NativeHud::setQuery(QString value) {
                 value.contains("://")) {
                 owner->closeModal();
             }
-        });
+        };
+        if (submit) {
+            search();
+        } else {
+            m_host->schedule(700, search);
+        }
     }
 }
 
@@ -717,8 +722,9 @@ void NativeHud::pageResults(int direction) {
     const auto lane = modal == "saved" ? musicCollection : 0;
     const auto desired = std::max(0, listOffset + direction * 5);
     m_page = Page{modal, lane, m_searchGeneration, desired};
+    const bool loading = lane == 0 ? m_music->searchLoading : m_music->sourceLoading();
     if (direction > 0 && desired > std::max(0, int(rows(lane).size()) - 5) && m_music->hasMore[lane] &&
-        !m_music->sourceLoading()) {
+        !loading) {
         m_music->loadMoreSource(lane);
     }
     finishPage();
@@ -734,7 +740,8 @@ void NativeHud::finishPage() {
         m_page.reset();
         return;
     }
-    if (m_music->sourceLoading()) {
+    const bool loading = page.lane == 0 ? m_music->searchLoading : m_music->sourceLoading();
+    if (loading) {
         return;
     }
     m_page.reset();
@@ -1035,7 +1042,7 @@ void NativeHud::action(QString value) {
         return;
     }
     if (m_responsive.compact() && value == "mobile:search-submit") {
-        setQuery(query);
+        setQuery(query, true);
         return;
     }
     if (!editingSettingId.isEmpty() && !value.startsWith("setting-edit:")) {

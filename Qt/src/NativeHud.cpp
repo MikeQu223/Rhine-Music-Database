@@ -528,6 +528,8 @@ QJsonObject NativeHud::sourceState() const {
         {"trackListMode", trackListMode},
         {"detailSort", detailSort},
         {"detailQuery", detailQuery},
+        {"searchStatus", m_music->sourceMessage(0)},
+        {"searchLoading", m_music->searchLoading},
         {"playlistSearchActive", playlistSearchActive},
         {"playlistSearchScoped", isPlaylistSearchScoped()},
         {"playlistSearchTitle", m_playlistSearchScope ? m_playlistSearchScope->title : QString()},

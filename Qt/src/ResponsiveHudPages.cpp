@@ -1472,10 +1472,10 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
                c.amber);
         y += 53;
     }
+    const bool searching =
+        search && s[scopedPlaylistSearch ? "playlistSearchLoading" : "searchLoading"].toBool();
     terminalSection(c, y, "01", search ? "检索结果" : "音乐档案",
-                    (scopedPlaylistSearch && s["playlistSearchLoading"].toBool()
-                         ? QStringLiteral("SEARCHING / ")
-                         : QStringLiteral("INDEX / ")) +
+                    (searching ? QStringLiteral("SEARCHING / ") : QStringLiteral("INDEX / ")) +
                         QString::number(resultCount));
     y += 29;
     for (int i = 0; i < entries.size(); ++i) {
@@ -1502,14 +1502,14 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
             }
             emptyDetail = s["playlistSearchStatus"].toString(
                 emptyQuery ? QStringLiteral("输入歌曲、歌手或专辑名称") : QStringLiteral("没有匹配的歌曲"));
+        } else if (search && searching) {
+            emptyTitle = QStringLiteral("正在检索音乐");
+        } else if (emptyQuery) {
+            emptyTitle = QStringLiteral("检索音乐档案");
+            emptyDetail = QStringLiteral("输入歌曲、歌手、专辑或歌单名称");
         } else {
-            if (emptyQuery) {
-                emptyTitle = QStringLiteral("检索音乐档案");
-                emptyDetail = QStringLiteral("输入歌曲、歌手、专辑或歌单名称");
-            } else {
-                emptyTitle = QStringLiteral("暂无匹配档案");
-                emptyDetail = s["status"].toString();
-            }
+            emptyTitle = QStringLiteral("暂无匹配档案");
+            emptyDetail = s[search ? "searchStatus" : "status"].toString();
         }
         c.text(emptyTitle, 60, y + 30, 16, 310, "demibold");
         y = c.paragraph(emptyDetail, 60, y + 60, 11, 308, c.muted) + 24;

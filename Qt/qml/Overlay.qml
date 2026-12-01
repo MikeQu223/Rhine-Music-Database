@@ -703,14 +703,23 @@ Item {
                 rhine.action("close-modal");
             }
         }
-        Keys.onReturnPressed: function (event) {
+        function submitSearch(event) {
+            if (inputMethodComposing) {
+                event.accepted = false;
+                return;
+            }
+            event.accepted = true;
+            if (event.isAutoRepeat) {
+                return;
+            }
             if (playlistSearch) {
                 rhine.action("music:playlist-search-close");
-                event.accepted = true;
             } else {
                 rhine.searchAccepted(text, event.modifiers);
             }
         }
+        Keys.onReturnPressed: function (event) { submitSearch(event) }
+        Keys.onEnterPressed: function (event) { submitSearch(event) }
         Text {
             anchors.fill: parent
             visible: !searchInput.playlistSearch && searchInput.text.length === 0 && !searchInput.preeditText

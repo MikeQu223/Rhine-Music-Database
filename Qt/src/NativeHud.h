@@ -73,7 +73,7 @@ class NativeHud : public QObject {
     void closeModal();
     void playSurfaceSound(bool opened);
     void playStartupSound();
-    void setQuery(QString value);
+    void setQuery(QString value, bool submit = false);
     // ！？ 325 ？！
     void openHiddenVideo();
     void pageResults(int direction);

@@ -1223,7 +1223,8 @@ void Engine::searchAccepted(QString text, int modifiers) {
     if (modifiers & Qt::ControlModifier) {
         key("Enter", true);
     } else {
-        query(text);
+        app->hud.setQuery(text, true);
+        wake();
     }
 }
 void Engine::wheelInput(double x, double y, double pixelDelta, double angleDelta) {

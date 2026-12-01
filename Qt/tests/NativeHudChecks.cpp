@@ -2723,6 +2723,101 @@ bool checkCommentsController(const QString &root) {
 }
 
 /** 桌面常驻列、发现和检索各自使用独立的浏览及播放上下文。 */
+bool checkSearchStatusIsolation(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.provider = QStringLiteral("search-fixture");
+    music.api.provider = music.provider;
+    const auto accountNotice = QStringLiteral("账号验证暂不可用，已保留本机登录记录");
+    const auto resultNotice = QStringLiteral("检索夹具结果");
+    music.status = accountNotice;
+    music.restoringAccount = true;
+
+    QList<int> offsets;
+    host.fixture = [&](QString route, QJsonObject parameters) {
+        if (!route.endsWith("/search")) {
+            return QJsonObject{{"body", QJsonObject{{"code", 404}}}};
+        }
+        const auto args = parameters["args"].toArray();
+        const int start = args.at(2).toInt();
+        offsets.append(start);
+        if (args.at(0) == "fixture-failure") {
+            return QJsonObject{{"body", QJsonObject{{"code", 500}, {"message", "fixture search failed"}}}};
+        }
+        QJsonArray items;
+        for (int i = 1; i <= (start == 0 ? 8 : 1); ++i) {
+            items.append(MusicData::item("song", QString::number(start + i), "Track", {}, music.provider));
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200},
+                         {"value", QJsonObject{{"items", items}, {"rawCount", items.size()}, {"total", 9},
+                                               {"more", start == 0}, {"notice", resultNotice}}}}}};
+    };
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.openModal("search");
+    const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"viewer", false}};
+    const auto containsText = [&](const QString &value) {
+        return std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&value](const auto &command) {
+            const auto entries = command.toArray();
+            return entries.at(0) == "text" && entries.at(1).toString().contains(value);
+        });
+    };
+    for (const double width : {1920., 760.}) {
+        hud.draw(frame, width, 10.);
+        if (containsText(accountNotice) || hud.state()["searchStatus"] == accountNotice) {
+            qCritical() << "Search empty state showed account verification status" << width;
+            return false;
+        }
+    }
+
+    hud.setQuery("fixture-query");
+    hud.setQuery("fixture-query", true);
+    if (music.keyword != "fixture-query") {
+        qCritical() << "Search submit waited for the typing debounce";
+        return false;
+    }
+    const auto waitFor = [](const auto &predicate) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!predicate() && timer.elapsed() < 2500) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return predicate();
+    };
+    if (!waitFor([&] { return offsets == QList<int>{0} && !music.searchLoading; }) ||
+        music.lists[0].size() != 8) {
+        qCritical() << "Public search did not run while account verification was pending";
+        return false;
+    }
+    hud.pageResults(1);
+    if (!waitFor([&] { return offsets == QList<int>{0, 8} && !music.searchLoading; }) ||
+        music.lists[0].size() != 9) {
+        qCritical() << "Public search pagination was blocked by account verification";
+        return false;
+    }
+    music.status = accountNotice;
+    hud.draw(frame, 1920., 11.);
+    if (music.sourceMessage(0) != resultNotice || !containsText(resultNotice) || containsText(accountNotice)) {
+        qCritical() << "Account status overwrote completed search feedback";
+        return false;
+    }
+    QElapsedTimer settle;
+    settle.start();
+    waitFor([&] { return settle.elapsed() >= 725; });
+    if (offsets != QList<int>{0, 8}) {
+        qCritical() << "Explicit search failed to cancel the queued typing submission" << offsets;
+        return false;
+    }
+
+    hud.setQuery("fixture-failure", true);
+    if (!waitFor([&] { return offsets.size() == 3 && !music.searchLoading; })) {
+        return false;
+    }
+    music.status = accountNotice;
+    hud.draw(frame, 1920., 12.);
+    return containsText(QStringLiteral("检索失败")) && !containsText(accountNotice);
+}
+
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     Host host(root, true);
     MusicLibrary music(&host, content);
@@ -3669,6 +3764,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
+    ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
     ok &= record("desktop archive scene", checkDesktopArchiveScene(root));

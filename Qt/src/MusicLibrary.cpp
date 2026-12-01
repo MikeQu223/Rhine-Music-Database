@@ -197,6 +197,7 @@ void MusicLibrary::reloadPluginState() {
     m_pendingLane = -1;
     restoringAccount = false;
     searchLoading = false;
+    m_searchStatus.clear();
     personalLoading = false;
     detailLoading = false;
     directoryLoading = false;
@@ -375,6 +376,22 @@ QString MusicLibrary::sourceMessage(int lane) const {
     if (lane < 0 || lane >= 5) {
         return {};
     }
+    if (lane == 0) {
+        if (searchLoading) {
+            return QStringLiteral("正在检索音乐，请稍候…");
+        }
+        if (keyword.isEmpty()) {
+            if (isLocal() && local->songs().isEmpty()) {
+                return QStringLiteral("暂无本地音乐，请在文件夹管理中导入");
+            }
+            return QStringLiteral("输入关键词开始检索");
+        }
+        if (!m_searchStatus.isEmpty()) {
+            return m_searchStatus;
+        }
+        return lists[0].isEmpty() ? QStringLiteral("没有匹配的音乐")
+                                  : QStringLiteral("找到 %1 条结果").arg(totals[0]);
+    }
     if (isLocal()) {
         if (local->busy) {
             return local->status;
@@ -382,10 +399,7 @@ QString MusicLibrary::sourceMessage(int lane) const {
         if (local->songs().isEmpty()) {
             return QStringLiteral("暂无本地音乐，请在文件夹管理中导入");
         }
-        return lane == 0 ? QStringLiteral("没有匹配的本地音乐") : QStringLiteral("暂无此类本地音乐");
-    }
-    if (lane == 0) {
-        return searchLoading ? QStringLiteral("正在检索音乐，请稍候…") : status;
+        return QStringLiteral("暂无此类本地音乐");
     }
     if (!ProviderRegistry::instance().capability(provider, "likedAlbums", false) && lane == 4) {
         return QStringLiteral("此渠道暂不支持收藏专辑");
@@ -699,6 +713,11 @@ void MusicLibrary::loadCover(const QJsonObject &value) {
     });
 }
 
+void MusicLibrary::setSearchStatus(QString message) {
+    m_searchStatus = message;
+    status = std::move(message);
+}
+
 void MusicLibrary::search(QString text, QString kind, bool more) {
     if (isLocal()) {
         searchLocal(text, kind);
@@ -725,6 +744,7 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                     offsets[0] = 0;
                     hasMore[0] = false;
                     rowMemory[0] = 0;
+                    setSearchStatus(QStringLiteral("找到 1 条结果"));
                     status = QStringLiteral("正在读取链接…");
                     if (!desktopArchiveEnabled()) {
                         showSource(0);
@@ -763,7 +783,7 @@ void MusicLibrary::searchInternal(QString text, QString kind, bool more) {
         hasMore[0] = false;
         rowMemory[0] = 0;
         searchCursor = 0;
-        status = QStringLiteral("请输入 1–") + QString::number(maximum) + QStringLiteral(" 字关键词");
+        setSearchStatus(query.isEmpty() ? QString() : QStringLiteral("请输入 1–%1 字关键词").arg(maximum));
         changed();
         return;
     }
@@ -800,14 +820,14 @@ void MusicLibrary::searchInternal(QString text, QString kind, bool more) {
         return;
     }
     searchLoading = true;
-    status = QStringLiteral("正在检索…");
+    setSearchStatus(QStringLiteral("正在检索…"));
     changed();
     api.call(
         "search", {query, searchKind, start},
         [this, start, more](MusicReply result) {
             searchLoading = false;
             if (!result.ok()) {
-                status = QStringLiteral("检索失败：") + result.error;
+                setSearchStatus(QStringLiteral("检索失败：") + result.error);
                 changed();
                 return;
             }
@@ -820,12 +840,10 @@ void MusicLibrary::searchInternal(QString text, QString kind, bool more) {
             searchCursor = start + page["rawCount"].toInt();
             hasMore[0] = page["more"].toBool();
             totals[0] = std::max(page["total"].toInt(), int(lists[0].size()));
-            status = page["notice"].toString();
-            if (status.isEmpty()) {
-                status = items.isEmpty() ? QStringLiteral("没有匹配的音乐")
-                                         : QStringLiteral("找到 ") + QString::number(totals[0]) +
-                                               QStringLiteral(" 条结果");
-            }
+            const auto notice = page["notice"].toString();
+            setSearchStatus(!notice.isEmpty() ? notice
+                            : lists[0].isEmpty() ? QStringLiteral("没有匹配的音乐")
+                                                : QStringLiteral("找到 %1 条结果").arg(totals[0]));
             if (!more && !desktopArchiveEnabled()) {
                 showSource(0);
                 emit modeRequested("archive");

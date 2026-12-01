@@ -57,7 +57,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
                 auto &music = *m_music;
                 if (modal == "search" && isPlaylistSearchScoped()) {
                     ensurePlaylistSearchLoaded();
-                } else if (modal == "search" && query.trimmed() == music.keyword && !music.sourceLoading() &&
+                } else if (modal == "search" && query.trimmed() == music.keyword && !music.searchLoading &&
                            music.hasMore[0]) {
                     music.loadMoreSource(0);
                 } else if (modal == "saved" && !music.sourceLoading() && music.hasMore[musicCollection]) {
@@ -178,7 +178,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
                                       ResultListBottom - ResultListTop, distance, step, ResultRowHeight);
             // 接近已载入内容末尾时预取下一页；加载标志会阻止连续请求。
             if (movement > 0 && searchScroll >= searchScrollMaximum() - 160 &&
-                query.trimmed() == music.keyword && !music.sourceLoading() && music.hasMore[0]) {
+                query.trimmed() == music.keyword && !music.searchLoading && music.hasMore[0]) {
                 music.loadMoreSource(0);
             }
             return;

@@ -349,6 +349,8 @@ class MusicLibrary : public QObject {
     bool selectArchiveTrack(qint64 index, bool play, bool cyclic);
     StorageCoordinator m_storage;
     void searchInternal(QString text, QString kind, bool more);
+    void setSearchStatus(QString message);
+    QString m_searchStatus;
     void invalidateSongLikedCache();
     struct Cooldown {
         qint64 deadline = 0;

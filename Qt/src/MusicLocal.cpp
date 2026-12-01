@@ -95,6 +95,6 @@ void MusicLibrary::searchLocal(QString text, QString kind) {
         showSource(0);
         emit modeRequested("archive");
     }
-    status = QStringLiteral("本地检索：%1 条结果").arg(totals[0]);
+    setSearchStatus(QStringLiteral("本地检索：%1 条结果").arg(totals[0]));
     changed();
 }

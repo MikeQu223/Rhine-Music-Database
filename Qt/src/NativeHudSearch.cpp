@@ -141,9 +141,6 @@ void NativeHud::searchResultList(double x, double y, double width) {
     if (values.isEmpty()) {
         const auto message = m_music->sourceMessage(0);
         text(fit(message, 18, usable, "demibold"), left, y + ResultListTop + 92, 18, "demibold");
-        const auto hint = m_music->isLocal() ? QStringLiteral("在文件夹管理中导入音乐后即可检索。")
-                                             : QStringLiteral("输入歌曲、歌手、专辑或歌单名称后按 ENTER。");
-        text(fit(hint, 12, usable, "regular"), left, y + ResultListTop + 128, 12, "regular", 0, muted);
         return;
     }
 
@@ -240,18 +237,18 @@ void NativeHud::searchTitle(const QString &title, const QString &query, double x
 }
 
 void NativeHud::searchFooter(double x, double y, double width) {
-    const auto muted = mutedInk(ink());
-    fill(x + SearchInset, y + SearchFooterY + 3, 5, 5, accent());
-    text(fit(m_music->status, 10, width - 320, "regular"), x + SearchInset + 13, y + SearchFooterY, 10,
-         "regular", 0, muted);
-
     const auto loaded = int(m_music->lists[0].size());
-    if (loaded == 0 && !m_music->sourceLoading()) {
+    if (loaded == 0) {
         return;
     }
+    const auto muted = mutedInk(ink());
+    fill(x + SearchInset, y + SearchFooterY + 3, 5, 5, accent());
+    text(fit(m_music->sourceMessage(0), 10, width - 320, "regular"), x + SearchInset + 13, y + SearchFooterY, 10,
+         "regular", 0, muted);
+
     const auto total = std::max(m_music->totals[0], loaded);
     QString hint = QStringLiteral("全部已载入");
-    if (m_music->sourceLoading()) {
+    if (m_music->searchLoading) {
         hint = QStringLiteral("正在加载…");
     } else if (m_music->hasMore[0]) {
         hint = QStringLiteral("SCROLL / 滚动加载");
@@ -276,7 +273,7 @@ void NativeHud::resetResultViews() {
 }
 
 void NativeHud::ensureSearchFilled() {
-    if (modal != "search" || closing || query.trimmed() != m_music->keyword || m_music->sourceLoading() ||
+    if (modal != "search" || closing || query.trimmed() != m_music->keyword || m_music->searchLoading ||
         !m_music->hasMore[0]) {
         return;
     }
