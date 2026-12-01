@@ -1324,14 +1324,14 @@ void NativeHud::archive(double width) {
 }
 
 void NativeHud::archiveShortcutGuide() {
-    const double scale = textScale();
-    const double rowHeight = 32. * scale;
-    const double keyHeight = 23. * scale;
+    const double guideScale = textScale();
+    const double rowHeight = 32. * guideScale;
+    const double keyHeight = 23. * guideScale;
     const double keyX = 60. + m_glyphs->width("切换歌单 / 专辑", 15., "demibold") + 18.;
     const auto color = ink();
     const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
-    const auto row = [&](int index, const QString &label, const QStringList &keys) {
-        const double cy = 827. - (3 - index) * rowHeight;
+    const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
+        const double cy = 827. - (4 - index) * rowHeight;
         const double top = cy - keyHeight / 2.;
         double x = keyX;
         for (const auto &key : keys) {
@@ -1344,8 +1344,14 @@ void NativeHud::archiveShortcutGuide() {
         if (keys.isEmpty()) {
             save();
             translate(keyX, top);
+            scale(guideScale, guideScale);
             op({"path", "M 3 9 Q 3 1 11 1 Q 19 1 19 9 L 19 16 Q 19 23 11 23 Q 3 23 3 16 Z", 1.4, color});
             op({"fill-path", "M 4 10 L 4 8 Q 4 2 10 2 L 10 10 Z", color});
+            if (longPress) {
+                op({"path", "M 24 12 H 32 M 28 8 V 16", 1.4, color});
+                op({"arc", 46, 14, 8, 0, 6.283185307179586, 1.4, color});
+                op({"path", "M 43 2 H 49 M 46 2 V 6 M 46 14 L 50 10", 1.4, color});
+            }
             restore();
         }
         fill(55., top, keyX - 62., keyHeight, backing);
@@ -1359,6 +1365,7 @@ void NativeHud::archiveShortcutGuide() {
     row(2, "前后跳 8 首", {"PgUp", "PgDn"});
 #endif
     row(3, "点击唱片切歌", {});
+    row(4, "长按切换专辑", {}, true);
 }
 
 /** Tab 按钮 */
