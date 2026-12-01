@@ -136,13 +136,17 @@ vec4 archiveIndexColor(sampler2D digits, float code, float fade, float themeOrSp
     float alpha = max(majorTick * 0.92, digitAlpha);
     return vec4(linearColor(mix(ink, accent, sel)), alpha * opacity * clamp(fade, 0.0, 1.0));
 }
-vec4 archiveSpineColor(sampler2D atlas, float index, vec2 uv, vec3 normal, vec3 world,
+vec4 archiveSpineColor(sampler2D atlas, float index, float progress, vec2 uv, vec3 normal, vec3 world,
                        float viewDepth, vec3 bakedLight) {
-    // Independent atlas cells stay a half texel away from their neighbours.
-    float slot = floor(index + 0.5);
+    // 第 0 块始终是底条。只有淡入期间才同时采样底条和成品；保持半像素边界防止串色。
+    float slot = progress > 0.0 ? floor(index + 0.5) : 0.0;
     vec2 tile = vec2(mod(slot, 64.0) * 24.0, floor(slot / 64.0) * 256.0);
     vec2 texel = vec2(uv.x, 1.0 - uv.y) * vec2(23.0, 255.0) + 0.5;
     vec3 ink = linearColor(texture(atlas, (tile + texel) / vec2(1536.0, 2048.0)).rgb);
+    if (slot > 0.0 && progress < 1.0) {
+        vec3 paper = linearColor(texture(atlas, texel / vec2(1536.0, 2048.0)).rgb);
+        ink = mix(paper, ink, smoothstep(0.0, 1.0, progress));
+    }
     float angle = max(dot(normalize(normal), normalize(g.eye.xyz - world)), 0.0);
     float rimX = 1.0 - smoothstep(0.075, 0.17, min(uv.x, 1.0 - uv.x));
     float rimY = 1.0 - smoothstep(0.005, 0.017, min(uv.y, 1.0 - uv.y));

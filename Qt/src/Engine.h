@@ -165,6 +165,9 @@ class Engine : public QObject {
     const MusicTextures &musicTextures() const {
         return m_musicTextureSnapshot;
     }
+    const QHash<QString, QColor> &archiveSpineColors() const {
+        return m_archiveSpineColors;
+    }
     /// 探针/诊断用：0 表示准入延迟已关闭。
     int textureAdmissionDelayMs() const {
         return m_admission.delayMs();
@@ -311,6 +314,9 @@ class Engine : public QObject {
     void confirmArchiveOverview();
     void updateArchiveGestureHint(qint64 now);
     void syncArchiveScene();
+    void updateArchiveSpineCovers(const QJsonArray &tracks);
+    void loadArchiveSpineCovers();
+    void acceptArchiveSpineColor(const QString &url, QColor color);
 
     struct ArchivePress {
         QPointF origin;
@@ -355,6 +361,17 @@ class Engine : public QObject {
     bool m_archivePointerSequence = false;
     bool m_archiveScene = false;
     bool m_archiveDirty = true;
+    QTimer m_archiveSpineTimer;
+    QJsonArray m_archiveSpineTracks;
+    QStringList m_archiveSpineCovers;
+    QSet<QString> m_archiveSpineCacheLoads;
+    QSet<QString> m_archiveSpineCacheMisses;
+    QSet<QString> m_archiveSpineLoads;
+    QCache<QString, QColor> m_archiveSpineColorCache{512};
+    QHash<QString, QColor> m_archiveSpineColors;
+    int m_archiveSpineEpoch = -1;
+    quint64 m_archiveSpineGeneration = 0;
+    bool m_archiveSpineChanged = false;
     QString m_archivePlayingKey;
     qint64 m_archiveWheelEnd = -1;
     int m_archiveWheelTrack = -1;

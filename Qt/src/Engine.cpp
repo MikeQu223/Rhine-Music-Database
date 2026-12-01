@@ -3,6 +3,7 @@
 #include <ctime>
 #endif
 #include "Engine.h"
+#include "AppStorage.h"
 #include "PlatformFeatures.h"
 #include "DiscGeometry.h"
 #include "RhiScene.h"
@@ -27,6 +28,7 @@
 #include <QPainter>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QWheelEvent>
 #include <algorithm>
@@ -86,6 +88,13 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     });
     connect(&app->music, &MusicLibrary::playbackInvalidated, this, &Engine::refreshPlayback);
     connect(&app->music, &MusicLibrary::invalidated, this, [this] { m_archiveDirty = true; });
+    m_archiveSpineTimer.setSingleShot(true);
+    connect(&m_archiveSpineTimer, &QTimer::timeout, this, &Engine::loadArchiveSpineCovers);
+    connect(&host, &Host::coverCacheCleared, this, [this] {
+        m_archiveSpineEpoch = -1;
+        updateArchiveSpineCovers(sceneLayerVisible() ? m_frame.value("archiveSpines").toArray()
+                                                    : QJsonArray());
+    });
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
     connect(&app->hud, &NativeHud::pluginImportRequested, this, &Engine::pluginImportRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
@@ -219,6 +228,7 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
 Engine::~Engine() {
     timer.stop();
     mediaTimer.stop();
+    m_archiveSpineTimer.stop();
     m_gamepad.setEnabled(false);
     app.reset();
     host.shutdown();
@@ -1910,6 +1920,112 @@ static double threadCpuMs() {
 }
 
 #endif
+void Engine::updateArchiveSpineCovers(const QJsonArray &tracks) {
+    const bool scopeChanged = m_archiveSpineEpoch != host.epoch;
+    if (!scopeChanged && tracks == m_archiveSpineTracks) {
+        return;
+    }
+    if (scopeChanged) {
+        m_archiveSpineEpoch = host.epoch;
+        ++m_archiveSpineGeneration;
+        m_archiveSpineCacheLoads.clear();
+        m_archiveSpineCacheMisses.clear();
+        m_archiveSpineLoads.clear();
+        m_archiveSpineColors.clear();
+        m_archiveSpineColorCache.clear();
+        m_archiveSpineChanged = true;
+    }
+    m_archiveSpineTracks = tracks;
+    m_archiveSpineCovers.clear();
+    QSet<QString> visible;
+    QStringList otherCovers;
+    QSet<QString> priorityCovers;
+    for (const auto &entry : tracks) {
+        const auto track = entry.toObject();
+        const auto url = track.value("cover").toString();
+        if (!url.isEmpty() && track.value("priority").toBool() && !priorityCovers.contains(url)) {
+            priorityCovers.insert(url);
+            m_archiveSpineCovers.append(url);
+        }
+        if (!url.isEmpty() && !visible.contains(url)) {
+            visible.insert(url);
+            otherCovers.append(url);
+            if (!m_archiveSpineColors.contains(url)) {
+                if (const auto *color = m_archiveSpineColorCache.object(url)) {
+                    m_archiveSpineColors.insert(url, *color);
+                }
+            }
+        }
+    }
+    for (const auto &url : otherCovers) {
+        if (!priorityCovers.contains(url)) {
+            m_archiveSpineCovers.append(url);
+        }
+    }
+    m_archiveSpineColors.removeIf([&visible](auto it) { return !visible.contains(it.key()); });
+    m_archiveSpineCacheMisses.intersect(visible);
+    if (!m_archiveSpineTimer.isActive()) {
+        m_archiveSpineTimer.start();
+    }
+}
+
+/** 本地命中无需等待下载名额，两个队列分别限制在途请求。 */
+void Engine::loadArchiveSpineCovers() {
+    constexpr int maxCacheReads = 4;
+    constexpr int maxDownloads = 4;
+    const auto generation = m_archiveSpineGeneration;
+    for (const auto &url : std::as_const(m_archiveSpineCovers)) {
+        if (m_archiveSpineColors.contains(url) || m_archiveSpineLoads.contains(url)) {
+            continue;
+        }
+        if (!m_archiveSpineCacheMisses.contains(url)) {
+            if (m_archiveSpineCacheLoads.size() < maxCacheReads && !m_archiveSpineCacheLoads.contains(url)) {
+                m_archiveSpineCacheLoads.insert(url);
+                host.lookupArchiveSpineColor(url, [this, url, generation](QColor color) {
+                    if (generation != m_archiveSpineGeneration || m_archiveSpineEpoch != host.epoch) {
+                        return;
+                    }
+                    m_archiveSpineCacheLoads.remove(url);
+                    if (color.isValid()) {
+                        acceptArchiveSpineColor(url, color);
+                    } else if (m_archiveSpineCovers.contains(url)) {
+                        m_archiveSpineCacheMisses.insert(url);
+                    }
+                    m_archiveSpineTimer.start();
+                });
+            }
+            continue;
+        }
+        if (m_archiveSpineLoads.size() >= maxDownloads) {
+            continue;
+        }
+        m_archiveSpineLoads.insert(url);
+        host.loadArchiveSpineColor(url, [this, url, generation](QColor color) {
+            if (generation != m_archiveSpineGeneration || m_archiveSpineEpoch != host.epoch) {
+                return;
+            }
+            m_archiveSpineLoads.remove(url);
+            m_archiveSpineCacheMisses.remove(url);
+            acceptArchiveSpineColor(url, color);
+            m_archiveSpineTimer.start();
+        });
+    }
+    if (std::exchange(m_archiveSpineChanged, false)) {
+        requestSceneContent();
+    }
+}
+
+void Engine::acceptArchiveSpineColor(const QString &url, QColor color) {
+    if (color.isValid()) {
+        m_archiveSpineColorCache.insert(url, new QColor(color));
+    }
+    if (m_archiveSpineCovers.contains(url)) {
+        // 失败只完成本次显示，下一次入镜仍可重试。
+        m_archiveSpineColors.insert(url, color);
+        m_archiveSpineChanged = true;
+    }
+}
+
 void Engine::step(double time) {
     if (!ready()) {
         return;
@@ -2090,6 +2206,7 @@ void Engine::step(double time) {
     const bool layerNeedsDraw = m_hiddenSceneDirty ||
                                 (sceneLayer() != layer && !(layer == SceneLayer::Frozen && keepFrozen));
     setSceneLayer(layer);
+    updateArchiveSpineCovers(sceneLayerVisible() ? m_frame.value("archiveSpines").toArray() : QJsonArray());
     m_hasFrozenScene = layer == SceneLayer::Frozen || (layer == SceneLayer::Hidden && keepFrozen);
     if (sceneLayerVisible()) {
         m_hiddenSceneDirty = false;
@@ -2340,10 +2457,11 @@ void Engine::snapshot(QString path) {
     const QSize size(1920, 1080);
 #ifdef Q_OS_DARWIN
     const auto settings = renderConfiguration.snapshot();
-    auto metal =
-        renderReference(root(), m_frame, m_current, cover(), size, scene.drawBuffers, nullptr, &settings);
+    auto metal = renderReference(root(), m_frame, m_current, cover(), size, scene.drawBuffers, nullptr,
+                                 &settings, m_archiveSpineColors);
 #else
-    auto metal = renderReference(root(), m_frame, m_current, cover(), size, scene.drawBuffers);
+    auto metal = renderReference(root(), m_frame, m_current, cover(), size, scene.drawBuffers, nullptr,
+                                 nullptr, m_archiveSpineColors);
 #endif
     saveImageNative(metal, path + "/qt-metal.png");
     QImage hud(size, QImage::Format_RGBA8888_Premultiplied);
@@ -2363,6 +2481,10 @@ void Engine::snapshot(QString path) {
 }
 /** 独立包离线验收直接检查原生状态、原始模型与实际 QRhi 输出，不创建脚本引擎。 */
 int Engine::selfTest() {
+#if !RHINE_MOBILE
+    // 其他离线回归会替换 TMPDIR，先为封条缓存回归保留独立目录。
+    QTemporaryDir spineCacheStorage;
+#endif
     bool ok =
         ready() && DiscGeometry::validate() && runNativeHostChecks(root()) && runNativeMusicChecks(root());
     // 首帧尚未生成时，渲染通知不能通过非 const JSON 读取插入空字段。
@@ -2483,6 +2605,52 @@ int Engine::selfTest() {
         qCritical() << "Desktop archive hold, overview navigation, or short drag failed";
     }
     ok &= held;
+
+    const auto hotSpineCache = [this, &spineCacheStorage] {
+        if (!spineCacheStorage.isValid() || !AppStorage::initializePortable(spineCacheStorage.path()).isEmpty()) {
+            return false;
+        }
+        Engine probe(root(), true);
+        const auto path = spineCacheStorage.filePath("spine.png");
+        QImage image(16, 16, QImage::Format_RGBA8888);
+        image.fill(Qt::blue);
+        if (!image.save(path)) {
+            return false;
+        }
+        const auto url = QUrl::fromLocalFile(path).toString();
+        const auto wait = [](const auto &ready) {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!ready() && elapsed.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            return ready();
+        };
+        auto stored = std::make_shared<QColor>();
+        probe.host.loadArchiveSpineColor(url, [stored](QColor color) { *stored = color; });
+        if (!wait([&] { return stored->isValid(); })) {
+            return false;
+        }
+        probe.host.trimMemory({});
+        probe.updateArchiveSpineCovers({});
+        const QSet<QString> busy{"old1", "old2", "old3", "old4"};
+        probe.m_archiveSpineLoads = busy;
+        const QJsonArray tracks{QJsonObject{{"cover", url}}};
+        probe.updateArchiveSpineCovers(tracks);
+        if (!wait([&] { return probe.archiveSpineColors().value(url) == *stored; }) ||
+            probe.m_archiveSpineLoads != busy) {
+            return false;
+        }
+        probe.updateArchiveSpineCovers({});
+        probe.updateArchiveSpineCovers(tracks);
+        return probe.archiveSpineColors().value(url) == *stored && probe.m_archiveSpineLoads == busy;
+    };
+    const bool cachedCoverBypassesDownloads = hotSpineCache();
+    if (!cachedCoverBypassesDownloads) {
+        qCritical() << "Archive spine disk and hot memory cache must bypass all four busy downloads";
+    }
+    ok &= cachedCoverBypassesDownloads;
 #endif
     qInfo() << "Qt native scene, Host, music, playback and offline package checks:"
             << (ok ? "passed" : "FAILED");

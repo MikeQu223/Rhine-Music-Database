@@ -84,7 +84,7 @@ void main() {
         if (v_quality < 0.0) {
             discard;
         }
-        fragColor = archiveSpineColor(label, v_quality, v_uv, v_normal, v_world, v_viewZ,
+        fragColor = archiveSpineColor(label, v_quality, v_clarity, v_uv, v_normal, v_world, v_viewZ,
                                       bakedIllumination());
         return;
     }

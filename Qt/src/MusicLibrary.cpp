@@ -240,6 +240,11 @@ void MusicLibrary::reloadPluginState() {
 
 /** 清除可重建的缓存；历史、登录状态、账号设置和本地音乐库保持不变。 */
 void MusicLibrary::clearCaches(StorageCoordinator::Completion done) {
+    m_restoredArchiveCollections = {};
+    for (auto &entry : m_archiveEntries) {
+        entry.fetchedMs = 0;
+    }
+    emit archiveCollectionCacheCleared();
     m_storage.clearCaches(std::move(done));
 }
 

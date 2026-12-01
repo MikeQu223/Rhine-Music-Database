@@ -292,8 +292,13 @@ class MusicLibrary : public QObject {
     void navigationRequested(QString axis, int direction);
     void musicIdentityRequested(QString key);
     void musicClearRequested();
+    void archiveCollectionCacheCleared();
 
   private:
+    static constexpr int ArchiveCollectionCacheLimit = 16;
+    static constexpr int ArchiveCollectionCachedSongs = 600;
+    static constexpr int ArchiveCollectionCachedIds = 20000;
+    static constexpr qint64 ArchiveCollectionCacheLifetimeMs = 15 * 60 * 1000;
     struct ArchiveEntry {
         QJsonObject item;
         std::shared_ptr<MusicDirectory> folder;
@@ -301,6 +306,7 @@ class MusicLibrary : public QObject {
         bool loaded = false;
         bool loading = false;
         quint64 request = 0;
+        qint64 fetchedMs = 0;
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;
@@ -310,6 +316,7 @@ class MusicLibrary : public QObject {
     QStringList m_archiveOrder;
     std::array<QJsonArray, 4> m_archiveSourceItems;
     QHash<QString, ArchiveEntry> m_archiveEntries;
+    QJsonObject m_restoredArchiveCollections;
     QSet<int> m_archiveRequestedLanes;
     QHash<int, int> m_archiveRequestedCursors;
     QString m_archiveKey;

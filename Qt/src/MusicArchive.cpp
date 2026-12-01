@@ -2,6 +2,7 @@
 #include "MusicData.h"
 #include "PlaybackQueue.h"
 #include "ProviderRegistry.h"
+#include <QDateTime>
 #include <QTimer>
 #include <algorithm>
 #include <utility>
@@ -309,6 +310,8 @@ void MusicLibrary::refreshDesktopArchive() {
     }
     if (columnsChanged) {
         m_archiveSourceItems = sources;
+        const auto restoredCollections = std::exchange(m_restoredArchiveCollections, {});
+        const auto now = QDateTime::currentMSecsSinceEpoch();
         QStringList order;
         QSet<QString> keep{DiscoverKey, SearchKey};
         auto lanes = sourceOrder();
@@ -356,6 +359,26 @@ void MusicLibrary::refreshDesktopArchive() {
                         if (entry.folder != directory && entry.item["trackCount"] != item["trackCount"]) {
                             entry.loaded = entry.loading = false;
                             entry.request = 0;
+                            entry.fetchedMs = 0;
+                        }
+                    }
+                    const auto saved = restoredCollections.value(key).toObject();
+                    const auto fetchedMs = saved["fetchedMs"].toInteger();
+                    if (!entry.folder && (item["kind"] == "playlist" || item["kind"] == "album") &&
+                        fetchedMs > 0 && fetchedMs <= now &&
+                        now - fetchedMs < ArchiveCollectionCacheLifetimeMs &&
+                        saved["trackCount"].toInt(-1) == item["trackCount"].toInt(-1) &&
+                        saved["songs"].isArray() && saved["ids"].isArray()) {
+                        const auto songs = saved["songs"].toArray();
+                        const auto ids = saved["ids"].toArray();
+                        if (songs.size() <= ArchiveCollectionCachedSongs && ids.size() <= ArchiveCollectionCachedIds) {
+                            entry.folder = std::make_shared<MusicDirectory>();
+                            entry.folder->item = item;
+                            entry.folder->updateSongs(songs, entry.folder->sortField);
+                            entry.folder->ids = ids;
+                            entry.folder->cursor = MusicData::cursor(songs, ids);
+                            entry.loaded = true;
+                            entry.fetchedMs = fetchedMs;
                         }
                     }
                     entry.item = item;
@@ -548,6 +571,7 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     folder.item["trackCount"] =
         std::max({folder.item["trackCount"].toInt(), int(folder.ids.size()), int(folder.songs.size())});
     entry->loaded = true;
+    entry->fetchedMs = QDateTime::currentMSecsSinceEpoch();
     if (currentColumn) {
         status = QStringLiteral("已打开：") + folder.item["title"].toString();
         if (!folder.songs.isEmpty() && !m_archivePendingTrack) {

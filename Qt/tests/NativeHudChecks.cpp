@@ -1582,10 +1582,32 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
     const auto cardCount = [](const QJsonObject &frame) {
         return frame["stats"].toObject()["archiveCount"].toInt();
     };
+    const auto spinesFollowCards = [&](const QJsonObject &frame) {
+        const auto spines = frame["archiveSpines"].toArray();
+        const auto &buffers = desktop.drawBuffers;
+        QSet<quint32> visibleActors;
+        for (const auto &value : frame["draws"].toArray()) {
+            const auto draw = value.toObject();
+            const auto id = draw["id"].toInt();
+            if (id < 0 && !draw["shadowOnly"].toBool()) {
+                visibleActors.insert(buffers.value(id).ids.value(0));
+            }
+        }
+        const auto spinesBuffer = buffers.value(ArchiveSpineDrawId);
+        const auto cardsBuffer = buffers.value(10);
+        return spines.size() == cardCount(frame) + visibleActors.size() &&
+               spinesBuffer.ids.size() == spines.size() && spinesBuffer.matrices.size() == spines.size() * 64 &&
+               spinesBuffer.matrices.startsWith(cardsBuffer.matrices);
+    };
+    const auto allDefaultSpines = [&](const QJsonObject &frame) {
+        const auto spines = frame["archiveSpines"].toArray();
+        return !spines.isEmpty() && spinesFollowCards(frame) &&
+               std::all_of(spines.cbegin(), spines.cend(), [](const QJsonValue &spine) { return spine.isNull(); });
+    };
     for (const double time : {.5, 4., 10., 23., 28.}) {
         const auto reference = original.sample(time);
         const auto intro = desktop.sample(time);
-        if (intro["mode"] != "boot" || intro["view"] != reference["view"] ||
+        if (intro["mode"] != "boot" || intro.contains("archiveSpines") || intro["view"] != reference["view"] ||
             intro["boot"] != reference["boot"] || intro["boot"].toObject().isEmpty() ||
             (time >= 23. && cardCount(reference) <= 0) || cardCount(intro) != cardCount(reference)) {
             qCritical() << "Desktop archive changed the original startup sequence" << time;
@@ -1605,7 +1627,7 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
     const auto reference = original.sample(2.1);
     const auto empty = desktop.sample(2.1);
     if (cardCount(reference) <= 0 || cardCount(empty) != cardCount(reference) ||
-        !empty["archiveSpines"].toArray().isEmpty() || !empty["archiveHudLabels"].toArray().isEmpty() ||
+        !allDefaultSpines(empty) || !empty["archiveHudLabels"].toArray().isEmpty() ||
         desktop.archivePick(960, 540) || desktop.pick(960, 540)) {
         qCritical() << "Empty desktop archive did not retain the full decorative CD wave";
         return false;
@@ -1616,7 +1638,7 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
     desktop.setArchiveGesture(true, 1, 1);
     const auto held = desktop.sample(2.2);
     if (cardCount(held) != cardCount(reference) || held["archiveOverview"].toDouble() > 0 ||
-        !held["archiveHudLabels"].toArray().isEmpty() || desktop.archivePick(960, 540)) {
+        !allDefaultSpines(held) || !held["archiveHudLabels"].toArray().isEmpty() || desktop.archivePick(960, 540)) {
         qCritical() << "An empty collection removed the decorative wave or accepted a browse gesture";
         return false;
     }
@@ -1624,15 +1646,30 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
     column["songs"] = QJsonArray{song(1), song(2)};
     desktop.setArchiveColumns({column}, 0, 0);
     const auto populated = desktop.sample(2.3);
-    if (populated["archiveSpines"].toArray().isEmpty()) {
+    const auto populatedSpines = populated["archiveSpines"].toArray();
+    if (!spinesFollowCards(populated) || !std::any_of(populatedSpines.cbegin(), populatedSpines.cend(),
+                                                    [](const QJsonValue &spine) { return spine.isObject(); })) {
         qCritical() << "Adding songs did not restore the desktop archive layout";
         return false;
+    }
+
+    const QJsonObject coldRack{{"position", 1}, {"key", "cold-rack"}, {"title", "Cold rack"},
+                               {"songs", QJsonArray{}}};
+    for (int i = 0; i < 6; ++i) {
+        desktop.setArchiveColumns({column, coldRack}, i % 2, 0);
+        const auto switched = desktop.sample(2.31 + i * 0.01);
+        const auto spines = switched["archiveSpines"].toArray();
+        if (!spinesFollowCards(switched) || (i % 2 == 1 &&
+            std::none_of(spines.cbegin(), spines.cend(), [](const QJsonValue &spine) { return spine.isNull(); }))) {
+            qCritical() << "Rapid switching to an unloaded playlist left visible cases without a spine" << i;
+            return false;
+        }
     }
 
     column["songs"] = QJsonArray{};
     desktop.setArchiveColumns({column}, 0, 0);
     const auto cleared = desktop.sample(2.4);
-    if (cardCount(cleared) <= 0 || !cleared["archiveSpines"].toArray().isEmpty() || desktop.pick(960, 540)) {
+    if (cardCount(cleared) <= 0 || !allDefaultSpines(cleared) || desktop.pick(960, 540)) {
         qCritical() << "Clearing a populated archive did not restore its non-interactive wave";
         return false;
     }

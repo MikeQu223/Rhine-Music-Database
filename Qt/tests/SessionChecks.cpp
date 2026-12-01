@@ -2,6 +2,7 @@
 #include "AppStorage.h"
 #include "MusicData.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QGuiApplication>
 #include <QMediaDevices>
@@ -28,12 +29,71 @@ bool check(bool value, const char *message) {
     }
     return value;
 }
+
+bool checkSpineColorCache(Host &host) {
+    const auto path = AppStorage::dataDirectory() + "/spine-fixture.png";
+    QImage blue(16, 16, QImage::Format_RGBA8888);
+    blue.fill(Qt::blue);
+    if (!blue.save(path)) {
+        return false;
+    }
+    const auto url = QUrl::fromLocalFile(path).toString();
+    const auto loadColor = [&host, &url](bool cacheOnly = false) {
+        auto result = std::make_shared<std::optional<QColor>>();
+        const auto accept = [result](QColor color) { *result = color; };
+        if (cacheOnly) {
+            host.lookupArchiveSpineColor(url, accept);
+        } else {
+            host.loadArchiveSpineColor(url, accept);
+        }
+        waitFor([&] { return result->has_value(); });
+        return result->value_or(QColor{});
+    };
+    const auto initial = loadColor();
+    if (!initial.isValid() || initial.blue() <= initial.red()) {
+        return false;
+    }
+    const QDir thumbnails(AppStorage::cacheDirectory() + "/covers/thumbnails/128");
+    const auto entries = thumbnails.entryList(QDir::Files);
+    if (entries.size() != 1) {
+        return false;
+    }
+    const auto cachedPath = thumbnails.filePath(entries.first());
+    QFile record(cachedPath);
+    if (!record.open(QIODevice::ReadWrite)) {
+        return false;
+    }
+    const QByteArray header("RHINE-THUMB-1:");
+    const QColor stored("#a06042");
+    if (record.read(header.size() + 7) != header + initial.name().toLatin1() ||
+        !record.seek(header.size()) || record.write(stored.name().toLatin1()) != 7 ||
+        record.write("!", 1) != 1 || !record.resize(header.size() + 8)) {
+        return false;
+    }
+    record.close();
+    host.trimMemory({});
+    // 图片载荷不能解码，纯色号查询仍应读取缓存头。
+    if (loadColor(true) != stored || !blue.save(cachedPath, "PNG")) {
+        return false;
+    }
+    // 模拟旧版本单独缓存的图片，验证它可读且只补写一次色号。
+    host.trimMemory({});
+    const auto migrated = loadColor(true);
+    if (migrated != initial || !record.open(QIODevice::ReadOnly) ||
+        record.read(header.size() + 7) != header + initial.name().toLatin1()) {
+        return false;
+    }
+    record.close();
+    host.clearNetworkImages();
+    return !QFile::exists(cachedPath);
+}
 }
 
 bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     QTemporaryDir storage;
     bool ok = check(AppStorage::initializePortable(storage.path()).isEmpty(), "isolated storage");
     Host host(root, true);
+    ok &= check(checkSpineColorCache(host), "spine color follows thumbnail storage, migration and eviction");
     Glyphs glyphs(root);
     NativeScene scene(root);
     const auto content = QJsonDocument::fromJson(host.read("slots.json").toUtf8()).object();
@@ -168,6 +228,48 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     invalidLibrary["provider"] = "beta";
     invalid["library"] = invalidLibrary;
     ok &= check(!restored.restoreSessionState(invalid), "provider isolation");
+
+    // 用同一账号会话恢复歌单列表和已缓存的曲目页，且保留待分页的原始 ID。
+    NativeScene archiveScene(root);
+    NativeApplication archived(&restoredHost, &glyphs, &archiveScene, content);
+    auto libraryState = archived.music.sessionState();
+    auto sources = libraryState["sources"].toArray();
+    const auto provider = archived.music.provider;
+    auto playlist = MusicData::item("playlist", "spine-cache", "封条缓存歌单", {}, provider);
+    const auto song = MusicData::item("song", "cached-track", "已缓存", {}, provider);
+    if (archived.music.isSiren() && archived.music.collections) {
+        // 塞壬恢复时从本地收藏文件重建歌单列表，夹具也走同一入口。
+        auto &collections = *archived.music.collections;
+        const auto created = collections.createPlaylist(playlist["title"].toString());
+        const auto id = created["id"].toString();
+        ok &= check(collections.addTrack(id, "uncached-track") && collections.addTrack(id, "cached-track"),
+                    "local playlist fixture created");
+        playlist = collections.playlist(id);
+    }
+    playlist["trackCount"] = 2;
+    const auto lane = archived.music.sourceOrder().contains(2) && archived.music.laneVisible(2) ? 2 : 1;
+    sources[lane] = QJsonObject{{"items", QJsonArray{playlist}}, {"total", 1}};
+    auto album = MusicData::item("album", "album-cache", "封条缓存专辑", {}, provider);
+    album["trackCount"] = 2;
+    sources[4] = QJsonObject{{"items", QJsonArray{album}}, {"total", 1}};
+    libraryState["sources"] = sources;
+    const auto playlistKey = playlist["key"].toString();
+    const auto albumKey = album["key"].toString();
+    const QJsonObject snapshot{{"fetchedMs", QDateTime::currentMSecsSinceEpoch()},
+                               {"trackCount", 2},
+                               {"songs", QJsonArray{song}},
+                               {"ids", QJsonArray{song["id"], "uncached-track"}}};
+    libraryState.remove("archiveCollections");
+    libraryState["archivePlaylists"] = QJsonObject{{playlistKey, snapshot}, {albumKey, snapshot}};
+    ok &= check(archived.music.restoreSessionState(libraryState), "same-account archive session restored");
+    archived.music.setDesktopArchiveEnabled(true);
+    const auto cachedCollections = archived.music.sessionState()["archiveCollections"].toObject();
+    const auto cachedPlaylist = cachedCollections.value(playlistKey).toObject();
+    ok &= check(cachedPlaylist["songs"].toArray() == QJsonArray{song} &&
+                    cachedPlaylist["ids"].toArray().size() == 2,
+                "archive session reuses cached songs and preserves continuation IDs");
+    ok &= check(cachedCollections.value(albumKey).toObject() == snapshot,
+                "album songs and pagination restore directly from session cache");
 
     // 核对暂停会话的定位、队列和独立浏览状态。
     Host playbackHost(root, true);

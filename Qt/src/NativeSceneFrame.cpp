@@ -41,6 +41,7 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     emitFrame(elapsed);
     if (m_viewer->isOpen()) {
         frame.remove("archiveSpines");
+        frame.remove("archiveSpineReducedMotion");
         frame.remove("archiveHudLabels");
         frame.remove("archiveIndexItems");
         drawBuffers.remove(ArchiveHudDrawId);
@@ -151,6 +152,8 @@ void NativeScene::emitFrame(double time) {
 
     QJsonArray actors;
     QByteArray actorBytes;
+    const bool drawArchiveSpines = archiveLayout() || decorativeArchive();
+    QList<const Actor *> spineActors;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
     int culled = 0;
@@ -186,6 +189,9 @@ void NativeScene::emitFrame(double time) {
                                                                         : QJsonValue(actor.musicKey)},
                                   {"selected", selected},
                                   {"shadowOnly", shadow}});
+        if (drawArchiveSpines && !shadow) {
+            spineActors.append(&actor);
+        }
         for (const auto &part : m_appearance.actorTemplate) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
@@ -219,7 +225,9 @@ void NativeScene::emitFrame(double time) {
     if (archiveLayout()) {
         // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
         const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
-        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane));
+        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors);
+    } else if (drawArchiveSpines) {
+        emitArchiveMetadata({}, spineActors);
     } else {
         m_archiveIndexHits.clear();
     }
@@ -256,34 +264,45 @@ void NativeScene::emitFrame(double time) {
                     {"coordinateOrigin", cell(m_origin)},
                     {"holdingArchive", m_holding}};
 }
-void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
+void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
+                                      const QList<const Actor *> &visibleActors) {
     QJsonArray titles;
     SceneDrawData spineBuffer;
-    spineBuffer.matrices.reserve((m_drawnCells.size() + m_returning.size() + 1) * 64);
+    spineBuffer.matrices.reserve((m_drawnCells.size() + visibleActors.size()) * 64);
+    spineBuffer.ids.reserve(m_drawnCells.size() + visibleActors.size());
     QHash<int, Matrix> rackTransforms;
-    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity) {
+    const bool hasTracks = archiveLayout();
+    const int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
+    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine) {
         // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
         if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
             rackTransforms.insert(cell.lane, matrix);
         }
-        const auto song = archiveSong(cell);
-        if (song.isEmpty() || (!identity.isEmpty() && song["key"].toString() != identity)) {
+        if (!drawSpine) {
             return;
         }
+        const auto song = hasTracks ? archiveSong(cell) : QJsonObject();
         const auto title = song["title"].toString();
-        if (!title.isEmpty()) {
-            titles.append(QJsonObject{{"key", song["key"]}, {"title", title}, {"cover", song["cover"]}});
-            spineBuffer.matrices.append(matrix.bytes());
-            const auto stableCell = archiveStableCell(cell);
-            spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
+        // 歌曲元数据只决定是否有文字。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
+        if (!title.isEmpty() && (identity.isEmpty() || song["key"].toString() == identity)) {
+            titles.append(QJsonObject{{"key", song["key"]},
+                                      {"title", title},
+                                      {"cover", song["cover"]},
+                                      {"priority", std::abs(cell.lane - priorityLane) <= 1}});
+        } else {
+            titles.append(QJsonValue::Null);
         }
+        spineBuffer.matrices.append(matrix.bytes());
+        const auto stableCell = archiveStableCell(cell);
+        spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
     };
     for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
-        append(m_drawnCells[i], m_drawnMatrices[i], {});
+        append(m_drawnCells[i], m_drawnMatrices[i], {}, true);
     }
     const auto appendActor = [&](const Actor &actor) {
         if (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane)) {
-            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey);
+            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey,
+                   visibleActors.contains(&actor));
         }
     };
     for (const auto &actor : m_returning) {
@@ -304,7 +323,12 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
                                  {"order", 8}});
         frame["draws"] = draws;
         frame["archiveSpines"] = titles;
+        frame["archiveSpineReducedMotion"] = m_reduced;
         drawBuffers.insert(ArchiveSpineDrawId, std::move(spineBuffer));
+    }
+    if (!hasTracks) {
+        m_archiveIndexHits.clear();
+        return;
     }
     // 标识沿唱片顶面展开，贴近架位下沿（-X 唱片脊一侧）对齐，并沿 +Z 留足全名展开空间。
     // 3D 架位整体沿 -Z 左移后，文字层按等量反向补偿，使文字屏幕位置不变、取出的唱片位于文字左方。

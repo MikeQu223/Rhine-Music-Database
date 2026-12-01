@@ -1,6 +1,8 @@
 #include "NativeApplication.h"
 #include "AppStorage.h"
+#include "MusicData.h"
 #include "MusicDiscover.h"
+#include <QDateTime>
 #include <QDir>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -47,6 +49,43 @@ QJsonObject MusicLibrary::sessionState() const {
          folder && folders.size() < 64; folder = folder->parent) {
         folders.prepend(directoryState(*folder));
     }
+    QJsonObject archiveCollections;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (desktopArchiveEnabled() && m_archiveAccount == accountKey() + ':' + uid &&
+        m_archiveAccountGeneration == m_accountGeneration) {
+        auto order = m_archiveOrder;
+        order.removeAll(m_archiveKey);
+        order.prepend(m_archiveKey);
+        qsizetype byteBudget = 8 * 1024 * 1024;
+        for (const auto &key : order) {
+            const auto entry = m_archiveEntries.constFind(key);
+            if (entry == m_archiveEntries.cend() ||
+                (entry->item["kind"] != "playlist" && entry->item["kind"] != "album") ||
+                !entry->loaded || !entry->folder || entry->fetchedMs > now ||
+                now - entry->fetchedMs >= ArchiveCollectionCacheLifetimeMs ||
+                entry->folder->ids.size() > ArchiveCollectionCachedIds) {
+                continue;
+            }
+            const auto &folder = *entry->folder;
+            const auto songs = MusicData::slice(folder.songs, 0, ArchiveCollectionCachedSongs);
+            if (songs.size() < folder.songs.size() && MusicData::cursor(songs, folder.ids) >= folder.ids.size()) {
+                continue;
+            }
+            const QJsonObject snapshot{{"fetchedMs", entry->fetchedMs},
+                                       {"trackCount", entry->item["trackCount"]},
+                                       {"songs", songs},
+                                       {"ids", folder.ids}};
+            const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact).size();
+            if (bytes > byteBudget) {
+                continue;
+            }
+            byteBudget -= bytes;
+            archiveCollections.insert(key, snapshot);
+            if (archiveCollections.size() == ArchiveCollectionCacheLimit) {
+                break;
+            }
+        }
+    }
     QJsonArray indices;
     for (auto index : groupIndices) {
         indices.append(index);
@@ -56,6 +95,7 @@ QJsonObject MusicLibrary::sessionState() const {
             {"uid", uid},
             {"sources", sources},
             {"directories", folders},
+            {"archiveCollections", archiveCollections},
             {"current", desktopArchiveEnabled() ? QJsonObject{} : current},
             {"selectedPhysical", selectedPhysical},
             {"selectedLane", selectedLane},
@@ -109,6 +149,11 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
     ++m_selectionGeneration;
     ++m_directoryGeneration;
     ++m_wikiGeneration;
+    m_restoredArchiveCollections = saved.value("archiveCollections").toObject(
+        saved.value("archivePlaylists").toObject());
+    if (m_restoredArchiveCollections.size() > ArchiveCollectionCacheLimit) {
+        m_restoredArchiveCollections = {};
+    }
     for (int i = 0; i < 5; ++i) {
         const auto source = sources[i].toObject();
         lists[i] = source["items"].toArray();

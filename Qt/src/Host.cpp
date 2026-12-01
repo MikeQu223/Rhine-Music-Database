@@ -50,6 +50,8 @@ constexpr qint64 CoverThumbnailCacheBudgetBytes = 32LL * 1024 * 1024;
 constexpr qint64 CoverCacheEntryLimitBytes = 8LL * 1024 * 1024;
 constexpr int CoverListRequestDimension = 512;
 constexpr int CoverLargeRequestDimension = 1024;
+const QString coverPaletteKey = QStringLiteral("RhineSpinePaletteV1");
+const QByteArray coverThumbnailHeader = QByteArrayLiteral("RHINE-THUMB-1:");
 
 /**
  * 封面写任务与清除缓存共用的代数状态。
@@ -127,6 +129,24 @@ static QUrl coverRequestUrl(const QUrl &url, int maximumDimension) {
     return requestUrl;
 }
 
+bool coverUrlAllowed(const QUrl &url) {
+    const auto domain = url.host();
+    const auto patterns = ProviderRegistry::instance().coverHosts();
+    return std::any_of(patterns.cbegin(), patterns.cend(), [&domain](const auto &pattern) {
+        return pattern == domain || (pattern.startsWith("*.") && domain.endsWith(pattern.mid(1)));
+    });
+}
+
+QString localCoverFingerprint(const QString &url, const QString &path) {
+    const QFileInfo info(path);
+    return url + '\n' + QString::number(info.size()) + '\n' +
+           QString::number(info.lastModified().toMSecsSinceEpoch());
+}
+
+QString thumbnailImageKey(const QString &cacheKey, int dimension) {
+    return "cover-thumb:" + hash(cacheKey.toUtf8()) + ':' + QString::number(dimension);
+}
+
 void cleanupLegacyCoverCaches() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -167,6 +187,82 @@ QImage decodeCover(const QByteArray &bytes, int dimension) {
         reader.setScaledSize(size.scaled(dimension, dimension, Qt::KeepAspectRatio));
     }
     return reader.read();
+}
+
+void attachSpineColor(QImage &image) {
+    if (image.isNull()) {
+        return;
+    }
+    const auto sample = image.scaled(8, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    double red = 0;
+    double green = 0;
+    double blue = 0;
+    double weight = 0;
+    for (int y = 0; y < sample.height(); ++y) {
+        for (int x = 0; x < sample.width(); ++x) {
+            const auto pixel = sample.pixelColor(x, y);
+            const double amount = pixel.alphaF() * (0.15 + pixel.hsvSaturationF()) * pixel.valueF();
+            red += pixel.redF() * amount;
+            green += pixel.greenF() * amount;
+            blue += pixel.blueF() * amount;
+            weight += amount;
+        }
+    }
+    QColor paper("#71604f");
+    if (weight > 0) {
+        red = 0.6 * red / weight + 0.4 * 0.46;
+        green = 0.6 * green / weight + 0.4 * 0.36;
+        blue = 0.6 * blue / weight + 0.4 * 0.27;
+        const auto luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        const auto scale = std::min(1.0, 0.54 / std::max(0.001, luma));
+        paper = QColor::fromRgbF(red * scale, green * scale, blue * scale);
+    }
+    image.setText(coverPaletteKey, paper.name());
+}
+
+void pruneCoverCache(const QString &directory, qint64 budgetBytes);
+
+void writeCoverCache(const QString &path, const QByteArray &bytes,
+                     const std::shared_ptr<CoverCacheGenerationState> &state, quint64 generation,
+                     qint64 budgetBytes = 0) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const auto directory = QFileInfo(path).absolutePath();
+    if (state->generation != generation || !QDir().mkpath(directory)) {
+        return;
+    }
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit() && budgetBytes > 0) {
+        pruneCoverCache(directory, budgetBytes);
+    }
+}
+
+QImage readCoverCache(const QString &path, int dimension, bool thumbnail,
+                      const std::shared_ptr<CoverCacheGenerationState> &state, quint64 generation) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() >= CoverCacheEntryLimitBytes) {
+        return {};
+    }
+    auto bytes = file.readAll();
+    file.close();
+    const bool hasHeader = thumbnail && bytes.startsWith(coverThumbnailHeader);
+    const auto headerSize = coverThumbnailHeader.size() + 7;
+    const auto color = hasHeader ? QColor(QString::fromLatin1(bytes.mid(coverThumbnailHeader.size(), 7)))
+                                 : QColor();
+    if (hasHeader) {
+        bytes.remove(0, headerSize);
+    }
+    auto image = decodeCover(bytes, dimension);
+    if (thumbnail && !image.isNull()) {
+        if (color.isValid()) {
+            image.setText(coverPaletteKey, color.name());
+        } else {
+            // 旧缩略图只补一次色号，原有编码无需重做。
+            attachSpineColor(image);
+            writeCoverCache(path, coverThumbnailHeader + image.text(coverPaletteKey).toLatin1() + bytes,
+                            state, generation);
+        }
+    }
+    return image;
 }
 
 void pruneCoverCache(const QString &directory, qint64 budgetBytes) {
@@ -228,21 +324,11 @@ void storeCoverCache(const QString &path, const QImage &image, qint64 budgetByte
     if (encoded.isEmpty() || encoded.size() >= CoverCacheEntryLimitBytes) {
         return;
     }
-    const auto directory = QFileInfo(path).absolutePath();
-    // 与清除缓存共用同一互斥边界：要么旧任务先提交后被整体删除，
-    // 要么先清除再让旧任务放弃。
-    std::lock_guard<std::mutex> lock(generationState->mutex);
-    if (generationState->generation != expectedGeneration) {
-        return;
+    const auto palette = image.text(coverPaletteKey);
+    if (!palette.isEmpty() && budgetBytes == CoverThumbnailCacheBudgetBytes) {
+        encoded.prepend(coverThumbnailHeader + palette.toLatin1());
     }
-    if (!QDir().mkpath(directory)) {
-        return;
-    }
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(encoded) != encoded.size() || !file.commit()) {
-        return;
-    }
-    pruneCoverCache(directory, budgetBytes);
+    writeCoverCache(path, encoded, generationState, expectedGeneration, budgetBytes);
 }
 
 void touchCoverCache(const QString &path) {
@@ -250,6 +336,31 @@ void touchCoverCache(const QString &path) {
     if (file.open(QIODevice::ReadOnly)) {
         file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
     }
+}
+
+QColor readCachedSpineColor(const QString &path, const std::shared_ptr<CoverCacheGenerationState> &state,
+                           quint64 generation) {
+    const auto prefixSize = coverThumbnailHeader.size() + 7;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= prefixSize ||
+        file.size() >= CoverCacheEntryLimitBytes) {
+        return {};
+    }
+    const auto prefix = file.read(prefixSize);
+    file.close();
+    if (prefix.startsWith(coverThumbnailHeader)) {
+        const QColor color(QString::fromLatin1(prefix.mid(coverThumbnailHeader.size())));
+        if (color.isValid()) {
+            touchCoverCache(path);
+            return color;
+        }
+    }
+    // 只有旧记录或损坏的色号头需要解码缩略图并补写色号。
+    const auto image = readCoverCache(path, CoverThumbnailDimension, true, state, generation);
+    if (!image.isNull()) {
+        touchCoverCache(path);
+    }
+    return QColor(image.text(coverPaletteKey));
 }
 
 // 插件清单声明可落盘的操作，响应还必须通过凭据和临时地址检查。
@@ -1416,6 +1527,61 @@ void Host::logout() {
         }
     }
 }
+void Host::loadArchiveSpineColor(const QString &url, std::function<void(QColor)> callback) {
+    loadCover(url, [this, callback = std::move(callback)](const QString &key) {
+        callback(QColor(image(key).text(coverPaletteKey)));
+    }, CoverThumbnailDimension);
+}
+
+bool Host::canLoadLocalCover() const {
+    return provider == "local" || offline ||
+           (remote && remote->snapshot()["current"].toObject()["provider"] == "local");
+}
+
+/** 只查封面缓存。命中时返回色号，未命中时由资料库决定何时调度网络。 */
+void Host::lookupArchiveSpineColor(const QString &url, std::function<void(QColor)> callback) {
+    const QUrl local(url);
+    QString cacheKey;
+    if (local.isLocalFile()) {
+        if (canLoadLocalCover()) {
+            cacheKey = localCoverFingerprint(url, local.toLocalFile());
+        }
+    } else {
+        auto normalized = url;
+        const QUrl remoteUrl(normalized.replace("http://", "https://"));
+        if (coverUrlAllowed(remoteUrl)) {
+            cacheKey = coverRequestUrl(remoteUrl, CoverThumbnailDimension).toString();
+        }
+    }
+    if (cacheKey.isEmpty()) {
+        callback({});
+        return;
+    }
+    if (const auto image = thumbnailImages.object(thumbnailImageKey(cacheKey, CoverThumbnailDimension))) {
+        const QColor color(image->text(coverPaletteKey));
+        if (color.isValid()) {
+            callback(color);
+            return;
+        }
+    }
+    const auto path = coverCachePath(cacheKey, true, CoverThumbnailDimension);
+    const auto generation = imageCacheGeneration;
+    const auto requestEpoch = epoch;
+    const auto state = coverCacheGenerationState(this);
+    auto watcher = new QFutureWatcher<QColor>(this);
+    connect(watcher, &QFutureWatcher<QColor>::finished, this,
+            [this, watcher, generation, requestEpoch, callback = std::move(callback)] {
+                const auto color = watcher->result();
+                watcher->deleteLater();
+                if (!stopped && epoch == requestEpoch && imageCacheGeneration == generation) {
+                    callback(color);
+                }
+            });
+    watcher->setFuture(QtConcurrent::run([path, state, generation] {
+        return readCachedSpineColor(path, state, generation);
+    }));
+}
+
 void Host::loadCover(QString input, TextReply callback, int maximumDimension, bool allowPlaybackOnly) {
     const bool thumbnail = maximumDimension <= CoverThumbnailDimension;
     const auto dimension = std::clamp(maximumDimension, CoverThumbnailDimension, 1024);
@@ -1426,24 +1592,32 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
     }
     const QUrl local(input);
     if (local.isLocalFile()) {
-        if (provider != "local" && !offline &&
-            !(remote && remote->snapshot()["current"].toObject()["provider"] == "local")) {
+        if (!canLoadLocalCover()) {
+            callback({});
             return;
         }
-        const auto key =
-            thumbnail ? "cover-thumb:" + hash(input.toUtf8()) + ":" + QString::number(dimension) : input;
+        const auto path = local.toLocalFile();
+        const auto fingerprint = thumbnail ? localCoverFingerprint(input, path) : QString();
+        const auto key = thumbnail ? thumbnailImageKey(fingerprint, dimension) : input;
         auto &memoryCache = thumbnail ? thumbnailImages : images;
         if (memoryCache.contains(key)) {
             callback(key);
             return;
         }
         const auto generation = epoch;
+        const auto imageGeneration = imageCacheGeneration;
+        const auto generationState = coverCacheGenerationState(this);
+        const auto cachePath = thumbnail ? coverCachePath(fingerprint, thumbnail, dimension) : QString();
         auto watcher = new QFutureWatcher<QImage>(this);
         connect(watcher, &QFutureWatcher<QImage>::finished, this,
-                [this, watcher, generation, key, thumbnail, callback] {
+                [this, watcher, generation, imageGeneration, key, thumbnail, callback] {
                     const auto image = watcher->result();
                     watcher->deleteLater();
                     if (generation == epoch && !stopped) {
+                        if (imageGeneration != imageCacheGeneration) {
+                            callback({});
+                            return;
+                        }
                         if (!image.isNull()) {
                             auto &target = thumbnail ? thumbnailImages : images;
                             target.insert(key, new QImage(image), qMax(1, int(image.sizeInBytes() / 1024)));
@@ -1451,7 +1625,14 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
                         callback(image.isNull() ? QString() : key);
                     }
                 });
-        watcher->setFuture(QtConcurrent::run([path = local.toLocalFile(), dimension] {
+        watcher->setFuture(QtConcurrent::run([path, dimension, cachePath, generationState, imageGeneration] {
+            if (!cachePath.isEmpty()) {
+                auto cached = readCoverCache(cachePath, dimension, true, generationState, imageGeneration);
+                if (!cached.isNull()) {
+                    touchCoverCache(cachePath);
+                    return cached;
+                }
+            }
             QImageReader reader(path);
             const auto size = reader.size();
             if (!size.isValid() || size.width() > 8192 || size.height() > 8192) {
@@ -1460,33 +1641,25 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
             if (size.width() > dimension || size.height() > dimension) {
                 reader.setScaledSize(size.scaled(dimension, dimension, Qt::KeepAspectRatio));
             }
-            return reader.read();
+            auto image = reader.read();
+            if (!cachePath.isEmpty() && !image.isNull()) {
+                attachSpineColor(image);
+                storeCoverCache(cachePath, image, CoverThumbnailCacheBudgetBytes, generationState,
+                                imageGeneration);
+            }
+            return image;
         }));
         return;
     }
     QUrl url(input.replace("http://", "https://"));
-    const auto domain = url.host();
-    const auto patterns = ProviderRegistry::instance().coverHosts();
-    const auto allowed = [&domain, &patterns] {
-        for (const auto &pattern : patterns) {
-            if (pattern == domain) {
-                return true;
-            }
-            if (pattern.startsWith("*.") && domain.endsWith(pattern.mid(1))) {
-                return true;
-            }
-        }
-        return false;
-    }();
-    if (!allowed) {
+    if (!coverUrlAllowed(url)) {
         callback({});
         return;
     }
     // 解码尺寸保持调用方要求；网易云网络请求统一使用 512/1024 两档缩略图。
     const auto requestUrl = coverRequestUrl(url, dimension);
     const auto urlKey = requestUrl.toString();
-    const auto key =
-        thumbnail ? "cover-thumb:" + hash(urlKey.toUtf8()) + ":" + QString::number(dimension) : urlKey;
+    const auto key = thumbnail ? thumbnailImageKey(urlKey, dimension) : urlKey;
     auto &memoryCache = thumbnail ? thumbnailImages : images;
     if (memoryCache.contains(key)) {
         callback(key);
@@ -1513,7 +1686,7 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
         }
     };
     const auto completeFlight = [this, key, cachePath, flightKey, imageEpoch, imageGeneration,
-                                 generationState, thumbnail](QImage image, QByteArray sourceBytes = {}) {
+                                 generationState, thumbnail](QImage image, bool storeOnDisk = false) {
         const auto waiters = coverFlights.take(flightKey);
         // 账号切换后旧响应既不能进入内存缓存，也不能通知当前账号的 waiter。
         if (stopped || imageEpoch != epoch || imageGeneration != imageCacheGeneration || image.isNull()) {
@@ -1526,7 +1699,7 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
         }
         auto &target = thumbnail ? thumbnailImages : images;
         target.insert(key, new QImage(image), qMax(1, int(image.sizeInBytes() / 1024)));
-        if (!sourceBytes.isEmpty() && !cachePath.isEmpty()) {
+        if (storeOnDisk && !cachePath.isEmpty()) {
             const auto budget = thumbnail ? CoverThumbnailCacheBudgetBytes : CoverCacheBudgetBytes;
             (void)QtConcurrent::run([cachePath, image, budget, generationState, imageGeneration] {
                 storeCoverCache(cachePath, image, budget, generationState, imageGeneration);
@@ -1538,7 +1711,7 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
             }
         }
     };
-    const auto requestNetwork = [this, requestUrl, cachePath, dimension, failFlight, completeFlight] {
+    const auto requestNetwork = [this, requestUrl, dimension, thumbnail, failFlight, completeFlight] {
         if (offline) {
             failFlight();
             return;
@@ -1554,7 +1727,7 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
             }
         });
         connect(reply, &QNetworkReply::finished, this,
-                [this, reply, cachePath, dimension, failFlight, completeFlight]() {
+                [this, reply, dimension, thumbnail, failFlight, completeFlight]() {
                     const auto bytes = reply->readAll();
                     const bool valid =
                         reply->error() == QNetworkReply::NoError &&
@@ -1568,21 +1741,31 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
                     // 解码在工作线程执行，结果和持久化仍由 Host 生命周期内完成。
                     auto watcher = new QFutureWatcher<QImage>(this);
                     connect(watcher, &QFutureWatcher<QImage>::finished, this,
-                            [watcher, bytes, completeFlight] {
+                            [watcher, completeFlight] {
                                 const auto image = watcher->result();
                                 watcher->deleteLater();
-                                completeFlight(image, bytes);
+                                completeFlight(image, true);
                             });
-                    watcher->setFuture(
-                        QtConcurrent::run([bytes, dimension] { return decodeCover(bytes, dimension); }));
+                    watcher->setFuture(QtConcurrent::run([bytes, dimension, thumbnail] {
+                        auto image = decodeCover(bytes, dimension);
+                        if (thumbnail) {
+                            attachSpineColor(image);
+                        }
+                        return image;
+                    }));
                 });
     };
     if (!cachePath.isEmpty() && QFileInfo::exists(cachePath)) {
         auto watcher = new QFutureWatcher<QImage>(this);
         connect(watcher, &QFutureWatcher<QImage>::finished, this,
-                [this, watcher, cachePath, dimension, completeFlight, requestNetwork] {
+                [this, watcher, cachePath, imageEpoch, imageGeneration, failFlight, completeFlight,
+                 requestNetwork] {
                     const auto image = watcher->result();
                     watcher->deleteLater();
+                    if (stopped || imageEpoch != epoch || imageGeneration != imageCacheGeneration) {
+                        failFlight();
+                        return;
+                    }
                     if (image.isNull()) {
                         QFile::remove(cachePath);
                         requestNetwork();
@@ -1591,12 +1774,9 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
                     touchCoverCache(cachePath);
                     completeFlight(image);
                 });
-        watcher->setFuture(QtConcurrent::run([cachePath, dimension] {
-            QFile file(cachePath);
-            if (!file.open(QIODevice::ReadOnly) || file.size() >= CoverCacheEntryLimitBytes) {
-                return QImage();
-            }
-            return decodeCover(file.readAll(), dimension);
+        watcher->setFuture(QtConcurrent::run([cachePath, dimension, thumbnail, generationState,
+                                              imageGeneration] {
+            return readCoverCache(cachePath, dimension, thumbnail, generationState, imageGeneration);
         }));
         return;
     }
@@ -1964,7 +2144,7 @@ void Host::clearLegacyMetadata(StorageCoordinator::Completion done) {
 
 QJsonObject Host::clearNetworkImages() {
     const auto generationState = coverCacheGenerationState(this);
-    std::lock_guard<std::mutex> generationLock(generationState->mutex);
+    std::unique_lock<std::mutex> generationLock(generationState->mutex);
     ++imageCacheGeneration;
     generationState->generation = imageCacheGeneration;
     const auto costBefore = images.totalCost() + thumbnailImages.totalCost();
@@ -1993,6 +2173,8 @@ QJsonObject Host::clearNetworkImages() {
     result["entries"] = removed;
     result["memoryBytes"] = (costBefore - images.totalCost() - thumbnailImages.totalCost()) * 1024LL;
     result["diskBytes"] = diskBytes;
+    generationLock.unlock();
+    emit coverCacheCleared();
     return result;
 }
 /** 清除可重建的缓存；登录凭据、账号设置与本地音乐库保持不变。 */
