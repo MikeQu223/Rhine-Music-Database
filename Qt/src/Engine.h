@@ -306,7 +306,9 @@ class Engine : public QObject {
     void queueArchiveSwipePlayback(int origin, qint64 target);
     void submitArchiveSwipePlayback();
     void syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns);
-    void previewArchiveOverview(double index);
+    void previewArchiveOverview(double index, bool animate = false);
+    void applyArchiveOverviewPreview(double index);
+    void advanceArchiveOverviewPreview(qint64 now);
     void selectArchiveOverviewPosition(int position);
     void confirmArchiveOverview();
     void updateArchiveGestureHint(qint64 now);
@@ -332,6 +334,12 @@ class Engine : public QObject {
         QVector<Column> columns;
         int anchor = 0;
         int selected = 0;
+        double displayed = 0;
+        struct Transition {
+            double from;
+            qint64 started;
+        };
+        std::optional<Transition> transition;
 
         int wrapped(int index) const;
         int lane(int index) const;
