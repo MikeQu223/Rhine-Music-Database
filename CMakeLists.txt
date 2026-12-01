@@ -858,11 +858,14 @@ if(WIN32)
     target_compile_definitions(RhinePlatformRegression PRIVATE RHINE_APPLICATION_ID="${RHINE_APPLICATION_ID}")
     target_compile_options(RhinePlatformRegression PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
-    # 凭据文件的位置和权限随平台不同，回归测试直接使用真实实现而不是桩；
-    # MPRIS 的平台钩子也在这里，测试目标需要同一份媒体会话实现。
-    target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformLinux.cpp Qt/src/LinuxMediaSession.cpp
-                                                  Qt/src/LinuxMediaSession.h)
-    target_link_libraries(RhinePlatformRegression PRIVATE Qt6::DBus)
+    # 凭据文件的位置和权限随平台不同，回归测试直接使用真实实现而不是桩。
+    # Linux 的 MPRIS 钩子也在这个文件里，只有 Linux 目标需要 QtDBus：macOS 的
+    # 测试目标只需要凭据实现，而官方 macOS kit 不保证附带 QtDBus。
+    target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformLinux.cpp)
+    if(NOT APPLE)
+        target_sources(RhinePlatformRegression PRIVATE Qt/src/LinuxMediaSession.cpp Qt/src/LinuxMediaSession.h)
+        target_link_libraries(RhinePlatformRegression PRIVATE Qt6::DBus)
+    endif()
 endif()
 add_test(NAME qt_platform_regression COMMAND RhinePlatformRegression
                                              "${CMAKE_CURRENT_BINARY_DIR}/platform-regression")
