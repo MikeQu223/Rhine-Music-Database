@@ -268,7 +268,7 @@ void NativeHud::detail(double width, double opacity) {
     restore();
 }
 
-/** 歌词换文档或宽度时排版；进度更新只采样原生曲线并绘制可见行。 */
+/** 歌词内容、注音或宽度变化时排版；播放进度只更新可见行和滚动。 */
 void NativeHud::lyricsPanel(double x, double width) {
     auto &player = m_music->player;
     auto &lyrics = player.lyrics;
@@ -308,26 +308,21 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
         return;
     }
-    constexpr double size = 34;
-    if (m_lyricsDocument != document || m_lyricsWidth != width) {
+    const auto controls = m_lyricDisplay.controls();
+    const double contentWidth = controls.isEmpty() ? width : width - 64;
+    if (m_lyricsDocument != document || m_lyricsWidth != contentWidth) {
         m_lyricsDocument = document;
-        m_lyricsWidth = width;
+        m_lyricsWidth = contentWidth;
         m_lyricsLayout.clear();
         double height = 0;
-        for (const auto &value : lines) {
-            const auto line = value.toObject();
-            auto original = line["text"].toString();
-            if (original.isEmpty()) {
-                original = "•••";
-            }
-            const auto wrapped = m_glyphs->wrap(original, width - 24, size, "bold");
-            const auto translation = line["translation"].toString();
-            QStringList translated;
-            if (!translation.isEmpty()) {
-                translated = m_glyphs->wrap(translation, width - 24, 23, "bold");
-            }
-            m_lyricsLayout.append({height, wrapped, translated});
-            height += (std::max(1, int(wrapped.size())) * 47 + translated.size() * 30 + 32) * textScale();
+        const auto annotations = m_lyricDisplay.annotations();
+        for (qsizetype index = 0; index < lines.size(); ++index) {
+            auto row =
+                LyricPronunciation::layoutRow(*m_glyphs, lines.at(index).toObject(), annotations.at(index),
+                                              contentWidth - 24, false, m_lyricDisplay.showTranslation());
+            row.top = height;
+            height += row.height + row.gap;
+            m_lyricsLayout.append(std::move(row));
         }
         m_lyricsBrowse.reset();
         m_lyricsLastIndex = lyrics.index;
@@ -363,12 +358,12 @@ void NativeHud::lyricsPanel(double x, double width) {
     constexpr double focusY = top + 155;
     const auto activeTime = lyrics.index >= 0 ? lines.at(active).toObject()["startMs"] : QJsonValue();
     save();
-    clip(x - 4, top, width + 8, bottom - top);
+    clip(x - 4, top, contentWidth + 8, bottom - top);
     for (int index = 0; index < lines.size(); ++index) {
         const auto line = lines.at(index).toObject();
         const auto &row = m_lyricsLayout.at(index);
         const auto y = focusY + row.top - m_lyricsScroll;
-        const double height = (row.text.size() * 47 + row.translation.size() * 30) * textScale();
+        const double height = row.height;
         if (y + height < top || y > bottom) {
             continue;
         }
@@ -378,32 +373,49 @@ void NativeHud::lyricsPanel(double x, double width) {
         const auto edge = std::clamp(std::min((y + height - top) / 55, (bottom - y) / 55), 0.0, 1.0);
         const double inactiveOpacity = browsing ? 0.78 : 0.28;
         color[3] = (isActive ? 1 : inactiveOpacity) * edge;
-        for (int rowIndex = 0; rowIndex < row.text.size(); ++rowIndex) {
-            if (blurred) {
-                blurText(row.text.at(rowIndex), x, y + rowIndex * 47 * textScale(), size, "bold", 0, color,
-                         2.0);
-            } else {
-                text(row.text.at(rowIndex), x, y + rowIndex * 47 * textScale(), size, "bold", 0, color);
+        for (const auto &run : row.runs) {
+            using LyricPronunciation::Role;
+            const bool original = run.role == Role::Original;
+            const auto weight = original || run.role == Role::Translation ? "bold" : "regular";
+            auto runColor = color;
+            if (!original) {
+                runColor[3] = color.at(3).toDouble() * (run.role == Role::Translation ? 0.65 : 0.82);
             }
-        }
-        color[3] = color.at(3).toDouble() * 0.65;
-        for (int rowIndex = 0; rowIndex < row.translation.size(); ++rowIndex) {
             if (blurred) {
-                blurText(row.translation.at(rowIndex), x,
-                         y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color, 1.4);
+                blurText(run.text, x + run.x, y + run.y, run.size, weight, 0, runColor, original ? 2.0 : 1.4);
             } else {
-                text(row.translation.at(rowIndex), x,
-                     y + (row.text.size() * 47 + rowIndex * 30) * textScale(), 23, "bold", 0, color);
+                text(run.text, x + run.x, y + run.y, run.size, weight, 0, runColor);
             }
         }
         if (player.state["seekable"].toBool()) {
             const auto hitY = std::max(top, y);
             const auto label = line["text"].toString();
-            hit(x, hitY, width, std::max(0.0, std::min(bottom, y + height + 20) - hitY),
+            hit(x, hitY, contentWidth, std::max(0.0, std::min(bottom, y + height + 20) - hitY),
                 "player:lyric-line:" + QString::number(index), label.isEmpty() ? "间奏" : label);
         }
     }
     restore();
+    constexpr double diameter = 44;
+    constexpr double buttonStep = 54;
+    const double controlX = x + width - diameter - 4;
+    double controlY = bottom - 6 - controls.size() * buttonStep + (buttonStep - diameter);
+    for (const auto &value : controls) {
+        const auto toggle = value.toObject();
+        const bool selected = toggle["selected"].toBool();
+        auto color = ink();
+        color[3] = selected ? 1. : .55;
+        auto border = color;
+        border[3] = selected ? .56 : .24;
+        op({"ellipse-stroke", border, controlX, controlY, diameter, diameter, 1.4});
+        const auto glyph = toggle["glyph"].toString();
+        const auto size = std::min(21., 30. / textScale());
+        const auto bounds = m_glyphs->bounds(glyph, size, "regular");
+        text(glyph, controlX + (diameter - bounds["width"].toDouble()) / 2 - bounds["x"].toDouble(),
+             controlY + (diameter - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(), size,
+             "regular", 0, color);
+        hit(controlX, controlY, diameter, diameter, toggle["action"].toString(), toggle["label"].toString());
+        controlY += buttonStep;
+    }
     button("歌词偏移 ⌃", x, 914, 144, 32, "player:lyrics-offset", 13);
     if (browsing && lyrics.index >= 0 && lyrics.index < lines.size()) {
         control("回到当前句", x + width - 140, 906, 130, "player:lyrics-follow", true);

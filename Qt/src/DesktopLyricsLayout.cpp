@@ -30,21 +30,13 @@ QStringList fitRows(QStringList rows, int maximum, const DesktopLyrics::TextMetr
     return rows;
 }
 
-QVector<DesktopLyrics::Row> measureRows(const QStringList &rows, const DesktopLyrics::TextMetrics &metrics,
-                                        double size, const QString &weight) {
-    QVector<DesktopLyrics::Row> measured;
-    measured.reserve(rows.size());
-    for (const auto &row : rows) {
-        measured.append({row, metrics.width(row, size, weight)});
-    }
-    return measured;
-}
 
 }
 
 namespace DesktopLyrics {
 
-std::optional<Content> contentAt(const QJsonObject &document, int index) {
+std::optional<Content> contentAt(const QJsonObject &document, int index, const QJsonValue &annotation,
+                                 bool showTranslation) {
     if (document.value("timing").toString() == QLatin1String("none")) {
         return std::nullopt;
     }
@@ -53,38 +45,71 @@ std::optional<Content> contentAt(const QJsonObject &document, int index) {
         return std::nullopt;
     }
     const auto line = lines.at(index).toObject();
-    auto text = line.value("text").toString().trimmed();
-    if (text.isEmpty()) {
-        text = QStringLiteral("•••");
+    const auto text = line["text"].toString();
+    const auto trimmed = text.trimmed();
+    const auto translation = showTranslation ? line["translation"].toString().trimmed() : QString();
+    if (trimmed.isEmpty()) {
+        return Content{QStringLiteral("•••"), translation, {}};
     }
-    return Content{text, line.value("translation").toString().trimmed()};
+    // 假名的跨度按原文 UTF-16 位置给出，留着原文中的首尾空格。
+    return Content{annotation.isArray() ? text : trimmed, translation, annotation};
 }
 
 Frame buildFrame(const Content &content, const TextMetrics &metrics, double availableWidth,
                  const Style &style) {
+    using LyricPronunciation::Role;
     const double width = std::max(1.0, std::min(style.maximumWidth, availableWidth - style.horizontalMargin));
     const double horizontalPadding = std::max(style.horizontalPadding, MinimumHorizontalPadding);
     const double textWidth = std::max(1.0, width - horizontalPadding * 2);
-    const auto lineRows =
-        fitRows(metrics.wrap(content.text, textWidth, style.lineSize, style.lineWeight),
-                style.maximumLineRows, metrics, textWidth, style.lineSize, style.lineWeight);
-    QStringList translationRows;
-    if (!content.translation.isEmpty()) {
-        translationRows = fitRows(
-            metrics.wrap(content.translation, textWidth, style.translationSize, style.translationWeight),
-            style.maximumTranslationRows, metrics, textWidth, style.translationSize, style.translationWeight);
-    }
 
     Frame frame;
     frame.style = style;
-    frame.lineRows = measureRows(lineRows, metrics, style.lineSize, style.lineWeight);
-    frame.translationRows =
-        measureRows(translationRows, metrics, style.translationSize, style.translationWeight);
-    double height = style.verticalPadding * 2 + frame.lineRows.size() * style.lineHeight;
-    if (!frame.translationRows.isEmpty()) {
-        height += style.translationGap + frame.translationRows.size() * style.translationHeight;
+    double y = style.verticalPadding;
+    const auto appendText = [&](const QString &text, double size, double step, const QString &weight,
+                                int maximumRows, Role role) {
+        const auto rows = fitRows(metrics.wrap(text, textWidth, size, weight), maximumRows, metrics,
+                                  textWidth, size, weight);
+        for (const auto &row : rows) {
+            const double x = (width - metrics.width(row, size, weight)) / 2;
+            frame.runs.append({row, x, y, size, role});
+            y += step;
+        }
+    };
+
+    const double rubySize = std::round(style.lineSize * .48);
+    const auto rubyRows = LyricPronunciation::layoutRubyRows(
+        content.text, content.annotation.toArray(), textWidth,
+        {style.lineSize, style.lineHeight, rubySize, std::round(rubySize * 1.3), style.lineWeight},
+        metrics.width, style.maximumLineRows);
+    if (rubyRows.isEmpty()) {
+        appendText(content.text, style.lineSize, style.lineHeight, style.lineWeight, style.maximumLineRows,
+                   Role::Original);
+    } else {
+        for (const auto &row : rubyRows) {
+            const double x = (width - row.width) / 2;
+            for (auto run : row.runs) {
+                run.x += x;
+                run.y += y;
+                frame.runs.append(std::move(run));
+            }
+            y += row.height;
+        }
     }
-    height = std::max(height, LockButtonMargin * 2 + LockButtonSize);
+
+    const auto romaji = content.annotation.toString().trimmed();
+    if (!romaji.isEmpty()) {
+        y += style.translationGap;
+        const double size = std::round(style.lineSize * .60);
+        appendText(romaji, size, std::round(size * 1.3), "regular", style.maximumTranslationRows,
+                   Role::Romaji);
+    }
+    if (!content.translation.isEmpty()) {
+        y += style.translationGap;
+        appendText(content.translation, style.translationSize, style.translationHeight,
+                   style.translationWeight, style.maximumTranslationRows, Role::Translation);
+    }
+
+    const double height = std::max(y + style.verticalPadding, LockButtonMargin * 2 + LockButtonSize);
     frame.size = QSizeF(width, height);
     return frame;
 }

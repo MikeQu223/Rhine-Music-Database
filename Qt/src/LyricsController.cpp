@@ -52,11 +52,13 @@ QString recordingVersion(const QJsonObject &track) {
     return versions.join('/');
 }
 
-// 持久化只接收歌词协议字段，插件返回的扩展数据留在内存。
-QJsonObject cacheDocument(const QJsonObject &document) {
+QJsonArray cachedLyricLines(const QJsonArray &source) {
     QJsonArray lines;
-    for (const auto &value : document["lines"].toArray()) {
+    for (const auto &value : source) {
         const auto line = value.toObject();
+        if (!line["startMs"].isDouble() || !line["text"].isString()) {
+            continue;
+        }
         QJsonObject stored{{"startMs", line["startMs"]}, {"text", line["text"]}};
         if (line["endMs"].isDouble()) {
             stored["endMs"] = line["endMs"];
@@ -81,8 +83,32 @@ QJsonObject cacheDocument(const QJsonObject &document) {
         }
         lines.append(stored);
     }
-    return {{"version", 1}, {"source", document["source"].toString()}, {"timing", document["timing"]},
-            {"offsetMs", document["offsetMs"]}, {"plainText", document["plainText"]}, {"lines", lines}};
+    return lines;
+}
+
+// 保存原文及罗马音的独立时间轴，离线读取时也能按原句重新对齐。
+QJsonObject cacheDocument(const QJsonObject &document) {
+    QJsonObject cached{{"version", 1},
+                       {"source", document["source"].toString()},
+                       {"timing", document["timing"]},
+                       {"offsetMs", document["offsetMs"]},
+                       {"plainText", document["plainText"]},
+                       {"lines", cachedLyricLines(document["lines"].toArray())}};
+    const auto romanization = document["romanization"].toObject();
+    QJsonObject tracks;
+    for (const auto *name : {"line", "word"}) {
+        const auto track = romanization.value(name).toObject();
+        const auto offset = track["offsetMs"];
+        const auto lines = track["lines"].toArray();
+        if (offset.isDouble() && std::abs(offset.toDouble()) <= 10000 && !lines.isEmpty() &&
+            lines.size() <= 5000) {
+            tracks[name] = QJsonObject{{"offsetMs", offset}, {"lines", cachedLyricLines(lines)}};
+        }
+    }
+    if (!tracks.isEmpty()) {
+        cached["romanization"] = tracks;
+    }
+    return cached;
 }
 
 QString providerVersion(const QString &id) {

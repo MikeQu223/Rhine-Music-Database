@@ -542,6 +542,28 @@
                 }
             }
         },
+        "lyricRomanizationTimeline": {
+            "type": "object",
+            "required": [
+                "offsetMs",
+                "lines"
+            ],
+            "additionalProperties": true,
+            "properties": {
+                "offsetMs": {
+                    "type": "number",
+                    "minimum": -10000,
+                    "maximum": 10000
+                },
+                "lines": {
+                    "type": "array",
+                    "maxItems": 5000,
+                    "items": {
+                        "$ref": "#/$defs/lyricLine"
+                    }
+                }
+            }
+        },
         "lyricsDocument": {
             "type": "object",
             "required": [
@@ -582,6 +604,18 @@
                 "plainText": {
                     "type": "string",
                     "maxLength": 200000
+                },
+                "romanization": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "properties": {
+                        "line": {
+                            "$ref": "#/$defs/lyricRomanizationTimeline"
+                        },
+                        "word": {
+                            "$ref": "#/$defs/lyricRomanizationTimeline"
+                        }
+                    }
                 }
             }
         },

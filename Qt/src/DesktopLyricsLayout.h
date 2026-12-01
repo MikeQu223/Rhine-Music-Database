@@ -1,4 +1,5 @@
 #pragma once
+#include "LyricPronunciation.h"
 #include <QJsonObject>
 #include <QPoint>
 #include <QRect>
@@ -57,6 +58,7 @@ inline constexpr double MinimumHorizontalPadding = 40.0;
 struct Content {
     QString text;
     QString translation;
+    QJsonValue annotation;
     bool operator==(const Content &) const = default;
 };
 
@@ -77,7 +79,8 @@ struct Appearance {
 };
 
 // 从统一歌词文档中取当前行。空文本行沿用窗口内歌词页的「•••」占位符。
-std::optional<Content> contentAt(const QJsonObject &document, int index);
+std::optional<Content> contentAt(const QJsonObject &document, int index, const QJsonValue &annotation = {},
+                                 bool showTranslation = true);
 
 // 排版
 struct TextMetrics {
@@ -111,16 +114,10 @@ struct Style {
     bool operator==(const Style &) const = default;
 };
 
-struct Row {
-    QString text;
-    double width = 0;
-};
-
 // 一帧完整的绘制输入；绘制层不重新计算文字、折行或尺寸。
 struct Frame {
     Style style;
-    QVector<Row> lineRows;
-    QVector<Row> translationRows;
+    QVector<LyricPronunciation::Run> runs;
     QSizeF size;
     bool isPlaceholder = false;
 };

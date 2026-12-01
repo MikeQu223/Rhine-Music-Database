@@ -9,7 +9,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { PluginRegistry } = require('./core/registry.cjs');
 const { createHost } = require('./core/host.cjs');
-const { assertValid } = require('./plugins/sdk/models.cjs');
+const { assertValid, normalizeLyricsRomanization } = require('./plugins/sdk/models.cjs');
 const { createHostContext } = require('./plugins/sdk/compatibility.cjs');
 const {
     errorBody,
@@ -77,6 +77,10 @@ function pluginDispatchFailure(provider, error, host) {
     return response;
 }
 
+function validatePluginResult(operation, value) {
+    return assertValid(operation, operation === 'lyrics' ? normalizeLyricsRomanization(value) : value);
+}
+
 async function dispatchPluginNative(message, provider, operation, args) {
     const events = playbackDiagnosticContext.getStore();
     const host = createHost(
@@ -100,10 +104,7 @@ async function dispatchPluginNative(message, provider, operation, args) {
             };
         }
         const plugin = await pluginRegistry.load(provider, host);
-        const value = await plugin.dispatchNative(operation, args);
-        if (operation !== 'request') {
-            assertValid(operation, value);
-        }
+        const value = validatePluginResult(operation, await plugin.dispatchNative(operation, args));
         if (events && ['playback', 'preview'].includes(operation)) {
             recordPluginDiagnostic(events, {
                 operation: 4,
@@ -185,10 +186,7 @@ async function dispatchRequest(message) {
                 };
             }
             const args = Array.isArray(message.params?.args) ? message.params.args : [];
-            const value = await plugin.dispatchNative(operation, args);
-            if (operation !== 'request') {
-                assertValid(operation, value);
-            }
+            const value = validatePluginResult(operation, await plugin.dispatchNative(operation, args));
             return {
                 body: { code: 200, value: value ?? null },
                 cookies: host.receivedCookies(),
@@ -201,6 +199,10 @@ async function dispatchRequest(message) {
                 ...host.secretState(),
             };
         }
+    }
+    if (process.env.RHINE_DESKTOP_FURIGANA !== '0' && message.route === '/local/furigana') {
+        const { lyricsFurigana } = require('./lyrics-furigana.cjs');
+        return { body: await lyricsFurigana(message.params?.lines), cookies: [] };
     }
     if (message.route === '/local/lyrics') {
         let content = message.params?.content;

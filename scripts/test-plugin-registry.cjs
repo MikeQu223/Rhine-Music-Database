@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PluginRegistry } = require('../MusicBridge/core/registry.cjs');
+const { assertValid, normalizeLyricsRomanization } = require('../MusicBridge/plugins/sdk/models.cjs');
 const {
     checkCompatibility,
     compareVersions,
@@ -438,4 +439,46 @@ test('rejects unknown legacy contracts and skips their top-level code during dis
     );
     assert.equal(registry.catalog()[0].compatibility.legacy, true);
     assert.equal(globalThis.__legacyEntryEvaluated, false);
+});
+
+test('lyrics plugins can supply line or word romanization for each track', () => {
+    const line = { offsetMs: 200, lines: [{ startMs: 1200, text: 'kyou' }] };
+    const word = {
+        offsetMs: -100,
+        lines: [{ startMs: 900, text: 'kyou', words: [{ startMs: 900, endMs: 1300, text: 'kyou' }] }],
+    };
+
+    for (const source of ['alpha', 'beta']) {
+        const lyrics = {
+            version: 1,
+            source,
+            timing: 'line',
+            offsetMs: 0,
+            lines: [{ startMs: 1000, text: '今日' }],
+        };
+        assert.equal(assertValid('lyrics', lyrics), lyrics);
+        for (const romanization of [{ line }, { word }, { line, word }]) {
+            const withRomanization = { ...lyrics, romanization };
+            assert.deepEqual(
+                assertValid('lyrics', normalizeLyricsRomanization(withRomanization)),
+                withRomanization,
+            );
+        }
+
+        const malformed = { ...lyrics, romanization: { line: { ...line, offsetMs: 20000 }, word } };
+        assert.throws(() => assertValid('lyrics', malformed), /lyrics\.romanization\.line\.offsetMs/);
+        assert.deepEqual(assertValid('lyrics', normalizeLyricsRomanization(malformed)), {
+            ...lyrics,
+            romanization: { word },
+        });
+        assert.deepEqual(
+            normalizeLyricsRomanization({ ...lyrics, romanization: 'raw platform data' }),
+            lyrics,
+        );
+        assert.deepEqual(
+            normalizeLyricsRomanization({ ...lyrics, romanization: { line: { ...line, lines: [] } } }),
+            lyrics,
+        );
+    }
+    assert.equal(assertValid('lyrics', normalizeLyricsRomanization(null)), null);
 });

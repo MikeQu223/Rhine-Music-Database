@@ -9,6 +9,7 @@ const source = path.resolve(process.argv[2] || 'output/resources/MusicBridge');
 const output = path.resolve(process.argv[3] || 'output/bridge-build');
 const bridgeOutput = path.join(output, 'MusicBridge');
 const iosRuntime = process.env.RHINE_IOS_BUILD === '1';
+const desktopFurigana = !iosRuntime && ['darwin', 'win32'].includes(process.platform);
 
 /** 校验 esbuild 没有留下无法打包的动态 require，避免发布后才暴露缺模块。 */
 function failOnDynamicRequires(result) {
@@ -18,6 +19,26 @@ function failOnDynamicRequires(result) {
     }
     const details = dynamic.map((warning) => `${warning.location?.file || '?'}: ${warning.text}`);
     throw new Error('Unbundled dynamic require found:\n' + details.join('\n'));
+}
+
+function copyFuriganaResources() {
+    const modules = path.join(source, 'node_modules');
+    fs.cpSync(path.join(modules, 'kuromoji/dict'), path.join(bridgeOutput, 'kuromoji-dict'), {
+        recursive: true,
+    });
+    const licenses = path.join(bridgeOutput, 'kuromoji-licenses');
+    fs.mkdirSync(licenses, { recursive: true });
+    for (const [name, file] of [
+        ['kuromoji', 'LICENSE-2.0.txt'],
+        ['kuromoji', 'NOTICE.md'],
+        ['wanakana', 'LICENSE'],
+        ['async', 'LICENSE'],
+        ['lodash', 'LICENSE'],
+        ['doublearray', 'LICENSE.txt'],
+        ['zlibjs', 'LICENSE'],
+    ]) {
+        fs.copyFileSync(path.join(modules, name, file), path.join(licenses, name + '-' + file));
+    }
 }
 
 async function main() {
@@ -32,6 +53,9 @@ async function main() {
             fs.cpSync(directory, path.join(bridgeOutput, name), { recursive: true });
         }
     }
+    if (desktopFurigana) {
+        copyFuriganaResources();
+    }
     const result = await esbuild.build({
         entryPoints: [path.join(source, 'worker.cjs')],
         outfile: path.join(bridgeOutput, 'worker.cjs'),
@@ -40,6 +64,7 @@ async function main() {
         platform: 'node',
         format: 'cjs',
         target: iosRuntime ? 'node18' : 'node22',
+        define: { 'process.env.RHINE_DESKTOP_FURIGANA': desktopFurigana ? '"1"' : '"0"' },
         logLevel: 'warning',
         logOverride: { 'require-resolve-not-external': 'silent' },
         plugins: [...(iosRuntime ? [require('./mobile-bridge-plugin.cjs')('ios-web-apis.cjs')] : [])],

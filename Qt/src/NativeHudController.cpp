@@ -37,7 +37,12 @@ QString decode(const QString &value) {
 
 /** 建立原生界面状态与音乐通知；所有延迟动作都绑定控制器生命周期和查询代数。 */
 NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene, QObject *parent)
-    : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)) {
+    : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)),
+      m_lyricDisplay(host) {
+    connect(&m_lyricDisplay, &LyricPronunciation::Display::changed, this, [this] {
+        m_lyricsWidth = 0;
+        m_host->invalidate();
+    });
     if constexpr (PlatformFeatures::InterfaceSounds) {
         if (!host->offline) {
             m_uiSounds = new UiSoundFeedback(host, &music->player, this);
@@ -763,6 +768,10 @@ void NativeHud::playerAction(const QStringList &parts) {
         }
         lyricsMode = false;
         suspendLyricsControls();
+    } else if (name == "lyrics-pronunciation") {
+        m_lyricDisplay.cyclePronunciation();
+    } else if (name == "lyrics-translation") {
+        m_lyricDisplay.toggleTranslation();
     } else if (name == "lyrics-follow") {
         m_lyricsBrowse.reset();
     } else if (name == "lyrics-offset") {

@@ -53,6 +53,9 @@ class NativeHud : public QObject {
     };
     NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene,
               QObject *parent = nullptr);
+    LyricPronunciation::Display &lyricDisplay() {
+        return m_lyricDisplay;
+    }
     void draw(QJsonObject frame, double width, double time);
     QJsonObject state() const;
     bool compactLayout() const {
@@ -246,11 +249,6 @@ class NativeHud : public QObject {
     void mvRequested();
 
   private:
-    struct LyricRow {
-        double top = 0;
-        QStringList text;
-        QStringList translation;
-    };
     struct TrackRulerRow {
         double centerY = 0;
         double textRight = 0;
@@ -374,6 +372,7 @@ class NativeHud : public QObject {
     QVector<ResponsiveHudContent::Item> auxiliaryContent();
     void modalBody(double x, double y, double usable);
     bool m_modalControls = false;
+    LyricPronunciation::Display m_lyricDisplay;
     QJsonObject m_lyricsDocument;
     QJsonObject m_lyricsColors;
     QJsonObject m_lyricsColorFrom;
@@ -381,7 +380,7 @@ class NativeHud : public QObject {
     QString m_lyricsColorCoverKey;
     double m_lyricsColorStart = -1;
     double m_lyricsWidth = 0;
-    QVector<LyricRow> m_lyricsLayout;
+    QVector<LyricPronunciation::Row> m_lyricsLayout;
     double m_lyricsScroll = 0;
     std::optional<double> m_lyricsBrowse;
     int m_lyricsLastIndex = -1;

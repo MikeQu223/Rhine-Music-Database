@@ -19,6 +19,8 @@ const PROVIDER = /^[a-z0-9-]{1,40}$/;
 const KEY = /^[a-z0-9-]{1,40}:(song|album|artist|playlist|mv):[^\s]{1,200}$/;
 const TIERS = new Set(['auto', 'standard', 'hq', 'lossless', 'hires', 'master', 'original']);
 const TIMINGS = new Set(['none', 'line', 'word']);
+const ROMANIZATION_TRACKS = ['line', 'word'];
+const MAX_ROMANIZATION_LINES = 5000;
 const SUBSCRIPTION = new Set(['subscribed', 'not-subscribed', 'unknown']);
 
 function fail(path, message) {
@@ -238,19 +240,66 @@ function checkLyricLine(value, path) {
     }
 }
 
-function checkLyrics(value, path) {
+function checkLyricTimeline(value, path, maxLines = Infinity) {
     checkObject(value, path);
-    check(value.version === 1, path + '.version', 'expected 1');
-    checkString(value.source, path + '.source', { min: 1, max: 80 });
-    check(TIMINGS.has(value.timing), path + '.timing', 'invalid timing');
     check(
         isNumber(value.offsetMs) && value.offsetMs >= -10000 && value.offsetMs <= 10000,
         path + '.offsetMs',
         'out of range',
     );
     check(Array.isArray(value.lines), path + '.lines', 'expected array');
+    check(value.lines.length <= maxLines, path + '.lines', 'too many lines');
     value.lines.forEach((line, index) => checkLyricLine(line, path + '.lines[' + index + ']'));
+}
+
+function checkLyrics(value, path) {
+    checkObject(value, path);
+    check(value.version === 1, path + '.version', 'expected 1');
+    checkString(value.source, path + '.source', { min: 1, max: 80 });
+    check(TIMINGS.has(value.timing), path + '.timing', 'invalid timing');
+    checkLyricTimeline(value, path);
     optionalString(value.plainText, path + '.plainText', { max: 200000 });
+    if (value.romanization !== undefined) {
+        const romanizationPath = path + '.romanization';
+        checkObject(value.romanization, romanizationPath);
+        for (const kind of ROMANIZATION_TRACKS) {
+            if (value.romanization[kind] !== undefined) {
+                checkLyricTimeline(
+                    value.romanization[kind],
+                    romanizationPath + '.' + kind,
+                    MAX_ROMANIZATION_LINES,
+                );
+            }
+        }
+    }
+}
+
+/** 在宿主边界跳过无效的可选罗马音，以便继续交付原词及其他有效时间轴。 */
+function normalizeLyricsRomanization(value) {
+    if (!isObject(value) || value.romanization === undefined) {
+        return value;
+    }
+    const { romanization, ...lyrics } = value;
+    const tracks = {};
+    if (isObject(romanization)) {
+        for (const kind of ROMANIZATION_TRACKS) {
+            const track = romanization[kind];
+            if (track === undefined) {
+                continue;
+            }
+            try {
+                checkLyricTimeline(track, 'lyrics.romanization.' + kind, MAX_ROMANIZATION_LINES);
+                if (track.lines.length) {
+                    tracks[kind] = track;
+                }
+            } catch (error) {
+                if (!(error instanceof ContractError)) {
+                    throw error;
+                }
+            }
+        }
+    }
+    return Object.keys(tracks).length ? { ...lyrics, romanization: tracks } : lyrics;
 }
 
 function checkAccount(value, path) {
@@ -535,6 +584,7 @@ module.exports = {
     ContractError,
     validate,
     assertValid,
+    normalizeLyricsRomanization,
     sanitizeError,
     checks: {
         entity: checkEntity,

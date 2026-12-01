@@ -190,6 +190,8 @@ set(RHINE_APP_SOURCES
     Qt/src/ResponsiveHudCanvas.cpp
     Qt/src/ResponsiveHudCanvas.h
     Qt/src/ResponsiveLyrics.cpp
+    Qt/src/LyricPronunciation.cpp
+    Qt/src/LyricPronunciation.h
     Qt/src/ResponsiveComments.cpp
     Qt/src/ResponsiveHudPages.cpp
     Qt/src/ResponsiveHudContent.cpp
@@ -791,6 +793,7 @@ if(APPLE
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*")
     list(APPEND RHINE_RESOURCE_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
          "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/worker.cjs"
+         "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/lyrics-furigana.cjs"
          "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/package-lock.json")
     set_property(
         TARGET RhineMusicDatabase

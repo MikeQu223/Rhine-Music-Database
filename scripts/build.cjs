@@ -126,6 +126,7 @@ function prepareResources() {
         'ios-web-apis.cjs',
         'ios-system-trust.cjs',
         'lyrics-format.cjs',
+        'lyrics-furigana.cjs',
         'lyrics-text.cjs',
         'lyrics-source.json',
         'LyricsKit-LICENSE',

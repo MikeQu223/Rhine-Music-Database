@@ -430,13 +430,23 @@ export interface LyricLine {
     words?: LyricWord[];
 }
 
-export interface LyricsDocument {
+export interface LyricTimeline {
+    offsetMs: number;
+    lines: LyricLine[];
+}
+
+export interface LyricRomanization {
+    line?: LyricTimeline;
+    word?: LyricTimeline;
+}
+
+export interface LyricsDocument extends LyricTimeline {
     version: 1;
     source: string;
     timing: 'none' | 'line' | 'word';
-    offsetMs: number;
-    lines: LyricLine[];
     plainText?: string;
+    /** 当前曲目的罗马音时间轴。插件只返回实际取得的时间轴。 */
+    romanization?: LyricRomanization;
 }
 
 export type Account = { uid: string; nickname: string };

@@ -2,6 +2,8 @@
     "dependencies": {
         "chardet": "2.1.1",
         "form-data": "4.0.6",
-        "node-fetch": "2.7.0"
+        "kuromoji": "0.1.2",
+        "node-fetch": "2.7.0",
+        "wanakana": "5.3.1"
     }
 }

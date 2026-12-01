@@ -637,6 +637,9 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     lastTime = time;
     updateLyricsColors(time);
     m_responsive.setMotion(time, reduced);
+    if (lyricsMode) {
+        m_lyricDisplay.sync(m_music->player.lyrics.document());
+    }
     // 真实墙钟记录进入详情的时刻。frame["detail"] 来自 m_detail，而 m_detail 挂在
     // m_animationTime 这个「每帧最多 +50ms、引擎休眠即停」的伪时钟上；一旦引擎在
     // 淡入中途休眠，alpha(opacity) 就永久停在半透明（按钮命中区照常注册，于是
@@ -782,6 +785,11 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     const auto selectedLiked = m_music->songLiked(m_music->current);
     mobile["selectedSongLiked"] = selectedLiked ? QJsonValue(*selectedLiked) : QJsonValue(QJsonValue::Null);
     mobile["lyricDocument"] = m_music->player.lyrics.document();
+    if (lyricsMode) {
+        mobile["lyricAnnotations"] = m_lyricDisplay.annotations();
+        mobile["lyricControls"] = m_lyricDisplay.controls();
+        mobile["lyricTranslationVisible"] = m_lyricDisplay.showTranslation();
+    }
     mobile["lyricIndex"] = m_music->player.lyrics.index;
     mobile["lyricMessage"] = m_music->player.lyrics.message;
     mobile["playerQuality"] = m_music->player.actualQuality;
