@@ -1,4 +1,5 @@
 #include "NativeHud.h"
+#include "ArchiveOverviewLayout.h"
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
 #endif
@@ -18,10 +19,6 @@
 #include <cmath>
 
 namespace {
-double archiveOverviewListLeft(double width) {
-    return width - 59. - std::clamp(width * 0.27, 300., 540.);
-}
-
 QJsonArray colorArray(const QColor &color) {
     return {color.redF(), color.greenF(), color.blueF(), color.alphaF()};
 }
@@ -1367,7 +1364,7 @@ void NativeHud::archiveOverviewList(double width) {
 
     const double zoom = frame["archiveOverview"].toDouble();
     const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
-    const double left = archiveOverviewListLeft(width);
+    const double left = ArchiveOverviewLayout::listLeft(width);
     const double right = width - 59.;
     const double rulerX = right - 31.;
     constexpr double centerY = 520.;
@@ -1431,7 +1428,7 @@ void NativeHud::archiveCallouts(double width) {
     if (anchors.isEmpty() || overviewOpacity <= 0.) {
         return;
     }
-    const double safeRight = m_archiveOverviewSelection ? archiveOverviewListLeft(width) - 40. : width - 50.;
+    const double safeRight = m_archiveOverviewSelection ? ArchiveOverviewLayout::listLeft(width) - 40. : width - 50.;
     const QRectF safe(50., 222., safeRight - 50., 710.);
     const double titleWidth = std::clamp(width * .18, 175., 340.);
     const auto foreground = dark ? QJsonArray{0.94, 0.93, 0.88, 1} : QJsonArray{0.10, 0.10, 0.08, 1};

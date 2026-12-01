@@ -1,4 +1,5 @@
 #include "NativeScene.h"
+#include "ArchiveOverviewLayout.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -117,6 +118,13 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         cinema || m_mode == "boot" ? 0.0 : (1 - detailProgress) * (1 - m_archiveOverview);
     m_projection.values[8] += 0.16 * archiveOffset;
     m_projection.values[9] += 0.20 * archiveOffset;
+    if (m_archiveOverview > 0) {
+        const double stageWidth = aspect * 1080.;
+        const double leftCenter = ArchiveOverviewLayout::listLeft(stageWidth) / (2 * stageWidth);
+        // 远景锚点对齐列表左侧的画面中心，并为底部播放栏留出空间。
+        m_projection.values[8] += (1 - 2 * leftCenter) * m_archiveOverview;
+        m_projection.values[9] += (2 * .42 - 1) * m_archiveOverview;
+    }
     m_aoProjection.values[8] = m_projection.values[8];
     m_aoProjection.values[9] = m_projection.values[9];
     m_view = Matrix::camera(m_eye, m_aim).inverse();
