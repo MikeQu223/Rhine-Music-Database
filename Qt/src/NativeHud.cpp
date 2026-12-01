@@ -790,7 +790,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         playerBar(0, 984, width);
     }
     if (frame["mode"] == "archive" && modal.isEmpty() && !frame["viewer"].toBool() && !lyricsMode &&
-        !commentsMode && !m_archiveGestureHint.isEmpty()) {
+        !commentsMode &&
+        (!m_archiveGestureHint.isEmpty() ||
+         (!reduced && !m_archiveOverviewSelection && !m_lastOverviewHint.isEmpty() &&
+          frame["archiveOverview"].toDouble() > 0.01))) {
         archiveGestureHint(width);
     }
     if (frame["mode"] == "boot") {
@@ -1015,25 +1018,41 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
 }
 
 void NativeHud::archiveGestureHint(double width) {
+    const bool exitingOverview = !m_archiveOverviewSelection && m_archiveGestureHint.isEmpty();
+    const QString &hintText = exitingOverview ? m_lastOverviewHint : m_archiveGestureHint;
+    const double zoom = frame["archiveOverview"].toDouble();
+    const double progress = std::clamp(zoom / .74, 0., 1.);
+    const double ease = progress * progress * (3. - 2. * progress);
+    const double hintOpacity = exitingOverview ? ease : 1.;
+    if (hintText.isEmpty() || hintOpacity <= 0.001) {
+        return;
+    }
+    const double ringProgress = exitingOverview ? 1. : m_archiveGestureProgress;
+    const bool overviewAnchor = m_archiveOverviewSelection || exitingOverview;
     constexpr double full = 6.283185307179586;
     constexpr double radius = 11.;
     constexpr double size = 17.;
     constexpr double y = 63.;
-    const auto labelWidth = m_glyphs->width(m_archiveGestureHint, size, "medium");
-    const double cx = m_archiveOverviewSelection ? width - 59. - labelWidth - radius - 12.
-                                                 : (width - labelWidth - 2 * radius - 12.) / 2 + radius;
+    const auto labelWidth = m_glyphs->width(hintText, size, "medium");
+    const double cx = overviewAnchor ? width - 59. - labelWidth - radius - 12.
+                                     : (width - labelWidth - 2 * radius - 12.) / 2 + radius;
     const auto color = ink();
+    save();
+    if (hintOpacity < .999) {
+        alpha(hintOpacity);
+    }
     save();
     translate(cx, y);
     auto track = color;
     track[3] = .28;
     op({"arc", 0, 0, radius, -full / 4., full, 1.5, track});
-    if (m_archiveGestureProgress > 0.) {
-        op({"arc", 0, 0, radius, -full / 4., full * m_archiveGestureProgress, 2., color});
+    if (ringProgress > 0.) {
+        op({"arc", 0, 0, radius, -full / 4., full * ringProgress, 2., color});
     }
     op({"fill-path", "M 0 -4 L 4 0 L 0 4 L -4 0 Z", color});
     restore();
-    centeredText(m_archiveGestureHint, cx + radius + 12., y, size, "medium");
+    centeredText(hintText, cx + radius + 12., y, size, "medium");
+    restore();
 }
 
 void NativeHud::archiveMask(double width) {
@@ -1272,7 +1291,7 @@ void NativeHud::archive(double width) {
             archiveChrome(82, 58, [&] { archiveTabButton(width); });
         }
         if (modal.isEmpty() && !lyricsMode) {
-            if (m_archiveOverviewSelection) {
+            if (m_archiveOverviewSelection || (!reduced && frame["archiveOverview"].toDouble() > 0.01)) {
                 archiveOverviewHeader(width);
             }
         }
@@ -1354,9 +1373,15 @@ void NativeHud::archiveTabButton(double width) {
 
 void NativeHud::archiveOverviewHeader(double width) {
     const double zoom = frame["archiveOverview"].toDouble();
-    const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
+    const double progress = std::clamp(zoom / .74, 0., 1.);
+    const double ease = progress * progress * (3. - 2. * progress);
+    const double opacity = m_archiveOverviewSelection ? (reduced ? 1. : .2 + .8 * ease) : (reduced ? 0. : ease);
+    if (opacity <= 0.001) {
+        return;
+    }
     const auto top = 115.425 - 40 * (textScale() - 1);
     const double right = width - 59.;
+    const auto oldHits = hits.size();
     save();
     alpha(opacity);
     aligned(QStringLiteral("俯瞰模式"), 59, top, 44, "bold");
@@ -1364,6 +1389,11 @@ void NativeHud::archiveOverviewHeader(double width) {
     control(QStringLiteral("← 返回"), 59, 211, 200, "archive:overview:cancel");
     control(QStringLiteral("确认 →"), right - 138., 873., 128., "archive:overview:confirm", true);
     restore();
+    if (!m_archiveOverviewSelection) {
+        while (hits.size() > oldHits) {
+            hits.removeLast();
+        }
+    }
 }
 
 /** 用连续曲目索引驱动整行位移；快速反向选曲接续当前的位置和速度。 */

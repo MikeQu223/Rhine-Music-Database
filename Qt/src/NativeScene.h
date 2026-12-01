@@ -160,6 +160,10 @@ class NativeScene {
         Matrix inverseModel;
         int lane = 0;
         int position = 0;
+        double minU = -0.54;
+        double maxU = 0.54;
+        double minV = -0.58;
+        double maxV = 0.58;
     };
     QVector<ArchiveIndexHit> m_archiveIndexHits;
     std::optional<int> m_archiveIndexHover;
@@ -182,7 +186,7 @@ class NativeScene {
     }
     int canonicalArchiveLane(int lane) const;
     int nearestArchiveLane(double lane) const;
-    QVector<int> archiveOverviewLanes(int racksPerSide) const;
+    QVector<int> archiveOverviewLanes(int racksPerSide, std::optional<int> centerLane = std::nullopt) const;
     void updateArchiveRackDrops(const QVector<int> &lanes, double time);
     int archiveTrackIndex(Cell cell) const;
     Cell archiveStableCell(Cell cell) const;

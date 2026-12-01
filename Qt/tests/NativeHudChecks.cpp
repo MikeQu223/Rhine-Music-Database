@@ -1305,6 +1305,22 @@ bool checkDesktopArchiveScene(const QString &root) {
     }
     const bool railExtendsOffscreen = railMaxClipY > 1.0 && railMinClipY < -1.0;
     const bool topToBottomOrder = pos0ScreenY >= 0. && pos1ScreenY >= 0. && pos0ScreenY < pos1ScreenY;
+    // 点击非选中歌单的 3D 歌单文字本身也能精准命中对应歌单编号，支持直接点击切换。
+    bool titlePickMatched = false;
+    for (int i = 0; i < settledLabels.size(); ++i) {
+        const auto obj = settledLabels.at(i).toObject();
+        if (!obj["selected"].toBool()) {
+            const auto surface = matrixAt(settledSurfaces.matrices, i);
+            const auto titleClip = screenMatrix.point(surface.point({-0.44, 0., 0.}));
+            const double titleX = (titleClip.x + 1.) * 960.;
+            const double titleY = (1. - titleClip.y) * 540.;
+            const auto picked = scene.archiveIndexPick(titleX, titleY);
+            titlePickMatched = picked.has_value() && *picked == obj["position"].toInt(-1);
+            if (titlePickMatched) {
+                break;
+            }
+        }
+    }
     const auto savedIndexMatrices = indexSurfaces.matrices;
     scene.resize(1152, 900);
     scene.sample(1.81, false);
@@ -1312,13 +1328,13 @@ bool checkDesktopArchiveScene(const QString &root) {
     scene.resize(1920, 1080);
     if (!indexDrawValid || badgeCount != settledLabels.size() || railSegmentCount < 16 ||
         fixedReticleCount != 1 || !railStraight ||
-        !railExtendsOffscreen || !topToBottomOrder ||
+        !railExtendsOffscreen || !topToBottomOrder || !titlePickMatched ||
         indexSurfaces.matrices.size() != indexItems.size() * 64 || !indexLeftOfDisc ||
         !indexPickMatched || !worldSpaceStable) {
         qCritical() << "3D world-space archive index rail failed layout, straightness, order, or picking check"
                     << indexDrawValid << badgeCount << settledLabels.size() << railSegmentCount
                     << fixedReticleCount << railStraight << railExtendsOffscreen << topToBottomOrder
-                    << indexLeftOfDisc << indexPickMatched << worldSpaceStable;
+                    << titlePickMatched << indexLeftOfDisc << indexPickMatched << worldSpaceStable;
         return false;
     }
 
@@ -1506,6 +1522,51 @@ bool checkDesktopArchiveScene(const QString &root) {
         !indexPositions.contains(12) || !indexPositions.contains(0)) {
         qCritical() << "3D index rail desynced across wrap-around boundary 013 -> 001"
                     << selectedLabelPos << selectedIndexPos << labelPositions << indexPositions;
+        return false;
+    }
+    // 校验边缘淡出：中心排文字与编号不透明度为 1，边缘排（距离 3 排）同步平滑淡出而非突兀消失；退出俯瞰同样平滑淡出。
+    const auto hudFadeAt = [&](const QJsonObject &sampleFrame, int targetPos) {
+        const auto lbls = sampleFrame["archiveHudLabels"].toArray();
+        const auto buf = wide.drawBuffers.value(ArchiveHudDrawId);
+        for (int i = 0; i < lbls.size(); ++i) {
+            if (lbls.at(i).toObject()["position"].toInt(-1) == targetPos &&
+                (i + 1) * int(sizeof(float)) <= buf.themes.size()) {
+                float value = -1.f;
+                std::memcpy(&value, buf.themes.constData() + i * int(sizeof(float)), sizeof(float));
+                return double(value);
+            }
+        }
+        return -1.;
+    };
+    const auto badgeFadeAt = [&](const QJsonObject &sampleFrame, int targetPos) {
+        for (const auto &v : sampleFrame["archiveIndexItems"].toArray()) {
+            const auto obj = v.toObject();
+            if (obj["code"].toDouble() >= 0.5 && obj["position"].toInt(-1) == targetPos) {
+                return obj["dist"].toDouble(-1.);
+            }
+        }
+        return -1.;
+    };
+    const double centerHudFade = hudFadeAt(wrappedFrame, 0);
+    const double edgeHudFade = hudFadeAt(wrappedFrame, 3);
+    const double edgeBadgeFade = badgeFadeAt(wrappedFrame, 3);
+    // 再向下切 1 行时，刚离开视野的边缘排在首拍不会瞬间消失，而是随距离继续平滑衰减。
+    wide.setArchiveGesture(true, -8, 0, false);
+    const auto stepStartFrame = wide.sample(16.65);
+    const double fadingEdgeHud = hudFadeAt(stepStartFrame, 10);
+    wide.setArchiveGesture(false);
+    const auto exitMidFrame = wide.sample(16.80);
+    double exitHudOpacity = -1.;
+    for (const auto &d : exitMidFrame["draws"].toArray()) {
+        if (d.toObject()["id"].toInt() == ArchiveHudDrawId) {
+            exitHudOpacity = d.toObject()["opacity"].toDouble(-1.);
+        }
+    }
+    if (std::abs(centerHudFade - 1.) > 1e-3 || edgeHudFade <= 0.05 || edgeHudFade >= 0.95 ||
+        std::abs(edgeHudFade - edgeBadgeFade) > 1e-3 || fadingEdgeHud <= 0. || fadingEdgeHud >= edgeHudFade ||
+        exitHudOpacity <= 0.05 || exitHudOpacity >= 0.95) {
+        qCritical() << "3D overview text/index fade-out check failed" << centerHudFade << edgeHudFade
+                    << edgeBadgeFade << fadingEdgeHud << exitHudOpacity;
         return false;
     }
     return true;

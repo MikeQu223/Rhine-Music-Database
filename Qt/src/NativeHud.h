@@ -94,6 +94,9 @@ class NativeHud : public QObject {
         m_archiveHover = point;
     }
     void setArchiveGestureHint(QString hint, double progress) {
+        if (m_archiveOverviewSelection && !hint.isEmpty()) {
+            m_lastOverviewHint = hint;
+        }
         m_archiveGestureHint = std::move(hint);
         m_archiveGestureProgress = progress;
     }
@@ -313,6 +316,7 @@ class NativeHud : public QObject {
     bool m_archiveMarqueeActive = false, m_playerAlbumMarqueeActive = false;
     std::optional<QPointF> m_archiveHover;
     QString m_archiveGestureHint;
+    QString m_lastOverviewHint;
     double m_archiveGestureProgress = 0.;
     std::optional<int> m_archiveOverviewSelection;
     QString m_sortNotice;

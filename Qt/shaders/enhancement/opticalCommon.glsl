@@ -48,20 +48,20 @@ float srgb(float v) {
 vec3 linearColor(vec3 v) {
     return vec3(srgb(v.x), srgb(v.y), srgb(v.z));
 }
-// 每个图块只存文字覆盖率。选中位随实例提交，滚动高亮不触发图块重绘。
-vec4 archiveHudColor(sampler2D atlas, float state, vec2 uv, float opacity) {
+// 每个图块只存文字覆盖率。选中位与边缘淡出权重随实例提交，滚动高亮和淡出不触发图块重绘。
+vec4 archiveHudColor(sampler2D atlas, float state, float fade, vec2 uv, float opacity) {
     float row = mod(floor(state + 0.5), 8.0);
     vec2 atlasUv = vec2(uv.x, (row + 1.0 - uv.y) / 8.0);
     float alpha = texture(atlas, atlasUv).a;
     vec3 ink = mix(vec3(.125, .169, .161), vec3(.949, .949, .910), g.viewport.z);
     vec3 accent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, .81, .42), g.viewport.z);
-    return vec4(linearColor(mix(ink, accent, step(7.5, state))), alpha * opacity);
+    return vec4(linearColor(mix(ink, accent, step(7.5, state))), alpha * opacity * clamp(fade, 0.0, 1.0));
 }
 // 三维全息索引标尺：解析绘制笔直粗轨道线、刻度、固定琥珀定位框与引导条，并从静态 0-9 数字图集采样三位编号。
 // code < -2.5 为固定于焦点槽位的黄色定位指示器（菱形准星、直角定位框、向右引导条）；
 // -2.5 <= code < -1.5 为贯穿并延伸至视口外的笔直粗轨道段；
-// code >= 0.5 为随歌单行滑动的三位编号与主刻度，未选中/选中色与透明度和 3D 歌单文字完全一致。
-vec4 archiveIndexColor(sampler2D digits, float code, float signedDist, float themeOrSpan,
+// code >= 0.5 为随歌单行滑动的三位编号与主刻度，未选中/选中色与淡出权重和 3D 歌单文字完全一致。
+vec4 archiveIndexColor(sampler2D digits, float code, float fade, float themeOrSpan,
                        vec2 uv, vec2 uvFw, vec2 digitDx, vec2 digitDy, float opacity) {
     uvFw = max(uvFw, vec2(1e-5));
 
@@ -134,7 +134,7 @@ vec4 archiveIndexColor(sampler2D digits, float code, float signedDist, float the
     float digitAlpha = textureGrad(digits, atlasUv, digitDx, digitDy).a * inDigitBox;
 
     float alpha = max(majorTick * 0.92, digitAlpha);
-    return vec4(linearColor(mix(ink, accent, sel)), alpha * opacity);
+    return vec4(linearColor(mix(ink, accent, sel)), alpha * opacity * clamp(fade, 0.0, 1.0));
 }
 vec4 archiveSpineColor(sampler2D atlas, float index, vec2 uv, vec3 normal, vec3 world,
                        float viewDepth, vec3 bakedLight) {

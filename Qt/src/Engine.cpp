@@ -1629,7 +1629,7 @@ void Engine::updateArchiveGestureHint(qint64 now) {
     app->hud.setArchiveOverviewSelection(
         m_archiveOverview ? std::optional{m_archiveOverview->position()} : std::nullopt);
     if (m_archiveOverview) {
-        app->hud.setArchiveGestureHint(QStringLiteral("↑ ↓、拖动或点击编号选择歌单"), 1.);
+        app->hud.setArchiveGestureHint(QStringLiteral("↑ ↓、拖动或点击歌单切换"), 1.);
         return;
     }
     if (const auto &press = m_archivePress) {

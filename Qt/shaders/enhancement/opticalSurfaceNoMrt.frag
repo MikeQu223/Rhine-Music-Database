@@ -74,7 +74,7 @@ void main() {
         return;
     }
     if (m.flags.x == 11.0) {
-        fragColor = archiveHudColor(label, v_quality, v_uv, m.color.a);
+        fragColor = archiveHudColor(label, v_quality, v_theme, v_uv, m.color.a);
         if (v_quality < 0.0 || fragColor.a < 0.003) {
             discard;
         }

@@ -124,8 +124,8 @@ std::optional<int> NativeScene::archiveIndexPick(double x, double y) const {
         }
         const double u = localOrigin.x + localDir.x * t;
         const double v = localOrigin.y + localDir.y * t;
-        // 标牌局部坐标位于 [-0.5, 0.5]^2，保留轻微点击容差且不与相邻标牌重叠。
-        if (std::abs(u) > 0.54 || std::abs(v) > 0.58) {
+        // 按各标牌/歌单文字实测局部 UV 区间做精确三维射线命中检测。
+        if (u < entry.minU || u > entry.maxU || v < entry.minV || v > entry.maxV) {
             continue;
         }
         const double distance = (entry.model.point({u, v, 0.}) - m_eye).length();
@@ -158,7 +158,7 @@ void NativeScene::setArchiveIndexHover(std::optional<QPointF> point) {
             }
             const double u = localOrigin.x + localDir.x * t;
             const double v = localOrigin.y + localDir.y * t;
-            if (std::abs(u) > 0.54 || std::abs(v) > 0.58) {
+            if (u < entry.minU || u > entry.maxU || v < entry.minV || v > entry.maxV) {
                 continue;
             }
             const double distance = (entry.model.point({u, v, 0.}) - m_eye).length();

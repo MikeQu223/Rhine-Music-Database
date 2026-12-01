@@ -217,7 +217,9 @@ void NativeScene::emitFrame(double time) {
         return QJsonArray{rounded(value.x), rounded(value.y), rounded(value.z)};
     };
     if (archiveLayout()) {
-        emitArchiveMetadata(archiveOverviewLanes(3));
+        // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
+        const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
+        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane));
     } else {
         m_archiveIndexHits.clear();
     }
@@ -325,11 +327,18 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
     const double badgeCenterZ = rackBaseZ + top.z + indexLocalCenterZ;
     const double railZ = badgeCenterZ + indexRailU * indexWidth;
     const double trackX = m_columnCamera.value;
+    const double cameraLane = trackX / 5.2 + 2.0;
+    const auto edgeFade = [&](int lane) {
+        const double dist = std::abs(double(lane) - cameraLane);
+        // 视野主体（±2.35 排）保持完全清晰，向外（2.35 -> 3.50 排）按平滑曲线淡出至 0，
+        // 跨过 7 排窗口边界时严格连续归零，3D 歌单文字与编号同步淡入淡出。
+        const double t = std::clamp((dist - 2.35) / (3.50 - 2.35), 0., 1.);
+        return float(1. - t * t * (3. - 2. * t));
+    };
+    const double overviewFade = SceneMotion::smooth((m_archiveOverview - 0.06) / 0.84);
     const SceneMath::Frustum frustum(m_projection * m_view);
     const double radius = std::hypot(width, height) / 2.;
     const int focusLane = m_archivePreviewCell.lane;
-    const double smoothFocusLane =
-        m_overviewLightInitialized ? m_overviewLightLane.value : double(focusLane);
     QSet<int> labelledColumns;
     QJsonArray labels;
     SceneDrawData labelBuffer;
@@ -338,7 +347,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         int stableLane = 0;
         int position = 0;
         Matrix model;
-        float distance = 0.f;
+        float fade = 1.f;
         float selection = 0.f;
     };
     QVector<IndexBadge> badges;
@@ -358,11 +367,13 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         labelledColumns.insert(logicalLane);
         const int stableLane = archiveStableCell({lane, m_archivePreviewCell.row}).lane;
         const int position = 2 - logicalLane;
+        const float fade = edgeFade(lane);
         auto label = column->metadata;
         label["position"] = position;
         label["selected"] = lane == focusLane;
         labels.append(label);
         labelBuffer.matrices.append(model.bytes());
+        labelBuffer.themes.append(reinterpret_cast<const char *>(&fade), sizeof(fade));
         labelBuffer.ids.append(quint32(stableLane));
 
         const double badgeX = (lane - 2) * 5.2 - trackX + top.x + bottomAlignX;
@@ -371,9 +382,20 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         const bool selected = lane == focusLane;
         const bool hovered = !selected && m_archiveIndexHover && *m_archiveIndexHover == lane;
         const float selWeight = selected ? 1.f : (hovered ? 0.45f : 0.f);
-        badges.append({lane, stableLane, position, indexModel,
-                       float(lane - smoothFocusLane), selWeight});
-        m_archiveIndexHits.append({indexModel, indexModel.inverse(), lane, position});
+        badges.append({lane, stableLane, position, indexModel, fade, selWeight});
+        if (fade > 0.05f) {
+            m_archiveIndexHits.append({indexModel, indexModel.inverse(), lane, position, -0.54, 0.54, -0.58, 0.58});
+            // 同步注册 3D 歌单文字本身的三维射线命中区，支持直接点击歌单名切换或确认。
+            const QString titleText = column->metadata["title"].toString().simplified();
+            double logicalAdvance = 64.;
+            for (const QChar ch : titleText) {
+                logicalAdvance += ch.unicode() > 0x7f ? 92. : 54.;
+            }
+            constexpr double labelLogicalWidth = 256. * (2048. / 192.);
+            const double spanFraction = std::clamp(std::max(440., logicalAdvance) / labelLogicalWidth, 0.16, 1.0);
+            m_archiveIndexHits.append(
+                {model, model.inverse(), lane, position, -0.52, -0.5 + spanFraction, -0.52, 0.52});
+        }
     }
     if (!badges.isEmpty()) {
         std::sort(badges.begin(), badges.end(),
@@ -396,14 +418,14 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
             indexBuffer.matrices.append(segment.bytes());
             appendTheme(1.f);
             indexBuffer.ids.append((quint32(quint16(segStableLane)) << 1) | 1u);
-            indexItems.append(QJsonObject{{"code", -2.}, {"dist", double(segLane) - smoothFocusLane}});
+            indexItems.append(QJsonObject{{"code", -2.}, {"dist", 1.}});
         }
         for (const auto &badge : badges) {
             indexBuffer.matrices.append(badge.model.bytes());
             appendTheme(badge.selection);
             indexBuffer.ids.append((quint32(quint16(badge.stableLane)) << 1) | 0u);
             indexItems.append(QJsonObject{{"code", double(badge.position + 1)},
-                                          {"dist", double(badge.distance)},
+                                          {"dist", double(badge.fade)},
                                           {"position", badge.position},
                                           {"selected", badge.selection > 0.5f}});
         }
@@ -413,7 +435,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
         indexBuffer.matrices.append(fixedReticle.bytes());
         appendTheme(1.f);
         indexBuffer.ids.append(0xFFFFFFFFu);
-        indexItems.append(QJsonObject{{"code", -3.}, {"dist", 0.}});
+        indexItems.append(QJsonObject{{"code", -3.}, {"dist", 1.}});
         auto draws = frame["draws"].toArray();
         draws.append(QJsonObject{{"id", ArchiveIndexDrawId},
                                  {"mesh", ArchiveIndexMesh},
@@ -424,7 +446,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
                                  {"depthTest", false},
                                  {"depthWrite", false},
                                  {"side", 0},
-                                 {"opacity", m_archiveOverview},
+                                 {"opacity", overviewFade},
                                  {"order", 99}});
         frame["draws"] = draws;
         frame["archiveIndexItems"] = indexItems;
@@ -441,7 +463,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
                                  {"depthTest", false},
                                  {"depthWrite", false},
                                  {"side", 0},
-                                 {"opacity", m_archiveOverview},
+                                 {"opacity", overviewFade},
                                  {"order", 100}});
         frame["draws"] = draws;
         frame["archiveHudLabels"] = labels;

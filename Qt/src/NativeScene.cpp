@@ -476,11 +476,11 @@ int NativeScene::nearestArchiveLane(double lane) const {
     return result;
 }
 
-QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide) const {
+QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide, std::optional<int> centerLane) const {
     if (!archiveLayout() || m_mode != "archive" || (!m_archiveOverviewTarget && m_archiveOverview <= 0.01)) {
         return {};
     }
-    const int preview = m_archivePreviewCell.lane;
+    const int preview = centerLane.value_or(m_archivePreviewCell.lane);
     const int canonical = canonicalArchiveLane(preview);
     const int count = int(m_archiveLaneOrder.size());
     const auto focused = std::lower_bound(m_archiveLaneOrder.cbegin(), m_archiveLaneOrder.cend(), canonical);

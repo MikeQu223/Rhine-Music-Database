@@ -93,10 +93,13 @@ void main() {
         return;
     }
     if (m.flags.x == 11.0) {
-        fragColor = archiveHudColor(label, v_quality, v_uv, m.color.a);
+        fragColor = archiveHudColor(label, v_quality, v_theme, v_uv, m.color.a);
         if (v_quality < 0.0 || fragColor.a < 0.003) {
             discard;
         }
+#if defined(RHINE_SINGLE_PASS_MOTION) && defined(RHINE_METAL_MOTION)
+        velocityOut.a = clamp(1.0 - fragColor.a, 0.25, 1.0);
+#endif
         return;
     }
     if (m.flags.x == 10.0) {
