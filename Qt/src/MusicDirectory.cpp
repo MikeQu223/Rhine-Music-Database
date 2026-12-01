@@ -558,6 +558,7 @@ void MusicLibrary::showDirectoryInfo() {
     loadCover(directory->item);
     emit modeRequested("detail");
     changed();
+    loadRestoredArchiveDetails();
 }
 
 /** 歌曲详情归位保留当前身份和物理槽位，只有目录资料页需要恢复歌曲选择。 */

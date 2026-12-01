@@ -368,9 +368,16 @@ void MusicLibrary::refreshDesktopArchive() {
                         saved["songs"].isArray() && saved["ids"].isArray()) {
                         const auto songs = saved["songs"].toArray();
                         const auto ids = saved["ids"].toArray();
-                        if (songs.size() <= ArchiveCollectionCachedSongs && ids.size() <= ArchiveCollectionCachedIds) {
+                        const bool partialLocal = isLocal() &&
+                            (songs.size() < ids.size() || songs.size() < item["trackCount"].toInt());
+                        if (!partialLocal && songs.size() <= ArchiveCollectionCachedSongs &&
+                            ids.size() <= ArchiveCollectionCachedIds) {
+                            const auto detail = saved["detail"].toObject();
+                            const bool hasDetail = !detail.isEmpty() && archiveItemKey(detail) == key;
                             entry.folder = std::make_shared<MusicDirectory>();
-                            entry.folder->item = item;
+                            entry.folder->item = hasDetail ? detail : item;
+                            entry.folder->item["title"] = item["title"];
+                            entry.needsDetails = !hasDetail && !isLocal() && !item["localCollection"].toBool();
                             entry.folder->updateSongs(songs, entry.folder->sortField);
                             entry.folder->ids = ids;
                             entry.folder->cursor = MusicData::cursor(songs, ids);
@@ -503,6 +510,7 @@ void MusicLibrary::loadArchiveColumn(const QString &key) {
     const auto item = entry->item;
     const auto request = ++m_archiveRequest;
     entry->request = request;
+    entry->cacheGeneration = m_archiveCacheGeneration;
     entry->loading = true;
     if (key == m_archiveKey && directory == entry->folder) {
         directoryLoading = true;
@@ -560,6 +568,7 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     auto &folder = *entry->folder;
     if (!detail.isEmpty()) {
         folder.item = detail;
+        entry->needsDetails = false;
         details.insert(detail["key"].toString(), detail);
     }
     folder.updateSongs(result.at(1).toArray(), folder.sortField);
@@ -568,7 +577,9 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     folder.item["trackCount"] =
         std::max({folder.item["trackCount"].toInt(), int(folder.ids.size()), int(folder.songs.size())});
     entry->loaded = true;
-    entry->fetchedMs = QDateTime::currentMSecsSinceEpoch();
+    if (entry->cacheGeneration == m_archiveCacheGeneration) {
+        entry->fetchedMs = QDateTime::currentMSecsSinceEpoch();
+    }
     if (currentColumn) {
         status = QStringLiteral("已打开：") + folder.item["title"].toString();
         if (!folder.songs.isEmpty() && !m_archivePendingTrack) {
@@ -576,6 +587,36 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
         }
     }
     changed();
+}
+
+/** 旧版快照只保存曲目，打开资料时补齐详情并保留已恢复的曲目与分页。 */
+void MusicLibrary::loadRestoredArchiveDetails() {
+    const auto entry = m_archiveEntries.constFind(m_archiveKey);
+    if (entry == m_archiveEntries.cend() || entry->folder != directory || !entry->needsDetails) {
+        return;
+    }
+    const auto key = m_archiveKey;
+    const auto folder = directory;
+    const auto selection = m_selectionGeneration;
+    api.call(
+        "detail", {entry->item},
+        [this, key, folder, selection](MusicReply reply) {
+            const auto detail = reply.value.toArray().at(0).toObject();
+            auto entry = m_archiveEntries.find(key);
+            if (!reply.ok() || archiveItemKey(detail) != key || entry == m_archiveEntries.end() ||
+                entry->folder != folder || !entry->needsDetails) {
+                return;
+            }
+            folder->item = detail;
+            entry->needsDetails = false;
+            details.insert(detail["key"].toString(), detail);
+            if (directory == folder && directoryInfo && selection == m_selectionGeneration) {
+                current = detail;
+                loadCover(current);
+                changed();
+            }
+        },
+        valid(m_accountGeneration, &m_accountGeneration));
 }
 
 bool MusicLibrary::archiveMoveColumn(int step, bool fromDetail) {

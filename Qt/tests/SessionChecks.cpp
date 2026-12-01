@@ -87,6 +87,72 @@ bool checkSpineColorCache(Host &host) {
     host.clearNetworkImages();
     return !QFile::exists(cachedPath);
 }
+
+bool checkLargeLocalAlbum(const QString &root, const QJsonObject &content) {
+    if (!PlatformFeatures::LocalMusic) {
+        return true;
+    }
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.provider = "local";
+    const auto storage = AppStorage::dataDirectory() + "/large-local-album";
+    QJsonArray songs;
+    QJsonArray partialSongs;
+    QJsonArray ids;
+    for (int index = 1; index <= 602; ++index) {
+        const auto id = QString::number(index);
+        auto song = MusicData::item("song", id, id, {}, "local");
+        song["albumID"] = "large-album";
+        song["album"] = "Large album";
+        songs.append(song);
+        ids.append(id);
+        if (index <= 600) {
+            partialSongs.append(song);
+        }
+    }
+    QFile file(storage + "/index.json");
+    if (!QDir().mkpath(storage) || !file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    const auto index = QJsonDocument(QJsonObject{{"version", 1}, {"songs", songs}}).toJson();
+    if (file.write(index) != index.size()) {
+        return false;
+    }
+    file.close();
+    music.local = std::make_unique<LocalMusicLibrary>(storage, false);
+    const auto album = music.local->collections("album").first().toObject();
+    auto session = music.sessionState();
+    session["selectedLane"] = 0;
+    session["selectedPhysical"] = -1;
+    auto sources = session["sources"].toArray();
+    sources[3] = QJsonObject{{"items", QJsonArray{album}}};
+    session["sources"] = sources;
+    session["archiveCollections"] = QJsonObject{
+        {"local:album:large-album", QJsonObject{{"fetchedMs", QDateTime::currentMSecsSinceEpoch()},
+                                               {"trackCount", 602}, {"songs", partialSongs}, {"ids", ids}}}};
+    if (!music.restoreSessionState(session)) {
+        qCritical() << "Large local album fixture rejected its session state";
+        return false;
+    }
+    music.setDesktopArchiveEnabled(true);
+    for (const auto &column : music.archiveColumns()) {
+        if (column.key == "local:album:large-album") {
+            music.archiveSelectColumnAtPosition(column.position);
+            break;
+        }
+    }
+    const auto loadedCount = music.directory ? music.directory->songs.size() : 0;
+    const bool selected = music.archiveSelectTrack(600, false);
+    const auto selectedId = music.current["id"].toString();
+    const bool truncatedAlbumSaved =
+        music.sessionState()["archiveCollections"].toObject().contains("local:album:large-album");
+    const bool complete = loadedCount == 602 && selected && selectedId == "601" && !truncatedAlbumSaved;
+    if (!complete) {
+        qCritical() << "Large local album fixture state" << loadedCount << selected << selectedId
+                    << truncatedAlbumSaved;
+    }
+    return complete;
+}
 }
 
 bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
@@ -251,16 +317,29 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     sources[lane] = QJsonObject{{"items", QJsonArray{playlist}}, {"total", 1}};
     auto album = MusicData::item("album", "album-cache", "封条缓存专辑", {}, provider);
     album["trackCount"] = 2;
-    sources[4] = QJsonObject{{"items", QJsonArray{album}}, {"total", 1}};
+    auto legacyAlbum = album;
+    legacyAlbum["id"] = "album-legacy";
+    legacyAlbum["key"] = provider + ":album:album-legacy";
+    auto pendingAlbum = album;
+    pendingAlbum["id"] = "album-pending";
+    pendingAlbum["key"] = provider + ":album:album-pending";
+    sources[4] = QJsonObject{{"items", QJsonArray{album, legacyAlbum, pendingAlbum}}, {"total", 3}};
     libraryState["sources"] = sources;
     const auto playlistKey = playlist["key"].toString();
     const auto albumKey = album["key"].toString();
+    const auto legacyKey = legacyAlbum["key"].toString();
     const QJsonObject snapshot{{"fetchedMs", QDateTime::currentMSecsSinceEpoch()},
                                {"trackCount", 2},
                                {"songs", QJsonArray{song}},
                                {"ids", QJsonArray{song["id"], "uncached-track"}}};
+    auto albumDetail = album;
+    albumDetail["description"] = "Cached album description";
+    albumDetail["date"] = "2020-01-02";
+    auto albumSnapshot = snapshot;
+    albumSnapshot["detail"] = albumDetail;
     libraryState.remove("archiveCollections");
-    libraryState["archivePlaylists"] = QJsonObject{{playlistKey, snapshot}, {albumKey, snapshot}};
+    libraryState["archivePlaylists"] = QJsonObject{{playlistKey, snapshot}, {albumKey, albumSnapshot},
+                                                    {legacyKey, snapshot}};
     ok &= check(archived.music.restoreSessionState(libraryState), "same-account archive session restored");
     archived.music.setDesktopArchiveEnabled(true);
     const auto cachedCollections = archived.music.sessionState()["archiveCollections"].toObject();
@@ -268,8 +347,44 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
     ok &= check(cachedPlaylist["songs"].toArray() == QJsonArray{song} &&
                     cachedPlaylist["ids"].toArray().size() == 2,
                 "archive session reuses cached songs and preserves continuation IDs");
-    ok &= check(cachedCollections.value(albumKey).toObject() == snapshot,
-                "album songs and pagination restore directly from session cache");
+    ok &= check(cachedCollections.value(albumKey).toObject() == albumSnapshot,
+                "album details, songs and pagination restore directly from session cache");
+    if (!archived.music.isLocal()) {
+        auto legacyDetail = legacyAlbum;
+        legacyDetail["description"] = "Recovered legacy album description";
+        const auto selectColumn = [&archived](const QString &key) {
+            for (const auto &column : archived.music.archiveColumns()) {
+                if (column.key == key) {
+                    return archived.music.archiveSelectColumnAtPosition(column.position);
+                }
+            }
+            return false;
+        };
+        restoredHost.fixture = [legacyDetail, pendingAlbum, song](QString route, QJsonObject params) {
+            const auto id = params["args"].toArray().at(0).toObject()["id"].toString();
+            if (route.endsWith("/detail") && id == legacyDetail["id"].toString()) {
+                return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", QJsonArray{legacyDetail}}}}};
+            }
+            if (route.endsWith("/detail") && id == pendingAlbum["id"].toString()) {
+                return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", QJsonArray{
+                    pendingAlbum, QJsonArray{song}, QJsonArray{song["id"]}}}}}};
+            }
+            return QJsonObject{{"body", QJsonObject{{"code", 404}}}};
+        };
+        ok &= check(selectColumn(legacyKey), "legacy album selected");
+        archived.music.showDirectoryInfo();
+        ok &= check(waitFor([&] { return archived.music.current["description"] == legacyDetail["description"]; }) &&
+                        archived.music.tracks == QJsonArray{song} && archived.music.trackIDs.size() == 2,
+                    "legacy details refill without replacing cached tracks or pagination");
+        archived.music.returnToDirectory();
+        ok &= check(selectColumn(pendingAlbum["key"].toString()), "pending album requested");
+        archived.music.clearCaches([](QJsonArray) {});
+        ok &= check(waitFor([&] { return archived.music.directory && archived.music.directory->songs.size() == 1; }) &&
+                        archived.music.sessionState()["archiveCollections"].toObject().isEmpty(),
+                    "a pre-clear response can update the screen but cannot restore the session cache");
+        restoredHost.fixture = {};
+    }
+    ok &= check(checkLargeLocalAlbum(root, content), "partial local album restores all tracks from index");
 
     // 核对暂停会话的定位、队列和独立浏览状态。
     Host playbackHost(root, true);

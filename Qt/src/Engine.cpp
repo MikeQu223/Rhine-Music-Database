@@ -88,11 +88,13 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&app->music, &MusicLibrary::invalidated, this, [this] { m_archiveDirty = true; });
     m_archiveSpineTimer.setSingleShot(true);
     connect(&m_archiveSpineTimer, &QTimer::timeout, this, &Engine::loadArchiveSpineCovers);
-    connect(&host, &Host::coverCacheCleared, this, [this] {
+    const auto resetSpineCovers = [this] {
         m_archiveSpineEpoch = -1;
         updateArchiveSpineCovers(sceneLayerVisible() ? m_frame.value("archiveSpines").toArray()
                                                     : QJsonArray());
-    });
+    };
+    connect(&host, &Host::coverCacheCleared, this, resetSpineCovers);
+    connect(&host, &Host::pluginsReloaded, this, resetSpineCovers);
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
     connect(&app->hud, &NativeHud::pluginImportRequested, this, &Engine::pluginImportRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
@@ -2673,11 +2675,18 @@ int Engine::selfTest() {
         }
         probe.updateArchiveSpineCovers({});
         probe.updateArchiveSpineCovers(tracks);
-        return probe.archiveSpineColors().value(url) == *stored && probe.m_archiveSpineLoads == busy;
+        if (probe.archiveSpineColors().value(url) != *stored || probe.m_archiveSpineLoads != busy) {
+            return false;
+        }
+        probe.m_frame["archiveSpines"] = tracks;
+        probe.m_archiveSpineCacheLoads = busy;
+        probe.host.reloadPlugins();
+        return probe.m_archiveSpineLoads.isEmpty() && probe.m_archiveSpineCacheLoads.isEmpty() &&
+               wait([&] { return probe.archiveSpineColors().value(url) == *stored; });
     };
     const bool cachedCoverBypassesDownloads = hotSpineCache();
     if (!cachedCoverBypassesDownloads) {
-        qCritical() << "Archive spine disk and hot memory cache must bypass all four busy downloads";
+        qCritical() << "Archive spine cache must bypass busy downloads and recover after plugin reload";
     }
     ok &= cachedCoverBypassesDownloads;
 #endif

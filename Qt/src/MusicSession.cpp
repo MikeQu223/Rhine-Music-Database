@@ -67,14 +67,22 @@ QJsonObject MusicLibrary::sessionState() const {
                 continue;
             }
             const auto &folder = *entry->folder;
+            // 本地专辑从索引直接读取，截断的快照无法走在线分页补齐。
+            if (isLocal() && (folder.songs.size() > ArchiveCollectionCachedSongs ||
+                              folder.songs.size() < folder.ids.size())) {
+                continue;
+            }
             const auto songs = MusicData::slice(folder.songs, 0, ArchiveCollectionCachedSongs);
             if (songs.size() < folder.songs.size() && MusicData::cursor(songs, folder.ids) >= folder.ids.size()) {
                 continue;
             }
-            const QJsonObject snapshot{{"fetchedMs", entry->fetchedMs},
-                                       {"trackCount", entry->item["trackCount"]},
-                                       {"songs", songs},
-                                       {"ids", folder.ids}};
+            QJsonObject snapshot{{"fetchedMs", entry->fetchedMs},
+                                 {"trackCount", entry->item["trackCount"]},
+                                 {"songs", songs},
+                                 {"ids", folder.ids}};
+            if (!entry->needsDetails) {
+                snapshot.insert("detail", folder.item);
+            }
             const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact).size();
             if (bytes > byteBudget) {
                 continue;

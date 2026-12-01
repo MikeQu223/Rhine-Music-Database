@@ -358,6 +358,8 @@ class Renderer {
         QColor paperColor;
         quint64 frame = 0;
         qint64 fadeStart = 0;
+        int fadeFrom = 0;
+        qint64 holdUntil = 0;
     };
     QRhiBuffer *archiveHudPlane = nullptr;
     QRhiTexture *archiveHudAtlas = nullptr;
@@ -948,6 +950,13 @@ class Renderer {
         }
         return clarity;
     }
+    float instanceTheme(int drawId, int index, float theme) const {
+        if (drawId == ArchiveSpineDrawId) {
+            const auto tile = archiveSpineSlots.value(index);
+            return tile > 0 ? float(archiveSpineTiles.at(tile).fadeFrom) : 0.f;
+        }
+        return theme;
+    }
 
     void updateArchiveIndex(const QJsonArray &items) {
         archiveIndexCodes.clear();
@@ -1165,11 +1174,17 @@ class Renderer {
                 archiveSpineTiles[slot].frame = generation - 1;
             }
         }
+        bool hasHeldTiles = false;
+        for (auto &tile : archiveSpineTiles) {
+            if (tile.holdUntil > archiveSpineTime) {
+                tile.frame = generation;
+                hasHeldTiles = true;
+            }
+        }
         struct VisibleSpine {
             QString key;
             QString title;
             QColor color;
-            bool ready;
         };
         QList<VisibleSpine> visible;
         visible.reserve(tracks.size());
@@ -1179,7 +1194,7 @@ class Renderer {
         // 先保护本帧会用到的图块，后面的上传才能回收其他图块。
         for (const auto &entry : tracks) {
             if (entry.isNull()) {
-                visible.append({{}, {}, {}, false});
+                visible.append(VisibleSpine{});
                 continue;
             }
             const auto track = entry.toObject();
@@ -1193,20 +1208,17 @@ class Renderer {
                 fadingKeys.insert(key);
             }
             const auto palette = archiveSpineColors.constFind(coverKey);
-            const bool ready = coverKey.isEmpty() || palette != archiveSpineColors.cend();
-            auto color = palette == archiveSpineColors.cend() ? QColor() : palette.value();
-            if (!color.isValid()) {
-                color = defaultSpineColor;
-            }
+            const bool hasPalette = palette != archiveSpineColors.cend() && palette->isValid();
+            auto color = hasPalette ? palette.value() : defaultSpineColor;
             const auto cached = archiveSpineIndices.constFind(key);
             if (cached != archiveSpineIndices.cend()) {
                 auto &tile = archiveSpineTiles[*cached];
                 tile.frame = generation;
-                if (!ready) {
+                if (!hasPalette) {
                     color = tile.paperColor;
                 }
             }
-            visible.append({key, title, color, ready || cached != archiveSpineIndices.cend()});
+            visible.append({key, title, color});
         }
         paintOrder.append(otherSpines);
         auto available = std::count_if(std::next(archiveSpineTiles.cbegin()), archiveSpineTiles.cend(),
@@ -1226,8 +1238,17 @@ class Renderer {
                                                 archiveSpineTiles.at(index).fadeStart + SpineFadeDurationMs);
                 continue;
             }
-            if (!entry.ready || (index == 0 && available == 0)) {
-                // 等封面或图集空位时始终用第 0 块底条，无需额外上传，也不空转续帧。
+            const bool recoloring = index > 0 && !archiveSpineImmediate;
+            if (recoloring && archiveSpineTiles.at(index).fadeStart + SpineFadeDurationMs > archiveSpineTime) {
+                // 先完成标题淡入，再从同一段文字过渡到封面色。
+                archiveSpineSlots[slot] = index;
+                archiveSpinePending = true;
+                continue;
+            }
+            if ((index == 0 || recoloring) && available == 0) {
+                // 图集满时保留已有标题或底条，等过渡图块释放或下一次可见集合更新。
+                archiveSpineSlots[slot] = index;
+                archiveSpinePending |= hasHeldTiles;
                 continue;
             }
             if (!referenceRender &&
@@ -1245,7 +1266,8 @@ class Renderer {
                 archiveSpineSlots[slot] = index;
                 continue;
             }
-            if (index == 0) {
+            const int fadeFrom = recoloring ? index : 0;
+            if (index == 0 || recoloring) {
                 const auto oldest = std::min_element(
                     std::next(archiveSpineTiles.begin()), archiveSpineTiles.end(),
                     [](const SpineTile &a, const SpineTile &b) { return a.frame < b.frame; });
@@ -1258,9 +1280,14 @@ class Renderer {
             upload.setDestinationTopLeft(
                 {(index % SpineColumns) * SpineWidth, (index / SpineColumns) * SpineHeight});
             uploads.append(QRhiTextureUploadEntry(0, 0, upload));
-            const auto fadeStart = !archiveSpineImmediate && fadingKeys.contains(entry.key)
+            const auto fadeStart = !archiveSpineImmediate && (fadeFrom > 0 || fadingKeys.contains(entry.key))
                                        ? archiveSpineTime : -SpineFadeDurationMs;
-            archiveSpineTiles[index] = {entry.key, entry.color, generation, fadeStart};
+            if (fadeFrom > 0) {
+                auto &previousTile = archiveSpineTiles[fadeFrom];
+                previousTile.key.clear();
+                previousTile.holdUntil = fadeStart + SpineFadeDurationMs;
+            }
+            archiveSpineTiles[index] = {entry.key, entry.color, generation, fadeStart, fadeFrom};
             archiveSpineFadeUntil = std::max(archiveSpineFadeUntil, fadeStart + SpineFadeDurationMs);
             archiveSpineSlots[slot] = index;
         }
@@ -2829,7 +2856,7 @@ class Renderer {
             // 判断依据是 draw 的 id 与当前曲目 key 对应的装配体 id 是否匹配。
             const float level = instanceQuality(drawId, i, quality);
             const float instanceClarityValue = instanceClarity(drawId, i, clarity);
-            value.state = {level, instanceClarityValue, theme, hero ? 1.f : 0.f};
+            value.state = {level, instanceClarityValue, instanceTheme(drawId, i, theme), hero ? 1.f : 0.f};
             if (motionTarget) {
                 const auto previous = metalHistory.previousMatrix(drawId, i, motionIds);
                 if (previous) {
@@ -2917,7 +2944,7 @@ class Renderer {
             const bool hero = isFocusedSceneCard(draw, detailMode, viewerMode);
             const float quality = instanceQuality(drawId, i, n(draw, "quality"));
             const float clarity = instanceClarity(drawId, i, n(draw, "clarity"));
-            value.state = {quality, clarity, theme, hero ? 1.f : 0.f};
+            value.state = {quality, clarity, instanceTheme(drawId, i, theme), hero ? 1.f : 0.f};
 #ifdef Q_OS_LINUX
             value.previousModel = PackedMatrix();
             bool paired = false;

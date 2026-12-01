@@ -306,11 +306,14 @@ class MusicLibrary : public QObject {
         bool loading = false;
         quint64 request = 0;
         qint64 fetchedMs = 0;
+        quint64 cacheGeneration = 0;
+        bool needsDetails = false;
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;
     quint64 m_archiveAccountGeneration = 0;
     quint64 m_archiveRequest = 0;
+    quint64 m_archiveCacheGeneration = 0;
     QString m_archiveAccount;
     QStringList m_archiveOrder;
     std::array<QJsonArray, 4> m_archiveSourceItems;
@@ -348,6 +351,7 @@ class MusicLibrary : public QObject {
     void activateArchiveColumn(const QString &key, bool play = false);
     void loadArchiveColumn(const QString &key);
     void finishArchiveLoad(const QString &key, quint64 request, MusicReply reply);
+    void loadRestoredArchiveDetails();
     void advanceArchiveTrackPage();
     bool selectArchiveTrack(qint64 index, bool play, bool cyclic);
     StorageCoordinator m_storage;
