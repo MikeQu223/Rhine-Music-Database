@@ -184,6 +184,7 @@ void NativeHud::openModal(QString kind, bool returning) {
         m_host->cancelPluginInstall();
     }
     m_sortRequest.reset();
+    lyricsSourceNotice.clear();
     playlistSearchActive = false;
     if (m_music->isLocal() &&
         QStringList{"login", "quality", "playlist-picker", "playlist-form"}.contains(kind)) {
@@ -219,6 +220,7 @@ void NativeHud::openModal(QString kind, bool returning) {
     editingSettingId.clear();
     editingSettingText.clear();
     editingSettingRect = QRectF();
+    lyricsSourceNotice.clear();
     // 换页时收起所有下拉块，避免展开状态跨页面残留。
     expandedPreference.clear();
     cacheMessage.clear();
@@ -303,6 +305,7 @@ void NativeHud::closeModal() {
     editingSettingId.clear();
     editingSettingText.clear();
     editingSettingRect = QRectF();
+    lyricsSourceNotice.clear();
     closing = true;
     if (lyricsMode && m_responsive.compact()) {
         revealLyricsControls();
@@ -774,16 +777,26 @@ void NativeHud::playerAction(const QStringList &parts) {
         player.lyrics.resetOffset();
     } else if (name == "lyrics-apply-global") {
         player.lyrics.applyGlobalOffset();
-    } else if (name == "lyrics-sources" && music.isLocal() && player.current.value("provider") == "local") {
+    } else if (name == "lyrics-sources" &&
+               (player.current.value("provider") == "local" || player.current.value("provider") == "siren")) {
         if (modal == "lyrics-source" && !closing) {
             closeModal();
         } else {
             openModal("lyrics-source");
         }
-    } else if (name == "lyrics-source" && music.isLocal()) {
-        player.lyrics.selectLocalSource(player.current, parts.value(2));
-        m_lyricsBrowse.reset();
-        closeModal();
+    } else if (name == "lyrics-source" &&
+               (player.current.value("provider") == "local" || player.current.value("provider") == "siren")) {
+        const auto targetSource = parts.value(2);
+        if (player.current.value("provider") == "siren" && targetSource == "netease" &&
+            !player.lyrics.hasNeteaseLyrics()) {
+            // 未安装网易云插件时停留在来源弹窗并给出安装提示，同时保持塞壬官方歌词源。
+            lyricsSourceNotice = QStringLiteral("需要安装网易云音乐插件");
+        } else {
+            lyricsSourceNotice.clear();
+            player.lyrics.selectLocalSource(player.current, targetSource);
+            m_lyricsBrowse.reset();
+            closeModal();
+        }
     } else if (name == "lyrics-retry") {
         if (!player.current.isEmpty()) {
             player.lyrics.load(player.current, true);

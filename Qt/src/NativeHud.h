@@ -103,6 +103,7 @@ class NativeHud : public QObject {
     QString tab = "overview";
     QString modal;
     QString pluginManagerMessage;
+    QString lyricsSourceNotice;
     QString pluginDetailId;
     QJsonObject pluginInstall;
     QString query;

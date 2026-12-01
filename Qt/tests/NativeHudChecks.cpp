@@ -2558,6 +2558,188 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
     }
     return ok;
 }
+
+/** 塞壬歌词源选择与评论联动：无网易云插件用官方源并提示安装，装网易云插件后免登录切网易云并启用评论。 */
+bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    const auto pluginRoot = AppStorage::dataDirectory() + "/plugins";
+    const auto neteaseDir = pluginRoot + "/netease";
+    const bool hadNetease = QDir(neteaseDir).exists();
+    const auto makeTimedDoc = [](QString source, QString lineText) {
+        return QJsonObject{{"version", 1},
+                           {"source", source},
+                           {"timing", "line"},
+                           {"offsetMs", 0.0},
+                           {"plainText", ""},
+                           {"lines",
+                            QJsonArray{QJsonObject{{"startMs", 1000.0}, {"text", lineText}},
+                                       QJsonObject{{"startMs", 3000.0}, {"text", lineText + " 2"}}}}};
+    };
+    const auto sirenTrack = MusicData::item("song", "953948", "奔赴", "塞壬唱片-MSR", "siren");
+    bool ok = true;
+    const auto require = [&](bool passed, const char *name) {
+        if (!passed) {
+            qCritical() << "Siren lyrics source check failed:" << name;
+            ok = false;
+        }
+    };
+
+    if (!hadNetease) {
+        Host host(root, true);
+        host.interval = 1;
+        int sirenLyricCalls = 0;
+        host.fixture = [&](QString route, QJsonObject) {
+            if (route == "/native/siren/lyrics") {
+                ++sirenLyricCalls;
+                return QJsonObject{
+                    {"body", QJsonObject{{"code", 200}, {"value", makeTimedDoc("siren", "官方歌词")}}}};
+            }
+            return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", QJsonObject{}}}}};
+        };
+        MusicLibrary music(&host, content);
+        music.provider = "siren";
+        music.api.provider = "siren";
+        music.current = sirenTrack;
+        music.player.current = sirenTrack;
+        require(CommentsController::commentsProvider("siren").isEmpty(), "no netease disables siren comments");
+        require(!music.commentsAvailable(), "commentsAvailable false without netease");
+        require(music.player.lyrics.sirenSource == "siren", "default sirenSource is siren without netease");
+
+        music.player.lyrics.load(sirenTrack, true);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (music.player.lyrics.status != "ready" && elapsed.elapsed() < 2000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        require(sirenLyricCalls > 0, "loads official siren lyrics");
+        require(music.player.lyrics.document()["source"].toString() == "siren", "official siren source doc");
+
+        HudSceneActions scene;
+        scene.mode = [](QString) {};
+        scene.pointer = [](QString, double, double, double) {};
+        NativeHud hud(&host, &glyphs, &music, scene);
+        hud.reduced = true;
+        hud.lyricsMode = true;
+        const QJsonObject frame{{"mode", "detail"}, {"detail", 1}, {"selected", 0}};
+        hud.draw(frame, 1920, 10);
+        require(hasAction(hud.hits, "player:lyrics-sources"), "desktop siren lyrics source button");
+
+        hud.action("player:lyrics-sources");
+        require(hud.modal == "lyrics-source", "opens lyrics-source modal for siren");
+        hud.draw(frame, 1920, 11);
+        require(hasAction(hud.hits, "player:lyrics-source:siren"), "siren option in modal");
+        require(hasAction(hud.hits, "player:lyrics-source:netease"), "netease option in modal");
+
+        hud.action("player:lyrics-source:netease");
+        require(hud.modal == "lyrics-source", "keeps modal open when netease missing");
+        require(hud.lyricsSourceNotice == QStringLiteral("需要安装网易云音乐插件"),
+                "shows install prompt for netease");
+        require(music.player.lyrics.sirenSource == "siren", "keeps sirenSource on siren when netease missing");
+    }
+
+    QTemporaryDir source;
+    if (!hadNetease && source.isValid()) {
+        const auto directory = source.path() + "/netease-plugin";
+        QDir().mkpath(directory);
+        const QJsonObject manifest{{"schemaVersion", 2},
+                                   {"apiVersion", "2.0"},
+                                   {"id", "netease"},
+                                   {"version", "2.1.2"},
+                                   {"entry", QJsonObject{{"file", "plugin.cjs"}}},
+                                   {"display", QJsonObject{{"name", "网易云音乐"}}},
+                                   {"capabilities", QJsonObject{{"lyrics", true}, {"search", true}}},
+                                   {"operations",
+                                    QJsonObject{{"lyrics", true}, {"search", true}, {"comments", true}}},
+                                   {"library", QJsonObject{{"columns", QJsonArray{"搜索结果"}}, {"lanes", 1}}}};
+        QFile manifestFile(directory + "/manifest.json");
+        QFile entryFile(directory + "/plugin.cjs");
+        const bool prepared =
+            manifestFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+            manifestFile.write(QJsonDocument(manifest).toJson()) > 0 &&
+            entryFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+            entryFile.write("module.exports = { create() { return { dispatchNative() {} }; } };\n") > 0;
+        manifestFile.close();
+        entryFile.close();
+        require(prepared, "prepare netease fixture plugin");
+        if (prepared) {
+            Host host(root, true);
+            host.interval = 1;
+            int sirenLyricCalls = 0;
+            int neteaseSearchCalls = 0;
+            int neteaseLyricCalls = 0;
+            host.fixture = [&](QString route, QJsonObject) {
+                if (route == "/native/siren/lyrics") {
+                    ++sirenLyricCalls;
+                    return QJsonObject{
+                        {"body", QJsonObject{{"code", 200}, {"value", makeTimedDoc("siren", "官网歌词")}}}};
+                }
+                if (route == "/native/netease/search") {
+                    ++neteaseSearchCalls;
+                    const QJsonObject candidate{{"id", "88001"},
+                                                {"title", "奔赴"},
+                                                {"artist", "塞壬唱片-MSR"},
+                                                {"provider", "netease"},
+                                                {"duration", 200000}};
+                    return QJsonObject{
+                        {"body", QJsonObject{{"code", 200},
+                                             {"value", QJsonObject{{"items", QJsonArray{candidate}}}}}}};
+                }
+                if (route == "/native/netease/lyrics") {
+                    ++neteaseLyricCalls;
+                    return QJsonObject{
+                        {"body", QJsonObject{{"code", 200}, {"value", makeTimedDoc("netease", "网易云歌词")}}}};
+                }
+                return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", QJsonObject{}}}}};
+            };
+            const auto importError = importPluginForCheck(host, directory);
+            if (!importError.isEmpty()) {
+                qCritical() << "Import netease fixture error:" << importError;
+            }
+            require(importError.isEmpty(), "import netease fixture plugin");
+
+            MusicLibrary music(&host, content);
+            music.provider = "siren";
+            music.api.provider = "siren";
+            music.player.current = sirenTrack;
+            require(!host.hasCredential("netease"), "netease not logged in");
+            require(CommentsController::commentsProvider("siren") == "netease",
+                    "netease enables siren comments without login");
+            require(music.commentsAvailable(), "commentsAvailable true with netease without login");
+            require(music.player.lyrics.sirenSource == "netease",
+                    "default sirenSource switches to netease when installed");
+
+            music.player.lyrics.load(sirenTrack, true);
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (music.player.lyrics.status != "ready" && elapsed.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(5);
+            }
+            require(neteaseSearchCalls > 0 && neteaseLyricCalls > 0, "loads netease lyrics without login");
+            require(music.player.lyrics.document()["source"].toString() == "netease", "netease source doc");
+
+            HudSceneActions scene;
+            scene.mode = [](QString) {};
+            scene.pointer = [](QString, double, double, double) {};
+            NativeHud hud(&host, &glyphs, &music, scene);
+            hud.reduced = true;
+            hud.lyricsMode = true;
+            hud.action("player:lyrics-sources");
+            hud.action("player:lyrics-source:siren");
+            elapsed.restart();
+            while (sirenLyricCalls == 0 && elapsed.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(5);
+            }
+            require(sirenLyricCalls > 0, "manual switch to official siren lyrics");
+            require(music.player.lyrics.sirenSource == "siren", "sirenSource updated to siren");
+        }
+        QDir(pluginRoot + "/.backup-netease").removeRecursively();
+        QDir(neteaseDir).removeRecursively();
+        ProviderRegistry::instance().load(root);
+    }
+    return ok;
+}
 }
 
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
@@ -2577,6 +2759,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));
     ok &= record("compact lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 393. * 1080 / 852));
     ok &= record("plugin reload", checkPluginReload(root, content));
+    ok &= record("siren lyrics source and comments", checkSirenLyricsSourceAndComments(root, glyphs, content));
     ok &= record("mobile playlist actions", checkMobilePlaylistActions(root, glyphs, content));
     {
         // 快速切换可见页时，迟到的封面不能重新写回新页；只保留当前页的键。

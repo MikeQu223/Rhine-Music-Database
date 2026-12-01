@@ -277,7 +277,8 @@ void NativeHud::lyricsPanel(double x, double width) {
     limited(player.current.value("title").toString(), x, 278, 20, width - 85, "demibold");
     limited(player.current.value("artist").toString(), x, 310, 13, width - 85);
     button("关闭", x + width - 60, 278, 60, 40, "player:lyrics-close", 14);
-    if (m_music->isLocal() && player.current.value("provider") == "local") {
+    const auto currentProvider = player.current.value("provider").toString();
+    if (currentProvider == "local" || currentProvider == "siren") {
         button("歌词来源 ⌃", x + 156, 914, 120, 32, "player:lyrics-sources", 13);
     }
     constexpr double top = 360;

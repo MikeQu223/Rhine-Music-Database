@@ -134,7 +134,11 @@ void NativeHud::modalDraw(double width) {
              dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
         hits = {};
         m_modalControls = true;
+        const bool isSirenTrack = music.player.current.value("provider") == "siren";
         const QStringList sources = [&] {
+            if (isSirenTrack) {
+                return QStringList{"siren", "netease"};
+            }
             QStringList values{"auto", "local"};
             const auto &registry = ProviderRegistry::instance();
             for (const auto &id : registry.ids()) {
@@ -145,6 +149,9 @@ void NativeHud::modalDraw(double width) {
             return values;
         }();
         const QStringList labels = [&] {
+            if (isSirenTrack) {
+                return QStringList{QStringLiteral("塞壬唱片"), QStringLiteral("网易云音乐")};
+            }
             QStringList values{"自动（本地优先）", "本地歌词"};
             const auto &registry = ProviderRegistry::instance();
             for (const auto &id : registry.ids()) {
@@ -154,12 +161,18 @@ void NativeHud::modalDraw(double width) {
             }
             return values;
         }();
+        const auto activeSource =
+            isSirenTrack ? music.player.lyrics.sirenSource : music.player.lyrics.localSource;
         for (int index = 0; index < sources.size(); ++index) {
             const auto label =
-                (music.player.lyrics.localSource == sources[index] ? QStringLiteral("✓ ") : QString()) +
-                labels[index];
+                (activeSource == sources[index] ? QStringLiteral("✓ ") : QString()) + labels[index];
             button(label, bounds.x() + 10, bounds.y() + 11 + index * 42, bounds.width() - 20, 42,
                    "player:lyrics-source:" + sources[index], 15);
+        }
+        if (isSirenTrack && !lyricsSourceNotice.isEmpty()) {
+            limited(lyricsSourceNotice, bounds.x() + 14, bounds.y() + 110, 13, bounds.width() - 28);
+            button(QStringLiteral("打开插件市场"), bounds.x() + 10, bounds.y() + 150, bounds.width() - 20,
+                   40, "plugins", 14);
         }
         m_modalControls = false;
         restore();

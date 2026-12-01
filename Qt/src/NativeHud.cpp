@@ -796,6 +796,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["collectionLabels"] = QJsonArray::fromStringList(m_music->columns);
     mobile["collectionTitle"] = m_music->columns.value(musicCollection);
     mobile["provider"] = m_music->provider;
+    mobile["playingProvider"] = m_music->player.current.value("provider").toString();
     mobile["canCreatePlaylist"] = m_music->editable();
     mobile["officialPlayback"] = PlatformFeatures::OfficialPlayback;
     mobile["detailBody"] = body();

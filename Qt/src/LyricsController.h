@@ -14,7 +14,9 @@ class LyricsController : public QObject {
     void load(const QJsonObject &track, bool retry = false);
     void matchCover(const QJsonObject &track);
     void selectLocalSource(const QJsonObject &track, const QString &source);
+    bool hasNeteaseLyrics() const;
     QString localSource = "auto";
+    QString sirenSource = "siren";
     void sync(double positionMs);
     void adjustOffset(double deltaMs);
     void resetOffset();
@@ -78,6 +80,7 @@ class LyricsController : public QObject {
     QVector<double> m_starts;
     QJsonArray m_cache;
     QJsonObject m_localSources;
+    QJsonObject m_sirenSources;
     bool remoteCommand(const QString &method, QJsonObject arguments = {});
     void rebuildProviders();
     MusicApi &api(const QString &provider);

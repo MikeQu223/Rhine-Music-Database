@@ -69,10 +69,8 @@ QString CommentsController::commentsProvider(const QString &provider) {
     if (provider != "siren") {
         return {};
     }
-    for (const auto &id : registry.ids()) {
-        if (id != "local" && id != "siren" && supported(id)) {
-            return id;
-        }
+    if (registry.ids().contains(QStringLiteral("netease")) && supported(QStringLiteral("netease"))) {
+        return QStringLiteral("netease");
     }
     return {};
 }

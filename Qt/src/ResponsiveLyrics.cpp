@@ -156,7 +156,8 @@ void ResponsiveHudLayout::optionsSheet(ResponsiveHudCanvas &c, const QJsonObject
         actions.append(SongDetailCard::Action{"歌词提前 0.2s", "player:lyrics-earlier"});
         actions.append(SongDetailCard::Action{"歌词延后 0.2s", "player:lyrics-later"});
         actions.append(SongDetailCard::Action{"重置歌词偏移", "player:lyrics-reset"});
-        if (m_player.hasTrack && source["provider"] == "local") {
+        const auto playingProvider = source["playingProvider"].toString(source["provider"].toString());
+        if (m_player.hasTrack && (playingProvider == "local" || playingProvider == "siren")) {
             actions.append(SongDetailCard::Action{"歌词来源", "player:lyrics-sources"});
         }
     } else if (m_song) {
