@@ -153,6 +153,14 @@ QPointF NativeScene::archiveColumnAxis() const {
     return QPointF::dotProduct(axis, across) < 0 ? -axis : axis;
 }
 
+double NativeScene::archiveColumnPitch() const {
+    const auto projected = m_projection * m_view;
+    const Vector halfPitch{2.6, 0, 0};
+    const auto delta = projected.point(m_aim + halfPitch) - projected.point(m_aim - halfPitch);
+    const QPointF screenDelta(delta.x * m_width / 2., -delta.y * m_height / 2.);
+    return std::max(1., std::abs(QPointF::dotProduct(screenDelta, archiveColumnAxis())));
+}
+
 QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double trackZ,
                                                    const QVector<int> &lanes) const {
     auto projection =

@@ -1156,6 +1156,20 @@ bool checkDesktopArchiveScene(const QString &root) {
     if (!highlighted || frame["archiveOverview"].toDouble() < .9) {
         return false;
     }
+    scene.setArchiveOverviewPositions(QSet<int>{1});
+    const auto single = scene.sample(1.065)["archiveHudLabels"].toArray();
+    if (single.size() != 1 || single.first().toObject()["position"].toInt(-1) != 1) {
+        qCritical() << "Filtered archive should show only its matching rack";
+        return false;
+    }
+    scene.setArchiveOverviewPositions(QSet<int>{});
+    const auto empty = scene.sample(1.075);
+    if (!empty["archiveHudLabels"].toArray().isEmpty() || !empty["archiveSpines"].toArray().isEmpty() ||
+        !empty["archiveIndexItems"].toArray().isEmpty()) {
+        qCritical() << "Empty filter retained a rack or index";
+        return false;
+    }
+    scene.setArchiveOverviewPositions(std::nullopt);
     scene.setArchiveGesture(false);
     columns.append(QJsonObject{{"position", 4}, {"key", "archive:search"}, {"title", "Search"},
                                {"songs", tracks}, {"selected", 9}});
@@ -3400,7 +3414,8 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.setArchiveOverviewSelection(music.archiveColumnPosition());
     hud.draw(zoom, 1920, 55.2);
     if (!translated || hasText("Tab") || hasText("选择歌单") || hasAction(hud.hits, "settings") ||
-        !hasText("俯瞰模式") || !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
+        !hasText("选择专辑") || !hasAction(hud.hits, "archive:overview:albums") ||
+        !hasAction(hud.hits, "archive:overview:playlists") || !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
         !hasAction(hud.hits, "archive:overview:confirm") || hasAction(hud.hits, "archive:overview:panel") ||
         hasAction(hud.hits, "archive:overview:select:" + QString::number(music.archiveColumnPosition()))) {
         qCritical() << "Archive HUD did not remove the 2D right-hand index list or keep overview actions";

@@ -94,13 +94,12 @@ class NativeHud : public QObject {
         m_archiveHover = point;
     }
     void setArchiveGestureHint(QString hint, double progress) {
-        if (m_archiveOverviewSelection && !hint.isEmpty()) {
-            m_lastOverviewHint = hint;
-        }
         m_archiveGestureHint = std::move(hint);
         m_archiveGestureProgress = progress;
     }
-    void setArchiveOverviewSelection(std::optional<int> position) {
+    void setArchiveOverviewSelection(std::optional<int> position, bool playlists = true, bool albums = true) {
+        m_filterPlaylists = playlists;
+        m_filterAlbums = albums;
         m_archiveOverviewSelection = position;
     }
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
@@ -316,7 +315,8 @@ class NativeHud : public QObject {
     bool m_archiveMarqueeActive = false, m_playerAlbumMarqueeActive = false;
     std::optional<QPointF> m_archiveHover;
     QString m_archiveGestureHint;
-    QString m_lastOverviewHint;
+    bool m_filterPlaylists = true;
+    bool m_filterAlbums = true;
     double m_archiveGestureProgress = 0.;
     std::optional<int> m_archiveOverviewSelection;
     QString m_sortNotice;

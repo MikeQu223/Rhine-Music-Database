@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 int wrap(int value, int count) {
@@ -343,8 +344,7 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     }
     const auto priorKey = archiveSong(m_archiveCell)["key"].toString();
     m_archiveColumns = std::move(next);
-    m_archiveLaneOrder = m_archiveColumns.keys();
-    std::sort(m_archiveLaneOrder.begin(), m_archiveLaneOrder.end());
+    rebuildArchiveLaneOrder();
     m_archiveFirstLane = firstLane;
     m_archiveLanePeriod = period;
     m_archiveEnabled = true;
@@ -461,11 +461,32 @@ int NativeScene::canonicalArchiveLane(int lane) const {
     return m_archiveFirstLane + wrap(lane + m_origin.lane - m_archiveFirstLane, m_archiveLanePeriod);
 }
 
+bool NativeScene::archiveLaneIncluded(int lane) const {
+    return !m_archiveOverviewPositions || m_archiveOverviewPositions->contains(2 - canonicalArchiveLane(lane));
+}
+
+void NativeScene::rebuildArchiveLaneOrder() {
+    m_archiveLaneOrder = m_archiveColumns.keys();
+    if (m_archiveOverviewPositions) {
+        m_archiveLaneOrder.removeIf([this](int key) { return !m_archiveOverviewPositions->contains(2 - key); });
+    }
+    std::sort(m_archiveLaneOrder.begin(), m_archiveLaneOrder.end());
+}
+
+void NativeScene::setArchiveOverviewPositions(std::optional<QSet<int>> positions) {
+    if (m_archiveOverviewPositions == positions) { return; }
+    m_archiveOverviewPositions = std::move(positions);
+    rebuildArchiveLaneOrder();
+    m_archiveIndexHits.clear();
+    m_archiveIndexHover.reset();
+    m_changed = true;
+}
+
 int NativeScene::nearestArchiveLane(double lane) const {
     int result = m_archiveCell.lane;
-    double nearest = std::abs(lane - result);
-    for (auto it = m_archiveColumns.cbegin(); it != m_archiveColumns.cend(); ++it) {
-        const int copy = nearestCopy(it.key() - m_origin.lane, lane, m_archiveLanePeriod);
+    double nearest = std::numeric_limits<double>::infinity();
+    for (int key : m_archiveLaneOrder) {
+        const int copy = nearestCopy(key - m_origin.lane, lane, m_archiveLanePeriod);
         const double distance = std::abs(lane - copy);
         if (distance < nearest ||
             (distance == nearest && (lane > m_archiveCell.lane ? copy > result : copy < result))) {

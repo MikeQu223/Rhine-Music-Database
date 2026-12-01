@@ -223,8 +223,19 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
             cinema ? 0 : -2.17 - chosen.z - (previewRow - selectedRow) * 0.62 + overviewShiftZ;
         if (archive && (m_reduced || m_archiveLaneDirect)) {
             m_columnCamera = {targetX, 0};
+        } else if (archive && m_archiveOverviewTarget) {
+            // Underdamped snap to the selected rack, integrated analytically for variable frame times.
+            constexpr double decay = 17.;
+            constexpr double frequency = 20.;
+            const double offset = m_columnCamera.value - targetX;
+            const double velocity = m_columnCamera.velocity;
+            const double envelope = std::exp(-decay * seconds);
+            const double sine = std::sin(frequency * seconds);
+            const double cosine = std::cos(frequency * seconds);
+            const double b = (velocity + decay * offset) / frequency;
+            m_columnCamera.value = targetX + envelope * (offset * cosine + b * sine);
+            m_columnCamera.velocity = envelope * (velocity * cosine - (frequency * offset + decay * b) * sine);
         } else {
-            // 俯瞰切列与拖拽回弹沿用普通模式切列的临界阻尼曲线，保持速度衔接。
             m_columnCamera.damp(targetX, m_reduced ? 35 : 3.7, seconds);
         }
         if (archive && (m_reduced || m_archiveRowOffset != 0)) {
@@ -365,7 +376,11 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
                         cinema ? 0 : m_rotation, 0};
     updateCamera(seconds, cinema);
     const bool fixed = cinema.has_value() || !m_looping;
-    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide);
+    // Keep visible racks under their labels throughout the camera's return from a distant column.
+    const int rackCenter = !m_archiveOverviewTarget && m_archiveOverview > .01
+                               ? nearestArchiveLane(m_columnCamera.value / 5.2 + 2.)
+                               : m_archivePreviewCell.lane;
+    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide, rackCenter);
     if (fixed) {
         m_cells.clear();
         for (int index = 0; index < 160; ++index) {
@@ -429,7 +444,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     const bool activeCard = !archive || !archiveSong(m_actor.cell).isEmpty();
     for (const auto cell : m_cells) {
         if ((!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(cell.lane)) ||
-            (archive && !m_archiveColumns.contains(canonicalArchiveLane(cell.lane))) ||
+            (archive && (!archiveLaneIncluded(cell.lane) || !m_archiveColumns.contains(canonicalArchiveLane(cell.lane)))) ||
             (activeCard && cell == m_actor.cell) || std::any_of(m_returning.cbegin(), m_returning.cend(),
                         [cell](const Actor &actor) { return actor.cell == cell; })) {
             continue;
