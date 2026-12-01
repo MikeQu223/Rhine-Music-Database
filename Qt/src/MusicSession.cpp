@@ -43,7 +43,8 @@ QJsonObject MusicLibrary::sessionState() const {
                                    {"row", rowMemory[lane]}});
     }
     QJsonArray folders;
-    for (auto folder = directory; folder && folders.size() < 64; folder = folder->parent) {
+    for (auto folder = desktopArchiveEnabled() ? nullptr : directory;
+         folder && folders.size() < 64; folder = folder->parent) {
         folders.prepend(directoryState(*folder));
     }
     QJsonArray indices;
@@ -55,15 +56,15 @@ QJsonObject MusicLibrary::sessionState() const {
             {"uid", uid},
             {"sources", sources},
             {"directories", folders},
-            {"current", current},
+            {"current", desktopArchiveEnabled() ? QJsonObject{} : current},
             {"selectedPhysical", selectedPhysical},
             {"selectedLane", selectedLane},
             {"keyword", keyword},
             {"searchKind", searchKind},
             {"status", status},
             {"searchLoading", searchLoading},
-            {"directoryLoading", directoryLoading},
-            {"detailLoading", detailLoading},
+            {"directoryLoading", !desktopArchiveEnabled() && directoryLoading},
+            {"detailLoading", !desktopArchiveEnabled() && detailLoading},
             {"privateSelection", privateSelection},
             {"searchCursor", searchCursor},
             {"playlistCursor", playlistCursor},
@@ -73,11 +74,11 @@ QJsonObject MusicLibrary::sessionState() const {
             {"groupName", groupName},
             {"groupIndices", indices},
             {"groupLane", groupLane},
-            {"tracks", tracks},
-            {"trackIDs", trackIDs},
+            {"tracks", desktopArchiveEnabled() ? QJsonArray{} : tracks},
+            {"trackIDs", desktopArchiveEnabled() ? QJsonArray{} : trackIDs},
             {"trackCursor", trackCursor},
             {"albumLoaded", albumLoaded},
-            {"playContext", playContext},
+            {"playContext", desktopArchiveEnabled() ? QJsonArray{} : playContext},
             {"directoryInfo", directoryInfo},
             {"wantsSongDetails", wantsSongDetails},
             {"discover", QJsonObject{{"tab", discover->tab},

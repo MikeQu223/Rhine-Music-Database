@@ -202,13 +202,22 @@ void NativeHud::resultListRow(const Row &entry, double x, double y, double width
     text(kind, left + SearchTitleX + 5, detailY + 1, 8, "regular", 0.06, muted);
     text(fit(detail, 10, titleWidth - tagWidth - 8, "regular"),
          left + SearchTitleX + tagWidth + 8, detailY, 10, "regular", 0, muted);
-    text("查看 ↗", x + width - SearchActionWidth, y + 20, 11, "regular", 0, muted);
+    const bool playFromSearch = lane == 0 && m_music->desktopArchiveEnabled() &&
+                                value["kind"] == "song" && entry.index >= 0;
+    const auto actionX = x + width - SearchActionWidth;
+    if (playFromSearch) {
+        text("播放 ▶", actionX, y + 20, 11, "demibold");
+        hit(actionX - 10, y, left + usable - actionX + 10, ResultRowHeight,
+            "music:search-play:0:" + QString::number(entry.index), "播放 " + title);
+    } else {
+        text("查看 ↗", actionX, y + 20, 11, "regular", 0, muted);
+    }
 
     const auto action =
         value["kind"].toString() == "group"
             ? "music:expand:" + QString::fromUtf8(QUrl::toPercentEncoding(value["key"].toString()))
             : "music:result:" + QString::number(lane) + ":" + QString::number(entry.index);
-    hit(left, y, usable, ResultRowHeight, action, title);
+    hit(left, y, playFromSearch ? actionX - 10 - left : usable, ResultRowHeight, action, title);
 }
 
 /** 标题按完整字宽截断后，再给匹配关键词画下划线。 */

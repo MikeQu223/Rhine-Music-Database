@@ -14,6 +14,7 @@ struct State {
     QString cover;
     QString status;
     QString mode;
+    double albumScrollTime = -1;
     double positionMs = 0;
     double durationMs = 0;
     double volume = 1;
@@ -38,6 +39,7 @@ struct Drawing {
     QJsonArray commands;
     QJsonArray hits;
     QRectF inputBounds;
+    bool albumScrolling = false;
     std::optional<QRectF> seek;
     std::optional<QRectF> volume;
 };

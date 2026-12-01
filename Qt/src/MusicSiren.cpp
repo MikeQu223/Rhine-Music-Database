@@ -181,7 +181,7 @@ void MusicLibrary::searchSirenLocal(QString query, QString kind, int start, bool
     status = page.isEmpty() ? (kind == "playlist" ? QStringLiteral("没有匹配的本地歌单")
                                                   : QStringLiteral("没有匹配的音乐"))
                             : QStringLiteral("找到 ") + QString::number(total) + QStringLiteral(" 条结果");
-    if (!more) {
+    if (!more && !desktopArchiveEnabled()) {
         showSource(0);
         emit modeRequested("archive");
         frame["mode"] = "archive";

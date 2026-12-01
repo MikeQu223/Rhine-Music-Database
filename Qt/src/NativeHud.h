@@ -82,10 +82,21 @@ class NativeHud : public QObject {
     // 通用文本设置的编辑入口；QML 浮层通过这三个方法提交/取消。
     void beginSettingEdit(const QString &id);
     void setSettingEditText(const QString &text);
+    void setSettingsSearch(const QString &text);
     void commitSettingEdit();
     void cancelSettingEdit();
     bool animating(double time) const;
     bool supportsTrackList() const;
+    bool marqueeActive() const {
+        return m_archiveMarqueeActive || m_playerAlbumMarqueeActive;
+    }
+    void setArchiveHover(std::optional<QPointF> point) {
+        m_archiveHover = point;
+    }
+    void setArchiveGestureHint(QString hint, double progress) {
+        m_archiveGestureHint = std::move(hint);
+        m_archiveGestureProgress = progress;
+    }
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
     bool enterPlaysSelection() const;
     QVector<Row> rows(int lane);
@@ -294,6 +305,19 @@ class NativeHud : public QObject {
     std::function<void()> m_confirm;
     QCache<QString, QString> m_fitCache{512};
     std::map<QString, UiMotion::RollingLabel> m_rolling;
+    QString m_archiveAlbumTitle, m_playerAlbumTitle;
+    double m_archiveAlbumChanged = 0, m_playerAlbumChanged = 0;
+    bool m_archiveMarqueeActive = false, m_playerAlbumMarqueeActive = false;
+    std::optional<QPointF> m_archiveHover;
+    QString m_archiveGestureHint;
+    double m_archiveGestureProgress = 0.;
+    struct ArchiveCalloutLayout {
+        int direction = 0;
+        double rise = 0;
+        double firstSeen = 0;
+        double lastSeen = -1;
+    };
+    QHash<QString, ArchiveCalloutLayout> m_archiveCalloutLayouts;
     QString m_sortNotice;
     // QObject 子对象拥有生命周期，封面回调不跨越 HUD 销毁。
     DiscoverArtwork *m_discoverArtwork = nullptr;
@@ -380,6 +404,8 @@ class NativeHud : public QObject {
     QString m_lyricsColorCoverKey;
     double m_lyricsColorStart = -1;
     double m_lyricsWidth = 0;
+    double m_lyricsFontScale = 1.;
+    double lyricsFontScale() const;
     QVector<LyricPronunciation::Row> m_lyricsLayout;
     double m_lyricsScroll = 0;
     std::optional<double> m_lyricsBrowse;
@@ -436,6 +462,9 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveTabButton(double width);
+    void archiveCallouts(double width);
+    void archiveGestureHint(double width);
+    void archiveChrome(double dx, double dy, const std::function<void()> &draw);
     void archiveTrackList(double x, double width);
     double archiveTrackPosition(int selected);
     void archiveTrackRuler(double x, double centerY, const QVector<TrackRulerRow> &rows);
@@ -488,6 +517,36 @@ class NativeHud : public QObject {
     QStringList pluginInstallLines() const;
     void pluginDetailPanel(double x, double y, double width);
     void settingsPanel(double x, double y, double width);
+    bool desktopSettingsOpen() const;
+    bool desktopSettingsWide() const;
+    QRectF desktopSettingsViewport() const;
+    QRectF desktopSettingsSearchRect() const;
+    void desktopSettingsPanel();
+    SettingsCard::Model desktopSettingsModel();
+    bool desktopSettingsAction(const QString &value);
+    bool desktopSettingsKey(const QString &value, bool command);
+    void rememberSettingsPage();
+    void paintSettingsCards(const SettingsCard::Model &model, const SettingsCard::Layout &layout);
+    QVector<ResponsiveHudContent::Item> settingsCustomContent(const QString &renderer, double width);
+    void paintNarrowSettingsCustomSection(const QString &renderer, const QRectF &body);
+    QString m_settingsCategory = "playback";
+    QString m_settingsSearch;
+    QString m_settingsFocus;
+    QHash<QString, double> m_settingsOffsets;
+    QHash<QString, QString> m_settingsFocusByCategory;
+    double m_settingsStageWidth = 1920;
+    bool m_settingsShowCategories = true;
+    struct SettingsMatch {
+        QString category;
+        QString title;
+        QString note;
+        QString settingId;
+        QString renderer;
+        QString action;
+    };
+    QList<SettingsMatch> m_settingsMatches;
+    QString m_settingsTarget;
+    QString m_settingsTargetRenderer;
     void paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll);
     SettingsSchema::SettingsContext settingsContext() const;
     void applySettingValue(const QString &id, const QString &value);

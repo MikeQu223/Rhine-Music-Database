@@ -8,6 +8,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
                                    double viewTop, double viewBottom) {
     const auto controls = source["lyricControls"].toArray();
     const double width = controls.isEmpty() ? 353. : 300.;
+    const auto fontScale = source["lyricsFontScale"].toDouble(1.);
     const auto document = source["lyricDocument"].toObject();
     const auto lines = document["lines"].toArray();
     if (lines.isEmpty()) {
@@ -16,29 +17,32 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
         if (message.isEmpty()) {
             message = plain.isEmpty() ? "播放歌曲后显示歌词" : plain;
         }
-        const auto rows = c.wrap(message, width, plain.isEmpty() ? 15 : 16, "regular");
+        const auto rows = c.wrap(message, width, (plain.isEmpty() ? 15 : 16) * fontScale, "regular");
         double y = viewTop - m_scroll + 24;
         for (const auto &row : rows) {
             if (y + 24 >= viewTop && y <= viewBottom) {
-                c.text(row, 20, y, 15, width, "regular", c.muted);
+                c.text(row, 20, y, 15 * fontScale, width, "regular", c.muted);
             }
-            y += 26;
+            y += 26 * fontScale;
         }
         return y + m_scroll + 40;
     }
     const auto annotations = source["lyricAnnotations"].toArray();
     const bool showTranslation = source["lyricTranslationVisible"].toBool(true);
     if (document != m_lyricDocument || annotations != m_lyricAnnotations ||
-        showTranslation != m_lyricTranslationVisible || width != m_lyricTextWidth) {
+        showTranslation != m_lyricTranslationVisible || width != m_lyricTextWidth ||
+        fontScale != m_lyricFontScale) {
         m_lyricDocument = document;
         m_lyricAnnotations = annotations;
         m_lyricTranslationVisible = showTranslation;
         m_lyricTextWidth = width;
+        m_lyricFontScale = fontScale;
         m_lyricRows.clear();
         double y = 0;
         for (qsizetype index = 0; index < lines.size(); ++index) {
             auto row = LyricPronunciation::layoutRow(glyphs, lines.at(index).toObject(),
-                                                     annotations.at(index), width, true, showTranslation);
+                                                     annotations.at(index), width, true, showTranslation,
+                                                     fontScale);
             row.top = y;
             y += row.height + row.gap;
             m_lyricRows.append(std::move(row));
@@ -89,6 +93,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
     }
     const double scroll = m_followLyrics ? m_lyricScroll : m_scroll;
     const double inactiveOpacity = m_followLyrics ? .28 : .78;
+    const bool blurFollowing = source["lyricsBlur"].toBool(true);
     for (int index = 0; index < m_lyricRows.size(); ++index) {
         const auto &row = m_lyricRows[index];
         const double y = viewTop + row.top - scroll + focusOffset;
@@ -101,7 +106,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
             std::clamp(std::min((y + height - viewTop) / 36., (viewBottom - y) / 36.), 0., 1.);
         auto color = c.ink;
         color[3] = (isActive ? 1. : inactiveOpacity) * edge;
-        const bool blur = m_followLyrics && hasActive && index > active;
+        const bool blur = blurFollowing && m_followLyrics && hasActive && index > active;
         for (const auto &run : row.runs) {
             using LyricPronunciation::Role;
             const bool original = run.role == Role::Original;

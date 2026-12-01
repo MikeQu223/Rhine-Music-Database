@@ -24,6 +24,7 @@ struct RowModel {
 struct SectionModel {
     const SettingsSchema::SettingsSection *meta = nullptr;
     QVector<RowModel> rows;
+    double customHeight = -1;
 };
 
 struct Model {
@@ -32,6 +33,7 @@ struct Model {
     double textScale = 1;
     QString expandedId;
     QVector<SectionModel> sections;
+    bool desktop = false;
 };
 
 struct RowLayout {
@@ -41,6 +43,7 @@ struct RowLayout {
     QRectF control;
     QRectF options;
     double optionsHeight = 0;
+    bool desktop = false;
 };
 
 struct SectionLayout {
@@ -50,6 +53,7 @@ struct SectionLayout {
     QRectF body;
     double height = 0;
     QVector<RowLayout> rows;
+    bool desktop = false;
 };
 
 struct Layout {

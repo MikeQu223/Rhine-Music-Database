@@ -2064,6 +2064,8 @@ const QStringList &preferenceKeys() {
 #endif
         "provider",
         "lyrics-cache",
+        "lyrics-blur",
+        "lyrics-font-scale",
         "lyrics-global-offset-ms",
         "lyrics-pronunciation",
         "lyrics-translation",

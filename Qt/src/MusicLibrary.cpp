@@ -133,7 +133,9 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
     });
     connect(&player, &MusicPlayer::trackSelected, this, [this](QJsonObject track) {
         // 切歌默认跟随进入详情；开启“切歌不打开详情”后只同步列表选择。
-        followPlayback(track, followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch));
+        followPlayback(track, followPlaybackForLyrics ||
+                                  (!(desktopArchiveViewing() && frame["mode"] == "archive") &&
+                                   followPlaybackDetails && !skipDetailOnSwitch));
     });
     connect(this, &MusicLibrary::invalidated, this, [this] {
         if (!m_sourcePlayback || m_sourcePlaybackScheduled) {
@@ -157,6 +159,7 @@ MusicApi::Valid MusicLibrary::valid(quint64 token, const quint64 *counter) {
 void MusicLibrary::changed() {
     invalidateSongLikedCache();
     refreshPlaybackLike();
+    scheduleArchiveRefresh();
     ++revision;
     emit invalidated();
 }
@@ -452,6 +455,9 @@ QString MusicLibrary::libraryName() const {
     if (directory) {
         return directory->item["title"].toString();
     }
+    if (desktopArchiveViewing()) {
+        return QStringLiteral("音乐资料库");
+    }
     return groupLane == selectedLane ? groupName : columns.value(selectedLane);
 }
 
@@ -472,7 +478,10 @@ QJsonArray MusicLibrary::sourceItems(int lane) const {
 }
 
 QJsonArray MusicLibrary::libraryItems() const {
-    return directory ? directory->orderedSongs() : sourceItems(selectedLane);
+    if (directory) {
+        return directory->orderedSongs();
+    }
+    return desktopArchiveViewing() ? QJsonArray{} : sourceItems(selectedLane);
 }
 
 int MusicLibrary::libraryTotal() const {
@@ -480,12 +489,18 @@ int MusicLibrary::libraryTotal() const {
         return std::max({int(directory->ids.size()), directory->item["trackCount"].toInt(),
                          int(directory->songs.size())});
     }
+    if (desktopArchiveViewing()) {
+        return 0;
+    }
     return groupLane == selectedLane ? int(sourceItems(selectedLane).size()) : totals[selectedLane];
 }
 
 int MusicLibrary::libraryIndex() const {
     if (directory) {
         return directory->index;
+    }
+    if (desktopArchiveViewing()) {
+        return 0;
     }
     const auto row = std::max(0, int(physicalSlots[selectedLane].indexOf(selectedPhysical)));
     return wrap(offsets[selectedLane] + row, std::max(1, int(sourceItems(selectedLane).size())));
@@ -500,7 +515,11 @@ void MusicLibrary::setGroupView(QString name, QVector<int> indices, int lane) {
     groupLane = name.isEmpty() ? -1 : lane;
     offsets[lane] = 0;
     rowMemory[lane] = 0;
-    showSource(lane);
+    if (desktopArchiveEnabled() && lane == 0) {
+        changed();
+    } else {
+        showSource(lane);
+    }
 }
 
 void MusicLibrary::observe(int selected) {
@@ -707,9 +726,12 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                     hasMore[0] = false;
                     rowMemory[0] = 0;
                     status = QStringLiteral("正在读取链接…");
-                    showSource(0);
-                    wantsSongDetails = type == "song";
-                    emit modeRequested(type == "song" ? "detail" : "archive");
+                    if (!desktopArchiveEnabled()) {
+                        showSource(0);
+                        wantsSongDetails = type == "song";
+                        emit modeRequested(type == "song" ? "detail" : "archive");
+                    }
+                    changed();
                     return;
                 }
                 searchInternal(text, kind, more);
@@ -804,7 +826,7 @@ void MusicLibrary::searchInternal(QString text, QString kind, bool more) {
                                          : QStringLiteral("找到 ") + QString::number(totals[0]) +
                                                QStringLiteral(" 条结果");
             }
-            if (!more) {
+            if (!more && !desktopArchiveEnabled()) {
                 showSource(0);
                 emit modeRequested("archive");
                 frame["mode"] = "archive";
@@ -849,6 +871,11 @@ void MusicLibrary::showSource(int lane) {
         return;
     }
     privateSelection = lane > 0 && !isLocal() && !isSiren();
+    const auto archiveSource = QStringLiteral("archive:source:%1").arg(lane);
+    if (m_desktopArchiveEnabled && groupLane != lane && m_archiveEntries.contains(archiveSource)) {
+        activateArchiveColumn(archiveSource);
+        return;
+    }
     if (directory) {
         leaveDirectory(false);
     }
@@ -1229,6 +1256,9 @@ void MusicLibrary::selectResult(int index, int lane, bool open) {
     if (lane < 0 || lane >= 5 || index < 0 || index >= lists[lane].size()) {
         return;
     }
+    if (open && openArchiveCollection(lists[lane].at(index).toObject())) {
+        return;
+    }
     if (directory) {
         leaveDirectory(false);
     }
@@ -1574,6 +1604,16 @@ void MusicLibrary::loadSongWiki() {
 void MusicLibrary::play(bool byUser) {
     if (byUser) {
         m_sourcePlayback.reset();
+        if (playArchiveSearchSelection()) {
+            return;
+        }
+        if (desktopArchiveViewing() && directory && !directoryInfo) {
+            if (frame["mode"] == "archive") {
+                archiveSelectTrack(directory->index, true);
+                return;
+            }
+            m_archivePlaybackKey = m_archiveKey;
+        }
     }
     if (current.value("kind") != "song") {
         status = QStringLiteral("请先选择一首歌曲");
@@ -1750,6 +1790,12 @@ void MusicLibrary::playDirectory(bool includeAllSongSources) {
     }
     if (source.items.isEmpty()) {
         return;
+    }
+    if (desktopArchiveViewing() && directory) {
+        m_archivePlaybackKey = m_archiveKey;
+        if (frame["mode"] == "archive") {
+            archiveSelectTrack(0, false);
+        }
     }
     player.play(source.items.first().toObject(), source.items);
     player.loadQueue(source.ids, source.items);

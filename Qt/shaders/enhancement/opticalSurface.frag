@@ -78,6 +78,14 @@ void main() {
     velocityOut = vec4(v_velocity, 0.0, 1.0);
 #endif
 #endif
+    if (m.flags.x == 10.0) {
+        if (v_quality < 0.0) {
+            discard;
+        }
+        fragColor = archiveSpineColor(label, v_quality, v_uv, v_normal, v_world, v_viewZ,
+                                      bakedIllumination());
+        return;
+    }
     if (m.flags.x == 1.0) {
         if (!gl_FrontFacing && v_mode > 0.5) {
             // 素面封底：封面纸背不承载印刷内容，给一层哑光纸背底色。

@@ -48,6 +48,10 @@ Item {
     }
     // 离屏窗口失去焦点后按当前面板恢复，不能把输入框焦点一律交回快捷键层。
     function restoreInputFocus() {
+        if (settingsSearchInput.visible && rhine.state.settingsSearchFocus) {
+            settingsSearchInput.forceActiveFocus();
+            return;
+        }
         if (!windows) {
             focusInputLayer();
             return;
@@ -715,6 +719,67 @@ Item {
             color: (rhine.state.modal === "search" || rhine.state.modal === "saved") ? (rhine.state.dark ? "#a2aa9d" : "#626b60") : "#777777"
         }
     }
+    Rectangle {
+        id: settingsSearchBackground
+        readonly property var region: rhine.state.settingsSearchRect
+        visible: !!region
+        x: region ? region.x * overlay.stageScale : 0
+        y: region ? region.y * overlay.stageScale : 0
+        width: region ? region.width * overlay.stageScale : 0
+        height: region ? region.height * overlay.stageScale : 0
+        color: rhine.state.dark ? "#222924" : "#f0efe5"
+        border.width: Math.max(1, overlay.stageScale)
+        border.color: settingsSearchInput.activeFocus ? "#d5a348" : rhine.state.dark ? "#596052" : "#a4aa9a"
+        Text {
+            anchors.fill: settingsSearchInput
+            verticalAlignment: Text.AlignVCenter
+            visible: settingsSearchInput.text.length === 0
+            font: settingsSearchInput.font
+            color: rhine.state.dark ? "#aeb6a5" : "#60685a"
+            text: "搜索设置"
+        }
+        TextInput {
+            id: settingsSearchInput
+            objectName: "settingsSearchInput"
+            anchors.fill: parent
+            anchors.leftMargin: 14 * overlay.stageScale
+            anchors.rightMargin: 14 * overlay.stageScale
+            readonly property string pageText: rhine.state.settingsSearchText || ""
+            readonly property bool pageFocused: rhine.state.settingsSearchFocus === true
+            verticalAlignment: TextInput.AlignVCenter
+            font.family: rhineFontFamily
+            font.pixelSize: 16 * overlay.stageScale * overlay.textScale
+            color: rhine.state.dark ? "#e9e7da" : "#222a25"
+            clip: true
+            selectByMouse: true
+            maximumLength: 200
+            Accessible.name: "搜索设置"
+            onTextEdited: rhine.settingsSearch(text)
+            onPageTextChanged: {
+                if (text !== pageText)
+                    text = pageText;
+            }
+            onPageFocusedChanged: {
+                if (pageFocused && visible)
+                    forceActiveFocus();
+                else if (activeFocus)
+                    inputLayer.forceActiveFocus();
+            }
+            onActiveFocusChanged: {
+                if (activeFocus)
+                    rhine.action("settings:search");
+            }
+            Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                    rhine.key(event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? "Backtab" : "Tab", false);
+                    event.accepted = true;
+                }
+            }
+            Keys.onReturnPressed: rhine.key("Enter", false)
+            Keys.onEscapePressed: rhine.key("Escape", false)
+        }
+    }
+
     // 通用设置文本输入：位置由 Schema 行控制区提供，原生面板只负责背景与命中。
     Rectangle {
         id: settingEditBackground
@@ -754,6 +819,12 @@ Item {
         }
         Keys.onReturnPressed: rhine.settingEditAccepted()
         Keys.onEscapePressed: rhine.settingEditCancel()
+        Keys.onPressed: function (event) {
+            if (settingsSearchBackground.visible && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                rhine.key(event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? "Backtab" : "Tab", false);
+                event.accepted = true;
+            }
+        }
     }
     // 两条呈现路径共用真实宿主的窗口按钮、拖动与边缘缩放。
     Loader {

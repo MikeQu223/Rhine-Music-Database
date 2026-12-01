@@ -44,6 +44,12 @@ void drawSectionHeader(const SectionLayout &section, const Colors &colors, const
     const auto header = section.header;
     const auto left = header.left() + ContentInset;
     const auto width = header.width() - ContentInset * 2;
+    if (section.desktop) {
+        canvas.text(section.section->meta->titleZh, left, header.top() + scaled(8, section.textScale), 18,
+                    "demibold", 0, colors.ink);
+        canvas.fill(left, header.bottom() - 1, width, 1, colors.line);
+        return;
+    }
     canvas.text(QString::number(section.section->meta->number).rightJustified(2, '0'), left,
                 header.top() + scaled(12, section.textScale), 11, "regular", 0.05, colors.muted);
     canvas.text(section.section->meta->titleEn + " / " + section.section->meta->titleZh,
@@ -119,7 +125,7 @@ void drawStepper(const RowLayout &layout, const RowModel &row, const Colors &col
     canvas.centered("−", minus.center().x(), minus.center().y(), 19, "regular", true);
     canvas.centered("＋", plus.center().x(), plus.center().y(), 16, "regular", true);
 
-    if (row.numericValues.size() > 1) {
+    if (row.numericValues.size() > 1 && plus.left() - minus.right() > scaled(32, scale)) {
         const auto track =
             QRectF(minus.right() + scaled(12, scale), control.center().y() - scaled(2, scale),
                    plus.left() - minus.right() - scaled(24, scale), scaled(4, scale));
@@ -217,15 +223,37 @@ void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colo
     const auto ink = row.enabled ? colors.ink : fade(colors.ink, 0.35);
     const auto muted = row.enabled ? colors.muted : fade(colors.muted, 0.28);
     canvas.fill(rect.left(), rect.bottom() - 1, rect.width(), 1, colors.line);
-    canvas.text(rowIndex(index), rect.left(), rect.top() + scaled(25, scale), 11, "regular", 0.04, muted);
-    const auto titleLeft = rect.left() + scaled(30, scale);
-    canvas.text(row.descriptor->titleEn, titleLeft, rect.top() + scaled(10, scale), 11, "regular", 0.08, muted);
-    canvas.text(row.descriptor->titleZh, titleLeft, rect.top() + scaled(25, scale), RowTitleTextSize, "demibold",
-                -0.01, ink);
-    const auto &hint =
-        row.descriptor->showDescription ? row.descriptor->description : row.descriptor->restartHint;
-    if (!hint.isEmpty()) {
-        canvas.text(hint, titleLeft, rect.top() + scaled(47, scale), RowHintTextSize, "regular", 0.03, muted);
+    if (layout.desktop) {
+        const bool stacked = layout.control.top() > rect.top() + scaled(50, scale);
+        const auto titleWidth = stacked ? rect.width() : layout.control.left() - rect.left() - 20;
+        canvas.text(canvas.fit(row.descriptor->titleZh, 18, titleWidth, "demibold"), rect.left(),
+                    rect.top() + scaled(10, scale), 18, "demibold", 0, ink);
+        if (!row.descriptor->description.isEmpty()) {
+            canvas.text(canvas.fit(row.descriptor->description, 13, titleWidth, "regular"), rect.left(),
+                        rect.top() + scaled(36, scale), 13, "regular", 0, muted);
+        }
+        auto timing = row.descriptor->restartHint;
+        if (timing.isEmpty() && row.descriptor->kind != SettingsSchema::SettingKind::Action) {
+            timing = QStringLiteral("立即生效");
+        }
+        if (!timing.isEmpty()) {
+            const auto top = row.descriptor->description.isEmpty() ? 36. : 56.;
+            canvas.text(canvas.fit(timing, 12, titleWidth, "regular"), rect.left(),
+                        rect.top() + scaled(top, scale), 12, "regular", 0, muted);
+        }
+    } else {
+        canvas.text(rowIndex(index), rect.left(), rect.top() + scaled(25, scale), 11, "regular", 0.04, muted);
+        const auto titleLeft = rect.left() + scaled(30, scale);
+        canvas.text(row.descriptor->titleEn, titleLeft, rect.top() + scaled(10, scale), 11, "regular", 0.08,
+                    muted);
+        canvas.text(row.descriptor->titleZh, titleLeft, rect.top() + scaled(25, scale), RowTitleTextSize,
+                    "demibold", -0.01, ink);
+        const auto &hint =
+            row.descriptor->showDescription ? row.descriptor->description : row.descriptor->restartHint;
+        if (!hint.isEmpty()) {
+            canvas.text(hint, titleLeft, rect.top() + scaled(47, scale), RowHintTextSize, "regular", 0.03,
+                        muted);
+        }
     }
 
     switch (row.descriptor->kind) {
@@ -272,11 +300,14 @@ Layout layout(const Model &model) {
         SectionLayout sectionLayout;
         sectionLayout.section = &section;
         sectionLayout.textScale = scale;
+        sectionLayout.desktop = model.desktop;
         const auto headerHeight = scaled(HeaderHeight, scale);
         sectionLayout.header = QRectF(model.viewport.left(), cursor, model.viewport.width(), headerHeight);
         cursor += headerHeight;
         if (!section.meta->customRenderer.isEmpty()) {
-            const auto bodyHeight = scaled(std::max(0., section.meta->customHeight), scale);
+            const auto bodyHeight = scaled(
+                section.customHeight >= 0 ? section.customHeight : std::max(0., section.meta->customHeight),
+                scale);
             sectionLayout.body = QRectF(left, cursor, width, bodyHeight);
             sectionLayout.height = headerHeight + bodyHeight;
             cursor += bodyHeight + scaled(SectionGap, scale);
@@ -298,19 +329,26 @@ Layout layout(const Model &model) {
         } else {
             const auto bodyTop = cursor;
             for (auto &row : section.rows) {
-                const auto hasHint = row.descriptor->showDescription ? !row.descriptor->description.isEmpty()
-                                                                     : !row.descriptor->restartHint.isEmpty();
-                const auto rowHeight = scaled(hasHint ? RowHeightWithHint : RowHeight, scale);
+                const auto hasHint = model.desktop || (row.descriptor->showDescription
+                                                           ? !row.descriptor->description.isEmpty()
+                                                           : !row.descriptor->restartHint.isEmpty());
+                const bool stacked = model.desktop && width < scaled(630, scale);
+                const auto rowHeight =
+                    scaled((hasHint ? RowHeightWithHint : RowHeight) + (stacked ? 50. : 0.), scale);
+                const auto controlWidth = std::min(ControlWidth, width - scaled(20, scale));
                 RowLayout rowLayout;
                 rowLayout.row = &row;
                 rowLayout.textScale = scale;
+                rowLayout.desktop = model.desktop;
                 rowLayout.bounds = QRectF(left, cursor, width, rowHeight);
-                rowLayout.control = QRectF(left + width - ControlWidth, cursor + scaled(9, scale), ControlWidth,
-                                           scaled(48, scale));
+                rowLayout.control = QRectF(left + width - controlWidth,
+                                           cursor + scaled(stacked ? (hasHint ? 77. : 61.) : 9., scale),
+                                           controlWidth, scaled(48, scale));
                 if (row.expanded && row.enabled) {
                     rowLayout.optionsHeight = row.choices.size() * scaled(OptionHeight, scale) + scaled(4, scale);
-                    rowLayout.options = QRectF(rowLayout.control.left(), cursor + rowHeight + scaled(2, scale), ControlWidth,
-                                               rowLayout.optionsHeight);
+                    rowLayout.options =
+                        QRectF(rowLayout.control.left(), cursor + rowHeight + scaled(2, scale), controlWidth,
+                               rowLayout.optionsHeight);
                 }
                 sectionLayout.rows.append(rowLayout);
                 cursor += rowHeight + scaled(RowGap, scale) + rowLayout.optionsHeight;

@@ -4,7 +4,7 @@
 #include <cmath>
 
 bool NativeScene::canBrowse() const {
-    return m_looping && m_targetDetail == 0 && m_detail < 0.2 && m_reveal >= 0.8;
+    return !decorativeArchive() && m_looping && m_targetDetail == 0 && m_detail < 0.2 && m_reveal >= 0.8;
 }
 void NativeScene::resetPointer(bool stopMomentum) {
     m_pendingHover.reset();
@@ -34,12 +34,18 @@ SceneMotion::DragProjection NativeScene::dragProjection() const {
 
 /** 用同一批可见实例做拾取；先检查卡片边界，再访问原生 BVH，不遍历部件对象树。 */
 std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
+    if (decorativeArchive()) {
+        return std::nullopt;
+    }
     const auto inverse = (m_projection * m_view).inverse();
     const auto direction =
         (inverse.point({x / m_width * 2 - 1, -y / m_height * 2 + 1, 0.5}) - m_eye).normalized();
     double nearest = 1e100;
     std::optional<Cell> result;
     const auto card = [&](const Matrix &matrix, Cell cell, bool allMeshes) {
+        if (archiveLayout() && m_mode == "archive" && archiveTrackIndex(cell) < 0) {
+            return;
+        }
         const auto inverse = matrix.inverse();
         const auto origin = inverse.point(m_eye);
         const auto localDirection = inverse.direction(direction);

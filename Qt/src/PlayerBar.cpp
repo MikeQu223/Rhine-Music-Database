@@ -166,7 +166,21 @@ void song(Painter &paint, const State &state, double x, double y, double width) 
     if (detail.isEmpty()) {
         detail = "RHINE LAB / MUSIC DATABASE";
     }
-    paint.label(detail, infoX, y + 65, 13, infoWidth, "regular", true);
+    const double excess = paint.glyphs.width(detail, 13) - infoWidth;
+    if (state.albumScrollTime >= 0 && !state.album.isEmpty() && infoWidth > 0 && excess > 0) {
+        const double duration = excess / 43.;
+        const double phase = std::fmod(state.albumScrollTime, duration + 2.);
+        const double offset = std::clamp(phase - 1., 0., duration) * 43.;
+        auto &commands = paint.drawing.commands;
+        commands.append(QJsonArray{"save"});
+        commands.append(QJsonArray{"clip", infoX, y + 62, infoWidth, 33});
+        commands.append(
+            QJsonArray{"text", detail, infoX - offset, y + 65, 13 * scale, "regular", 0, paint.muted});
+        commands.append(QJsonArray{"restore"});
+        paint.drawing.albumScrolling = true;
+    } else {
+        paint.label(detail, infoX, y + 65, 13, infoWidth, "regular", true);
+    }
     if (state.hasTrack) {
         paint.hit({x, y + 14, width, 74}, "player:lyrics", "当前歌曲歌词");
     }

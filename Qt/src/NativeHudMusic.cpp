@@ -158,8 +158,31 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
             const auto raw = music.groupLane == music.selectedLane ? music.groupIndices.value(last) : last;
             music.selectResult(raw, music.selectedLane, false);
         }
-    } else if (name == "result") {
-        music.selectResult(parts.value(3).toInt(), parts.value(2).toInt());
+    } else if (name == "result" || name == "search-play") {
+        const auto lane = parts.value(2).toInt();
+        const auto index = parts.value(3).toInt();
+        QJsonArray searchSongs;
+        QJsonObject selected;
+        if (music.desktopArchiveEnabled() && lane == 0 && index >= 0 && index < music.lists[0].size()) {
+            selected = music.lists[0].at(index).toObject();
+            if (selected["kind"] == "song") {
+                for (const auto &row : rows(0)) {
+                    if (row.value["kind"] == "song") {
+                        searchSongs.append(row.value);
+                    }
+                }
+            }
+        }
+        if (name == "search-play") {
+            const auto title = music.keyword.isEmpty() ? QStringLiteral("检索")
+                                                       : QStringLiteral("检索 · %1").arg(music.keyword);
+            if (music.openArchiveSnapshot(title, searchSongs, selected, true)) {
+                closeModal();
+            }
+            return;
+        }
+        music.selectResult(index, lane);
+        music.rememberArchiveSearch(selected, searchSongs);
         tab = "overview";
         trackOffset = 0;
         bodyOffset = 0;
@@ -188,7 +211,9 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     } else if (name == "parent") {
         playlistSearchActive = false;
         detailQuery.clear();
-        music.leaveDirectory();
+        if (!music.archiveBack()) {
+            music.leaveDirectory();
+        }
     } else if (name == "directory-more") {
         if (music.directory) {
             music.loadDirectoryPage();
@@ -299,7 +324,11 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     } else if (name == "page-prev" || name == "page-next") {
         pageResults(name == "page-prev" ? -1 : 1);
     } else if (name == "play") {
-        music.play();
+        if (frame["mode"] == "archive" && music.desktopArchiveViewing()) {
+            music.archiveSelectTrack(music.archiveTrackIndex(), true);
+        } else {
+            music.play();
+        }
     } else if (name == "preview" &&
                ProviderRegistry::instance().capability(music.provider, "preview", false)) {
         music.player.play(music.current, std::nullopt, std::nullopt, true);

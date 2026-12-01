@@ -91,5 +91,5 @@ QVector<RubyRow> layoutRubyRows(const QString &base, const QJsonArray &annotatio
                                 const RubyStyle &style, const MeasureText &measure, int maximumRows = -1);
 
 Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotation, double width,
-              bool compact, bool showTranslation = true);
+              bool compact, bool showTranslation = true, double fontScale = 1.);
 }

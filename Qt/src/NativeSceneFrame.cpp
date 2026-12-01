@@ -23,7 +23,7 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     m_clock = time;
     const auto elapsed = m_freeze.value_or(time - m_bootStart);
     if (m_mode == "boot" && elapsed >= 35) {
-        setMode("detail");
+        setMode(m_archiveEnabled ? "archive" : "detail");
     }
     std::optional<Cinema> cinema;
     if (m_mode == "boot") {
@@ -40,6 +40,10 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     const auto simulation = m_profileFrames ? clock.nsecsElapsed() : 0;
     emitFrame(elapsed);
     if (m_viewer->isOpen()) {
+        frame.remove("archiveSpines");
+        frame.remove("archiveAnchors");
+        frame.remove("archiveOverview");
+        drawBuffers.remove(ArchiveSpineDrawId);
         frame = m_viewer->frame(frame, m_appearance, drawBuffers);
     }
     if (m_profileFrames) {
@@ -54,7 +58,10 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     // 把「详情淡入未收敛」也算作场景有变化，让所有依赖 scene.changed() 的判据
     // （reuse / workPending / m_sceneSleeping）自动保持工作，不另设定时器。
     const bool detailFading = m_mode == "detail" && frame.value("detail").toDouble() < 0.99;
-    m_changed = detailFading;
+    const bool archiveMoving = archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
+                               (std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
+                                m_archiveRacksDropping || time - m_lastInteraction < 1.0);
+    m_changed = detailFading || archiveMoving;
     return frame;
 }
 
@@ -64,6 +71,9 @@ void NativeScene::emitFrame(double time) {
     const auto theme = m_theme.background(m_clock);
     QJsonArray draws;
     auto floor = m_appearance.floor(theme);
+    if (archiveLayout() && m_archiveOverview > 0.002) {
+        floor["archiveOverview"] = m_archiveOverview;
+    }
     // 地板矩阵与其他模型一样使用原生字节，诊断 JSON 不参与正式提交。
     drawBuffers[1] = {Matrix::compose({0, -4.63, 0}, {-3.14159265358979323846 / 2, 0, 0}).bytes(), {}};
     floor["matrices"] = QJsonArray{};
@@ -123,6 +133,7 @@ void NativeScene::emitFrame(double time) {
              {"boot", m_boot.sample(time)},
              {"focus", m_focus},
              {"aperture", m_aperture}};
+
     QJsonArray actors;
     QByteArray actorBytes;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
@@ -130,6 +141,9 @@ void NativeScene::emitFrame(double time) {
     int culled = 0;
     int shadowOnly = 0;
     const auto add = [&](const Actor &actor, bool selected) {
+        if (!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(actor.cell.lane)) {
+            return;
+        }
         const auto matrix = Matrix::compose(actor.position, actor.rotation);
         bool shadow = false;
         if (!selected && m_drawCulling) {
@@ -161,7 +175,9 @@ void NativeScene::emitFrame(double time) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    add(m_actor, true);
+    if (!archiveLayout() || !archiveSong(m_actor.cell).isEmpty()) {
+        add(m_actor, true);
+    }
     for (const auto &actor : m_returning) {
         add(actor, false);
     }
@@ -185,6 +201,9 @@ void NativeScene::emitFrame(double time) {
         const auto rounded = [](double value) { return std::floor(value * 10000 + 0.5) / 10000; };
         return QJsonArray{rounded(value.x), rounded(value.y), rounded(value.z)};
     };
+    if (archiveLayout()) {
+        emitArchiveMetadata(archiveOverviewLanes(1));
+    }
     const auto cell = [](Cell value) { return QJsonObject{{"lane", value.lane}, {"row", value.row}}; };
     QJsonArray pulses;
     for (const auto &pulse : m_pulses) {
@@ -208,7 +227,7 @@ void NativeScene::emitFrame(double time) {
                     {"labelBottomLeft", project({-1.855, 2.81, 0.255})},
                     {"modelPosition", round(m_actor.position)},
                     {"cameraPosition", round(m_eye)},
-                    {"selectedCell", cell(m_actor.cell)},
+                    {"selectedCell", cell(archiveStableCell(m_actor.cell))},
                     {"selectedSlot", fileLocation(m_selected).lane * 32 + fileLocation(m_selected).row},
                     {"archiveCount", m_drawnCells.size()},
                     {"archiveCandidates", m_cells.size()},
@@ -217,4 +236,92 @@ void NativeScene::emitFrame(double time) {
                     {"clearance", m_clearance},
                     {"coordinateOrigin", cell(m_origin)},
                     {"holdingArchive", m_holding}};
+}
+void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
+    QJsonArray titles;
+    SceneDrawData spineBuffer;
+    spineBuffer.matrices.reserve((m_drawnCells.size() + m_returning.size() + 1) * 64);
+    const auto project = m_projection * m_view;
+    QHash<int, QPointF> anchors;
+    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity) {
+        const auto song = archiveSong(cell);
+        if (song.isEmpty() || (!identity.isEmpty() && song["key"].toString() != identity)) {
+            return;
+        }
+        const auto title = song["title"].toString();
+        if (!title.isEmpty()) {
+            titles.append(QJsonObject{{"key", song["key"]}, {"title", title}, {"cover", song["cover"]}});
+            spineBuffer.matrices.append(matrix.bytes());
+            const auto stableCell = archiveStableCell(cell);
+            spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
+        }
+        // 用镜头当前深度对应的 CD 顶边。镜头移动时锚点跟随同一张 CD，避免在相邻 CD 之间跳动。
+        if (cell.row != m_archivePreviewCell.row || !overviewLanes.contains(cell.lane)) {
+            return;
+        }
+        const auto world = matrix.point(m_appearance.boundsTopCenter);
+        if (m_view.point(world).z >= -5) {
+            return;
+        }
+        const auto point = project.point(world);
+        if (std::abs(point.x) <= 1 && std::abs(point.y) <= 1 && std::abs(point.z) <= 1) {
+            anchors.insert(cell.lane, {(point.x + 1) * m_width / 2, (1 - point.y) * m_height / 2});
+        }
+    };
+    for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
+        append(m_drawnCells[i], m_drawnMatrices[i], {});
+    }
+    const auto appendActor = [&](const Actor &actor) {
+        if (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane)) {
+            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey);
+        }
+    };
+    for (const auto &actor : m_returning) {
+        appendActor(actor);
+    }
+    appendActor(m_actor);
+    if (!titles.isEmpty()) {
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveSpineDrawId},
+                                 {"mesh", ArchiveSpineMesh},
+                                 {"name", "CD_Spine"},
+                                 {"count", titles.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", 1},
+                                 {"order", 8}});
+        frame["draws"] = draws;
+        frame["archiveSpines"] = titles;
+        drawBuffers.insert(ArchiveSpineDrawId, std::move(spineBuffer));
+    }
+    QJsonArray callouts;
+    QSet<int> labelledColumns;
+    const int focusLane = m_archivePreviewCell.lane;
+    const int currentColumn = canonicalArchiveLane(m_archiveCell.lane);
+    auto orderedLanes = overviewLanes;
+    // 只有两个歌单时另一歌单可能在两侧重复，优先使用离中心更近的那一列。
+    std::stable_sort(orderedLanes.begin(), orderedLanes.end(),
+                     [focusLane](int a, int b) { return std::abs(a - focusLane) < std::abs(b - focusLane); });
+    for (const int lane : orderedLanes) {
+        const int logicalLane = canonicalArchiveLane(lane);
+        const auto point = anchors.constFind(lane);
+        const auto column = m_archiveColumns.constFind(logicalLane);
+        if (point == anchors.cend() || column == m_archiveColumns.cend() ||
+            labelledColumns.contains(logicalLane)) {
+            continue;
+        }
+        labelledColumns.insert(logicalLane);
+        auto callout = column->metadata;
+        callout["position"] = logicalLane - 2;
+        callout["x"] = point->x();
+        callout["y"] = point->y();
+        callout["selected"] = lane == focusLane;
+        callout["preview"] = m_archiveOverviewTarget && lane == focusLane && logicalLane != currentColumn;
+        callout["total"] = callout["total"].toInt(int(column->songs.size()));
+        callouts.append(callout);
+    }
+    frame["archiveAnchors"] = callouts;
+    frame["archiveOverview"] = m_archiveOverview;
 }

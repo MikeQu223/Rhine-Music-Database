@@ -48,6 +48,22 @@ float srgb(float v) {
 vec3 linearColor(vec3 v) {
     return vec3(srgb(v.x), srgb(v.y), srgb(v.z));
 }
+vec4 archiveSpineColor(sampler2D atlas, float index, vec2 uv, vec3 normal, vec3 world,
+                       float viewDepth, vec3 bakedLight) {
+    // Independent atlas cells stay a half texel away from their neighbours.
+    float slot = floor(index + 0.5);
+    vec2 tile = vec2(mod(slot, 64.0) * 24.0, floor(slot / 64.0) * 256.0);
+    vec2 texel = vec2(uv.x, 1.0 - uv.y) * vec2(23.0, 255.0) + 0.5;
+    vec3 ink = linearColor(texture(atlas, (tile + texel) / vec2(1536.0, 2048.0)).rgb);
+    float angle = max(dot(normalize(normal), normalize(g.eye.xyz - world)), 0.0);
+    float rimX = 1.0 - smoothstep(0.075, 0.17, min(uv.x, 1.0 - uv.x));
+    float rimY = 1.0 - smoothstep(0.005, 0.017, min(uv.y, 1.0 - uv.y));
+    float caseEdge = max(rimX, rimY);
+    float reflection = caseEdge * (0.035 + 0.1 * pow(1.0 - angle, 3.0));
+    vec3 reflected = ink * (0.73 + bakedLight * 0.55) + vec3(reflection);
+    vec3 color = mix(reflected, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, viewDepth));
+    return vec4(color, mix(1.0, 0.36, caseEdge));
+}
 vec3 outputColor(vec3 x) {
     return mix(1.055 * pow(max(x, 0.0), vec3(1.0 / 2.4)) - .055, 12.92 * x, lessThanEqual(x, vec3(.0031308)));
 }

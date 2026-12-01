@@ -45,6 +45,8 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
             return QJsonObject{{"body", QJsonObject{{"code", 200}}}};
         };
         {
+            // 桌面播放服务会在首个界面建立之前保存默认音量。
+            startupHost.setPreference("volume", "0.7");
             NativeScene firstScene(root);
             NativeApplication first(&startupHost, &glyphs, &firstScene, content);
             first.initialize();

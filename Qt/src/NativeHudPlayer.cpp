@@ -48,7 +48,15 @@ void NativeHud::playerBar(double x, double y, double width) {
         m_responsive.setPlayer(state);
         return;
     }
+    if (m_playerAlbumTitle != state.album) {
+        m_playerAlbumTitle = state.album;
+        m_playerAlbumChanged = lastTime;
+    }
+    if (m_music->desktopArchiveEnabled() && !reduced && modal.isEmpty()) {
+        state.albumScrollTime = std::max(0., lastTime - m_playerAlbumChanged);
+    }
     const auto drawing = PlayerBar::render(state, {x, y, width, PlayerBar::RowHeight}, dark, *m_glyphs);
+    m_playerAlbumMarqueeActive = drawing.albumScrolling;
     for (const auto &command : drawing.commands) {
         commands.append(command);
     }

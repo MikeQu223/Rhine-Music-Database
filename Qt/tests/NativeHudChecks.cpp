@@ -142,7 +142,11 @@ bool checkSettingsSchema() {
     const QVector<QPair<SettingsSchema::SectionId, QStringList>> expectedRows{
         {SettingsSchema::SectionId::Audio, audio},
         {SettingsSchema::SectionId::Playback,
-         {"desktop-lyrics",
+         {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+          "lyrics-font-scale", "lyrics-blur",
+#endif
+          "desktop-lyrics",
 #ifdef Q_OS_MACOS
           "menu-bar-lyrics",
 #endif
@@ -1032,6 +1036,260 @@ bool checkSceneArchiveDrag(const QString &root) {
     return during.value("holdingArchive").toBool() &&
            during.value("selectedCell").toObject().value("lane") !=
                before.value("selectedCell").toObject().value("lane");
+}
+
+bool checkDesktopArchiveScene(const QString &root) {
+    NativeScene scene(root);
+    scene.resize(1920, 1080);
+    scene.setMode("archive");
+    scene.reduced(true);
+    QJsonArray tracks;
+    for (int i = 0; i < 18; ++i) {
+        tracks.append(song(i + 1));
+    }
+    QJsonArray columns{
+        QJsonObject{{"position", 0},
+                    {"key", "rack-a"},
+                    {"title", "好き"},
+                    {"songs", tracks},
+                    {"selected", 9},
+                    {"playing", true}},
+        QJsonObject{
+            {"position", 1}, {"key", "rack-b"}, {"title", "孤星"}, {"songs", tracks}, {"selected", 9}},
+    };
+    scene.setArchiveColumns(columns, 0, 9);
+    auto frame = scene.sample(1);
+    const auto spines = frame.value("archiveSpines").toArray();
+    const auto data = scene.drawBuffers.value(ArchiveSpineDrawId);
+    if (spines.size() < 2 || data.ids.size() != spines.size() ||
+        data.matrices.size() != spines.size() * 64 || !frame["archiveAnchors"].toArray().isEmpty()) {
+        return false;
+    }
+    scene.setArchiveGesture(true);
+    frame = scene.sample(1.025);
+    const auto pinStats = frame["stats"].toObject();
+    const auto point = [](const QJsonArray &coordinates) {
+        return QPointF(coordinates.at(0).toDouble(), coordinates.at(1).toDouble());
+    };
+    const auto left = point(pinStats["topLeft"].toArray());
+    const auto topEdge = point(pinStats["topRight"].toArray()) - left;
+    bool centerAnchored = false;
+    for (const auto &value : frame["archiveAnchors"].toArray()) {
+        const auto anchor = value.toObject();
+        if (anchor["selected"].toBool()) {
+            const QPointF delta{anchor["x"].toDouble() - left.x(), anchor["y"].toDouble() - left.y()};
+            const double along = QPointF::dotProduct(topEdge, delta) / QPointF::dotProduct(topEdge, topEdge);
+            const auto offset = delta - topEdge * along;
+            centerAnchored = along > .35 && along < .65 && std::hypot(offset.x(), offset.y()) < 5 &&
+                             anchor["playing"].toBool() && !anchor["preview"].toBool();
+        }
+    }
+    if (!centerAnchored) {
+        qCritical() << "The playing rack callout did not mark the center of the case top edge";
+        return false;
+    }
+    scene.setArchiveGesture(true, 1);
+    frame = scene.sample(1.05);
+    bool highlighted = false;
+    for (const auto &value : frame["archiveAnchors"].toArray()) {
+        const auto anchor = value.toObject();
+        if (anchor["selected"].toBool()) {
+            highlighted = anchor["key"] == "rack-b" && anchor["preview"].toBool() &&
+                          !anchor["playing"].toBool() && anchor["x"].toDouble() > 0 &&
+                          anchor["x"].toDouble() < 1920 && anchor["y"].toDouble() > 0 &&
+                          anchor["y"].toDouble() < 1080;
+        }
+    }
+    if (!highlighted || frame["archiveOverview"].toDouble() < 0.9) {
+        return false;
+    }
+    scene.setArchiveGesture(false);
+    columns.append(QJsonObject{{"position", 4}, {"key", "archive:search"}, {"title", "Search"},
+                               {"songs", tracks}, {"selected", 9}});
+    scene.setArchiveColumns(columns, 4, 9);
+    frame = scene.sample(1.1);
+    if (!frame["archiveAnchors"].toArray().isEmpty() ||
+        frame["stats"].toObject()["selectedCell"].toObject()["lane"].toInt() != 6) {
+        return false;
+    }
+    // One more column continues to the next copy of rack-a instead of rewinding across the gap.
+    scene.setArchiveCommitOffset(1, 0);
+    scene.setArchiveColumns(columns, 0, 9);
+    frame = scene.sample(1.15);
+    const auto wrapped = frame["stats"].toObject()["selectedCell"].toObject();
+    if (wrapped["lane"].toInt() != 7) {
+        return false;
+    }
+    // Multiple vertical turns retain the logical song, and the local scene origin is recentred.
+    constexpr int turns = 140;
+    scene.setArchiveCommitOffset(0, int(tracks.size()) * turns);
+    scene.setArchiveColumns(columns, 0, 9);
+    frame = scene.sample(1.2);
+    const auto stats = frame["stats"].toObject();
+    if (stats["selectedCell"].toObject()["row"].toInt() != wrapped["row"].toInt() + tracks.size() * turns ||
+        stats["coordinateOrigin"].toObject()["row"].toInt() <= 0 ||
+        frame["archiveSpines"].toArray().isEmpty()) {
+        return false;
+    }
+
+    // 镜头先用五排建立远景。更远的排依次入场，仍只对最近三排生成标签。
+    NativeScene wide(root);
+    wide.resize(2880, 1080);
+    wide.setMode("archive");
+    QJsonArray racks;
+    constexpr int center = 6;
+    for (int position = 0; position < 13; ++position) {
+        const auto key = QString("rack-%1").arg(position);
+        racks.append(QJsonObject{{"position", position}, {"key", key}, {"title", key}, {"songs", tracks}});
+    }
+    wide.setArchiveColumns(racks, center, 0);
+    for (int tick = 1; tick <= 120; ++tick) {
+        wide.sample(tick / 60.);
+    }
+    wide.setArchiveGesture(true);
+    wide.sample(2.025);
+    const auto firstIds = wide.drawBuffers.value(ArchiveSpineDrawId).ids;
+    const auto distance = [](quint32 id) { return std::abs(qint16(id >> 16) - (center + 2)); };
+    if (firstIds.isEmpty() ||
+        std::any_of(firstIds.cbegin(), firstIds.cend(), [&](quint32 id) { return distance(id) > 2; })) {
+        qCritical() << "Archive overview submitted a distant rack before its entrance";
+        return false;
+    }
+
+    const auto heights = [&] {
+        const auto buffer = wide.drawBuffers.value(ArchiveSpineDrawId);
+        QHash<quint32, float> result;
+        for (qsizetype i = 0; i < buffer.ids.size(); ++i) {
+            const auto id = buffer.ids.at(i);
+            if (distance(id) > 2) {
+                float y = 0;
+                std::memcpy(&y, buffer.matrices.constData() + (i * 16 + 13) * sizeof(float), sizeof(y));
+                result.insert(id, y);
+            }
+        }
+        return result;
+    };
+    QHash<quint32, float> raised;
+    QJsonObject overview;
+    for (int tick = 122; tick <= 260; ++tick) {
+        overview = wide.sample(tick / 60.);
+        const auto frameHeights = heights();
+        for (auto it = frameHeights.cbegin(); it != frameHeights.cend(); ++it) {
+            raised[it.key()] = std::max(raised.value(it.key(), it.value()), it.value());
+        }
+    }
+    const auto settled = heights();
+    const bool landed = [&] {
+        for (auto it = settled.cbegin(); it != settled.cend(); ++it) {
+            if (raised.value(it.key(), it.value()) > it.value() + 2.) {
+                return true;
+            }
+        }
+        return false;
+    }();
+    QSet<int> core;
+    bool bounded = true;
+    for (const auto id : wide.drawBuffers.value(ArchiveSpineDrawId).ids) {
+        bounded &= distance(id) <= 4;
+        if (distance(id) <= 2) {
+            core.insert(qint16(id >> 16));
+        }
+    }
+    const auto anchors = overview["archiveAnchors"].toArray();
+    const bool validTags = !anchors.isEmpty() && anchors.size() <= 3 &&
+                           std::all_of(anchors.cbegin(), anchors.cend(), [](const auto &value) {
+                               const int position = value.toObject()["position"].toInt(-1);
+                               return position >= center - 1 && position <= center + 1;
+                           });
+    if (!bounded || core.size() != 5 || !landed || !validTags) {
+        qCritical() << "Archive overview did not keep five core racks, settle outer racks, or cap callouts"
+                    << core.size() << landed << bounded << anchors;
+        return false;
+    }
+    return true;
+}
+
+bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
+                                const QJsonObject &content) {
+    NativeScene original(root);
+    NativeScene desktop(root);
+    original.resize(1920, 1080);
+    desktop.resize(1920, 1080);
+    desktop.setArchiveColumns({}, -1, -1);
+    const auto cardCount = [](const QJsonObject &frame) {
+        return frame["stats"].toObject()["archiveCount"].toInt();
+    };
+    for (const double time : {.5, 4., 10., 23., 28.}) {
+        const auto reference = original.sample(time);
+        const auto intro = desktop.sample(time);
+        if (intro["mode"] != "boot" || intro["view"] != reference["view"] ||
+            intro["boot"] != reference["boot"] || intro["boot"].toObject().isEmpty() ||
+            (time >= 23. && cardCount(reference) <= 0) || cardCount(intro) != cardCount(reference)) {
+            qCritical() << "Desktop archive changed the original startup sequence" << time;
+            return false;
+        }
+    }
+    const auto opened = desktop.sample(35.);
+    if (opened["mode"] != "archive" || cardCount(opened) == 0) {
+        qCritical() << "Startup did not finish in the decorative archive";
+        return false;
+    }
+    original.reduced(true);
+    desktop.reduced(true);
+    if (!original.review("archive") || !desktop.review("archive")) {
+        return false;
+    }
+    const auto reference = original.sample(2.1);
+    const auto empty = desktop.sample(2.1);
+    if (cardCount(reference) <= 0 || cardCount(empty) != cardCount(reference) ||
+        !empty["archiveSpines"].toArray().isEmpty() || !empty["archiveAnchors"].toArray().isEmpty() ||
+        desktop.archivePick(960, 540) || desktop.pick(960, 540)) {
+        qCritical() << "Empty desktop archive did not retain the full decorative CD wave";
+        return false;
+    }
+    QJsonObject column{{"position", 0}, {"key", "rack"}, {"title", "Rack"}, {"songs", QJsonArray{}}};
+    desktop.setMode("archive");
+    desktop.setArchiveColumns({column}, 0, 0);
+    desktop.setArchiveGesture(true, 1, 1);
+    const auto held = desktop.sample(2.2);
+    if (cardCount(held) != cardCount(reference) || held["archiveOverview"].toDouble() > 0 ||
+        !held["archiveAnchors"].toArray().isEmpty() || desktop.archivePick(960, 540)) {
+        qCritical() << "An empty collection removed the decorative wave or accepted a browse gesture";
+        return false;
+    }
+    desktop.setArchiveGesture(false);
+    column["songs"] = QJsonArray{song(1), song(2)};
+    desktop.setArchiveColumns({column}, 0, 0);
+    const auto populated = desktop.sample(2.3);
+    if (populated["archiveSpines"].toArray().isEmpty()) {
+        qCritical() << "Adding songs did not restore the desktop archive layout";
+        return false;
+    }
+
+    column["songs"] = QJsonArray{};
+    desktop.setArchiveColumns({column}, 0, 0);
+    const auto cleared = desktop.sample(2.4);
+    if (cardCount(cleared) <= 0 || !cleared["archiveSpines"].toArray().isEmpty() || desktop.pick(960, 540)) {
+        qCritical() << "Clearing a populated archive did not restore its non-interactive wave";
+        return false;
+    }
+
+    NativeScene loading(root);
+    NativeApplication app(&host, &glyphs, &loading, content);
+    app.music.setDesktopArchiveEnabled(true);
+    const auto loadedSong = song(1);
+    if (!app.music.openArchiveSnapshot("Startup test", {loadedSong}, loadedSong, false, true) ||
+        loading.mode() != "boot") {
+        qCritical() << "Data arriving during startup interrupted the animation";
+        return false;
+    }
+    app.hud.draw(loading.sample(24.), 1920, 24.);
+    app.hud.key("Enter", false);
+    if (loading.mode() != "archive") {
+        qCritical() << "Enter did not open the archive from the startup animation";
+        return false;
+    }
+    return true;
 }
 
 bool checkLyricsBrowsing(Host &host, Glyphs &glyphs, const QJsonObject &content, double width) {
@@ -2369,6 +2627,223 @@ bool checkCommentsController(const QString &root) {
     return comments.status == "idle" && comments.items.isEmpty();
 }
 
+/** 桌面常驻列、发现和检索各自使用独立的浏览及播放上下文。 */
+bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.provider = hudTestProvider();
+    music.api.provider = music.provider;
+    music.uid = "archive-fixture";
+    music.hasMore.fill(false);
+    const auto makeTrack = [&](int id) {
+        auto value = song(id);
+        value["provider"] = music.provider;
+        return value;
+    };
+    const QJsonArray tracks{makeTrack(1), makeTrack(2), makeTrack(3)};
+    const auto saved = MusicData::item("playlist", "10", "常驻歌单", "", music.provider);
+    const auto discovered = MusicData::item("playlist", "11", "发现歌单", "", music.provider);
+    const auto nextDiscovery = MusicData::item("playlist", "12", "另一个发现歌单", "", music.provider);
+    music.lists[0] = tracks;
+    music.lists[1] = tracks;
+    music.lists[2] = {saved};
+    music.lists[3] = {saved};
+    music.lists[4] = {};
+    music.player.current = tracks.first().toObject();
+    music.player.queue.replace(tracks);
+    music.frame["mode"] = "archive";
+    int pageRequests = 0;
+    host.fixture = [&](QString route, QJsonObject parameters) {
+        if (route.endsWith("/detail")) {
+            const auto item = parameters["args"].toArray().first().toObject();
+            QJsonArray ids{"1", "2", "3"};
+            if (item["id"] == "12") {
+                ids.append("unavailable");
+            }
+            QJsonValue value = QJsonArray{item, tracks, ids};
+            return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", value}}}};
+        }
+        if (route.endsWith("/songs")) {
+            ++pageRequests;
+            return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", QJsonArray{}}}}};
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 404}, {"message", "fixture"}}}};
+    };
+    int playRequests = 0;
+    QObject::connect(&music.player, &MusicPlayer::playbackStarting, &music,
+                     [&] { ++playRequests; });
+    music.setDesktopArchiveEnabled(true);
+    const auto waitFor = [](const auto &predicate) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!predicate() && timer.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return predicate();
+    };
+    if (!waitFor([&] { return music.archiveColumns().size() == 2 && music.current["id"] == "1"; }) ||
+        !music.archiveSelectTrack(1, false) || !music.archiveMoveColumn(1) ||
+        !music.archiveSelectColumnAtPosition(0) || music.current["id"] != "2" || playRequests != 0) {
+        qCritical() << "Permanent columns did not flatten or remember their selected tracks";
+        return false;
+    }
+    if (!music.openArchiveCollection(discovered, false, true) ||
+        !music.openArchiveCollection(nextDiscovery, false, true) ||
+        music.archiveColumns().size() != 3 || music.archiveColumnPosition() != 4 ||
+        music.libraryName() != nextDiscovery["title"].toString() || !music.archiveHasReturn() ||
+        playRequests != 0) {
+        qCritical() << "Discovery did not replace its remote column without playing";
+        return false;
+    }
+    const QJsonArray result{tracks.at(2), tracks.at(0), tracks.at(1)};
+    if (!music.openArchiveSnapshot("检索 · 曲目", result, result.at(1).toObject(), true) ||
+        music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
+        music.libraryItems() != result || music.archiveTrackIndex() != 1 || playRequests != 1 ||
+        music.player.current["id"] != "1" || !music.archiveBack() || music.archiveColumnPosition() != 4 ||
+        !music.archiveSelectColumnAtPosition(0) || music.current["id"] != "2" || playRequests != 1 ||
+        !music.sessionState()["directories"].toArray().isEmpty()) {
+        qCritical() << "Search did not jump and play its ordered snapshot or restore the origin";
+        return false;
+    }
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    scene.theme = [](bool) {};
+    NativeHud hud(&host, &glyphs, &music, scene);
+    const QJsonObject archive{{"mode", "archive"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
+    music.keyword = "第二次检索";
+    music.lists[0] = result;
+    hud.openModal("search");
+    hud.draw(archive, 1920, 52.0);
+    if (!hasAction(hud.hits, "music:search-play:0:0")) {
+        qCritical() << "Desktop search row has no direct playback action";
+        return false;
+    }
+    hud.action("music:search-play:0:0");
+    if (music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
+        music.current["id"] != "3" || playRequests != 2) {
+        qCritical() << "Direct search playback did not replace the active search snapshot";
+        return false;
+    }
+    hud.modal.clear();
+    hud.closing = false;
+    hud.openModal("search");
+    hud.draw(archive, 1920, 53.0);
+    hud.action("music:result:0:2");
+    if (music.current["id"] != "2" || music.desktopArchiveViewing() || playRequests != 2) {
+        qCritical() << "Opening a searched song detail unexpectedly played or replaced its archive";
+        return false;
+    }
+    hud.modal.clear();
+    hud.closing = false;
+    const QJsonObject detail{{"mode", "detail"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
+    hud.draw(detail, 1920, 54.0);
+    hud.key("Enter", false);
+    if (music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
+        music.archiveTrackIndex() != 2 || music.current["id"] != "2" || playRequests != 3) {
+        qCritical() << "Enter in a searched song detail did not play in the search column";
+        return false;
+    }
+    const auto elsewhere = MusicData::item("album", "999", "未收藏的专辑", "", music.provider);
+    music.enterDirectory(elsewhere);
+    if (music.desktopArchiveViewing() || !music.directoryInfo || music.current["id"] != "999") {
+        qCritical() << "An unfavorited album bypassed its detail view";
+        return false;
+    }
+    music.returnToDirectory();
+    if (!music.desktopArchiveViewing() || music.archiveColumnPosition() != 5 ||
+        music.current["id"] != "2" || playRequests != 3) {
+        qCritical() << "Returning from an unfavorited album lost the active search column";
+        return false;
+    }
+    if (!music.archiveMoveColumn(1) || music.archiveColumnPosition() != 0 ||
+        !music.archiveMoveColumn(-1) || music.archiveColumnPosition() != 5 || playRequests != 3) {
+        qCritical() << "Archive columns did not wrap across the temporary column gap";
+        return false;
+    }
+    if (!music.archiveCommitTrackTarget(3, false) || music.archiveTrackIndex() != 0 ||
+        !music.archiveMoveTrack(-1, false) || music.archiveTrackIndex() != 2 ||
+        music.archiveCommitTrackTarget(8, true) || playRequests != 3) {
+        qCritical() << "Archive tracks did not wrap silently to the selected track";
+        return false;
+    }
+    if (!music.archiveMoveColumn(-1) || music.archiveColumnPosition() != 4 ||
+        !waitFor([&] { return music.libraryItems().size() == 3; }) || !music.archiveTrackHasMore() ||
+        !music.archiveMoveTrack(-1, false) || music.archiveTrackIndex() != 2 || pageRequests != 0 ||
+        !music.archiveMoveTrack(1, true) ||
+        !waitFor([&] { return music.archiveTrackIndex() == 0 && playRequests == 4; }) ||
+        music.archiveTrackHasMore() || pageRequests != 1) {
+        qCritical() << "Archive track looping did not page and wrap exactly once at the forward edge";
+        return false;
+    }
+    hud.draw(archive, 1920, 55.);
+    const auto hasText = [&](const QString &name) {
+        return std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&](const QJsonValue &value) {
+            const auto command = value.toArray();
+            return command.at(0) == "text" && command.at(1) == name;
+        });
+    };
+    if (!hasText("孤星模式") || !hasText("Tab") || hasAction(hud.hits, "archive:tab-mode") ||
+        hasAction(hud.hits, "column-next")) {
+        qCritical() << "Archive keycap must use Tab without a clickable button or legacy controls";
+        return false;
+    }
+    const int started = playRequests;
+    hud.key("PageDown", false);
+    const bool pageDown = music.archiveTrackIndex() == 2;
+    hud.key("PageUp", false);
+    const bool pageUp = music.archiveTrackIndex() == 0;
+    hud.key("ArrowUp", false);
+    const bool previous = music.archiveTrackIndex() == 2;
+    hud.key("ArrowDown", false);
+    if (!pageDown || !pageUp || !previous || music.archiveTrackIndex() != 0 ||
+        playRequests != started + 4) {
+        qCritical() << "Archive keyboard paging or single-track playback did not wrap";
+        return false;
+    }
+    auto zoom = archive;
+    zoom["archiveOverview"] = .4;
+    hud.draw(zoom, 1920, 55.1);
+    const bool translated = std::any_of(hud.commands.cbegin(), hud.commands.cend(), [](const QJsonValue &value) {
+        const auto command = value.toArray();
+        return command.at(0) == "translate" && command.at(1).toDouble() < -1;
+    });
+    zoom["archiveOverview"] = 1.;
+    hud.draw(zoom, 1920, 55.2);
+    if (!translated || hasText("Tab") || hasAction(hud.hits, "settings")) {
+        qCritical() << "Archive HUD did not disperse outward and release hit regions during overview";
+        return false;
+    }
+
+    auto collections = music.lists[2];
+    for (const auto id : {"13", "14", "15", "16"}) {
+        collections.append(MusicData::item("playlist", id, id, "", music.provider));
+    }
+    music.lists[2] = collections;
+    music.changed();
+    if (!waitFor([&] { return music.archiveColumns().size() == 8; })) {
+        return false;
+    }
+    auto archiveColumns = music.archiveColumns();
+    for (int position = 2; position <= 5; ++position) {
+        if (archiveColumns[position].loading || !archiveColumns[position].songs.isEmpty()) {
+            qCritical() << "Idle archive fetched a collection without opening or previewing it";
+            return false;
+        }
+    }
+    music.prefetchArchiveOverview(3);
+    if (!waitFor([&] {
+            archiveColumns = music.archiveColumns();
+            return !archiveColumns[2].songs.isEmpty() && !archiveColumns[3].songs.isEmpty() &&
+                   !archiveColumns[4].songs.isEmpty();
+        }) || archiveColumns[5].loading || !archiveColumns[5].songs.isEmpty()) {
+        qCritical() << "Archive overview did not fetch just its focus and adjacent collections";
+        return false;
+    }
+    music.prefetchArchiveOverview(std::nullopt);
+    return true;
+}
+
 /** 开启“切歌不打开详情”后不定位无关列表、回车直接播放；队列或已打开的列表仍定位。 */
 bool checkSkipDetailOnSwitch(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     Host host(root, true);
@@ -3002,6 +3477,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         }
     }
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
+    ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
+    ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
+    ok &= record("desktop archive scene", checkDesktopArchiveScene(root));
     QStringList providers;
     for (const auto &id : ProviderRegistry::instance().ids()) {
         if (id != "local" && id != "siren") {
@@ -3218,19 +3696,65 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
 #if RHINE_SENTRY
             bool sentryDiagnosticLabelOk = false;
 #endif
-            for (double offset = 0;; offset += 400) {
-                hud.settingsScroll = std::min(offset, hud.settingsScrollMaximum());
+            QStringList categories{QString()};
+            const bool desktopSettings = hasAction(hud.hits, "settings:category:playback");
+            if (desktopSettings) {
+                categories = {"playback", "lyrics", "interface", "sources", "graphics", "storage"};
+                reachableSettings.append({"expand:lyrics-font-scale", "expand:lyrics-blur", "plugins"});
+                hud.setSettingsSearch(QStringLiteral("界面配色"));
                 hud.draw(archiveFrame, 1920, 50);
-                for (const auto &value : hud.hits) {
-                    const auto hit = value.toObject();
-                    visibleSettings.insert(hit["action"].toString());
-#if RHINE_SENTRY
-                    sentryDiagnosticLabelOk |= hit["action"].toString() == "sentry:diagnose" &&
-                                               hit["label"].toString() == "遥测诊断";
-#endif
+                if (getHit(hud.hits, "settings:found:0").value("label") != "界面配色" ||
+                    hasAction(hud.hits, "expand:quality")) {
+                    qCritical() << "Settings search did not filter visible settings" << provider << dark;
+                    ok = false;
                 }
-                if (hud.settingsScroll == hud.settingsScrollMaximum()) {
-                    break;
+                hud.action("settings:found:0");
+                hud.draw(archiveFrame, 1920, 50);
+                if (!hasAction(hud.hits, "expand:theme") ||
+                    !hud.state().value("settingsSearchText").toString().isEmpty()) {
+                    qCritical() << "Settings search did not jump to the matching control" << provider << dark;
+                    ok = false;
+                }
+                hud.action("settings:search");
+                hud.key("Tab", false);
+                if (hud.state().value("settingsSearchFocus").toBool()) {
+                    qCritical() << "Tab did not leave the settings search" << provider << dark;
+                    ok = false;
+                }
+                hud.draw(archiveFrame, 880, 50);
+                hud.action("settings:index");
+                hud.draw(archiveFrame, 880, 50);
+                if (!hasAction(hud.hits, "settings:category:lyrics") || hasAction(hud.hits, "expand:theme")) {
+                    qCritical() << "Narrow desktop settings did not start at the categories" << provider << dark;
+                    ok = false;
+                }
+                hud.action("settings:category:lyrics");
+                hud.draw(archiveFrame, 880, 50);
+                if (!hasAction(hud.hits, "expand:lyrics-blur") ||
+                    hasAction(hud.hits, "settings:category:graphics")) {
+                    qCritical() << "Narrow desktop settings did not open the category" << provider << dark;
+                    ok = false;
+                }
+            }
+            for (const auto &category : categories) {
+                if (!category.isEmpty()) {
+                    hud.action("settings:category:" + category);
+                }
+                hud.draw(archiveFrame, 1920, 50);
+                for (double offset = 0;; offset += 400) {
+                    hud.settingsScroll = std::min(offset, hud.settingsScrollMaximum());
+                    hud.draw(archiveFrame, 1920, 50);
+                    for (const auto &value : hud.hits) {
+                        const auto hit = value.toObject();
+                        visibleSettings.insert(hit["action"].toString());
+#if RHINE_SENTRY
+                        sentryDiagnosticLabelOk |= hit["action"].toString() == "sentry:diagnose" &&
+                                                   hit["label"].toString() == "遥测诊断";
+#endif
+                    }
+                    if (hud.settingsScroll == hud.settingsScrollMaximum()) {
+                        break;
+                    }
                 }
             }
             for (const auto &setting : reachableSettings) {
@@ -3348,6 +3872,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 ok = false;
             }
             hud.openModal("settings");
+            if (desktopSettings) {
+                hud.action("settings:category:graphics");
+            }
             hud.draw(archiveFrame, 1920, 50);
 
             // === 测试 4: 设置面板滚动功能 ===
@@ -3415,11 +3942,12 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 ok = false;
             }
 
-            // 重新打开 settings 应该重置滚动位置
+            // 桌面恢复分类滚动位置，移动端维持原来的进入行为。
+            const auto priorSettingsScroll = hud.settingsScroll;
             hud.openModal("settings");
-            const bool reset = hud.settingsScroll == 0;
+            const bool reset = hud.settingsScroll == (desktopSettings ? priorSettingsScroll : 0.);
             if (!reset) {
-                qCritical() << "Settings scroll reset failed" << provider << (dark ? "dark" : "light");
+                qCritical() << "Settings scroll restoration failed" << provider << (dark ? "dark" : "light");
                 ok = false;
             }
 
