@@ -645,12 +645,21 @@ void MusicLibrary::leaveDirectory(bool restore) {
 
 /** 切歌沿用原物理选中与取出顺序，队列外曲目建立可返回的播放队列目录。 */
 void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
-    if (current.value("key") == value["key"] && current.value("id") == value["id"]) {
+    if (!(desktopArchiveEnabled() && showDetails) &&
+        current.value("key") == value["key"] && current.value("id") == value["id"]) {
         return;
     }
     if (desktopArchiveEnabled()) {
+        const bool playingFolder = isArchivePlaybackFolder(directory);
+        if (!showDetails && (directoryInfo || (frame["mode"] == "detail" && current["kind"] != "song") ||
+                             (skipDetailOnSwitch && !playingFolder))) {
+            return;
+        }
+        if (showDetails) {
+            directoryInfo = false;
+        }
         const bool detail = showDetails || frame["mode"] == "detail";
-        if (directory && isArchivePlaybackFolder(directory)) {
+        if (playingFolder) {
             const auto songs = directory->orderedSongs();
             const auto target = PlaybackQueue::identity(value);
             const auto track = std::find_if(songs.cbegin(), songs.cend(), [&target](const auto &entry) {

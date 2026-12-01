@@ -132,6 +132,10 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
         emit playbackInvalidated();
     });
     connect(&player, &MusicPlayer::trackSelected, this, [this](QJsonObject track) {
+        if (desktopArchiveEnabled() && frame["mode"] == "detail" &&
+            (directoryInfo || current["kind"] != "song") && !followPlaybackForLyrics) {
+            return;
+        }
         const bool openDetails = !archiveOverviewActive &&
             (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch &&
                                          !(desktopArchiveViewing() && frame["mode"] == "archive")));

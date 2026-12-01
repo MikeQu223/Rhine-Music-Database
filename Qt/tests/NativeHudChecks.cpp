@@ -3610,6 +3610,19 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Right from lyrics did not return to the next collection without changing playback";
         return false;
     }
+    music.frame = detail;
+    music.current = saved;
+    music.directoryInfo = true;
+    music.followPlayback(makeTrack(92), false);
+    if (music.current != saved || !music.directoryInfo) {
+        qCritical() << "Automatic track advance replaced a playlist detail";
+        return false;
+    }
+    music.followPlayback(makeTrack(92), true);
+    if (music.current["id"] != "92" || music.directoryInfo) {
+        qCritical() << "Explicit song detail retained the playlist detail state";
+        return false;
+    }
     return true;
 }
 
