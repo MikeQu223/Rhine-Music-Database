@@ -9,7 +9,6 @@
 
 namespace {
 constexpr int ArchiveCoreRackCount = 5;
-constexpr int ArchiveOverviewRacksPerSide = 4;
 constexpr double ArchiveRackDropSeconds = 0.30;
 constexpr double ArchiveRackDropStaggerSeconds = 0.14;
 constexpr double ArchiveRackDropHeight = 4.2;
@@ -89,7 +88,12 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
         }
         const double height = m_reduced ? 0. : ArchiveRackDropHeight *
                                                    (1 - SceneMotion::smooth((time - *drop) / ArchiveRackDropSeconds));
-        m_archiveRackOffsets.insert(lane, height);
+        // +X projects toward the top of the overview. The central rack stays at its normal
+        // height while the rows behind it step up, including across the looping seam.
+        const double cameraLane = m_columnCamera.value / 5.2 + 2.;
+        const double reach = ArchiveOverviewRacksPerSide;
+        const double step = std::clamp(lane - cameraLane, -reach, reach) * ArchiveOverviewRackStep * m_archiveOverview;
+        m_archiveRackOffsets.insert(lane, height + step);
         m_archiveRacksDropping |= height > 0.;
     }
 }

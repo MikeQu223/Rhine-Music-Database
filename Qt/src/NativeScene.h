@@ -175,6 +175,8 @@ class NativeScene {
     QVector<ArchiveIndexHit> m_archiveIndexHits;
     std::optional<int> m_archiveIndexHover;
     std::optional<QPointF> m_archiveCommitOffset;
+    static constexpr int ArchiveOverviewRacksPerSide = 4;
+    static constexpr double ArchiveOverviewRackStep = 2.25;
     static constexpr double ArchiveOverviewRailShiftZ = 7.4;
     double m_archiveLaneOffset = 0;
     double m_archiveRowOffset = 0;

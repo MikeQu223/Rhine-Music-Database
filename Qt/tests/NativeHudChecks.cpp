@@ -1177,6 +1177,7 @@ bool checkDesktopArchiveScene(const QString &root) {
     const auto packed = compact.sample(1.1)["archiveHudLabels"].toArray();
     const auto tags = compact.drawBuffers.value(ArchiveHudDrawId);
     const auto spinesBySlot = compact.drawBuffers.value(ArchiveSpineDrawId);
+    double lastHeight = 0.;
     for (int i = -1; i <= 1; ++i) {
         const int slot = (2 - 4) + i;
         const int tag = tags.ids.indexOf(quint32(slot));
@@ -1186,6 +1187,12 @@ bool checkDesktopArchiveScene(const QString &root) {
             qCritical() << "Filtered racks left an empty slot or lost their source ID" << slot;
             return false;
         }
+        const double height = matrixAt(spinesBySlot.matrices, spine).point({}).y;
+        if (i > -1 && height <= lastHeight) {
+            qCritical() << "Upper rack did not expose its spine above the preceding rack" << slot << lastHeight << height;
+            return false;
+        }
+        lastHeight = height;
     }
     scene.setArchiveOverviewPositions(QSet<int>{});
     const auto empty = scene.sample(1.075);
