@@ -79,8 +79,6 @@ class MusicLibrary : public QObject {
     bool openArchiveCollection(QJsonObject item, bool play = false, bool fromDiscovery = false);
     bool openArchiveSnapshot(QString title, QJsonArray songs, QJsonObject selected, bool play,
                              bool fromDiscovery = false);
-    void rememberArchiveSearch(QJsonObject selected, QJsonArray songs);
-    bool playArchiveSearchSelection();
     MusicLibrary(Host *host, const QJsonObject &content, QObject *parent = nullptr);
     ~MusicLibrary() override;
     QJsonObject sessionState() const;
@@ -327,10 +325,6 @@ class MusicLibrary : public QObject {
     QString m_archiveReturnDestination;
     int m_archiveReturnTrack = 0;
     QString m_archiveLastRegularKey;
-    QString m_archiveSearchTrack;
-    quint64 m_archiveSearchSelection = 0;
-    QString m_archiveSearchTitle;
-    QJsonArray m_archiveSearchSongs;
     struct ArchiveTrackRequest {
         QString key;
         qint64 index = 0;

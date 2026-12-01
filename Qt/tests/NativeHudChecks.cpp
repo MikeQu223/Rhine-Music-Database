@@ -3391,18 +3391,17 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.openModal("search");
     hud.draw(archive, 1920, 53.0);
     hud.action("music:result:0:2");
-    if (music.current["id"] != "2" || music.desktopArchiveViewing() || playRequests != 2) {
-        qCritical() << "Opening a searched song detail unexpectedly played or replaced its archive";
+    if (!music.desktopArchiveViewing() || music.archiveColumnPosition() != 5 ||
+        music.libraryItems() != result || music.archiveTrackIndex() != 2 || music.current["id"] != "2" ||
+        music.directory->item["title"] != QStringLiteral("检索 · 第二次检索") || playRequests != 2) {
+        qCritical() << "Selecting a search result did not focus the matching temporary playlist and track";
         return false;
     }
     hud.modal.clear();
     hud.closing = false;
-    const QJsonObject detail{{"mode", "detail"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
-    hud.draw(detail, 1920, 54.0);
-    hud.key("Enter", false);
-    if (music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
-        music.archiveTrackIndex() != 2 || music.current["id"] != "2" || playRequests != 3) {
-        qCritical() << "Enter in a searched song detail did not play in the search column";
+    hud.action("music:play");
+    if (music.player.current["id"] != "2" || playRequests != 3) {
+        qCritical() << "Playing from the search playlist selected the wrong track";
         return false;
     }
     const auto elsewhere = MusicData::item("album", "999", "未收藏的专辑", "", music.provider);
@@ -3553,6 +3552,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     }
     music.prefetchArchiveOverview(std::nullopt);
 
+    const QJsonObject detail{{"mode", "detail"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
     music.frame = detail;
     hud.draw(detail, 1920, 56.);
     const int detailColumn = music.archiveColumnPosition();

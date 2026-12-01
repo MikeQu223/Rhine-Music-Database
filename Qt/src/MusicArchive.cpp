@@ -301,9 +301,6 @@ void MusicLibrary::refreshDesktopArchive() {
         m_archiveReturnKey.clear();
         m_archiveReturnDestination.clear();
         m_archiveLastRegularKey.clear();
-        m_archiveSearchTrack.clear();
-        m_archiveSearchTitle.clear();
-        m_archiveSearchSongs = {};
         m_archivePendingTrack.reset();
         m_archivePlaybackKey.clear();
         m_archivePlaybackFolder.reset();
@@ -657,20 +654,6 @@ bool MusicLibrary::archiveMoveDetailTrack(int step) {
         player.next(step);
         return true;
     }
-    if (m_archiveSearchSelection == m_selectionGeneration && identity == m_archiveSearchTrack &&
-        m_archiveSearchSongs.size() > 1) {
-        const auto songs = m_archiveSearchSongs;
-        const int index = findTrack(songs);
-        if (index >= 0) {
-            const auto next = songs.at(cyclicIndex(qint64(index) + step, int(songs.size()))).toObject();
-            if (openArchiveSnapshot(m_archiveSearchTitle, songs, next, false)) {
-                frame["mode"] = "detail";
-                emit modeRequested("detail");
-                choose(next, false, true);
-                return playDirectoryIndex(archiveTrackIndex());
-            }
-        }
-    }
     return false;
 }
 
@@ -876,26 +859,4 @@ bool MusicLibrary::openArchiveSnapshot(QString title, QJsonArray songs, QJsonObj
     m_archiveEntries[key] = ArchiveEntry{folder->item, folder, 0, true};
     activateArchiveColumn(key);
     return !play || archiveSelectTrack(index, true);
-}
-
-void MusicLibrary::rememberArchiveSearch(QJsonObject selected, QJsonArray songs) {
-    if (!m_desktopArchiveEnabled) {
-        return;
-    }
-    m_archiveSearchTrack = PlaybackQueue::identity(selected);
-    m_archiveSearchSelection = m_selectionGeneration;
-    m_archiveSearchTitle =
-        keyword.isEmpty() ? QStringLiteral("检索") : QStringLiteral("检索 · %1").arg(keyword);
-    m_archiveSearchSongs = std::move(songs);
-}
-
-bool MusicLibrary::playArchiveSearchSelection() {
-    if (!m_desktopArchiveEnabled || m_archiveSearchSongs.isEmpty() ||
-        m_archiveSearchSelection != m_selectionGeneration ||
-        m_archiveSearchTrack != PlaybackQueue::identity(current)) {
-        return false;
-    }
-    const auto snapshot = std::exchange(m_archiveSearchSongs, QJsonArray{});
-    m_archiveSearchTrack.clear();
-    return openArchiveSnapshot(m_archiveSearchTitle, snapshot, current, true);
 }

@@ -2045,9 +2045,6 @@ void NativeHud::key(QString value, bool command) {
         m_music->player.toggle();
         return;
     }
-    if (value == "Enter" && frame["mode"] == "detail" && m_music->playArchiveSearchSelection()) {
-        return;
-    }
     // “切歌不打开详情”开启后，资料库回车直接播放当前曲目。
     if (frame["mode"] == "archive" && m_music->desktopArchiveViewing() &&
         (value == "PageUp" || value == "PageDown")) {

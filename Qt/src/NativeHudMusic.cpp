@@ -161,28 +161,27 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     } else if (name == "result" || name == "search-play") {
         const auto lane = parts.value(2).toInt();
         const auto index = parts.value(3).toInt();
-        QJsonArray searchSongs;
-        QJsonObject selected;
         if (music.desktopArchiveEnabled() && lane == 0 && index >= 0 && index < music.lists[0].size()) {
-            selected = music.lists[0].at(index).toObject();
+            const auto selected = music.lists[0].at(index).toObject();
             if (selected["kind"] == "song") {
+                QJsonArray songs;
                 for (const auto &row : rows(0)) {
                     if (row.value["kind"] == "song") {
-                        searchSongs.append(row.value);
+                        songs.append(row.value);
                     }
                 }
+                const auto title = music.keyword.isEmpty() ? QStringLiteral("检索")
+                                                           : QStringLiteral("检索 · %1").arg(music.keyword);
+                if (music.openArchiveSnapshot(title, songs, selected, name == "search-play")) {
+                    closeModal();
+                }
+                return;
             }
         }
         if (name == "search-play") {
-            const auto title = music.keyword.isEmpty() ? QStringLiteral("检索")
-                                                       : QStringLiteral("检索 · %1").arg(music.keyword);
-            if (music.openArchiveSnapshot(title, searchSongs, selected, true)) {
-                closeModal();
-            }
             return;
         }
         music.selectResult(index, lane);
-        music.rememberArchiveSearch(selected, searchSongs);
         tab = "overview";
         trackOffset = 0;
         bodyOffset = 0;

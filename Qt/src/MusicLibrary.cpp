@@ -1627,9 +1627,6 @@ void MusicLibrary::loadSongWiki() {
 void MusicLibrary::play(bool byUser) {
     if (byUser) {
         m_sourcePlayback.reset();
-        if (playArchiveSearchSelection()) {
-            return;
-        }
         if (desktopArchiveViewing() && directory && !directoryInfo) {
             if (frame["mode"] == "archive") {
                 archiveSelectTrack(directory->index, true);
