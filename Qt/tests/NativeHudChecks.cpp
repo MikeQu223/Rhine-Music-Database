@@ -4010,6 +4010,15 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
             }
             require(music.lists[0] == QJsonArray{linkedSong} && !music.searchLoading,
                     "resolved link populates desktop search results without selecting a track");
+            music.uid = "fixture-account";
+            music.directory = std::make_shared<MusicDirectory>();
+            auto privateList = MusicData::item("playlist", "94", "私人歌单", "", "netease");
+            music.directory->item = privateList;
+            music.details[privateList["key"].toString()] = privateList;
+            music.current = linkedSong;
+            music.logout();
+            require(!music.directory && music.current.isEmpty() && music.details.isEmpty(),
+                    "logout discards the inspected private playlist and its track");
         }
         QDir(pluginRoot + "/.backup-netease").removeRecursively();
         QDir(neteaseDir).removeRecursively();

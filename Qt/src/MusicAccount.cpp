@@ -683,7 +683,7 @@ void MusicLibrary::logout() {
     if (isLocal() || isSiren()) {
         return;
     }
-    const auto clearSelection = selectedLane > 0 || privateSelection;
+    const auto clearSelection = desktopArchiveEnabled() || selectedLane > 0 || privateSelection;
     writeLoading = false;
     subscriptions.clear();
     subscriptionStates.clear();
@@ -692,6 +692,10 @@ void MusicLibrary::logout() {
     player.stop();
     player.clearHistory();
     host->setPreference("play-history", "[]");
+    if (desktopArchiveEnabled() && directory) {
+        leaveDirectory(false);
+        emit modeRequested("archive");
+    }
     while (directory) {
         leaveDirectory();
     }
