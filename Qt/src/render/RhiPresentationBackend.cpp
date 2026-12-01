@@ -34,7 +34,7 @@ class RhiPresentationBackend final : public PresentationBackend {
         m_window.reset();
     }
 
-    bool initialize(QSize logicalSize, bool vsync) override {
+    bool initialize(QSize logicalSize, bool vsync, std::optional<QPoint> position) override {
 #if (defined(Q_OS_DARWIN) && QT_CONFIG(metal)) || (defined(Q_OS_WIN) && RHINE_ENABLE_D3D12_BACKEND)
         m_window = std::make_unique<PresentationWindow>();
 #ifdef Q_OS_WIN
@@ -49,6 +49,9 @@ class RhiPresentationBackend final : public PresentationBackend {
 #ifndef Q_OS_IOS
         m_window->setMinimumSize(QSize(320, 540));
 #endif
+        if (position) {
+            m_window->setPosition(*position);
+        }
         m_window->resize(logicalSize);
 #ifdef Q_OS_IOS
         m_window->reportContentOrientationChange(iosContentOrientation());
@@ -71,6 +74,7 @@ class RhiPresentationBackend final : public PresentationBackend {
 #else
         Q_UNUSED(logicalSize);
         Q_UNUSED(vsync);
+        Q_UNUSED(position);
         m_error = QStringLiteral("此构建没有原生 QRhi 呈现后端");
         return false;
 #endif

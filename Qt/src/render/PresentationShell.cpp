@@ -216,9 +216,9 @@ QString PresentationShell::resolveQmlUrl(const QString &file) const {
     return candidates.first();
 }
 
-bool PresentationShell::initializeBackend() {
+bool PresentationShell::initializeBackend(std::optional<QPoint> position) {
     m_presenter = RhineRender::createPresentationBackend(m_backendName);
-    if (!m_presenter || !m_presenter->initialize(m_size, FgConfig::fromEnvironment().vsync)) {
+    if (!m_presenter || !m_presenter->initialize(m_size, FgConfig::fromEnvironment().vsync, position)) {
         m_error = m_presenter ? m_presenter->lastError() : QStringLiteral("当前呈现后端未编入");
         return false;
     }
@@ -1306,13 +1306,13 @@ void PresentationShell::ensureOverlayFocus(QQuickWindow *overlay) {
 #endif
 }
 
-bool PresentationShell::start(QSize initialSize) {
+bool PresentationShell::start(QSize initialSize, std::optional<QPoint> position) {
     if (!supportsBackend(m_backendName)) {
         m_error = QStringLiteral("这个构建未编入所选呈现后端");
         return false;
     }
     m_size = initialSize;
-    if (!initializeBackend()) {
+    if (!initializeBackend(position)) {
         return false;
     }
     if (!initializeLayers()) {
