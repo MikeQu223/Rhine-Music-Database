@@ -170,7 +170,17 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
         m_trackPath = path;
         announce({{QStringLiteral("Metadata"), m_metadata}});
     }
+    // 能力值会随“有没有曲目”变化；客户端（面板、DMS 一类）通常只在 PropertiesChanged 时
+    // 重读并解锁按钮，所以状态翻转时必须一并公告，否则按钮会一直保持初始化时的禁用态。
+    const bool wasControllable = controllable();
     m_hasTrack = hasTrack;
+    if (wasControllable != controllable()) {
+        announce({{QStringLiteral("CanControl"), canControl()},
+                  {QStringLiteral("CanPlay"), canPlay()},
+                  {QStringLiteral("CanPause"), canPause()},
+                  {QStringLiteral("CanGoNext"), canGoNext()},
+                  {QStringLiteral("CanGoPrevious"), canGoPrevious()}});
+    }
 
     const double positionMs = state.value("position").toDouble();
     if (!trackChanged && hasTrack && m_playing && playing && m_anchor.isValid() &&
