@@ -1612,7 +1612,6 @@ void MusicLibrary::play(bool byUser) {
                 archiveSelectTrack(directory->index, true);
                 return;
             }
-            m_archivePlaybackKey = m_archiveKey;
         }
     }
     if (current.value("kind") != "song") {
@@ -1626,6 +1625,10 @@ void MusicLibrary::play(bool byUser) {
         return;
     }
     const auto source = currentSource();
+    rememberArchivePlaybackSource(directory && MusicData::indexOfId(directory->orderedSongs(),
+                                                                     current["id"].toString()) >= 0
+                                      ? directory
+                                      : nullptr);
     player.play(current, source.items);
     player.loadQueue(source.ids, source.items);
 }
@@ -1636,11 +1639,19 @@ void MusicLibrary::playCollection(QJsonObject value) {
     if (value["kind"] != "playlist" && value["kind"] != "album") {
         return;
     }
-    const auto start = [this](QJsonArray songs, QJsonArray ids) {
+    const auto start = [this, value](QJsonArray songs, QJsonArray ids) {
         if (songs.isEmpty()) {
             status = "歌单暂无可播放曲目";
             changed();
             return;
+        }
+        if (desktopArchiveEnabled()) {
+            auto folder = std::make_shared<MusicDirectory>();
+            folder->item = value;
+            folder->songs = songs;
+            folder->ids = ids;
+            folder->cursor = MusicData::cursor(songs, ids);
+            rememberArchivePlaybackSource(folder);
         }
         player.play(songs.first().toObject(), songs);
         player.loadQueue(ids, songs);
@@ -1791,11 +1802,9 @@ void MusicLibrary::playDirectory(bool includeAllSongSources) {
     if (source.items.isEmpty()) {
         return;
     }
-    if (desktopArchiveViewing() && directory) {
-        m_archivePlaybackKey = m_archiveKey;
-        if (frame["mode"] == "archive") {
-            archiveSelectTrack(0, false);
-        }
+    rememberArchivePlaybackSource(directory);
+    if (desktopArchiveViewing() && directory && frame["mode"] == "archive") {
+        archiveSelectTrack(0, false);
     }
     player.play(source.items.first().toObject(), source.items);
     player.loadQueue(source.ids, source.items);

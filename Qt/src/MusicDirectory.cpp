@@ -55,6 +55,7 @@ bool MusicLibrary::playDirectoryIndex(int index, bool byUser) {
     const auto source = directorySource();
     const auto song = songs.at(index).toObject();
     if (byUser && host->preference("single-play-mode") != "append") {
+        rememberArchivePlaybackSource(directory);
         player.play(song, source.items);
         player.loadQueue(source.ids, source.items);
     } else {
@@ -83,6 +84,8 @@ bool MusicLibrary::playSourceIndex(int lane, int index, bool byUser) {
     }
     const auto song = songs.at(index).toObject();
     if (byUser && host->preference("single-play-mode") != "append") {
+        const auto entry = m_archiveEntries.constFind(QStringLiteral("archive:source:%1").arg(lane));
+        rememberArchivePlaybackSource(entry != m_archiveEntries.cend() ? entry->folder : nullptr);
         player.play(song, source.items);
         player.loadQueue(source.ids, source.items);
     } else {
@@ -635,11 +638,31 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
     if (current.value("key") == value["key"] && current.value("id") == value["id"]) {
         return;
     }
-    if (!showDetails && desktopArchiveViewing() && frame["mode"] == "archive") {
-        if (directory && !m_archiveKey.isEmpty() && m_archiveKey == m_archivePlaybackKey) {
-            const auto index = MusicData::indexOfId(directory->orderedSongs(), value["id"].toString());
-            if (index >= 0) {
-                archiveSelectTrack(index, false);
+    if (desktopArchiveEnabled()) {
+        const bool detail = showDetails || frame["mode"] == "detail";
+        if (directory && isArchivePlaybackFolder(directory)) {
+            const auto songs = directory->orderedSongs();
+            const auto target = PlaybackQueue::identity(value);
+            const auto track = std::find_if(songs.cbegin(), songs.cend(), [&target](const auto &entry) {
+                return PlaybackQueue::identity(entry.toObject()) == target;
+            });
+            if (track != songs.cend()) {
+                if (desktopArchiveViewing()) {
+                    archiveSelectTrack(int(track - songs.cbegin()), false);
+                } else if (detail) {
+                    selectDirectory(int(track - songs.cbegin()), "detail");
+                }
+            }
+        }
+        if (detail) {
+            if (showDetails && frame["mode"] != "detail") {
+                frame["mode"] = "detail";
+                emit modeRequested("detail");
+            }
+            if (PlaybackQueue::identity(current) != PlaybackQueue::identity(value)) {
+                choose(std::move(value), false, true);
+            } else if (!wantsSongDetails) {
+                loadSongWiki();
             }
         }
         return;

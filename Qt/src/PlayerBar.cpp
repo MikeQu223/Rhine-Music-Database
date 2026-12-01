@@ -166,11 +166,12 @@ void song(Painter &paint, const State &state, double x, double y, double width) 
     if (detail.isEmpty()) {
         detail = "RHINE LAB / MUSIC DATABASE";
     }
+    constexpr double albumScrollSpeed = 43.;
     const double excess = paint.glyphs.width(detail, 13) - infoWidth;
-    if (state.albumScrollTime >= 0 && !state.album.isEmpty() && infoWidth > 0 && excess > 0) {
-        const double duration = excess / 43.;
-        const double phase = std::fmod(state.albumScrollTime, duration + 2.);
-        const double offset = std::clamp(phase - 1., 0., duration) * 43.;
+    const double duration = excess / albumScrollSpeed;
+    const double elapsed = state.albumScrollTime;
+    if (elapsed >= 0 && !state.album.isEmpty() && infoWidth > 0 && excess > 0 && elapsed < duration + 2.) {
+        const double offset = std::clamp(elapsed - 1., 0., duration) * albumScrollSpeed;
         auto &commands = paint.drawing.commands;
         commands.append(QJsonArray{"save"});
         commands.append(QJsonArray{"clip", infoX, y + 62, infoWidth, 33});
@@ -274,12 +275,14 @@ void output(Painter &paint, const State &state, double x, double y, double right
         paint.label(QString::number(volume) + "%", volumeX + 108, y + 53, 11, 42 + 30 * (scale - 1),
                     "regular", true);
     }
-    const auto queueX = right - 65;
-    paint.fill({queueX, y + 28, 19, 1.5}, paint.ink);
-    paint.fill({queueX, y + 34, 19, 1.5}, paint.ink);
-    paint.fill({queueX, y + 40, 13, 1.5}, paint.ink);
-    paint.label("队列", queueX - 3, y + 57, 11, 50);
-    paint.hit({queueX - 14, y + 16, 54, 65}, "player:open", "播放队列");
+    if (state.showQueue) {
+        const auto queueX = right - 65;
+        paint.fill({queueX, y + 28, 19, 1.5}, paint.ink);
+        paint.fill({queueX, y + 34, 19, 1.5}, paint.ink);
+        paint.fill({queueX, y + 40, 13, 1.5}, paint.ink);
+        paint.label("队列", queueX - 3, y + 57, 11, 50);
+        paint.hit({queueX - 14, y + 16, 54, 65}, "player:open", "播放队列");
+    }
 }
 }
 

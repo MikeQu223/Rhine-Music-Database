@@ -60,10 +60,14 @@ class MusicLibrary : public QObject {
     bool desktopArchiveViewing() const;
     QVector<ArchiveColumn> archiveColumns() const;
     int archiveColumnPosition() const;
-    const QString &archivePlaybackKey() const { return m_archivePlaybackKey; }
+    QString archivePlaybackKey() const;
+    bool archiveSelectionIsPlaybackSource() const;
+    bool archiveCanReturnToPlaybackSource() const;
+    bool archiveReturnToPlaybackSource();
+    bool archiveMoveDetailTrack(int step);
     int archiveTrackIndex() const;
     void prefetchArchiveOverview(std::optional<int> position);
-    bool archiveMoveColumn(int step);
+    bool archiveMoveColumn(int step, bool fromDetail = false);
     bool archiveSelectColumnAtPosition(int position);
     bool archiveMoveTrack(int step, bool play);
     bool archiveCommitTrackTarget(qint64 index, bool play);
@@ -327,6 +331,9 @@ class MusicLibrary : public QObject {
     };
     std::optional<ArchiveTrackRequest> m_archivePendingTrack;
     QString m_archivePlaybackKey;
+    std::shared_ptr<MusicDirectory> m_archivePlaybackFolder;
+    bool isArchivePlaybackFolder(const std::shared_ptr<MusicDirectory> &folder) const;
+    void rememberArchivePlaybackSource(const std::shared_ptr<MusicDirectory> &folder);
     void scheduleArchiveRefresh();
     void refreshDesktopArchive();
     QString archiveItemKey(const QJsonObject &item) const;

@@ -1011,6 +1011,52 @@ bool checkPlayerBar(Glyphs &glyphs) {
     return true;
 }
 
+bool checkTitleMarquees(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    const auto longTitle = QStringLiteral("很长的唱片标题 ").repeated(12);
+    PlayerBar::State state;
+    state.album = longTitle;
+    const QRectF row(0, 984, 1920, PlayerBar::RowHeight);
+    state.albumScrollTime = .5;
+    const auto waiting = PlayerBar::render(state, row, false, glyphs);
+    state.albumScrollTime = 1.5;
+    const auto moving = PlayerBar::render(state, row, false, glyphs);
+    state.albumScrollTime = 1000.;
+    const auto settled = PlayerBar::render(state, row, false, glyphs);
+    state.albumScrollTime += 1.;
+    const auto later = PlayerBar::render(state, row, false, glyphs);
+    if (!waiting.albumScrolling || !moving.albumScrolling || waiting.commands == moving.commands ||
+        settled.albumScrolling || later.albumScrolling || settled.commands != later.commands) {
+        qCritical() << "Player album title did not stop marqueeing after one pass";
+        return false;
+    }
+
+    MusicLibrary music(&host, content);
+    music.setDesktopArchiveEnabled(true);
+    const auto track = song(0);
+    if (!music.openArchiveSnapshot(longTitle, {track}, track, false)) {
+        return false;
+    }
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    NativeHud hud(&host, &glyphs, &music, scene);
+    const QJsonObject frame{{"mode", "archive"}};
+    hud.draw(frame, 1920, 10.);
+    if (!hud.marqueeActive()) {
+        qCritical() << "Archive marquee slept before its initial delay elapsed";
+        return false;
+    }
+    hud.draw(frame, 1920, 1000.);
+    if (hud.marqueeActive() || hud.animating(1000.)) {
+        qCritical() << "Archive marquee kept a settled HUD awake";
+        return false;
+    }
+    if (!music.openArchiveSnapshot(QStringLiteral("下一张 ") + longTitle, {track}, track, false)) {
+        return false;
+    }
+    hud.draw(frame, 1920, 1001.);
+    return hud.marqueeActive();
+}
+
 /** 独立 Qt 在减少动效时也应在手势尚未释放的情况下跟随横拖切列。 */
 bool checkSceneArchiveDrag(const QString &root) {
     NativeScene scene(root);
@@ -1528,6 +1574,55 @@ bool checkArchiveOutline(Host &host, Glyphs &glyphs, const QJsonObject &content)
         if (!edges.isEmpty()) {
             return false;
         }
+    }
+    return true;
+}
+
+bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    constexpr auto playAll = "music:play-loaded";
+    constexpr auto returnToPlaying = "archive:return-playing";
+    MusicLibrary music(&host, content);
+    music.setDesktopArchiveEnabled(true);
+    auto playing = song(51);
+    auto browsing = song(52);
+    playing["provider"] = music.provider;
+    browsing["provider"] = music.provider;
+    if (!music.openArchiveSnapshot("Playing collection", {playing}, playing, true, true)) {
+        return false;
+    }
+    music.player.state["playing"] = true;
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
+    hud.draw(frame, 1920, 10.);
+    if (hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
+        hasAction(hud.hits, "player:open")) {
+        qCritical() << "Playing collection exposed repeated Play All, Return to Playing or the playback queue";
+        return false;
+    }
+    hud.action("player:open");
+    if (!hud.modal.isEmpty() ||
+        !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+        return false;
+    }
+    for (const double width : {1920., 760.}) {
+        hud.draw(frame, width, 11.);
+        const auto play = width >= 1080. ? playAll : "mobile:play-archive";
+        if (!hasAction(hud.hits, play) || !hasAction(hud.hits, returnToPlaying) ||
+            hasAction(hud.hits, "player:open") || hasAction(hud.hits, "music:parent") ||
+            hasAction(hud.hits, "back")) {
+            qCritical() << "Browsing another desktop collection lost Play All or Return to Playing" << width;
+            return false;
+        }
+    }
+    int playbackStarts = 0;
+    QObject::connect(&music.player, &MusicPlayer::playbackStarting, &hud, [&] { ++playbackStarts; });
+    hud.action(returnToPlaying);
+    hud.draw(frame, 1920, 12.);
+    if (playbackStarts != 0 || music.current["id"] != playing["id"] ||
+        music.player.current["id"] != playing["id"] || hasAction(hud.hits, playAll) ||
+        hasAction(hud.hits, returnToPlaying)) {
+        qCritical() << "Return to Playing restarted the track or failed to restore its collection";
+        return false;
     }
     return true;
 }
@@ -2841,6 +2936,48 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         return false;
     }
     music.prefetchArchiveOverview(std::nullopt);
+
+    music.frame = detail;
+    hud.draw(detail, 1920, 56.);
+    const int detailColumn = music.archiveColumnPosition();
+    const int detailPlayRequests = playRequests;
+    hud.key("ArrowDown", false);
+    if (music.current["id"] != "2" || music.player.current["id"] != "2" ||
+        music.frame["mode"] != "detail" || playRequests != detailPlayRequests + 1) {
+        qCritical() << "Down in song detail did not select, play, and stay in detail";
+        return false;
+    }
+    hud.lyricsMode = true;
+    hud.draw(detail, 1920, 56.1);
+    hud.key("ArrowUp", false);
+    if (!hud.lyricsMode || music.current["id"] != "1" || music.player.current["id"] != "1" ||
+        music.frame["mode"] != "detail" || playRequests != detailPlayRequests + 2) {
+        qCritical() << "Up in lyrics did not play the previous song while retaining lyrics mode";
+        return false;
+    }
+    const auto playingFolder = music.directory;
+    const auto otherSnapshot = makeTrack(97);
+    if (!music.openArchiveSnapshot("Replaced discovery", {otherSnapshot}, otherSnapshot, false, true) ||
+        !music.archiveCanReturnToPlaybackSource() || music.archiveSelectionIsPlaybackSource() ||
+        !music.archiveReturnToPlaybackSource() || music.directory != playingFolder || music.current["id"] != "1") {
+        qCritical() << "Returning to playback did not restore a replaced discovery column";
+        return false;
+    }
+
+    music.frame = detail;
+    music.followPlayback(makeTrack(96));
+    if (music.directory != playingFolder || music.current["id"] != "96" ||
+        music.directory->item["key"] == "playback:queue") {
+        qCritical() << "A track outside the collection created a playback queue directory";
+        return false;
+    }
+    hud.draw(detail, 1920, 56.2);
+    hud.key("ArrowRight", false);
+    if (hud.lyricsMode || music.frame["mode"] != "archive" ||
+        music.archiveColumnPosition() != detailColumn + 1 || playRequests != detailPlayRequests + 2) {
+        qCritical() << "Right from lyrics did not return to the next collection without changing playback";
+        return false;
+    }
     return true;
 }
 
@@ -3477,6 +3614,8 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         }
     }
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
+    ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
+    ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
     ok &= record("desktop archive scene", checkDesktopArchiveScene(root));

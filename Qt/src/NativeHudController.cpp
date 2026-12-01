@@ -184,6 +184,9 @@ void NativeHud::playStartupSound() {
 }
 
 void NativeHud::openModal(QString kind, bool returning) {
+    if (m_music->desktopArchiveEnabled() && (kind == "player" || kind == "queue")) {
+        return;
+    }
     if (modal == "plugin-install" && kind != modal && !pluginInstall.isEmpty()) {
         pluginInstall = {};
         m_host->cancelPluginInstall();
@@ -1195,6 +1198,16 @@ void NativeHud::action(QString value) {
         }
         return;
     }
+    if (value == "archive:return-playing") {
+        if (modal.isEmpty() && !frame["viewer"].toBool() && m_music->archiveReturnToPlaybackSource()) {
+            lyricsMode = false;
+            suspendLyricsControls();
+            commentsMode = false;
+            playlistSearchActive = false;
+            detailQuery.clear();
+        }
+        return;
+    }
     if (value.startsWith("archive:track:") && modal.isEmpty() && m_music->desktopArchiveViewing()) {
         bool ok = false;
         const auto index = value.mid(14).toInt(&ok);
@@ -1987,6 +2000,24 @@ void NativeHud::key(QString value, bool command) {
     }
     if (!modal.isEmpty()) {
         return;
+    }
+    if (!command && frame["mode"] == "detail" && m_music->desktopArchiveEnabled()) {
+        if (value == "ArrowUp" || value == "ArrowDown") {
+            if (m_music->archiveMoveDetailTrack(value == "ArrowUp" ? -1 : 1)) {
+                m_lyricsBrowse.reset();
+                commentsMode = false;
+            }
+            return;
+        }
+        if (value == "ArrowLeft" || value == "ArrowRight") {
+            lyricsMode = false;
+            suspendLyricsControls();
+            commentsMode = false;
+            playlistSearchActive = false;
+            detailQuery.clear();
+            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, true);
+            return;
+        }
     }
     if (value == "Tab" && !command) {
         action("archive:tab-mode");

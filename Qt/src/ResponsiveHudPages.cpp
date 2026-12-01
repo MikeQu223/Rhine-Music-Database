@@ -97,7 +97,9 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
         c.fill({countBadgeX, 121, countBadgeWidth, 24}, c.ink);
         c.centered(countBadge, countBadgeX + countBadgeWidth / 2., 133, 10, "demibold", c.paper);
     }
-    if (!playlistDirectory && s["canPlayArchive"].toBool()) {
+    const bool showPlayAll = s["archiveShowPlayAll"].toBool(true);
+    const bool canReturnToPlaying = s["archiveCanReturnToPlaybackSource"].toBool();
+    if (!playlistDirectory && showPlayAll && s["canPlayArchive"].toBool()) {
         c.icon("play", 288, 126, 15);
         c.text("播放全部", 309, 127, 11, 65);
         c.hit({280, 114, 94, 44}, "mobile:play-archive", "播放全部");
@@ -106,9 +108,12 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
     if (playlistDirectory) {
         constexpr double actionHeight = 54.;
         constexpr double actionGap = 6.;
-        constexpr double sideWidth = 90.;
         const double actionTop = listTop - 68.;
-        const double playWidth = 353. - sideWidth * 2. - actionGap * 2.;
+        const double playWidth = showPlayAll ? (canReturnToPlaying ? 105. : 161.) : 0.;
+        const double returnWidth = canReturnToPlaying ? 116. : 0.;
+        const double sideX = 20. + (showPlayAll ? playWidth + actionGap : 0.) +
+                             (canReturnToPlaying ? returnWidth + actionGap : 0.);
+        const double sideWidth = (373. - sideX - actionGap) / 2.;
         const auto sortField = s["archiveSort"].toString();
         QString sortLabel = QStringLiteral("默认");
         if (sortField == "title") {
@@ -120,14 +125,25 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
         }
         const bool playEnabled = s["archivePlayEnabled"].toBool();
         const auto playAction = playEnabled ? s["archivePlayAction"].toString() : QString();
-        c.actionButton({20, actionTop, playWidth, actionHeight}, "play", "播放全部", playAction, playEnabled,
-                       false, playEnabled);
-        c.actionButton({20 + playWidth + actionGap, actionTop, sideWidth, actionHeight}, "search", "搜索",
-                       "mobile:playlist-search");
-        c.actionButton(
-            {20 + playWidth + actionGap + sideWidth + actionGap, actionTop, sideWidth, actionHeight}, "sort",
-            sortLabel, "mobile:playlist-sort", false, sortField != "none");
+        if (showPlayAll) {
+            c.actionButton({20, actionTop, playWidth, actionHeight}, "play", "播放全部", playAction, playEnabled,
+                           false, playEnabled);
+        }
+        const QRectF searchBounds(sideX, actionTop, sideWidth, actionHeight);
+        const auto sortBounds = searchBounds.translated(sideWidth + actionGap, 0);
+        if (canReturnToPlaying) {
+            const double returnX = 20. + (showPlayAll ? playWidth + actionGap : 0.);
+            c.button({returnX, actionTop, returnWidth, actionHeight}, "返回播放列表", "archive:return-playing");
+            c.button(searchBounds, "搜索", "mobile:playlist-search");
+            c.button(sortBounds, sortLabel, "mobile:playlist-sort", false, sortField != "none");
+        } else {
+            c.actionButton(searchBounds, "search", "搜索", "mobile:playlist-search");
+            c.actionButton(sortBounds, "sort", sortLabel, "mobile:playlist-sort", false, sortField != "none");
+        }
     } else {
+        if (canReturnToPlaying) {
+            c.button({204, 148, 169, 30}, "返回正在播放的列表", "archive:return-playing");
+        }
         const double trackLabelY = listTop - 18.;
         c.text("上下滑动浏览 / TRACK INDEX", 23, trackLabelY, 8, 270, "regular", c.muted);
         c.rightText(total > 0 ? MusicData::pad(std::max(0, index + 1)) + " / " + QString::number(total)
@@ -448,15 +464,14 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, Glyphs &glyphs, const Q
         auto divider = c.ink;
         divider[3] = .25;
         c.fill({20, utilityTop - 10, 353, .6}, divider);
-        constexpr double ColumnWidth = 353. / 5.;
+        const double columnWidth = 353. / (m_player.showQueue ? 5. : 4.);
         const auto utility = [&](int index, const QString &title, const QString &accessibilityLabel,
                                  const QString &route, bool available, const QJsonArray &color) {
-            const double x = 20. + index * ColumnWidth;
-            const double centerX = x + ColumnWidth / 2.;
-            // 五个二字节入口使用同一字号、字重和光学中心。
+            const double x = 20. + index * columnWidth;
+            const double centerX = x + columnWidth / 2.;
             c.centered(title, centerX, utilityTop + 22., 14., "demibold", color);
             if (available) {
-                c.hit({x, utilityTop, ColumnWidth, 44}, route, accessibilityLabel);
+                c.hit({x, utilityTop, columnWidth, 44}, route, accessibilityLabel);
             }
         };
         const bool commentsAvailable = s["commentsAvailable"].toBool();
@@ -475,8 +490,10 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, Glyphs &glyphs, const Q
             modeLabel = "单曲循环";
         }
         utility(2, modeTitle, modeLabel, "player:mode", true, m_player.mode == "off" ? utilityInk : c.amber);
-        utility(3, "队列", "播放队列", "player:open", true, utilityInk);
-        utility(4, "更多", "更多操作", "mobile:song-options", true, utilityInk);
+        if (m_player.showQueue) {
+            utility(3, "队列", "播放队列", "player:open", true, utilityInk);
+        }
+        utility(m_player.showQueue ? 4 : 3, "更多", "更多操作", "mobile:song-options", true, utilityInk);
         c.restore();
     }
     return resultBottom;
@@ -488,18 +505,39 @@ double ResponsiveHudLayout::collection(ResponsiveHudCanvas &c) {
     c.text(m.kind.toUpper() + " / " + QString::number(m.totalCount) + " TRACKS", 150, y + 6, 8, 223,
            "regular", c.muted);
     c.paragraph(m.title, 150, y + 29, 20, 145, {}, "demibold", 2, 1.2);
-    c.icon("play", 310, y + 30, 14);
-    c.text("播放全部", 328, y + 32, 9, 45);
-    c.hit({302, y + 19, 71, 44}, m.playAll.action, "播放全部");
+    const bool showPlayAll = !m.playAll.action.isEmpty();
+    if (showPlayAll) {
+        c.icon("play", 310, y + 30, 14);
+        c.text("播放全部", 328, y + 32, 9, 45);
+        c.hit({302, y + 19, 71, 44}, m.playAll.action, "播放全部");
+    }
     c.text(m.artist, 150, y + 92, 11, 223, "regular", c.muted);
     y += 141;
-    c.button({20, y, 172, 44}, m.playAll.label, m.playAll.action, true);
-    if (!m.subscribe.action.isEmpty()) {
-        c.button({201, y, 172, 44}, m.subscribe.label, m.subscribe.action, false, m.subscribe.selected);
-    } else {
-        c.button({201, y, 172, 44}, "查看队列", "player:open");
+    if (showPlayAll) {
+        c.button({20, y, 172, 44}, m.playAll.label, m.playAll.action, true);
     }
-    y += 61;
+    double secondaryX = showPlayAll ? 201. : 20.;
+    bool hasActionRow = showPlayAll;
+    if (!m.returnToPlayback.action.isEmpty()) {
+        c.button({secondaryX, y, 172, 44}, m.returnToPlayback.label, m.returnToPlayback.action);
+        if (showPlayAll) {
+            y += 56;
+            secondaryX = 20.;
+        } else {
+            secondaryX = 201.;
+        }
+        hasActionRow = true;
+    }
+    if (!m.subscribe.action.isEmpty()) {
+        c.button({secondaryX, y, 172, 44}, m.subscribe.label, m.subscribe.action, false, m.subscribe.selected);
+        hasActionRow = true;
+    } else if (m_player.showQueue) {
+        c.button({secondaryX, y, 172, 44}, "查看队列", "player:open");
+        hasActionRow = true;
+    }
+    if (hasActionRow) {
+        y += 61;
+    }
     c.fill({20, y, 353, .6}, c.line);
     y += 13;
     for (const auto &fact : m.facts) {
@@ -1349,7 +1387,9 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
         c.text("喜欢的歌曲", 32, y + 108, 24, 329, "demibold");
         y += 167;
         c.button({20, y, 172, 44}, "▶ 播放全部", "mobile:play-liked", true);
-        c.button({201, y, 172, 44}, "查看队列", "player:open");
+        if (m_player.showQueue) {
+            c.button({201, y, 172, 44}, "查看队列", "player:open");
+        }
         y += 63;
         for (int index = 0; index < entries.size(); ++index) {
             auto entry = entries[index].toObject();

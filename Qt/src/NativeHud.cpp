@@ -880,6 +880,9 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["archiveRows"] = archiveItems;
     mobile["archiveRawIndices"] = archiveRawIndices;
     mobile["canPlayArchive"] = !archiveItems.isEmpty() && archiveItems.first().toObject()["kind"] == "song";
+    mobile["archiveShowPlayAll"] =
+        !m_music->desktopArchiveEnabled() || !m_music->archiveSelectionIsPlaybackSource();
+    mobile["archiveCanReturnToPlaybackSource"] = m_music->archiveCanReturnToPlaybackSource();
     mobile["archivePlayEnabled"] = mobile["canPlayArchive"].toBool() || (likedArchive && m_music->hasMore[1]);
     mobile["archiveColumnIndex"] = columnIndex;
     mobile["archiveLiked"] = likedArchive;
@@ -1053,16 +1056,23 @@ void NativeHud::brand() {
         m_archiveAlbumTitle = name;
         m_archiveAlbumChanged = lastTime;
     }
-    m_archiveMarqueeActive =
-        m_music->desktopArchiveEnabled() && modal.isEmpty() && !reduced && measured > available;
-    if (m_archiveMarqueeActive) {
-        const double duration = (measured - available) / 48.;
-        const auto elapsed = std::fmod(std::max(0., lastTime - m_archiveAlbumChanged), duration + 2.);
-        const auto offset = std::clamp(elapsed - 1., 0., duration) * 48.;
-        save();
-        clip(59, top - 5, available, 178 - top);
-        text(name, 59 - offset - m_glyphs->inset(name, 44, "bold"), top, 44, "bold");
-        restore();
+    const bool overflow = m_music->desktopArchiveEnabled() && modal.isEmpty() && !reduced &&
+                          measured > available;
+    if (overflow) {
+        constexpr double speed = 48.;
+        const double duration = (measured - available) / speed;
+        const double elapsed = std::max(0., lastTime - m_archiveAlbumChanged);
+        // 保持首尾停顿，滚动一遍后恢复静态省略，允许窗口休眠。
+        if (elapsed < duration + 2.) {
+            m_archiveMarqueeActive = true;
+            const auto offset = std::clamp(elapsed - 1., 0., duration) * speed;
+            save();
+            clip(59, top - 5, available, 178 - top);
+            text(name, 59 - offset - m_glyphs->inset(name, 44, "bold"), top, 44, "bold");
+            restore();
+        } else {
+            aligned(fit(name, 44, available, "bold"), 59, top, 44, "bold");
+        }
     } else {
         roll("music-brand", name, 59, top, 44, available, "bold");
     }
@@ -1117,7 +1127,7 @@ void NativeHud::footer(double width) {
 void NativeHud::empty(double width) {
     const auto x = navigationLeft(width);
     auto &music = *m_music;
-    if (music.directory) {
+    if (music.directory && !music.desktopArchiveEnabled()) {
         control("← 返回上一级", 59, 211, 280, "music:parent");
     }
     text("MUSIC DATABASE / " + music.libraryName(), x, 471, 12);
@@ -1172,16 +1182,15 @@ void NativeHud::archive(double width) {
     const auto item = music.current;
     const bool desktop = music.desktopArchiveEnabled();
     const bool hasItem = !item.isEmpty() && !item["id"].toString().isEmpty();
-    if (hasItem || (desktop && music.archiveHasReturn())) {
+    const bool canReturnToPlaying = music.archiveCanReturnToPlaybackSource();
+    if (hasItem || canReturnToPlaying) {
         archiveChrome(-88, -18, [&] {
-            if (desktop && music.archiveHasReturn()) {
-                control("← 返回上一级", 59, 211, 280, "back");
-            }
             if (!hasItem) {
+                control("← 返回正在播放的列表", 59, 211, 310, "archive:return-playing");
                 return;
             }
             if (music.directory) {
-                if (!desktop || !music.desktopArchiveViewing()) {
+                if (!desktop) {
                     control("← 返回上一级", 59, 211, 280, "music:parent");
                 }
                 const auto kind = music.directory->item["kind"].toString();
@@ -1193,13 +1202,22 @@ void NativeHud::archive(double width) {
                 }
                 control(label, 59, 265, 310, "music:directory-info");
             }
-            if ((music.directory && QStringList{"playlist", "album", "folder"}.contains(
+            const bool sirenSource = !music.directory && music.isSiren() && music.selectedLane == 3;
+            const bool playableCollection =
+                (music.directory && QStringList{"playlist", "album", "folder"}.contains(
                                         music.directory->item["kind"].toString())) ||
-                (!music.directory && music.selectedLane == 1)) {
-                control("播放全部 →", 59, music.directory ? 319 : 211, 310, "music:play-loaded");
-            } else if (!music.directory && music.isSiren() && music.selectedLane == 3) {
-                control("播放全部 →", 59, 211, 310, "music:play-loaded");
+                (!music.directory && music.selectedLane == 1) || sirenSource;
+            const bool showPlayAll = playableCollection && (!desktop || !music.archiveSelectionIsPlaybackSource());
+            const double playY = music.directory ? 319 : 211;
+            if (showPlayAll) {
+                control("播放全部 →", 59, playY, 310, "music:play-loaded");
+            }
+            if (sirenSource) {
                 control("在资料库中打开 →", 59, 265, 310, "music:open-all-siren");
+            }
+            if (canReturnToPlaying) {
+                const double returnY = sirenSource ? 319 : playY + (showPlayAll ? 54 : 0);
+                control("← 返回正在播放的列表", 59, returnY, 310, "archive:return-playing");
             }
         });
     }

@@ -44,6 +44,7 @@ void NativeHud::playerBar(double x, double y, double width) {
     state.seekable = player.state["seekable"].toBool();
     state.applicationVolume = PlatformFeatures::ApplicationVolume;
     state.musicVideo = PlatformFeatures::MusicVideo;
+    state.showQueue = !m_music->desktopArchiveEnabled();
     if (m_responsive.compact()) {
         m_responsive.setPlayer(state);
         return;

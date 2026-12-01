@@ -49,6 +49,7 @@ struct Model {
     QString quote;
     QVector<Choice> tabs;
     Choice playAll;
+    Choice returnToPlayback;
     Choice sort;
     Choice search;
     Choice clearSearch;

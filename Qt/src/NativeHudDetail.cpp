@@ -173,13 +173,19 @@ void NativeHud::detail(double width, double opacity) {
         }
         card.primaryActions[2] = {addLabel, "music:add-to-playlist"};
     }
-    card.secondaryActions = {{"＋ 加入队列", "music:enqueue"}, {"▷ 下一首播放", "music:play-next"}, {}};
-    if (m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item)) {
-        card.secondaryActions[0].label = m_songQueueFeedback.value("enqueue", "＋ 加入队列");
-        card.secondaryActions[1].label = m_songQueueFeedback.value("play-next", "▷ 下一首播放");
+    const bool showQueue = !music.desktopArchiveEnabled();
+    const bool hasPlaybackFeedback = m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
+    card.secondaryActions = {{}, {}, {}};
+    if (showQueue) {
+        const auto label = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
+                                               : QStringLiteral("＋ 加入队列");
+        card.secondaryActions[0] = {label, "music:enqueue"};
     }
+    const auto nextLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("play-next", "▷ 下一首播放")
+                                               : QStringLiteral("▷ 下一首播放");
+    card.secondaryActions[showQueue ? 1 : 0] = {nextLabel, "music:play-next"};
     if (!item["artists"].toArray().isEmpty()) {
-        card.secondaryActions[2] = {"↗ 歌手作品", "music:artist:0"};
+        card.secondaryActions[showQueue ? 2 : 1] = {"↗ 歌手作品", "music:artist:0"};
     }
     if (!m_responsive.compact()) {
         for (auto &action : card.primaryActions) {
@@ -520,8 +526,11 @@ void NativeHud::container(double width, double opacity) {
                   {"FORMAT / 收录", QString::number(card.totalCount) + " TRACKS / 曲目"}};
     const auto description = item["description"].toString();
     card.quote = description.isEmpty() ? "暂无简介" : description;
-    if (!albums) {
+    if (!albums && (!music.desktopArchiveEnabled() || !music.archiveSelectionIsPlaybackSource())) {
         card.playAll = {"▶  播放全部", "music:play-loaded"};
+    }
+    if (music.archiveCanReturnToPlaybackSource()) {
+        card.returnToPlayback = {"← 返回正在播放的列表", "archive:return-playing"};
     }
     if (item["kind"] == "playlist" && !m_responsive.compact()) {
         card.sort = {"排序方式 ▾", "music:sort-menu"};
@@ -666,6 +675,9 @@ void NativeHud::container(double width, double opacity) {
     save();
     alpha(opacity);
     button("← 返回曲目资料库   ESC", layout.left + 19, 211, sideWidth, 54, "music:directory", 20, "demibold");
+    if (!card.returnToPlayback.action.isEmpty()) {
+        button(card.returnToPlayback.label, layout.x, 211, 252, 54, card.returnToPlayback.action, 16);
+    }
     CollectionDetailCard::paint(card, canvas);
     restore();
 }

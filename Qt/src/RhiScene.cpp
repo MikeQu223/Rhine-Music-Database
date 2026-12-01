@@ -346,9 +346,12 @@ class Renderer {
     static constexpr int SpineHeight = 256;
     static constexpr int SpineColumns = 64;
     static constexpr int SpineRows = 8;
+    static constexpr qint64 SpineTileBytes = SpineWidth * SpineHeight * 4;
+    static constexpr int SpinePaintLimit = 4;
+    static constexpr qint64 SpineUploadLimit = 96 * 1024;
+    static constexpr qint64 SpinePaintTimeLimitNs = 1'000'000;
     struct SpineTile {
         QString key;
-        QString title;
         QColor paperColor;
         quint64 frame = 0;
     };
@@ -362,6 +365,8 @@ class Renderer {
     QList<SpineTile> archiveSpineTiles;
     QVector<float> archiveSpineSlots;
     QJsonArray archiveSpineContents;
+    QSet<QString> archiveSpineVisibleKeys;
+    bool archiveSpinePending = false;
     QRhiSampler *linear = nullptr;
     QRhiSampler *mipSampler = nullptr;
     QRhiSampler *volume = nullptr;
@@ -554,9 +559,8 @@ class Renderer {
     // 工作线程还在跑，名额就还被占着，否则反复取消就能把实际并发顶到上限之上。
     RhineRender::CoverPrepBudget coverBudget{COVER_PREP_MAX_INFLIGHT};
     bool coverAsyncDisabled = false;  // 线程池拒绝过任务：此后一律同步
-    // 单帧离屏参考渲染（renderReference）只跑一帧，没有"后续帧"可以等异步结果，
-    // 由调用方置位强制同步，否则参考图里的封面会退化成占位图。
-    bool forceSynchronousCover = false;
+    // 离屏参考图只渲染一帧，没有后续帧能补齐封面和唱片脊。
+    bool referenceRender = false;
     // 每帧封面 mip 上传字节上限；0 表示不限。构造时读一次：运行期改环境变量没意义，
     // 也避免每帧 getenv。默认 8 MiB，一张 1024² 含 mip 约 5.6 MiB，正好放行一张大封面。
     qint64 uploadBudget = readUploadBudget();
@@ -1046,69 +1050,105 @@ class Renderer {
         if (tracks.isEmpty()) {
             archiveSpineSlots.clear();
             archiveSpineContents = {};
+            archiveSpineVisibleKeys.clear();
+            archiveSpinePending = false;
             return;
         }
         initializeArchiveSpines();
-        bool colorChanged = rememberSpinePalette(item, cover);
-        for (const auto &entry : musicTextures) {
-            colorChanged |= rememberSpinePalette(entry.item, entry.cover);
+        const auto current = musicTextures.constFind(item["key"].toString());
+        bool colorChanged = false;
+        if (referenceRender || (current != musicTextures.cend() && current->admitted)) {
+            colorChanged = rememberSpinePalette(item, cover);
         }
-        if (tracks == archiveSpineContents && !colorChanged) {
+        for (auto it = musicTextures.cbegin(); it != musicTextures.cend(); ++it) {
+            if (it != current && it->admitted) {
+                colorChanged |= rememberSpinePalette(it->item, it->cover);
+            }
+        }
+        if (tracks == archiveSpineContents && !colorChanged && !archiveSpinePending) {
             return;
         }
         archiveSpineContents = tracks;
+        archiveSpinePending = false;
         struct VisibleSpine {
             QString key;
             QString title;
             QColor color;
+            bool wasVisible;
         };
         QList<VisibleSpine> visible;
         visible.reserve(tracks.size());
+        QSet<QString> visibleKeys;
+        visibleKeys.reserve(tracks.size());
         const QColor neutral("#71604f");
+        // 先标出当前帧的全部命中，避免较早的冷标题挤掉同帧稍后要画的贴图。
         for (const auto &item : tracks) {
             const auto track = item.toObject();
             const auto title = track["title"].toString();
             const auto coverKey = track["cover"].toString();
             const auto palette = archiveSpinePalettes.object(coverKey);
-            auto key = track["key"].toString();
-            if (key.isEmpty()) {
-                key = title;
-            }
-            if (!coverKey.isEmpty()) {
-                key += QChar(0x1f) + coverKey;
-            }
+            const auto key = track["key"].toString() + QChar(0x1f) + title + QChar(0x1f) + coverKey;
             const auto cached = archiveSpineIndices.constFind(key);
             if (cached != archiveSpineIndices.cend()) {
                 archiveSpineTiles[*cached].frame = generation;
             }
-            visible.append({key, title, palette ? palette->color : neutral});
+            visible.append({key, title, palette ? palette->color : neutral,
+                            archiveSpineVisibleKeys.contains(key)});
+            visibleKeys.insert(key);
         }
+        archiveSpineVisibleKeys = std::move(visibleKeys);
+        auto available = std::count_if(archiveSpineTiles.cbegin(), archiveSpineTiles.cend(),
+                                       [this](const SpineTile &tile) { return tile.frame != generation; });
+        const qint64 uploadBytes = uploadBudget > 0
+                                       ? std::min(SpineUploadLimit, uploadBudget - uploadedThisFrame)
+                                       : SpineUploadLimit;
         archiveSpineSlots.clear();
         archiveSpineSlots.reserve(visible.size());
         QList<QRhiTextureUploadEntry> uploads;
+        QElapsedTimer preparation;
+        int painted = 0;
         for (const auto &entry : visible) {
             auto index = archiveSpineIndices.value(entry.key, -1);
+            if (index >= 0 && archiveSpineTiles.at(index).paperColor == entry.color) {
+                archiveSpineSlots.append(float(index));
+                continue;
+            }
+            if (index < 0 && available == 0) {
+                // 全部瓦片都已被当前帧使用。等用户移开视野，静止时不为无空位的标题续帧。
+                archiveSpineSlots.append(-1.f);
+                continue;
+            }
+            if (!referenceRender &&
+                (!entry.wasVisible || painted >= SpinePaintLimit ||
+                 (uploads.size() + 1) * SpineTileBytes > uploadBytes ||
+                 (painted > 0 && preparation.nsecsElapsed() >= SpinePaintTimeLimitNs))) {
+                archiveSpinePending = true;
+                // -1 会跳过文字平面，先露出 CD 盒原有的空白封脊。换配色时保留现有文字。
+                archiveSpineSlots.append(float(index));
+                continue;
+            }
+            if (painted++ == 0) {
+                preparation.start();
+            }
+            auto pixels = paintArchiveSpine(entry.title, entry.color);
+            if (pixels.isNull()) {
+                archiveSpineSlots.append(float(index));
+                continue;
+            }
             if (index < 0) {
                 const auto oldest = std::min_element(
                     archiveSpineTiles.begin(), archiveSpineTiles.end(),
                     [](const SpineTile &a, const SpineTile &b) { return a.frame < b.frame; });
-                if (oldest == archiveSpineTiles.end() || oldest->frame == generation) {
-                    archiveSpineSlots.append(-1.f);
-                    continue;
-                }
                 index = int(oldest - archiveSpineTiles.begin());
                 archiveSpineIndices.remove(oldest->key);
                 archiveSpineIndices.insert(entry.key, index);
+                --available;
             }
-            auto &tile = archiveSpineTiles[index];
-            if (tile.key != entry.key || tile.title != entry.title || tile.paperColor != entry.color) {
-                QRhiTextureSubresourceUploadDescription upload(paintArchiveSpine(entry.title, entry.color));
-                upload.setDestinationTopLeft(
-                    {(index % SpineColumns) * SpineWidth, (index / SpineColumns) * SpineHeight});
-                uploads.append(QRhiTextureUploadEntry(0, 0, upload));
-                tile = {entry.key, entry.title, entry.color, generation};
-            }
-            tile.frame = generation;
+            QRhiTextureSubresourceUploadDescription upload(pixels);
+            upload.setDestinationTopLeft(
+                {(index % SpineColumns) * SpineWidth, (index / SpineColumns) * SpineHeight});
+            uploads.append(QRhiTextureUploadEntry(0, 0, upload));
+            archiveSpineTiles[index] = {entry.key, entry.color, generation};
             archiveSpineSlots.append(float(index));
         }
         if (!uploads.isEmpty()) {
@@ -2179,7 +2219,7 @@ class Renderer {
             textureOrder << key;
         }
         // 单帧离屏参考渲染必须当帧出图，是唯一可以绕过准入的门槛例外。
-        const bool allowResources = admitted || forceSynchronousCover;
+        const bool allowResources = admitted || referenceRender;
         if (!allowResources) {
             ++gatedUpdates;
         }
@@ -2189,7 +2229,7 @@ class Renderer {
         // 也就是用户看到的"非当前命中的唱片模型贴图丢失"。
         // 所以画面里看得见的条目都补标签，封面继续等 500 ms 准入。
         const bool allowLabel = allowResources || labelOnly;
-        if (hasKey && admitted && !forceSynchronousCover && !covers.contains(key)
+        if (hasKey && admitted && !referenceRender && !covers.contains(key)
             && !admittedFrame.contains(key)) {
             // 从准入这一刻开始等封面换绑，用于探针统计"焦点稳定→画面到位"的帧数。
             admittedFrame.insert(key, frameIndex);
@@ -2238,7 +2278,7 @@ class Renderer {
                 // 三种情况必须走同步：无封面占位要用 Glyphs（共享的 GPU 字形图集，跨线程会
                 // 竞态）；离屏参考渲染只跑一帧，等不到异步结果；线程池已拒绝过任务或这个
                 // revision 预处理失败过。同步路径的产出与异步完全一致，只是当帧完成。
-                const bool synchronous = image.isNull() || forceSynchronousCover || coverAsyncDisabled ||
+                const bool synchronous = image.isNull() || referenceRender || coverAsyncDisabled ||
                                          coverSyncFallback.contains(coverRevision);
                 const auto started = synchronous ? PrepStart::Unavailable
                                                  : startCoverPrep(key, image, coverSize, coverRevision);
@@ -4159,10 +4199,9 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         backend->recordGeometryFrame(cachedSync.geometryRevision);
 #endif
 #endif
-        // 引擎静止时会休眠、不再出帧；封面预处理回来的成品必须有人把它取走并上传，
-        // 所以只要还有活儿在路上就主动再要一帧（update() 是渲染线程的安全入口）。
-        if (sceneFrozen && renderer->coverUploadPending()) {
-            // 工作线程在准备完成时唤醒冻结层；这里仅续传已就绪但本帧预算放不下的封面。
+        // 唱片脊的下一批需要重新标记 3D 层，呈现层宿主才能在引擎休眠时继续渲染。
+        // 冻结层的封面线程会自行唤醒宿主；这里只续传预算放不下的成品。
+        if (renderer->archiveSpinePending || (sceneFrozen && renderer->coverUploadPending())) {
             QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
         } else if (!sceneFrozen && renderer->coverWorkPending()) {
             update();
@@ -4398,9 +4437,8 @@ QImage renderReference(const QString &root, const QJsonObject &frame, const QJso
     }
     RhineRendering::Renderer renderer(root, rhi.get());
     renderer.nativeBuffers = buffers;
-    // 参考图只渲一帧就 readback，没有后续帧可以等异步成品；强制同步，否则截图里的封面
-    // 会退化成占位图（这类离屏截图是对比用的基准，画面必须与实时路径一致）。
-    renderer.forceSynchronousCover = true;
+    // 参考图只渲一帧就 readback，需要在同一帧生成封面和唱片脊。
+    renderer.referenceRender = true;
 #ifdef Q_OS_DARWIN
     if (settings) {
         renderer.settings = *settings;
