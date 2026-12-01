@@ -169,6 +169,7 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
     }
     if (maximum.x >= minimum.x) {
         boundsCenter = (minimum + maximum) * 0.5;
+        boundsTopCenter = {boundsCenter.x, maximum.y, boundsCenter.z};
         boundsRadius = (maximum - minimum).length() * 0.5;
     }
     QJsonObject label{{"color", QJsonArray{1, 1, 1}},

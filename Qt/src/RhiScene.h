@@ -2,6 +2,8 @@
 
 #include "SceneTypes.h"
 #include "render/RenderConfiguration.h"
+#include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QJsonObject>
 #include <QQuickRhiItem>
@@ -39,4 +41,5 @@ class RhiScene : public QQuickRhiItem {
 
 QImage renderReference(const QString &root, const QJsonObject &frame, const QJsonObject &item,
                        const QImage &cover, QSize size, const SceneDrawBuffers &buffers = {},
-                       quint64 *drawCalls = nullptr, const RhineRender::Settings *settings = nullptr);
+                       quint64 *drawCalls = nullptr, const RhineRender::Settings *settings = nullptr,
+                       const QHash<QString, QColor> &spineColors = {});

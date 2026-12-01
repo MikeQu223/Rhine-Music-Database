@@ -230,7 +230,7 @@ void MusicDiscover::openSection(const QString &id, int index) {
         m_store->player.play(value, section->items);
         m_store->choose(value);
         emit m_store->modeRequested("detail");
-    } else {
+    } else if (!m_store->openArchiveCollection(value, false, true)) {
         m_store->enterDirectory(value);
     }
 }
@@ -238,7 +238,10 @@ void MusicDiscover::openSection(const QString &id, int index) {
 void MusicDiscover::playSection(const QString &id, int index) {
     const auto section = sections.constFind(id);
     if (section != sections.cend() && index >= 0 && index < section->items.size()) {
-        m_store->playCollection(section->items.at(index).toObject());
+        const auto item = section->items.at(index).toObject();
+        if (!m_store->openArchiveCollection(item, true, true)) {
+            m_store->playCollection(item);
+        }
     }
 }
 
@@ -296,7 +299,7 @@ void MusicDiscover::open(int index) {
         m_store->player.play(value, items);
         m_store->choose(value);
         emit m_store->modeRequested("detail");
-    } else {
+    } else if (!m_store->openArchiveCollection(value, false, true)) {
         m_store->enterDirectory(value);
     }
 }

@@ -173,13 +173,19 @@ void NativeHud::detail(double width, double opacity) {
         }
         card.primaryActions[2] = {addLabel, "music:add-to-playlist"};
     }
-    card.secondaryActions = {{"＋ 加入队列", "music:enqueue"}, {"▷ 下一首播放", "music:play-next"}, {}};
-    if (m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item)) {
-        card.secondaryActions[0].label = m_songQueueFeedback.value("enqueue", "＋ 加入队列");
-        card.secondaryActions[1].label = m_songQueueFeedback.value("play-next", "▷ 下一首播放");
+    const bool showQueue = !music.desktopArchiveEnabled();
+    const bool hasPlaybackFeedback = m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
+    card.secondaryActions = {{}, {}, {}};
+    if (showQueue) {
+        const auto label = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
+                                               : QStringLiteral("＋ 加入队列");
+        card.secondaryActions[0] = {label, "music:enqueue"};
     }
+    const auto nextLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("play-next", "▷ 下一首播放")
+                                               : QStringLiteral("▷ 下一首播放");
+    card.secondaryActions[showQueue ? 1 : 0] = {nextLabel, "music:play-next"};
     if (!item["artists"].toArray().isEmpty()) {
-        card.secondaryActions[2] = {"↗ 歌手作品", "music:artist:0"};
+        card.secondaryActions[showQueue ? 2 : 1] = {"↗ 歌手作品", "music:artist:0"};
     }
     if (!m_responsive.compact()) {
         for (auto &action : card.primaryActions) {
@@ -270,6 +276,7 @@ void NativeHud::detail(double width, double opacity) {
 
 /** 歌词内容、注音或宽度变化时排版；播放进度只更新可见行和滚动。 */
 void NativeHud::lyricsPanel(double x, double width) {
+    const auto fontScale = lyricsFontScale();
     auto &player = m_music->player;
     auto &lyrics = player.lyrics;
     auto muted = ink();
@@ -293,9 +300,9 @@ void NativeHud::lyricsPanel(double x, double width) {
         if (message.isEmpty()) {
             message = "播放歌曲后显示歌词";
         }
-        const auto size = plain.isEmpty() ? 24 : 27;
+        const auto size = (plain.isEmpty() ? 24 : 27) * fontScale;
         const auto rows = m_glyphs->wrap(message, width - 24, size);
-        const auto lineStep = 48 * textScale();
+        const auto lineStep = 48 * textScale() * fontScale;
         const auto visibleRows = std::min(9, std::max(1, int((bottom - top - 55) / lineStep) + 1));
         m_lyricsPlainOffset = std::min(m_lyricsPlainOffset, std::max(0, int(rows.size()) - visibleRows));
         for (int index = 0; index < std::min(visibleRows, int(rows.size()) - m_lyricsPlainOffset); ++index) {
@@ -310,16 +317,17 @@ void NativeHud::lyricsPanel(double x, double width) {
     }
     const auto controls = m_lyricDisplay.controls();
     const double contentWidth = controls.isEmpty() ? width : width - 64;
-    if (m_lyricsDocument != document || m_lyricsWidth != contentWidth) {
+    if (m_lyricsDocument != document || m_lyricsWidth != contentWidth || m_lyricsFontScale != fontScale) {
         m_lyricsDocument = document;
         m_lyricsWidth = contentWidth;
+        m_lyricsFontScale = fontScale;
         m_lyricsLayout.clear();
         double height = 0;
         const auto annotations = m_lyricDisplay.annotations();
         for (qsizetype index = 0; index < lines.size(); ++index) {
-            auto row =
-                LyricPronunciation::layoutRow(*m_glyphs, lines.at(index).toObject(), annotations.at(index),
-                                              contentWidth - 24, false, m_lyricDisplay.showTranslation());
+            auto row = LyricPronunciation::layoutRow(*m_glyphs, lines.at(index).toObject(),
+                                                     annotations.at(index), contentWidth - 24, false,
+                                                     m_lyricDisplay.showTranslation(), fontScale);
             row.top = height;
             height += row.height + row.gap;
             m_lyricsLayout.append(std::move(row));
@@ -357,6 +365,7 @@ void NativeHud::lyricsPanel(double x, double width) {
     }
     constexpr double focusY = top + 155;
     const auto activeTime = lyrics.index >= 0 ? lines.at(active).toObject()["startMs"] : QJsonValue();
+    const bool blurFollowing = m_host->preference("lyrics-blur") != "off";
     save();
     clip(x - 4, top, contentWidth + 8, bottom - top);
     for (int index = 0; index < lines.size(); ++index) {
@@ -369,7 +378,7 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
         auto color = ink();
         const bool isActive = lyrics.index >= 0 && line["startMs"] == activeTime;
-        const bool blurred = !browsing && lyrics.index >= 0 && index > lyrics.index;
+        const bool blurred = blurFollowing && !browsing && lyrics.index >= 0 && index > lyrics.index;
         const auto edge = std::clamp(std::min((y + height - top) / 55, (bottom - y) / 55), 0.0, 1.0);
         const double inactiveOpacity = browsing ? 0.78 : 0.28;
         color[3] = (isActive ? 1 : inactiveOpacity) * edge;
@@ -517,8 +526,11 @@ void NativeHud::container(double width, double opacity) {
                   {"FORMAT / 收录", QString::number(card.totalCount) + " TRACKS / 曲目"}};
     const auto description = item["description"].toString();
     card.quote = description.isEmpty() ? "暂无简介" : description;
-    if (!albums) {
+    if (!albums && (!music.desktopArchiveEnabled() || !music.archiveSelectionIsPlaybackSource())) {
         card.playAll = {"▶  播放全部", "music:play-loaded"};
+    }
+    if (music.archiveCanReturnToPlaybackSource()) {
+        card.returnToPlayback = {"← 返回正在播放的列表", "archive:return-playing"};
     }
     if (item["kind"] == "playlist" && !m_responsive.compact()) {
         card.sort = {"排序方式 ▾", "music:sort-menu"};
@@ -663,6 +675,9 @@ void NativeHud::container(double width, double opacity) {
     save();
     alpha(opacity);
     button("← 返回曲目资料库   ESC", layout.left + 19, 211, sideWidth, 54, "music:directory", 20, "demibold");
+    if (!card.returnToPlayback.action.isEmpty()) {
+        button(card.returnToPlayback.label, layout.x, 211, 252, 54, card.returnToPlayback.action, 16);
+    }
     CollectionDetailCard::paint(card, canvas);
     restore();
 }

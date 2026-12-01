@@ -27,6 +27,9 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         (3 + 40 * SceneMotion::smooth((shot - 21.96) / 0.22) - 8 * orbit - 16 * settle) * rad;
     const auto span = lerp(lerp(10.8, 10.3, orbit), 7.33, settle);
     const auto distance = lerp(lerp(28 + 7 * orbit, 140, settle), 72, m_detail);
+    const auto targetOverview =
+        !cinema && archiveLayout() && m_mode == "archive" && m_archiveOverviewTarget ? 1. : 0.;
+    m_archiveOverview = lerp(m_archiveOverview, targetOverview, m_reduced ? 1. : 1 - std::exp(-seconds * 10));
     Vector cameraAim{-1.091, lerp(-2.55 + 0.4 * orbit, -0.045, settle), lerp(2.48, 0.481, settle)};
     Vector direction{-std::sin(yaw) * std::cos(elevation), std::sin(elevation),
                      std::cos(yaw) * std::cos(elevation)};
@@ -38,7 +41,9 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         direction = {-std::sin(shotYaw) * std::cos(shotElevation), std::sin(shotElevation),
                      std::cos(shotYaw) * std::cos(shotElevation)};
     } else {
-        direction = direction.lerp(detailDirection, m_detail).normalized();
+        direction = direction.lerp(detailDirection, m_detail)
+                        .lerp(Vector{-0.69, 0.66, 0.30}, m_archiveOverview)
+                        .normalized();
     }
     // 抽取时逐步采用详情页视线，让模型进入右侧遮罩之前先向左收束。
     const auto detailHandoff = cinema ? SceneMotion::smooth((shot - 27.3) / 1.55) : 0.0;
@@ -87,10 +92,20 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
         detailAim = detailAim + up * ((anchorY - 0.5) * m_height / pixelScale);
         cameraAim = cameraAim.lerp(detailAim, cinema ? detailHandoff : m_detail);
     }
+    const auto overviewBaseline = SceneMotion::cinematicField(12, 2, 26.56);
+    // 与下对齐的 3D 歌单文字视觉锚点保持一致，确保激活行文字始终居中。
+    const Vector overviewAim{
+        m_appearance.boundsTopCenter.x - 1.85,
+        -4.6 + overviewBaseline + 0.28 + 0.70 + m_appearance.boundsTopCenter.y + 0.92,
+        -2.17 + m_appearance.boundsTopCenter.z};
+    cameraAim = cameraAim.lerp(overviewAim, m_archiveOverview);
+    viewSpan *= lerp(1, 2.6, m_archiveOverview);
+    // Frame the upper and lower tiers, including the edge where labels fade out.
+    viewSpan += 2. * ArchiveOverviewRacksPerSide * ArchiveOverviewRackStep * up.y * m_archiveOverview;
     auto position = cameraAim + direction * distance;
     if (!cinema && !m_reduced) {
         // 详情停稳后消除鼠标视差，确保竖屏正视角不会随指针再次倾斜。
-        const double parallax = mobile ? 1 - m_detail : 1;
+        const double parallax = (mobile ? 1 - m_detail : 1) * (1 - m_archiveOverview);
         position.x += m_pointer.x() * 0.12 * parallax;
         position.y -= m_pointer.y() * 0.12 * parallax;
     }
@@ -102,13 +117,19 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
     const auto renderedDistance = (m_eye - m_aim).length();
     const auto theme = m_theme.background(m_clock);
     m_fogNear = renderedDistance + lerp(5 - 4 * theme, -1, m_detail);
-    m_fogFar = renderedDistance + lerp(25 - 9 * theme, 12, m_detail);
+    m_fogFar = renderedDistance + lerp(25 - 9 * theme, 12, m_detail) + 9 * m_archiveOverview;
     m_projection = Matrix::perspective(m_fov, aspect, 5, 300);
     // 浏览构图
     const auto detailProgress = SceneMotion::smooth((m_detail - 0.25) / 0.55);
-    const auto archiveOffset = cinema || m_mode == "boot" ? 0.0 : 1 - detailProgress;
+    const auto archiveOffset =
+        cinema || m_mode == "boot" ? 0.0 : (1 - detailProgress) * (1 - m_archiveOverview);
     m_projection.values[8] += 0.16 * archiveOffset;
     m_projection.values[9] += 0.20 * archiveOffset;
+    if (m_archiveOverview > 0) {
+        // 底部播放栏占 96/1080 高度，将激活歌单的文字中心对齐到可见舞台正中。
+        constexpr double visibleCenterY = 492. / 1080.;
+        m_projection.values[9] += (2 * visibleCenterY - 1) * m_archiveOverview;
+    }
     m_aoProjection.values[8] = m_projection.values[8];
     m_aoProjection.values[9] = m_projection.values[9];
     m_view = Matrix::camera(m_eye, m_aim).inverse();
@@ -118,7 +139,32 @@ bool NativeScene::intersectsCard(const SceneMath::Frustum &frustum, Vector posit
     return frustum.intersects(position + Vector{-2.8, -0.3, -1.2}, position + Vector{2.8, 4.1, 1.2});
 }
 
-QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double trackZ) const {
+QPointF NativeScene::archiveColumnAxis() const {
+    const auto projection = m_projection * m_view;
+    const auto stageDirection = [&](Vector axis) {
+        const auto projected = projection.point(m_aim + axis) - projection.point(m_aim - axis);
+        return QPointF(projected.x * m_width, -projected.y * m_height);
+    };
+    const auto rack = stageDirection({0, 0, 1});
+    const auto across = stageDirection({1, 0, 0});
+    const double length = std::hypot(rack.x(), rack.y());
+    if (length < 1e-8) {
+        return {1, 0};
+    }
+    const QPointF axis(rack.y() / length, -rack.x() / length);
+    return QPointF::dotProduct(axis, across) < 0 ? -axis : axis;
+}
+
+double NativeScene::archiveColumnPitch() const {
+    const auto projected = m_projection * m_view;
+    const Vector halfPitch{2.6, ArchiveOverviewRackStep * m_archiveOverview / 2., 0};
+    const auto delta = projected.point(m_aim + halfPitch) - projected.point(m_aim - halfPitch);
+    const QPointF screenDelta(delta.x * m_width / 2., -delta.y * m_height / 2.);
+    return std::max(1., std::abs(QPointF::dotProduct(screenDelta, archiveColumnAxis())));
+}
+
+QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double trackZ,
+                                                   const QVector<int> &lanes) const {
     auto projection =
         Matrix::perspective(m_fov, m_width / m_height, 5, std::min(300.0, std::max(6.0, m_fogFar + 8)));
     projection.values[0] /= 1.18;
@@ -139,8 +185,9 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
         minimum = {std::min(minimum.x, point.x), std::min(minimum.y, point.y), std::min(minimum.z, point.z)};
         maximum = {std::max(maximum.x, point.x), std::max(maximum.y, point.y), std::max(maximum.z, point.z)};
     };
+    const double yExtent = 6.5 + ArchiveOverviewRacksPerSide * ArchiveOverviewRackStep * m_archiveOverview;
     for (const auto vertex : vertices) {
-        if (vertex.y >= -6.5 && vertex.y <= 6.5) {
+        if (vertex.y >= -yExtent && vertex.y <= yExtent) {
             include(vertex);
         }
     }
@@ -153,7 +200,7 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
         if (std::abs(dy) < 1e-9) {
             continue;
         }
-        for (const auto height : {-6.5, 6.5}) {
+        for (const auto height : {-yExtent, yExtent}) {
             const auto amount = (height - start.y) / dy;
             if (amount >= 0 && amount <= 1) {
                 include(start.lerp(end, amount));
@@ -169,10 +216,13 @@ QVector<NativeScene::Cell> NativeScene::visibleCells(double trackX, double track
     const auto minRow = int(std::floor((minimum.z - 0.6 - trackZ) / 0.62 + 15.5)) - 2;
     const auto maxRow = int(std::ceil((maximum.z + 0.6 - trackZ) / 0.62 + 15.5)) + 2;
     for (int lane = minLane; lane <= maxLane; ++lane) {
+        if (!lanes.isEmpty() && !lanes.contains(lane)) {
+            continue;
+        }
         for (int row = minRow; row <= maxRow; ++row) {
             const auto x = (lane - 2) * 5.2 - trackX;
             const auto z = (row - 15.5) * 0.62 + trackZ;
-            if (frustum.intersects({x - 2.8, -6.5, z - 1.2}, {x + 2.8, 6.5, z + 1.2})) {
+            if (frustum.intersects({x - 2.8, -yExtent, z - 1.2}, {x + 2.8, yExtent, z + 1.2})) {
                 result.append({lane, row});
             }
         }

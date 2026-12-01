@@ -136,6 +136,7 @@ class Engine : public QObject {
     Q_INVOKABLE void query(QString query);
     Q_INVOKABLE void key(QString key, bool command);
     Q_INVOKABLE void settingEditText(QString text);
+    Q_INVOKABLE void settingsSearch(QString text);
     Q_INVOKABLE void settingEditAccepted();
     Q_INVOKABLE void settingEditCancel();
     Q_INVOKABLE void pointer(QString type, double x, double y);
@@ -163,6 +164,9 @@ class Engine : public QObject {
      */
     const MusicTextures &musicTextures() const {
         return m_musicTextureSnapshot;
+    }
+    const QHash<QString, QColor> &archiveSpineColors() const {
+        return m_archiveSpineColors;
     }
     /// 探针/诊断用：0 表示准入延迟已关闭。
     int textureAdmissionDelayMs() const {
@@ -294,6 +298,86 @@ class Engine : public QObject {
   private:
     QQueue<QUrl> m_pluginImports;
     void startNextPluginImport();
+    bool archiveInputAvailable() const;
+    bool archiveInputHit(QPointF point) const;
+    bool routeArchivePointer(const QString &type, QPointF point);
+    bool routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase);
+    void advanceArchiveInput(qint64 now);
+    void releaseArchiveGesture();
+    void cancelArchiveInput();
+    void cancelArchiveSwipePlayback();
+    void queueArchiveSwipePlayback(int origin, qint64 target);
+    void submitArchiveSwipePlayback();
+    void syncArchiveOverview(const QVector<MusicLibrary::ArchiveColumn> &columns);
+    void previewArchiveOverview(double index, bool direct = false);
+    void selectArchiveOverviewPosition(int position);
+    void confirmArchiveOverview();
+    void updateArchiveGestureHint(qint64 now);
+    void syncArchiveScene();
+    void updateArchiveSpineCovers(const QJsonArray &tracks);
+    void loadArchiveSpineCovers();
+    void acceptArchiveSpineColor(const QString &url, QColor color);
+
+    struct ArchivePress {
+        QPointF origin;
+        qint64 started;
+        int position;
+        int track;
+        int target;
+        QPointF lastDragPoint = origin;
+        double overviewLane = 0;
+        bool moving = false;
+        bool horizontal = false;
+        bool enteredInOverview = false;
+    };
+    struct ArchiveOverview {
+        struct Column {
+            QString key;
+            int position;
+            bool operator==(const Column &) const = default;
+        };
+        QVector<Column> columns;
+        int basePosition = 0;
+        int period = 1;
+        int compactOrigin = 0;
+        bool playlists = true;
+        bool albums = true;
+        int selected = 0;
+
+        int wrapped(int index) const;
+        int lane(int index) const;
+        double indexForLane(double targetLane) const;
+        int position() const { return columns.isEmpty() ? -1 : columns.at(wrapped(selected)).position; }
+    };
+    std::optional<ArchivePress> m_archivePress;
+    std::optional<ArchiveOverview> m_archiveOverview;
+    struct ArchiveSwipePlayback {
+        std::weak_ptr<MusicDirectory> folder;
+        int origin;
+        qint64 target;
+        QString song;
+    };
+    std::optional<ArchiveSwipePlayback> m_archiveSwipePlayback;
+    QTimer m_archiveSwipeTimer;
+    bool m_archivePointerSequence = false;
+    bool m_archiveScene = false;
+    bool m_archiveDirty = true;
+    QTimer m_archiveSpineTimer;
+    QJsonArray m_archiveSpineTracks;
+    QStringList m_archiveSpineCovers;
+    QSet<QString> m_archiveSpineCacheLoads;
+    QSet<QString> m_archiveSpineCacheMisses;
+    QSet<QString> m_archiveSpineLoads;
+    QCache<QString, QColor> m_archiveSpineColorCache{512};
+    QHash<QString, QColor> m_archiveSpineColors;
+    int m_archiveSpineEpoch = -1;
+    quint64 m_archiveSpineGeneration = 0;
+    bool m_archiveSpineChanged = false;
+    QString m_archivePlayingKey;
+    qint64 m_archiveWheelEnd = -1;
+    int m_archiveWheelTrack = -1;
+    int m_archiveWheelColumn = -1;
+    double m_archiveWheelDistance = 0;
     bool compactLayout() const;
     bool compactSceneObscured() const;
     bool compactScenePaused() const;

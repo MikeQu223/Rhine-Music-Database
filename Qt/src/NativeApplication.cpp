@@ -74,22 +74,36 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
     });
     connect(&music, &MusicLibrary::invalidated, host, &Host::invalidate);
     connect(&music, &MusicLibrary::selectionRequested, this,
-            [scene](int index, QJsonObject navigation) { scene->select(index, navigation); });
-    connect(&music, &MusicLibrary::modeRequested, this, &NativeApplication::setSceneMode);
+            [this, scene](int index, QJsonObject navigation) {
+                if (!music.desktopArchiveViewing() || scene->mode() != "archive") {
+                    scene->select(index, navigation);
+                }
+            });
+    connect(&music, &MusicLibrary::modeRequested, this, [this](QString mode) {
+        // 启动阶段允许资料库预加载，切页仍由片头或用户的跳过动作决定。
+        if (!music.desktopArchiveEnabled() || m_scene->mode() != "boot") {
+            setSceneMode(std::move(mode));
+        }
+    });
     connect(&music, &MusicLibrary::navigationRequested, this,
-            [scene](QString axis, int direction) { scene->navigate(axis, direction); });
+            [this, scene](QString axis, int direction) {
+                if (!music.desktopArchiveViewing() || scene->mode() != "archive") {
+                    scene->navigate(axis, direction);
+                }
+            });
     connect(&music, &MusicLibrary::musicIdentityRequested, this,
             [scene](QString key) { scene->musicIdentity(key); });
     connect(&music, &MusicLibrary::musicClearRequested, this, [scene]() { scene->musicClear(); });
 }
 void NativeApplication::initialize() {
+    connect(&music, &MusicLibrary::archiveCollectionCacheCleared, this, &NativeApplication::saveSession,
+            Qt::UniqueConnection);
     m_scene->theme(hud.dark);
     m_scene->reduced(hud.reduced);
     const auto startupPreference = m_host->preference("startup-animation");
-    // 仅首次启动展示动画
+    // 播放服务先于界面启动，并会写入默认音量，不能用音量判断是否首次启动。
     const bool firstLaunch = startupPreference.isEmpty() && m_host->preference("theme").isEmpty() &&
-                             m_host->preference("provider").isEmpty() &&
-                             m_host->preference("volume").isEmpty();
+                             m_host->preference("provider").isEmpty();
     if (startupPreference.isEmpty()) {
         m_host->setPreference("startup-animation", "off");
     }
@@ -108,6 +122,15 @@ void NativeApplication::initialize() {
             restoreSessionState(QJsonDocument::fromJson(file.readAll()).object());
         }
     }
+#if !RHINE_MOBILE
+    music.setDesktopArchiveEnabled(true);
+    hud.trackListMode = false;
+    hud.lyricsMode = false;
+    if (!hud.modal.isEmpty()) {
+        hud.action("close-modal");
+    }
+    m_scene->setMode("archive");
+#endif
     // 会话先恢复浏览与播放状态，再决定是否展示初始化页，避免旧场景模式覆盖开关。
     if (firstLaunch || hud.startupAnimation) {
         hud.action("replay");
@@ -158,7 +181,9 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
     QElapsedTimer nacObserveClock;
     nacObserveClock.start();
 #endif
-    music.observe(frame["selected"].toInt());
+    if (!music.desktopArchiveViewing()) {
+        music.observe(frame["selected"].toInt());
+    }
     if (hud.tab != "overview" && music.wantsSongDetails && frame["mode"] == "detail") {
         music.sameAlbum();
     }

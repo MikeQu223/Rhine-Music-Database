@@ -304,10 +304,16 @@ bool MusicPlayer::enqueue(const QJsonObject &track, bool next) {
 
 /** 停止旧音源并推进代数，先完成元数据再交付播放；迟到的地址不能恢复旧曲目。 */
 void MusicPlayer::play(QJsonObject track, std::optional<QJsonArray> source, std::optional<int> queueIndex,
-                       bool preview, std::optional<QJsonObject> resume) {
+                       bool preview, std::optional<QJsonObject> resume,
+                       std::optional<CollectionSource> collection) {
     QJsonObject arguments{{"track", track}, {"preview", preview}};
     if (source) {
         arguments["source"] = *source;
+        if (collection) {
+            arguments["collection"] = QJsonObject{{"key", collection->key},
+                                                    {"ids", collection->ids},
+                                                    {"restart", collection->restart}};
+        }
     }
     if (queueIndex) {
         arguments["index"] = *queueIndex;
@@ -336,14 +342,18 @@ void MusicPlayer::play(QJsonObject track, std::optional<QJsonArray> source, std:
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     invalidateAppleTransition();
 #endif
-    if (source) {
-        queue.replace(*source);
+    if (source && collection) {
+        queue.selectCollectionTrack(collection->key, collection->ids, *source, track, collection->restart);
+    } else {
+        if (source) {
+            queue.replace(*source);
+        }
+        queue.selectTrack(track);
     }
-    queue.selectTrack(track);
     if (queueIndex) {
         queue.select(*queueIndex);
     }
-    if (source && mode == "shuffle") {
+    if (source && !collection && mode == "shuffle") {
         queue.shuffle();
     }
     const auto generation = ++m_generation;

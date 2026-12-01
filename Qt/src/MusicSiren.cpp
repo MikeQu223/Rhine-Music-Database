@@ -55,12 +55,16 @@ void MusicLibrary::loadSirenCatalog() {
         [this](MusicReply result) {
             sirenCatalogLoading = false;
             if (!result.ok()) {
+                const bool searchPending = m_pendingSirenSearch;
                 m_pendingSirenSearch = false;
                 m_sourceErrors[3] = result.error;
                 m_sourceErrors[4] = result.error;
                 hasMore[3] = true;
                 hasMore[4] = true;
                 status = QStringLiteral("塞壬唱片曲库读取失败：") + result.error;
+                if (searchPending) {
+                    m_searchStatus = status;
+                }
                 changed();
                 return;
             }
@@ -97,7 +101,7 @@ void MusicLibrary::searchSirenLocal(QString query, QString kind, int start, bool
     if (sirenSongs.isEmpty()) {
         m_pendingSirenSearch = true;
         searchLoading = false;
-        status = QStringLiteral("正在读取塞壬唱片曲库…");
+        setSearchStatus(QStringLiteral("正在读取塞壬唱片曲库…"));
         loadSirenCatalog();
         changed();
         return;
@@ -178,10 +182,10 @@ void MusicLibrary::searchSirenLocal(QString query, QString kind, int start, bool
     hasMore[0] = !page.isEmpty() && start + int(page.size()) < total;
     totals[0] = total;
     searchLoading = false;
-    status = page.isEmpty() ? (kind == "playlist" ? QStringLiteral("没有匹配的本地歌单")
-                                                  : QStringLiteral("没有匹配的音乐"))
-                            : QStringLiteral("找到 ") + QString::number(total) + QStringLiteral(" 条结果");
-    if (!more) {
+    setSearchStatus(!lists[0].isEmpty() ? QStringLiteral("找到 %1 条结果").arg(total)
+                    : kind == "playlist" ? QStringLiteral("没有匹配的本地歌单")
+                                         : QStringLiteral("没有匹配的音乐"));
+    if (!more && !desktopArchiveEnabled()) {
         showSource(0);
         emit modeRequested("archive");
         frame["mode"] = "archive";

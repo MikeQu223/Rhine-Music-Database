@@ -76,7 +76,7 @@ class PresentationShell : public QObject {
     void shutdown();
     void requestQuit();
 
-    bool start();
+    bool start(QSize initialSize);
 
     /// 启动后的收尾：返回给 main() 的退出码。渲染由事件循环里的定时器驱动。
     int run();

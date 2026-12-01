@@ -128,10 +128,11 @@ class ResponsiveHudLayout {
     QHash<QString, double> m_discoverHorizontalMaximum;
     QJsonArray m_discoverSwipeZones;
     QString m_discoverTabKey;
-    // 歌词排版缓存：文档或可用宽度变化时才重新换行。
+    // 歌词排版缓存：文档、注音、可用宽度或字号变化时重新换行。
     QJsonObject m_lyricDocument;
     QJsonArray m_lyricAnnotations;
     double m_lyricTextWidth = 0;
+    double m_lyricFontScale = 1.;
     bool m_lyricTranslationVisible = true;
     int m_lyricLastIndex = -1;
     int m_lyricLineUpdates = 0;

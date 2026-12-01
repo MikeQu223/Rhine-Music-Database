@@ -15,6 +15,12 @@ struct SceneDrawData {
     QVector<quint32> ids;
 };
 using SceneDrawBuffers = QHash<int, SceneDrawData>;
+inline constexpr int ArchiveSpineDrawId = 202;
+inline constexpr int ArchiveSpineMesh = -8;
+inline constexpr int ArchiveHudDrawId = 203;
+inline constexpr int ArchiveHudMesh = -9;
+inline constexpr int ArchiveIndexDrawId = 204;
+inline constexpr int ArchiveIndexMesh = -10;
 
 /**
  * 被聚焦的主体：详情页与查看封面页只有焦点唱片用玻璃壳与主光。

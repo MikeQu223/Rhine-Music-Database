@@ -51,6 +51,9 @@ class PlaybackQueue : public QObject {
 
     /// 按 ID 顺序补全缺失元数据后发布；ids 为空时直接使用 known。
     void load(const QJsonArray &ids, const QJsonArray &known);
+    /// 重选同一来源的曲目时沿用现有队列、排序与补全进度。
+    void selectCollectionTrack(const QString &key, const QJsonArray &ids, const QJsonArray &known,
+                               const QJsonObject &track, bool replace = false);
     /// 恢复会话；只有完整曲目会立即进入队列，占位 ID 在后台补全。
     void restore(const QJsonArray &saved, int savedIndex, bool hydrate);
 
@@ -61,6 +64,8 @@ class PlaybackQueue : public QObject {
 
   private:
     void cancelLoad();
+    void loadTracks(const QJsonArray &ids, const QJsonArray &known);
+    bool sameRequestScope() const;
     void publish(const QJsonArray &values, const QString &selectedKey);
     void publishResolved();
     void fetchNext();
@@ -74,6 +79,10 @@ class PlaybackQueue : public QObject {
     QJsonArray m_missing;
     QHash<QString, QJsonObject> m_resolved;
     QString m_provider;
+    QString m_requestProvider;
+    int m_requestEpoch = 0;
+    QString m_collectionKey;
+    QJsonArray m_collectionOrder;
     QString m_selectedKey;
     int m_index = -1;
     quint64 m_generation = 0;

@@ -37,11 +37,13 @@ struct ArchiveField {
     double shoulder = 12;
     double laneFocus = 2;
     double idleGain = 0;
+    double breathingScale = 1;
+    double breathingTime = -1;
     double time = 0;
     double pulseGain = 1;
     bool selectionWave = true;
     QVector<FieldPulse> pulses;
-    double sample(double row, double lane) const;
+    double sample(double row, double lane, double overview = 0.) const;
 };
 
 class ThemeWave {

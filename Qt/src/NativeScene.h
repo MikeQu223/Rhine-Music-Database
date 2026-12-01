@@ -7,6 +7,8 @@
 #include "SceneMotion.h"
 #include "SceneTypes.h"
 #include <QHash>
+#include <QJsonArray>
+#include <QPoint>
 #include <QJsonObject>
 #include <QPointF>
 #include <array>
@@ -45,6 +47,23 @@ class NativeScene {
     void energyIdle(bool value);
     void musicIdentity(QString key);
     void musicClear();
+    void setArchiveColumns(QJsonArray columns, int position, int track);
+    void clearArchiveColumns();
+    void setArchiveOverviewPositions(std::optional<QSet<int>> positions, int anchorIndex = 0);
+    void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0,
+                           bool directLane = false);
+    void setArchiveCommitOffset(double laneOffset, double rowOffset);
+    double archiveLaneCameraOffset() const;
+    bool hasArchiveColumns() const {
+        return m_archiveEnabled;
+    }
+    bool hasArchiveTracks() const { return m_archiveHasTracks; }
+    QPointF archiveColumnAxis() const;
+    double archiveColumnPitch() const;
+    std::optional<QPoint> archivePick(double x, double y);
+    struct ArchiveIndexTarget { int position; int laneOffset; };
+    std::optional<ArchiveIndexTarget> archiveIndexPick(double x, double y) const;
+    void setArchiveIndexHover(std::optional<QPointF> point);
     void pointer(QString type, double x, double y, double delta = 0);
     std::optional<SceneMotion::Cell> pick(double x, double y);
     void openViewer();
@@ -114,6 +133,77 @@ class NativeScene {
     NativeCards m_cards;
     NativePicking m_picking;
     std::unique_ptr<NativeViewer> m_viewer;
+    struct ArchiveColumn {
+        QJsonObject metadata;
+        QJsonArray songs;
+        int selected = 0;
+        int firstRow = 12;
+        bool operator==(const ArchiveColumn &other) const = default;
+    };
+    QHash<int, ArchiveColumn> m_archiveColumns;
+    QVector<int> m_archiveLaneOrder;
+    std::optional<QSet<int>> m_archiveOverviewPositions;
+    int m_archiveFilterAnchor = 0;
+    int displayArchiveLane(int lane) const;
+    bool archiveActorInSlot(int lane) const;
+    void rebuildArchiveLaneOrder();
+    QHash<int, double> m_archiveRackDropStarts;
+    QHash<int, double> m_archiveRackOffsets;
+    double m_archiveNextRackDrop = 0;
+    bool m_archiveRacksDropping = false;
+    QHash<int, double> m_archiveLift;
+    QHash<QString, SceneMotion::Spring> m_archivePreviewLifts;
+    SceneMotion::Spring m_overviewLightLane{2, 0};
+    SceneMotion::Spring m_overviewLightY{0, 0};
+    Vector m_overviewLightPosition;
+    double m_overviewSelectedEmission = 1.;
+    double m_breathingPhase = 0.;
+    bool m_overviewLightInitialized = false;
+    Cell m_archiveCell{2, 12};
+    Cell m_archivePreviewCell{2, 12};
+    int m_archiveFirstLane = 2;
+    int m_archiveLanePeriod = 1;
+    struct ArchiveIndexHit {
+        Matrix model;
+        Matrix inverseModel;
+        int lane = 0;
+        int position = 0;
+        double minU = -0.54;
+        double maxU = 0.54;
+        double minV = -0.58;
+        double maxV = 0.58;
+    };
+    QVector<ArchiveIndexHit> m_archiveIndexHits;
+    std::optional<int> m_archiveIndexHover;
+    std::optional<QPointF> m_archiveCommitOffset;
+    static constexpr int ArchiveOverviewRacksPerSide = 4;
+    static constexpr double ArchiveOverviewRackStep = 0.8;
+    static constexpr double ArchiveOverviewRailShiftZ = 7.4;
+    double m_archiveLaneOffset = 0;
+    double m_archiveRowOffset = 0;
+    double m_archiveOverview = 0;
+    bool m_archiveLaneDirect = false;
+    bool m_archiveEnabled = false;
+    bool m_archiveHasTracks = false;
+    bool m_archiveOverviewTarget = false;
+    bool m_archiveInitialized = false;
+    QString m_lastMusicIdentity;
+    bool archiveLayout() const {
+        return m_archiveEnabled && m_archiveHasTracks && m_mode != "boot";
+    }
+    bool decorativeArchive() const {
+        return m_archiveEnabled && !m_archiveHasTracks && m_mode == "archive";
+    }
+    int canonicalArchiveLane(int lane) const;
+    int nearestArchiveLane(double lane) const;
+    QVector<int> archiveOverviewLanes(int racksPerSide, std::optional<int> centerLane = std::nullopt) const;
+    void updateArchiveRackDrops(const QVector<int> &lanes, double time);
+    int archiveTrackIndex(Cell cell) const;
+    Cell archiveStableCell(Cell cell) const;
+    void rebaseArchive();
+    QJsonObject archiveSong(Cell cell, bool sourceLane = false) const;
+    void selectCell(Cell cell);
+    void emitArchiveMetadata(const QVector<int> &overviewLanes, const QList<const Actor *> &visibleActors);
     std::array<QVector<int>, 5> m_columns;
     std::array<int, 5> m_memories{};
     Actor m_actor;
@@ -206,7 +296,8 @@ class NativeScene {
     void pulse(Cell cell);
     double field(double row, double lane) const;
     double hoverLift(Cell cell) const;
-    QVector<Cell> visibleCells(double trackX, double trackZ) const;
+    double archivePreviewLift(Cell cell) const;
+    QVector<Cell> visibleCells(double trackX, double trackZ, const QVector<int> &lanes) const;
     bool intersectsCard(const SceneMath::Frustum &frustum, Vector position) const;
     static QJsonObject read(QString path);
 };

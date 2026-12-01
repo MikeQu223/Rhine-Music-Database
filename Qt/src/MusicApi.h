@@ -19,6 +19,7 @@ class MusicApi : public QObject {
     using Valid = std::function<bool()>;
     explicit MusicApi(Host *host, QObject *parent = nullptr);
     QString provider;
+    int accountEpoch() const { return m_host->epoch; }
     void call(QString operation, QJsonArray arguments, Reply callback, Valid valid = [] { return true; },
               bool bypassCache = false);
     static QString providerName(const QString &provider);

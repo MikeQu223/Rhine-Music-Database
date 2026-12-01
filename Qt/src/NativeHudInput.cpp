@@ -12,6 +12,19 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
     if (frame.isEmpty() || !std::isfinite(delta)) {
         return;
     }
+    if (desktopSettingsOpen()) {
+        const auto viewport = desktopSettingsViewport();
+        if (!closing && viewport.contains(x, y)) {
+            cancelSettingEdit();
+            const int step = steps.value_or(delta < 0 ? 1 : -1);
+            if (delta != 0 || step != 0 || distance.value_or(0.) != 0.) {
+                settingsScroll =
+                    HudScroll::applyWheel(settingsScroll, settingsContentBottom - SettingsViewportTop,
+                                          viewport.height(), distance, step, 66.);
+            }
+        }
+        return;
+    }
     if (m_responsive.compact()) {
         if (lyricsMode && modal.isEmpty() &&
             (delta != 0 || steps.value_or(0) != 0 || distance.value_or(0.) != 0)) {
@@ -44,7 +57,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
                 auto &music = *m_music;
                 if (modal == "search" && isPlaylistSearchScoped()) {
                     ensurePlaylistSearchLoaded();
-                } else if (modal == "search" && query.trimmed() == music.keyword && !music.sourceLoading() &&
+                } else if (modal == "search" && query.trimmed() == music.keyword && !music.searchLoading &&
                            music.hasMore[0]) {
                     music.loadMoreSource(0);
                 } else if (modal == "saved" && !music.sourceLoading() && music.hasMore[musicCollection]) {
@@ -165,7 +178,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
                                       ResultListBottom - ResultListTop, distance, step, ResultRowHeight);
             // 接近已载入内容末尾时预取下一页；加载标志会阻止连续请求。
             if (movement > 0 && searchScroll >= searchScrollMaximum() - 160 &&
-                query.trimmed() == music.keyword && !music.sourceLoading() && music.hasMore[0]) {
+                query.trimmed() == music.keyword && !music.searchLoading && music.hasMore[0]) {
                 music.loadMoreSource(0);
             }
             return;
@@ -266,8 +279,12 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         return;
     }
     if (frame["mode"] == "archive") {
-        if (step != 0) {
-            music.next(step);
+        if (step != 0 && (!music.desktopArchiveViewing() || m_responsive.compact())) {
+            if (music.desktopArchiveViewing()) {
+                music.archiveMoveTrack(step, false);
+            } else {
+                music.next(step);
+            }
         }
     } else if (delta != 0) {
         m_scene.pointer("wheel", x, y, -delta * 8);

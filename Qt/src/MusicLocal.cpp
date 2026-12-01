@@ -52,7 +52,8 @@ void MusicLibrary::refreshLocal() {
                 player.remove(index);
             }
         }
-        if (directory && directory->item["key"] != "playback:queue") {
+        if (directory && directory->item["key"] != "playback:queue" &&
+            !(desktopArchiveViewing() && directory->item["virtual"].toBool())) {
             directory->updateSongs(local->tracks(directory->item), directory->sortField);
             directory->ids = {};
             for (const auto &entry : directory->songs) {
@@ -90,8 +91,10 @@ void MusicLibrary::searchLocal(QString text, QString kind) {
     hasMore[0] = false;
     offsets[0] = 0;
     rowMemory[0] = 0;
-    showSource(0);
-    status = QStringLiteral("本地检索：%1 条结果").arg(totals[0]);
-    emit modeRequested("archive");
+    if (!desktopArchiveEnabled()) {
+        showSource(0);
+        emit modeRequested("archive");
+    }
+    setSearchStatus(QStringLiteral("本地检索：%1 条结果").arg(totals[0]));
     changed();
 }

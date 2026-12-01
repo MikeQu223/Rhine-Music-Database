@@ -380,7 +380,7 @@ void Display::sync(const QJsonObject &document) {
 }
 
 Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotation, double width,
-              bool compact, bool showTranslation) {
+              bool compact, bool showTranslation, double fontScale) {
     constexpr Style Desktop{34, 47, 16, 21, 19, 26, 23, 30, 32};
     constexpr Style Compact{22, 30, 11, 15, 12, 18, 15, 20, 22};
     const auto &style = compact ? Compact : Desktop;
@@ -396,14 +396,16 @@ Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotat
             return;
         }
         const auto weight = role == Role::Romaji ? "regular" : "bold";
-        for (const auto &wrapped : glyphs.wrap(value, width, size, weight)) {
-            row.runs.append({wrapped, 0, row.height, size, role});
-            row.height += step * scale;
+        const double fontSize = size * fontScale;
+        for (const auto &wrapped : glyphs.wrap(value, width, fontSize, weight)) {
+            row.runs.append({wrapped, 0, row.height, fontSize, role});
+            row.height += step * scale * fontScale;
         }
     };
     const auto rubyRows = layoutRubyRows(
         text, annotation.toArray(), width,
-        {style.baseSize, style.baseStep * scale, style.rubySize, style.rubyStep * scale, "bold"},
+        {style.baseSize * fontScale, style.baseStep * scale * fontScale, style.rubySize * fontScale,
+         style.rubyStep * scale * fontScale, "bold"},
         [&glyphs](const QString &value, double size, const QString &weight) {
             return glyphs.width(value, size, weight);
         });

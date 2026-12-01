@@ -1,13 +1,16 @@
 #include "PlaybackQueue.h"
-#include <QCoreApplication>
+#include "AppStorage.h"
+#include "MusicApi.h"
+#include <QElapsedTimer>
+#include <QGuiApplication>
 #include <QDebug>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
+#include <QTemporaryDir>
+#include <QThread>
 
-/**
- * 播放队列核心行为回归。
- * 只覆盖顺序、选中、入队、移除、切歌索引和会话顺序；元数据补全的边界场景不进入常驻测试。
- */
+/** 播放队列核心行为及离线异步补全回归。 */
 namespace {
 QJsonObject song(const QString &id) {
     return QJsonObject{{"kind", "song"}, {"provider", "alpha"}, {"id", id}, {"title", "测试 " + id}};
@@ -15,7 +18,10 @@ QJsonObject song(const QString &id) {
 } // namespace
 
 int main(int argc, char **argv) {
-    QCoreApplication application(argc, argv);
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
+    QGuiApplication application(argc, argv);
     int testCount = 0;
     bool passed = true;
     const auto check = [&](bool value, const char *name) {
@@ -121,6 +127,98 @@ int main(int argc, char **argv) {
     queue.restore(QJsonArray{song("1"), song("2")}, 1, false);
     check(queue.size() == 2 && queue.index() == 1 && queue.at(1)["id"] == "2",
           "restore keeps complete tracks and the saved index");
+
+    QTemporaryDir directory;
+    check(directory.isValid() && AppStorage::initializePortable(directory.path()).isEmpty(),
+          "isolated queue fixture can create storage");
+    if (!passed) {
+        return 1;
+    }
+    Host host(directory.path(), true);
+    MusicApi api(&host);
+    api.provider = "alpha";
+    PlaybackQueue hydrated(&api);
+    QVector<QJsonArray> batches;
+    QSet<QString> requested;
+    bool repeatedId = false;
+    bool refuse = false;
+    host.fixture = [&](const QString &route, const QJsonObject &parameters) {
+        if (!route.endsWith("/songs")) {
+            return QJsonObject{};
+        }
+        const auto ids = parameters["args"].toArray().first().toArray();
+        batches.append(ids);
+        if (refuse) {
+            return QJsonObject{{"body", QJsonObject{{"code", 500}}}};
+        }
+        QJsonArray result;
+        for (const auto &id : ids) {
+            repeatedId |= requested.contains(id.toString());
+            requested.insert(id.toString());
+            auto value = song(id.toString());
+            value["title"] = QString::number(batches.size());
+            result.append(value);
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", result}}}};
+    };
+    const auto waitFor = [](const auto &ready) {
+        QElapsedTimer clock;
+        clock.start();
+        while (!ready() && clock.elapsed() < 1500) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return ready();
+    };
+    QJsonArray ids;
+    for (int index = 1; index <= 205; ++index) {
+        ids.append(QString::number(index));
+    }
+    const QJsonArray known{song("1"), song("2")};
+    hydrated.selectCollectionTrack("collection-a", ids, known, song("1"), true);
+    hydrated.selectCollectionTrack("collection-a", ids, known, song("2"));
+    // 目录先补出原本排在第二批的曲目时，正在加载的队列也能立即选择它。
+    hydrated.selectCollectionTrack("collection-a", ids, known, song("150"));
+    check(hydrated.isLoading() && hydrated.current()["id"] == "150",
+          "selection can change while one collection is loading");
+    check(waitFor([&] { return !hydrated.isLoading(); }) && !repeatedId && batches.size() == 3 &&
+              batches[0].size() == 100 && batches[1].size() == 100 && batches[2].size() == 2 &&
+              !requested.contains("150") && hydrated.size() == 205 && hydrated.index() == 149,
+          "rapid selection reuses all three batches and retains the latest logical track");
+    hydrated.enqueue(song("play-next"), true);
+    hydrated.selectCollectionTrack("collection-a", ids, known, song("2"));
+    check(!hydrated.isLoading() && batches.size() == 3 && hydrated.size() == 206 &&
+              hydrated.indexOfId("play-next") == 150 && hydrated.index() == 1,
+          "completed collection keeps hydrated tracks and manual ordering");
+    hydrated.setShuffle(true);
+    const auto arrangement = hydrated.items();
+    hydrated.selectCollectionTrack("collection-a", ids, known, song("1"));
+    check(hydrated.items() == arrangement && hydrated.current()["id"] == "1",
+          "same collection track switch does not reshuffle");
+    hydrated.setShuffle(false);
+
+    hydrated.selectCollectionTrack("collection-b", {"1", "206"}, known, song("1"));
+    host.bumpEpoch();
+    hydrated.selectCollectionTrack("collection-b", {"1", "206"}, known, song("1"));
+    check(waitFor([&] { return !hydrated.isLoading(); }) && batches.size() == 5 &&
+              hydrated.at(1)["id"] == "206" && hydrated.at(1)["title"] == "5",
+          "changed account discards old metadata even with the same collection and order");
+    hydrated.selectCollectionTrack("collection-b", {"206", "1"}, known, song("206"));
+    check(waitFor([&] { return !hydrated.isLoading(); }) && hydrated.index() == 0 &&
+              hydrated.at(0)["id"] == "206" && hydrated.at(1)["id"] == "1",
+          "a changed list order opens a fresh collection queue");
+
+    refuse = true;
+    hydrated.selectCollectionTrack("failing-collection", {"1", "2", "207"}, known, song("1"));
+    const bool failed = waitFor([&] { return !hydrated.isLoading(); });
+    const auto requestsAfterError = batches.size();
+    hydrated.selectCollectionTrack("failing-collection", {"1", "2", "207"}, known, song("2"));
+    check(failed && !hydrated.isLoading() && batches.size() == requestsAfterError &&
+              hydrated.current()["id"] == "2",
+          "a deferred failure does not retry on track switches within the same collection");
+    hydrated.selectCollectionTrack("failing-collection", {"1", "2", "207"}, known, song("2"), true);
+    check(hydrated.isLoading(), "explicit play all can restart incomplete collection hydration");
+    (void)waitFor([&] { return !hydrated.isLoading(); });
 
     qInfo() << "Playback queue core tests:" << testCount << (passed ? "passed" : "FAILED");
     return passed ? 0 : 1;

@@ -23,7 +23,7 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     m_clock = time;
     const auto elapsed = m_freeze.value_or(time - m_bootStart);
     if (m_mode == "boot" && elapsed >= 35) {
-        setMode("detail");
+        setMode(m_archiveEnabled ? "archive" : "detail");
     }
     std::optional<Cinema> cinema;
     if (m_mode == "boot") {
@@ -40,6 +40,17 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     const auto simulation = m_profileFrames ? clock.nsecsElapsed() : 0;
     emitFrame(elapsed);
     if (m_viewer->isOpen()) {
+        frame.remove("archiveSpines");
+        frame.remove("archiveSpineReducedMotion");
+        frame.remove("archiveHudLabels");
+        frame.remove("archiveIndexItems");
+        drawBuffers.remove(ArchiveHudDrawId);
+        drawBuffers.remove(ArchiveIndexDrawId);
+        frame.remove("archiveOverview");
+        frame.remove("lightEmitter");
+        frame.remove("selectedEmission");
+        drawBuffers.remove(ArchiveSpineDrawId);
+        m_archiveIndexHits.clear();
         frame = m_viewer->frame(frame, m_appearance, drawBuffers);
     }
     if (m_profileFrames) {
@@ -54,7 +65,19 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     // 把「详情淡入未收敛」也算作场景有变化，让所有依赖 scene.changed() 的判据
     // （reuse / workPending / m_sceneSleeping）自动保持工作，不另设定时器。
     const bool detailFading = m_mode == "detail" && frame.value("detail").toDouble() < 0.99;
-    m_changed = detailFading;
+    const double targetColumnX = cellPosition(m_actor.cell).x + m_archiveLaneOffset * 5.2;
+    const double targetRailZ =
+        -2.17 - cellPosition(m_actor.cell).z - m_archiveRowOffset * 0.62 -
+        ArchiveOverviewRailShiftZ * m_archiveOverview;
+    const bool archiveColumnMoving =
+        std::abs(m_columnCamera.value - targetColumnX) > 0.002 || std::abs(m_columnCamera.velocity) > 0.002 ||
+        std::abs(m_rail.value - targetRailZ) > 0.002 || std::abs(m_rail.velocity) > 0.002;
+    const bool archiveMoving =
+        archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
+        (m_archiveOverviewTarget || std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
+         m_archiveRacksDropping || !m_archivePreviewLifts.isEmpty() || archiveColumnMoving ||
+         time - m_lastInteraction < 1.0);
+    m_changed = detailFading || archiveMoving;
     return frame;
 }
 
@@ -64,6 +87,9 @@ void NativeScene::emitFrame(double time) {
     const auto theme = m_theme.background(m_clock);
     QJsonArray draws;
     auto floor = m_appearance.floor(theme);
+    if (archiveLayout() && m_archiveOverview > 0.002) {
+        floor["archiveOverview"] = m_archiveOverview;
+    }
     // 地板矩阵与其他模型一样使用原生字节，诊断 JSON 不参与正式提交。
     drawBuffers[1] = {Matrix::compose({0, -4.63, 0}, {-3.14159265358979323846 / 2, 0, 0}).bytes(), {}};
     floor["matrices"] = QJsonArray{};
@@ -123,13 +149,19 @@ void NativeScene::emitFrame(double time) {
              {"boot", m_boot.sample(time)},
              {"focus", m_focus},
              {"aperture", m_aperture}};
+
     QJsonArray actors;
     QByteArray actorBytes;
+    const bool drawArchiveSpines = archiveLayout() || decorativeArchive();
+    QList<const Actor *> spineActors;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
     int culled = 0;
     int shadowOnly = 0;
     const auto add = [&](const Actor &actor, bool selected) {
+        if (!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(actor.cell.lane)) {
+            return;
+        }
         const auto matrix = Matrix::compose(actor.position, actor.rotation);
         bool shadow = false;
         if (!selected && m_drawCulling) {
@@ -157,13 +189,18 @@ void NativeScene::emitFrame(double time) {
                                                                         : QJsonValue(actor.musicKey)},
                                   {"selected", selected},
                                   {"shadowOnly", shadow}});
+        if (drawArchiveSpines && !shadow) {
+            spineActors.append(&actor);
+        }
         for (const auto &part : m_appearance.actorTemplate) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    add(m_actor, true);
+    if (!archiveLayout() || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty())) {
+        add(m_actor, true);
+    }
     for (const auto &actor : m_returning) {
-        add(actor, false);
+        if (archiveActorInSlot(actor.cell.lane)) { add(actor, false); }
     }
     frame["culledCards"] = culled;
     frame["shadowCards"] = shadowOnly;
@@ -185,6 +222,15 @@ void NativeScene::emitFrame(double time) {
         const auto rounded = [](double value) { return std::floor(value * 10000 + 0.5) / 10000; };
         return QJsonArray{rounded(value.x), rounded(value.y), rounded(value.z)};
     };
+    if (archiveLayout()) {
+        // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
+        const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
+        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors);
+    } else if (drawArchiveSpines) {
+        emitArchiveMetadata({}, spineActors);
+    } else {
+        m_archiveIndexHits.clear();
+    }
     const auto cell = [](Cell value) { return QJsonObject{{"lane", value.lane}, {"row", value.row}}; };
     QJsonArray pulses;
     for (const auto &pulse : m_pulses) {
@@ -208,7 +254,7 @@ void NativeScene::emitFrame(double time) {
                     {"labelBottomLeft", project({-1.855, 2.81, 0.255})},
                     {"modelPosition", round(m_actor.position)},
                     {"cameraPosition", round(m_eye)},
-                    {"selectedCell", cell(m_actor.cell)},
+                    {"selectedCell", cell(archiveStableCell(m_actor.cell))},
                     {"selectedSlot", fileLocation(m_selected).lane * 32 + fileLocation(m_selected).row},
                     {"archiveCount", m_drawnCells.size()},
                     {"archiveCandidates", m_cells.size()},
@@ -217,4 +263,237 @@ void NativeScene::emitFrame(double time) {
                     {"clearance", m_clearance},
                     {"coordinateOrigin", cell(m_origin)},
                     {"holdingArchive", m_holding}};
+}
+void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
+                                      const QList<const Actor *> &visibleActors) {
+    QJsonArray titles;
+    SceneDrawData spineBuffer;
+    spineBuffer.matrices.reserve((m_drawnCells.size() + visibleActors.size()) * 64);
+    spineBuffer.ids.reserve(m_drawnCells.size() + visibleActors.size());
+    QHash<int, Matrix> rackTransforms;
+    const bool hasTracks = archiveLayout();
+    const int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
+    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine) {
+        // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
+        if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
+            rackTransforms.insert(cell.lane, matrix);
+        }
+        if (!drawSpine) {
+            return;
+        }
+        const auto song = hasTracks ? archiveSong(cell) : QJsonObject();
+        const auto title = song["title"].toString();
+        // 歌曲元数据只决定是否有文字。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
+        if (!title.isEmpty() && (identity.isEmpty() || song["key"].toString() == identity)) {
+            titles.append(QJsonObject{{"key", song["key"]},
+                                      {"title", title},
+                                      {"cover", song["cover"]},
+                                      {"priority", std::abs(cell.lane - priorityLane) <= 1}});
+        } else {
+            titles.append(QJsonValue::Null);
+        }
+        spineBuffer.matrices.append(matrix.bytes());
+        const auto stableCell = archiveStableCell(cell);
+        spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
+    };
+    for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
+        append(m_drawnCells[i], m_drawnMatrices[i], {}, true);
+    }
+    const auto appendActor = [&](const Actor &actor) {
+        if (archiveActorInSlot(actor.cell.lane) &&
+            (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
+            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey,
+                   visibleActors.contains(&actor));
+        }
+    };
+    for (const auto &actor : m_returning) {
+        appendActor(actor);
+    }
+    appendActor(m_actor);
+    if (!titles.isEmpty()) {
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveSpineDrawId},
+                                 {"mesh", ArchiveSpineMesh},
+                                 {"name", "CD_Spine"},
+                                 {"count", titles.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", 1},
+                                 {"order", 8}});
+        frame["draws"] = draws;
+        frame["archiveSpines"] = titles;
+        frame["archiveSpineReducedMotion"] = m_reduced;
+        drawBuffers.insert(ArchiveSpineDrawId, std::move(spineBuffer));
+    }
+    if (!hasTracks) {
+        m_archiveIndexHits.clear();
+        return;
+    }
+    // 标识沿唱片顶面展开，贴近架位下沿（-X 唱片脊一侧）对齐，并沿 +Z 留足全名展开空间。
+    // 3D 架位整体沿 -Z 左移后，文字层按等量反向补偿，使文字屏幕位置不变、取出的唱片位于文字左方。
+    constexpr double height = 2.9;
+    constexpr double width = height * (2048. / 192.);
+    constexpr double bottomAlignX = -1.85;
+    const double anchorLeftZ = -5.8 + ArchiveOverviewRailShiftZ * m_archiveOverview;
+    const auto top = m_appearance.boundsTopCenter;
+    const Matrix local{{0, 0, width, 0, height, 0, 0, 0, 0, 1, 0, 0,
+                        top.x + bottomAlignX, top.y + .92, top.z + anchorLeftZ + width / 2., 1}};
+    // 三维索引标尺位于取出唱片左侧（-Z），始终沿统一水平基准面保持笔直，并向两端延伸到视口范围之外。
+    constexpr double indexWidth = 3.6;
+    constexpr double indexHeight = 2.2;
+    constexpr double indexLocalCenterZ = -3.27;
+    constexpr double indexRailU = 0.14 - 0.5;
+    const double overviewBaseline = SceneMotion::cinematicField(12, 2, 26.56);
+    const double railY = -4.6 + overviewBaseline + 0.28 + top.y + 0.92;
+    const double rackBaseZ = rackTransforms.isEmpty() ? (-2.17 - ArchiveOverviewRailShiftZ * m_archiveOverview)
+                                                      : rackTransforms.constBegin()->values[14];
+    const double badgeCenterZ = rackBaseZ + top.z + indexLocalCenterZ;
+    const double railZ = badgeCenterZ + indexRailU * indexWidth;
+    const double trackX = m_columnCamera.value;
+    const double cameraLane = trackX / 5.2 + 2.0;
+    const auto edgeFade = [&](int lane) {
+        const double dist = std::abs(double(lane) - cameraLane);
+        // 视野主体（±2.35 排）保持完全清晰，向外（2.35 -> 3.50 排）按平滑曲线淡出至 0，
+        // 跨过 7 排窗口边界时严格连续归零，3D 歌单文字与编号同步淡入淡出。
+        const double t = std::clamp((dist - 2.35) / (3.50 - 2.35), 0., 1.);
+        return float(1. - t * t * (3. - 2. * t));
+    };
+    const double overviewFade = SceneMotion::smooth((m_archiveOverview - 0.06) / 0.84);
+    const SceneMath::Frustum frustum(m_projection * m_view);
+    const double radius = std::hypot(width, height) / 2.;
+    const int focusLane = m_archivePreviewCell.lane;
+    QJsonArray labels;
+    SceneDrawData labelBuffer;
+    struct IndexBadge {
+        int lane = 0;
+        int stableLane = 0;
+        int position = 0;
+        Matrix model;
+        float fade = 1.f;
+        float selection = 0.f;
+    };
+    QVector<IndexBadge> badges;
+    m_archiveIndexHits.clear();
+    for (const int lane : overviewLanes) {
+        const int logicalLane = displayArchiveLane(lane);
+        const auto rack = rackTransforms.constFind(lane);
+        const auto column = m_archiveColumns.constFind(logicalLane);
+        if (rack == rackTransforms.cend() || column == m_archiveColumns.cend()) {
+            continue;
+        }
+        const auto model = *rack * local;
+        if (!frustum.intersectsSphere(model.point({}), radius)) {
+            continue;
+        }
+        const int stableLane = archiveStableCell({lane, m_archivePreviewCell.row}).lane;
+        const int position = 2 - logicalLane;
+        const float fade = edgeFade(lane);
+        auto label = column->metadata;
+        label["position"] = position;
+        label["selected"] = lane == focusLane;
+        labels.append(label);
+        labelBuffer.matrices.append(model.bytes());
+        labelBuffer.themes.append(reinterpret_cast<const char *>(&fade), sizeof(fade));
+        labelBuffer.ids.append(quint32(stableLane));
+
+        const double badgeX = (lane - 2) * 5.2 - trackX + top.x + bottomAlignX;
+        const Matrix indexModel{{0., 0., indexWidth, 0., indexHeight, 0., 0., 0., 0., 1., 0., 0.,
+                                 badgeX, railY, badgeCenterZ, 1.}};
+        const bool selected = lane == focusLane;
+        const bool hovered = !selected && m_archiveIndexHover && *m_archiveIndexHover == lane;
+        const float selWeight = selected ? 1.f : (hovered ? 0.45f : 0.f);
+        badges.append({lane, stableLane, position, indexModel, fade, selWeight});
+        if (fade > 0.05f) {
+            m_archiveIndexHits.append({indexModel, indexModel.inverse(), lane, position, -0.54, 0.54, -0.58, 0.58});
+            // 同步注册 3D 歌单文字本身的三维射线命中区，支持直接点击歌单名切换或确认。
+            const QString titleText = column->metadata["title"].toString().simplified();
+            double logicalAdvance = 64.;
+            for (const QChar ch : titleText) {
+                logicalAdvance += ch.unicode() > 0x7f ? 92. : 54.;
+            }
+            constexpr double labelLogicalWidth = 256. * (2048. / 192.);
+            const double spanFraction = std::clamp(std::max(440., logicalAdvance) / labelLogicalWidth, 0.16, 1.0);
+            m_archiveIndexHits.append(
+                {model, model.inverse(), lane, position, -0.52, -0.5 + spanFraction, -0.52, 0.52});
+        }
+    }
+    if (!badges.isEmpty()) {
+        std::sort(badges.begin(), badges.end(),
+                  [](const IndexBadge &a, const IndexBadge &b) { return a.lane < b.lane; });
+        QJsonArray indexItems;
+        SceneDrawData indexBuffer;
+        const auto appendTheme = [&](float value) {
+            indexBuffer.themes.append(reinterpret_cast<const char *>(&value), sizeof(value));
+        };
+        // 先提交贯穿整个显示范围且延伸到视口外的笔直粗轨道段，再提交各行标牌，保证节点与准星精确压在直线上。
+        constexpr double ribbonWidth = 0.90;
+        constexpr int railHalfSpanLanes = 12;
+        for (int segLane = focusLane - railHalfSpanLanes; segLane < focusLane + railHalfSpanLanes; ++segLane) {
+            const double fromX = (segLane - 2) * 5.2 - trackX + top.x + bottomAlignX;
+            const double toX = (segLane + 1 - 2) * 5.2 - trackX + top.x + bottomAlignX;
+            const double centerX = (fromX + toX) * 0.5;
+            const Matrix segment{{0., 0., ribbonWidth, 0., toX - fromX, 0., 0., 0.,
+                                  0., 1., 0., 0., centerX, railY, railZ, 1.}};
+            const int segStableLane = archiveStableCell({segLane, m_archivePreviewCell.row}).lane;
+            indexBuffer.matrices.append(segment.bytes());
+            appendTheme(1.f);
+            indexBuffer.ids.append((quint32(quint16(segStableLane)) << 1) | 1u);
+            indexItems.append(QJsonObject{{"code", -2.}, {"dist", 1.}});
+        }
+        for (const auto &badge : badges) {
+            indexBuffer.matrices.append(badge.model.bytes());
+            appendTheme(badge.selection);
+            indexBuffer.ids.append((quint32(quint16(badge.stableLane)) << 1) | 0u);
+            indexItems.append(QJsonObject{{"code", double(badge.position + 1)},
+                                          {"dist", double(badge.fade)},
+                                          {"position", badge.position},
+                                          {"selected", badge.selection > 0.5f}});
+        }
+        // 最后提交固定在中心焦点槽位的黄色定位指示器，滚动切行时编号沿笔直轨道平滑滑入其中。
+        const Matrix fixedReticle{{0., 0., indexWidth, 0., indexHeight, 0., 0., 0., 0., 1., 0., 0.,
+                                   top.x + bottomAlignX, railY, badgeCenterZ, 1.}};
+        indexBuffer.matrices.append(fixedReticle.bytes());
+        appendTheme(1.f);
+        indexBuffer.ids.append(0xFFFFFFFFu);
+        indexItems.append(QJsonObject{{"code", -3.}, {"dist", 1.}});
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveIndexDrawId},
+                                 {"mesh", ArchiveIndexMesh},
+                                 {"name", "Archive_Index"},
+                                 {"count", indexItems.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthTest", false},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", overviewFade},
+                                 {"order", 99}});
+        frame["draws"] = draws;
+        frame["archiveIndexItems"] = indexItems;
+        drawBuffers.insert(ArchiveIndexDrawId, std::move(indexBuffer));
+    }
+    if (!labels.isEmpty()) {
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveHudDrawId},
+                                 {"mesh", ArchiveHudMesh},
+                                 {"name", "Archive_HUD"},
+                                 {"count", labels.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthTest", false},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", overviewFade},
+                                 {"order", 100}});
+        frame["draws"] = draws;
+        frame["archiveHudLabels"] = labels;
+        drawBuffers.insert(ArchiveHudDrawId, std::move(labelBuffer));
+    }
+    frame["archiveOverview"] = m_archiveOverview;
+    if (m_archiveOverview > 0.001) {
+        frame["lightEmitter"] = Matrix::compose(m_overviewLightPosition, {0, 0, 0}).json();
+        frame["selectedEmission"] = m_overviewSelectedEmission;
+    }
 }

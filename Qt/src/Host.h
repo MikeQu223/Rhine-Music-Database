@@ -37,6 +37,8 @@ class Host : public QObject {
     void schedule(int ms, std::function<void()> callback);
     void loadCover(QString url, TextReply callback, int maximumDimension = 1024,
                    bool allowPlaybackOnly = false);
+    void loadArchiveSpineColor(const QString &url, std::function<void(QColor)> callback);
+    void lookupArchiveSpineColor(const QString &url, std::function<void(QColor)> callback);
     void playOfficial(QString id, TextReply callback);
     Q_INVOKABLE void invalidate() {
         emit invalidated();
@@ -161,12 +163,14 @@ class Host : public QObject {
     void audioSpectrumChanged(QJsonArray levels);
     void playbackDiagnostic(QString event, QJsonObject values);
     void invalidated();
+    void coverCacheCleared();
     void pluginsReloaded();
     void pluginInstallConfirmation(QJsonObject details);
     void pluginInstallFinished(QString error);
     void pluginRuntimeFailed(QString id, QString reason);
 
   private:
+    bool canLoadLocalCover() const;
     friend class AudioPlayerRegression;
     struct Waiter {
         JsonReply callback;

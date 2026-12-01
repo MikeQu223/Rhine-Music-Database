@@ -18,12 +18,89 @@
 #include "SettingsSchema.h"
 #include "render/RenderModePolicy.h"
 #include <QHash>
+#include <QMediaDevices>
+#include <QAudioDevice>
 #include <QPointer>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr double SettingTitleSize = 17.;
 constexpr double SettingNoteSize = SettingTitleSize;
+constexpr double SettingsSidebarWidth = 250.;
+constexpr double SettingsMinWide = 1320.;
+constexpr double SettingsResultHeight = 68.;
+constexpr double SettingsCompactItemHeight = 36.;
+
+struct SettingsCategory {
+    const char *id;
+    QString name;
+};
+
+const SettingsCategory SettingsCategories[]{
+    {"playback", QStringLiteral("播放与音频")},  {"lyrics", QStringLiteral("歌词")},
+    {"interface", QStringLiteral("外观与操作")}, {"sources", QStringLiteral("音乐来源")},
+    {"graphics", QStringLiteral("渲染与诊断")},  {"storage", QStringLiteral("存储与更新")},
+};
+
+const SettingsCategory *findCategory(const QString &id) {
+    const auto it = std::find_if(std::begin(SettingsCategories), std::end(SettingsCategories),
+                                 [&](const auto &category) { return category.id == id; });
+    return it == std::end(SettingsCategories) ? nullptr : it;
+}
+
+QString settingsCategory(SettingsSchema::SectionId section, const QString &id = {}) {
+    using SettingsSchema::SectionId;
+    if (id == "desktop-lyrics" || id == "menu-bar-lyrics" || id == "lyrics-blur" ||
+        id == "lyrics-font-scale") {
+        return "lyrics";
+    }
+    if (id == "global-shortcuts-settings" || id == "motion") {
+        return "interface";
+    }
+    switch (section) {
+    case SectionId::Provider:
+        return "sources";
+    case SectionId::Audio:
+    case SectionId::Playback:
+        return "playback";
+    case SectionId::Preferences:
+        return "interface";
+    case SectionId::Experimental:
+    case SectionId::Rendering:
+    case SectionId::Performance:
+        return "graphics";
+    default:
+        return "storage";
+    }
+}
+
+bool settingsMatch(const QString &text, const QString &query) {
+    for (const auto &term : query.split(' ', Qt::SkipEmptyParts)) {
+        if (!text.contains(term, Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QString settingFocusAction(const SettingsCard::RowModel &row) {
+    using SettingsSchema::SettingKind;
+    const auto &descriptor = *row.descriptor;
+    switch (descriptor.kind) {
+    case SettingKind::Choice:
+    case SettingKind::Switch:
+        return QStringLiteral("expand:") + descriptor.id;
+    case SettingKind::TextInput:
+        return QStringLiteral("setting-edit:") + descriptor.id;
+    case SettingKind::Stepper:
+    case SettingKind::Slider:
+        return descriptor.binding.actionPrefix +
+               (row.incrementValue.isEmpty() ? row.decrementValue : row.incrementValue);
+    default:
+        return descriptor.binding.action;
+    }
+}
 
 // 图标
 constexpr auto AppleMusicIcon =
@@ -114,11 +191,12 @@ void NativeHud::refreshSettingsLayout() {
     const auto bounds = modalBounds(width);
     const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    const auto model =
-        buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    const auto model = desktopSettingsOpen() ? desktopSettingsModel()
+                                             : buildSettingsModel(settingsContext(), viewport, settingsScroll,
+                                                                  expandedPreference, textScale());
     const auto layout = SettingsCard::layout(model);
     settingsContentBottom = SettingsViewportTop + layout.contentHeight;
-    settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
+    settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, model.viewport.height());
 }
 
 void NativeHud::beginSettingEdit(const QString &id) {
@@ -129,8 +207,9 @@ void NativeHud::beginSettingEdit(const QString &id) {
     const auto bounds = modalBounds(width);
     const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    auto model =
-        buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    const auto model = desktopSettingsOpen() ? desktopSettingsModel()
+                                             : buildSettingsModel(settingsContext(), viewport, settingsScroll,
+                                                                  expandedPreference, textScale());
     const auto layout = SettingsCard::layout(model);
     for (const auto &section : layout.sections) {
         for (const auto &row : section.rows) {
@@ -200,6 +279,11 @@ void NativeHud::settingsPanel(double x, double y, double width) {
     settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
     model.scroll = settingsScroll;
 
+    paintSettingsCards(model, layout);
+}
+
+void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const SettingsCard::Layout &layout) {
+    const auto viewport = model.viewport;
     SettingsCard::Colors colors;
     colors.ink = ink();
     colors.muted = fade(colors.ink, 0.55);
@@ -229,8 +313,12 @@ void NativeHud::settingsPanel(double x, double y, double width) {
         fill(rect.left(), rect.top(), 1, rect.height(), color);
         fill(rect.right() - 1, rect.top(), 1, rect.height(), color);
     };
-    canvas.custom = [this](QString renderer, const QRectF &body, double scroll) {
-        paintSettingsCustomSection(renderer, body, scroll);
+    canvas.custom = [this, desktop = model.desktop](QString renderer, const QRectF &body, double scroll) {
+        if (desktop && body.width() < 650.) {
+            paintNarrowSettingsCustomSection(renderer, body);
+        } else {
+            paintSettingsCustomSection(renderer, body, scroll);
+        }
     };
 
     const auto firstHit = hits.size();
@@ -240,8 +328,8 @@ void NativeHud::settingsPanel(double x, double y, double width) {
     restore();
     HudScroll::clipHits(hits, int(firstHit), viewport);
 
-    const auto railX = x + width - 24;
-    const auto railTop = y + SettingsViewportTop + 30;
+    const auto railX = viewport.right() + 12;
+    const auto railTop = viewport.top() + 30;
     const auto railHeight = viewport.height() - 60;
     const auto track = QRectF(railX, railTop, 3, railHeight);
     const auto rail = HudScroll::rail(track, layout.contentHeight, viewport.height(), settingsScroll);
@@ -251,8 +339,391 @@ void NativeHud::settingsPanel(double x, double y, double width) {
         fill(rail.thumb.x(), rail.thumb.y(), rail.thumb.width(), rail.thumb.height(),
              dark ? QJsonArray{1, 1, 1, 0.45} : QJsonArray{0, 0, 0, 0.4});
     }
-    button("↑", railX - 10, y + SettingsViewportTop, 23, 25, "settings:scroll-up", 14);
-    button("↓", railX - 10, y + SettingsViewportBottom - 25, 23, 25, "settings:scroll-down", 14);
+    if (rail.visible || !model.desktop) {
+        button("↑", railX - 10, viewport.top(), 23, 25, "settings:scroll-up", 14);
+        button("↓", railX - 10, viewport.bottom() - 25, 23, 25, "settings:scroll-down", 14);
+    }
+}
+
+bool NativeHud::desktopSettingsOpen() const {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+    return modal == "settings";
+#else
+    return false;
+#endif
+}
+
+double NativeHud::lyricsFontScale() const {
+    bool valid = false;
+    const auto percent = m_host->preference("lyrics-font-scale").toDouble(&valid);
+    return valid && std::isfinite(percent) ? std::clamp(percent, 85., 130.) / 100. : 1.;
+}
+
+bool NativeHud::desktopSettingsWide() const {
+    return m_settingsStageWidth >= SettingsMinWide;
+}
+
+QRectF NativeHud::desktopSettingsViewport() const {
+    const auto bounds = modalBounds(m_settingsStageWidth);
+    const double sidebar = desktopSettingsWide() ? SettingsSidebarWidth : 0.;
+    return {bounds.x() + 24. + sidebar, bounds.y() + SettingsViewportTop, bounds.width() - 52. - sidebar,
+            SettingsViewportBottom - SettingsViewportTop};
+}
+
+QRectF NativeHud::desktopSettingsSearchRect() const {
+    const auto bounds = modalBounds(m_settingsStageWidth);
+    return {bounds.left() + 24., bounds.top() + 93., bounds.width() - 48., 48.};
+}
+
+QVector<ResponsiveHudContent::Item> NativeHud::settingsCustomContent(const QString &renderer, double width) {
+    ResponsiveHudContent::Model content;
+    QScopedValueRollback<ResponsiveHudContent::Model *> sink(m_contentSink, &content);
+    paintSettingsCustomSection(renderer, {0., 0., width, 0.}, 0.);
+    return content.items;
+}
+
+void NativeHud::paintNarrowSettingsCustomSection(const QString &renderer, const QRectF &body) {
+    double y = body.top();
+    const auto height = SettingsCompactItemHeight * textScale();
+    const auto items = settingsCustomContent(renderer, body.width());
+    for (const auto &item : items) {
+        if (!item.action.isEmpty()) {
+            button(item.title, body.left(), y, body.width(), height - 4., item.action, 14);
+        } else if (!item.title.isEmpty()) {
+            limited(item.title, body.left() + 8, y + 8., 13., body.width() - 16., "regular");
+        }
+        y += height;
+    }
+}
+
+SettingsCard::Model NativeHud::desktopSettingsModel() {
+    auto model = buildSettingsModel(settingsContext(), desktopSettingsViewport(), settingsScroll,
+                                    expandedPreference, textScale());
+    model.desktop = true;
+    // 输出状态与插件入口直接复用后端快照和既有动作。
+    static const SettingsSchema::SettingsSection output{
+        SettingsSchema::SectionId::Audio, 0, 0, QString(), QStringLiteral("音频设备"), "output-status", 82};
+    static const SettingsSchema::SettingsSection plugins{
+        SettingsSchema::SectionId::Provider, 0, 0, QString(), QStringLiteral("插件管理"), "plugins", 64};
+    model.sections.prepend(SettingsCard::SectionModel{&output});
+    model.sections.append(SettingsCard::SectionModel{&plugins});
+    const bool searching = !m_settingsSearch.trimmed().isEmpty();
+    for (auto &section : model.sections) {
+        if (!searching && !section.meta->customRenderer.isEmpty() && model.viewport.width() < 678.) {
+            section.customHeight =
+                settingsCustomContent(section.meta->customRenderer, model.viewport.width() - 28.).size() *
+                SettingsCompactItemHeight;
+        }
+        if (!searching) {
+            section.rows.removeIf([&](const auto &row) {
+                return settingsCategory(section.meta->id, row.descriptor->id) != m_settingsCategory;
+            });
+        }
+    }
+    if (!searching) {
+        model.sections.removeIf([&](const auto &section) {
+            if (section.meta->customRenderer.isEmpty()) {
+                return section.rows.isEmpty();
+            }
+            return settingsCategory(section.meta->id) != m_settingsCategory;
+        });
+    }
+    return model;
+}
+
+void NativeHud::rememberSettingsPage() {
+    if (desktopSettingsOpen() && m_settingsSearch.trimmed().isEmpty() &&
+        (desktopSettingsWide() || !m_settingsShowCategories)) {
+        m_settingsOffsets[m_settingsCategory] = settingsScroll;
+        if (m_settingsFocus != "settings:search") {
+            m_settingsFocusByCategory[m_settingsCategory] = m_settingsFocus;
+        }
+    }
+}
+
+void NativeHud::setSettingsSearch(const QString &text) {
+    if (!desktopSettingsOpen() || closing || m_settingsSearch == text) {
+        return;
+    }
+    rememberSettingsPage();
+    m_settingsSearch = text;
+    m_settingsMatches.clear();
+    m_settingsFocus = "settings:search";
+    settingsScroll = text.trimmed().isEmpty() ? m_settingsOffsets.value(m_settingsCategory) : 0.;
+    expandedPreference.clear();
+    m_host->invalidate();
+}
+
+bool NativeHud::desktopSettingsAction(const QString &value) {
+    if (value == "settings:search") {
+        rememberSettingsPage();
+        m_settingsFocus = value;
+        return true;
+    }
+    if (value == "settings:clear-search") {
+        setSettingsSearch({});
+        return true;
+    }
+    if (value == "settings:index") {
+        rememberSettingsPage();
+        m_settingsShowCategories = true;
+        m_settingsFocus = "settings:category:" + m_settingsCategory;
+        settingsScroll = 0.;
+        expandedPreference.clear();
+        return true;
+    }
+    if (value.startsWith("settings:category:")) {
+        const auto id = value.mid(18);
+        if (findCategory(id)) {
+            rememberSettingsPage();
+            m_settingsCategory = id;
+            m_settingsShowCategories = false;
+            m_settingsSearch.clear();
+            m_settingsMatches.clear();
+            m_settingsFocus = m_settingsFocusByCategory.value(id, value);
+            settingsScroll = m_settingsOffsets.value(id);
+            expandedPreference.clear();
+            refreshSettingsLayout();
+        }
+        return true;
+    }
+    if (value.startsWith("settings:found:")) {
+        bool valid = false;
+        const int index = value.mid(15).toInt(&valid);
+        if (valid && index >= 0 && index < m_settingsMatches.size()) {
+            const auto match = m_settingsMatches.at(index);
+            desktopSettingsAction("settings:category:" + match.category);
+            m_settingsTarget = match.settingId;
+            m_settingsTargetRenderer = match.renderer;
+            m_settingsFocus = match.action;
+        }
+        return true;
+    }
+    const auto found = std::find_if(hits.cbegin(), hits.cend(), [&](const auto &hit) {
+        return hit.toObject().value("action").toString() == value;
+    });
+    if (found != hits.cend() && !value.startsWith("settings:scroll-") && value != "close-modal") {
+        m_settingsFocus = value;
+    }
+    return false;
+}
+
+bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
+    if (command) {
+        return false;
+    }
+    if (value == "Tab" || value == "Backtab") {
+        if (!editingSettingId.isEmpty()) {
+            cancelSettingEdit();
+        }
+        QStringList actions{QStringLiteral("settings:search")};
+        const auto bounds = modalBounds(m_settingsStageWidth);
+        for (const auto &entry : hits) {
+            const auto hit = entry.toObject();
+            const auto route = hit.value("action").toString();
+            if (bounds.contains(hit.value("x").toDouble(), hit.value("y").toDouble()) && !route.isEmpty() &&
+                !actions.contains(route)) {
+                actions.append(route);
+            }
+        }
+        const auto current = actions.indexOf(m_settingsFocus);
+        const auto step = value == "Backtab" ? -1 : 1;
+        const auto index = current < 0 ? (step > 0 ? 0 : actions.size() - 1)
+                                       : (current + step + actions.size()) % actions.size();
+        m_settingsFocus = actions.at(index);
+        return true;
+    }
+    if (value == "Enter" && m_settingsFocus == "settings:search") {
+        if (!m_settingsMatches.isEmpty()) {
+            action("settings:found:0");
+        }
+        return true;
+    }
+    if (value == "Enter" && !m_settingsFocus.isEmpty()) {
+        const auto focused = m_settingsFocus;
+        if (std::any_of(hits.cbegin(), hits.cend(), [&](const auto &hit) {
+                return hit.toObject().value("action").toString() == focused;
+            })) {
+            action(focused);
+            return true;
+        }
+    }
+    if (value == "Escape" && !m_settingsSearch.isEmpty()) {
+        setSettingsSearch({});
+        return true;
+    }
+    if (value == "Escape" && !desktopSettingsWide() && !m_settingsShowCategories) {
+        action("settings:index");
+        return true;
+    }
+    return false;
+}
+
+void NativeHud::desktopSettingsPanel() {
+    const auto bounds = modalBounds(m_settingsStageWidth);
+    const auto viewport = desktopSettingsViewport();
+    const auto accent = QJsonArray{0.835, 0.639, 0.282, 1};
+    const auto color = ink();
+    const auto soft = fade(color, .065);
+    const auto line = fade(color, .23);
+    fill(0, 0, m_settingsStageWidth, 1080,
+         dark ? QJsonArray{.07, .09, .09, 1} : QJsonArray{.89, .88, .85, 1});
+    fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+         dark ? QJsonArray{.12, .14, .13, 1} : QJsonArray{.96, .95, .92, 1});
+    fill(bounds.left(), bounds.top(), bounds.width(), 2, accent);
+    QScopedValueRollback<bool> controls(m_modalControls, true);
+    const auto wide = desktopSettingsWide();
+    if (wide) {
+        m_settingsShowCategories = false;
+    }
+    const auto search = m_settingsSearch.simplified();
+    const auto *category = findCategory(m_settingsCategory);
+    const auto title = !wide && !m_settingsShowCategories && search.isEmpty() && category
+                           ? category->name
+                           : QStringLiteral("设置");
+    const double left = bounds.left() + 24.;
+    limited(title, left, bounds.top() + 29., 32., bounds.width() - 172., "demibold");
+    const bool categoryBack = !wide && (!m_settingsShowCategories || !search.isEmpty());
+    button(categoryBack ? QStringLiteral("← 分类") : QStringLiteral("← 返回"), bounds.right() - 122.,
+           bounds.top() + 28., 98., 48.,
+           categoryBack ? (search.isEmpty() ? "settings:index" : "settings:clear-search") : "close-modal", 16,
+           "demibold");
+    fill(left, bounds.top() + 156., bounds.width() - 48., 1., line);
+
+    if (wide || (m_settingsShowCategories && search.isEmpty())) {
+        const auto width = wide ? SettingsSidebarWidth - 18. : viewport.width();
+        double y = viewport.top();
+        for (const auto &item : SettingsCategories) {
+            const bool active =
+                !m_settingsShowCategories && item.id == m_settingsCategory && search.isEmpty();
+            if (active) {
+                fill(left, y, width, 56, soft);
+                fill(left, y, 3, 56, accent);
+            }
+            const auto route = "settings:category:" + QString::fromLatin1(item.id);
+            hit(left, y, width, 56, route, item.name);
+            limited(item.name, left + 17., y + 16., 18., width - 42, active ? "demibold" : "regular");
+            text("›", left + width - 24., y + 15., 18., "regular", 0, fade(color, .56));
+            y += 66.;
+        }
+    }
+
+    auto model = desktopSettingsModel();
+    m_settingsMatches.clear();
+    if (!search.isEmpty()) {
+        for (const auto &section : model.sections) {
+            for (const auto &row : section.rows) {
+                const auto &descriptor = *row.descriptor;
+                if (settingsMatch(descriptor.titleZh + ' ' + descriptor.titleEn + ' ' +
+                                      descriptor.description + ' ' + descriptor.help,
+                                  search)) {
+                    m_settingsMatches.append({settingsCategory(descriptor.section, descriptor.id),
+                                              descriptor.titleZh,
+                                              descriptor.description,
+                                              descriptor.id,
+                                              {},
+                                              settingFocusAction(row)});
+                }
+            }
+            if (section.meta->customRenderer.isEmpty()) {
+                continue;
+            }
+            const auto items = settingsCustomContent(section.meta->customRenderer, viewport.width());
+            const auto matchCount = m_settingsMatches.size();
+            for (const auto &item : items) {
+                if (!item.action.isEmpty() &&
+                    settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title,
+                                  search)) {
+                    m_settingsMatches.append({settingsCategory(section.meta->id),
+                                              item.title,
+                                              {},
+                                              {},
+                                              section.meta->customRenderer,
+                                              item.action});
+                }
+            }
+            if (m_settingsMatches.size() == matchCount &&
+                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn, search)) {
+                m_settingsMatches.append({settingsCategory(section.meta->id),
+                                          section.meta->titleZh,
+                                          {},
+                                          {},
+                                          section.meta->customRenderer,
+                                          {}});
+            }
+        }
+        const double height = m_settingsMatches.size() * SettingsResultHeight;
+        settingsContentBottom = SettingsViewportTop + height;
+        settingsScroll = HudScroll::clampOffset(settingsScroll, height, viewport.height());
+        const auto first = hits.size();
+        save();
+        clip(viewport.left(), viewport.top(), viewport.width(), viewport.height());
+        if (m_settingsMatches.isEmpty()) {
+            text(QStringLiteral("没有符合的设置项"), viewport.left() + 14., viewport.top() + 18., 17.);
+        }
+        for (qsizetype i = 0; i < m_settingsMatches.size(); ++i) {
+            const auto &match = m_settingsMatches.at(i);
+            const double y = viewport.top() + i * SettingsResultHeight - settingsScroll;
+            if (y >= viewport.bottom() || y + SettingsResultHeight <= viewport.top()) {
+                continue;
+            }
+            const auto *group = findCategory(match.category);
+            limited(match.title, viewport.left() + 14., y + 8., 18., viewport.width() - 28., "demibold");
+            const auto detail = (group ? group->name : QString()) +
+                                (match.note.isEmpty() ? QString() : QStringLiteral(" · ") + match.note);
+            limited(detail, viewport.left() + 14., y + 36., 13., viewport.width() - 28., "regular");
+            fill(viewport.left(), y + SettingsResultHeight - 1, viewport.width(), 1., line);
+            hit(viewport.left(), y, viewport.width(), SettingsResultHeight,
+                "settings:found:" + QString::number(i), match.title);
+        }
+        restore();
+        HudScroll::clipHits(hits, int(first), viewport);
+    } else if (wide || !m_settingsShowCategories) {
+        const auto layout = SettingsCard::layout(model);
+        settingsContentBottom = SettingsViewportTop + layout.contentHeight;
+        if (!m_settingsTarget.isEmpty() || !m_settingsTargetRenderer.isEmpty()) {
+            for (const auto &section : layout.sections) {
+                if (!m_settingsTargetRenderer.isEmpty() &&
+                    section.section->meta->customRenderer == m_settingsTargetRenderer) {
+                    settingsScroll = section.header.top() - viewport.top();
+                    break;
+                }
+                for (const auto &row : section.rows) {
+                    if (row.row->descriptor->id == m_settingsTarget) {
+                        settingsScroll = row.bounds.top() - viewport.top() - 16.;
+                        m_settingsFocus = settingFocusAction(*row.row);
+                        break;
+                    }
+                }
+            }
+            m_settingsTarget.clear();
+            m_settingsTargetRenderer.clear();
+        }
+        model.scroll = settingsScroll =
+            HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
+        paintSettingsCards(model, layout);
+    } else {
+        settingsContentBottom = SettingsViewportTop;
+        settingsScroll = 0.;
+    }
+
+    if (!m_settingsFocus.isEmpty() && m_settingsFocus != "settings:search") {
+        for (const auto &entry : hits) {
+            const auto element = entry.toObject();
+            if (element.value("action").toString() != m_settingsFocus) {
+                continue;
+            }
+            const auto x = element.value("x").toDouble();
+            const auto y = element.value("y").toDouble();
+            const auto w = element.value("width").toDouble();
+            const auto h = element.value("height").toDouble();
+            fill(x, y, w, 2., accent);
+            fill(x, y + h - 2., w, 2., accent);
+            fill(x, y, 2., h, accent);
+            fill(x + w - 2., y, 2., h, accent);
+            break;
+        }
+    }
 }
 
 void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll) {
@@ -291,6 +762,47 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
             hit(rect.left(), rect.top(), rect.width(), rect.height(), action, hitLabel);
         }
     };
+
+    if (renderer == "plugins") {
+        actionBlock(QRectF(body.left(), body.top() + 4., std::min(body.width(), 300.), 48.),
+                    QStringLiteral("打开插件管理 ↗"), "plugins", QStringLiteral("安装与管理音乐来源插件"));
+        return;
+    }
+
+    if (renderer == "output-status") {
+        const auto diagnostics = m_host->playbackSnapshot();
+        const auto device = QMediaDevices::defaultAudioOutput();
+        const auto deviceText = device.isNull() ? QStringLiteral("无可用的系统输出设备")
+                                                : QStringLiteral("系统默认 · %1").arg(device.description());
+        limited(deviceText, body.left() + 8, body.top() + vertical(9.), 17, body.width() - 16., "demibold");
+        QStringList format;
+        switch (diagnostics.value("outputShareMode").toInt()) {
+        case 1:
+            format.append(QStringLiteral("共享模式"));
+            break;
+        case 2:
+            format.append(QStringLiteral("独占模式"));
+            break;
+        default:
+            if (diagnostics.value("outputClientFormatStatus").toInt() == 1 &&
+                diagnostics.value("outputBackend").toInt() == 1) {
+                format.append(QStringLiteral("系统音频输出"));
+            }
+            break;
+        }
+        const int actualRate = diagnostics.value("outputSampleRateHz").toInt();
+        const int routeRate = diagnostics.value("routeSampleRateHz").toInt();
+        if (actualRate > 0) {
+            format.append(QStringLiteral("%1 Hz").arg(actualRate));
+        } else if (routeRate > 0) {
+            format.append(QStringLiteral("设备路由 %1 Hz").arg(routeRate));
+        }
+        if (!format.isEmpty()) {
+            limited(format.join(QStringLiteral(" · ")), body.left() + 8, body.top() + vertical(45.), 14,
+                    body.width() - 16., "regular");
+        }
+        return;
+    }
 
     if (renderer == "provider-card") {
         const auto card = QRectF(body.left(), body.top() + vertical(4), body.width(), vertical(80));

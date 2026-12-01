@@ -4,7 +4,7 @@
 #include <cmath>
 
 bool NativeScene::canBrowse() const {
-    return m_looping && m_targetDetail == 0 && m_detail < 0.2 && m_reveal >= 0.8;
+    return !decorativeArchive() && m_looping && m_targetDetail == 0 && m_detail < 0.2 && m_reveal >= 0.8;
 }
 void NativeScene::resetPointer(bool stopMomentum) {
     m_pendingHover.reset();
@@ -34,12 +34,19 @@ SceneMotion::DragProjection NativeScene::dragProjection() const {
 
 /** 用同一批可见实例做拾取；先检查卡片边界，再访问原生 BVH，不遍历部件对象树。 */
 std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
+    if (decorativeArchive()) {
+        return std::nullopt;
+    }
     const auto inverse = (m_projection * m_view).inverse();
     const auto direction =
         (inverse.point({x / m_width * 2 - 1, -y / m_height * 2 + 1, 0.5}) - m_eye).normalized();
     double nearest = 1e100;
     std::optional<Cell> result;
     const auto card = [&](const Matrix &matrix, Cell cell, bool allMeshes) {
+        if (allMeshes && !archiveActorInSlot(cell.lane)) { return; }
+        if (archiveLayout() && m_mode == "archive" && archiveTrackIndex(cell) < 0) {
+            return;
+        }
         const auto inverse = matrix.inverse();
         const auto origin = inverse.point(m_eye);
         const auto localDirection = inverse.direction(direction);
@@ -94,6 +101,80 @@ std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
         card(Matrix::compose(actor.position, actor.rotation), actor.cell, true);
     }
     return result;
+}
+
+std::optional<NativeScene::ArchiveIndexTarget> NativeScene::archiveIndexPick(double x, double y) const {
+    if (!archiveLayout() || m_mode != "archive" || m_archiveOverview <= 0.01 ||
+        m_archiveIndexHits.isEmpty() || m_viewer->isOpen()) {
+        return std::nullopt;
+    }
+    const auto inverse = (m_projection * m_view).inverse();
+    const auto direction =
+        (inverse.point({x / m_width * 2 - 1, -y / m_height * 2 + 1, 0.5}) - m_eye).normalized();
+    double nearest = 1e100;
+    std::optional<ArchiveIndexTarget> result;
+    for (const auto &entry : m_archiveIndexHits) {
+        const auto localOrigin = entry.inverseModel.point(m_eye);
+        const auto localDir = entry.inverseModel.direction(direction);
+        if (std::abs(localDir.z) < 1e-8) {
+            continue;
+        }
+        const double t = -localOrigin.z / localDir.z;
+        if (t <= 0.) {
+            continue;
+        }
+        const double u = localOrigin.x + localDir.x * t;
+        const double v = localOrigin.y + localDir.y * t;
+        // 按各标牌/歌单文字实测局部 UV 区间做精确三维射线命中检测。
+        if (u < entry.minU || u > entry.maxU || v < entry.minV || v > entry.maxV) {
+            continue;
+        }
+        const double distance = (entry.model.point({u, v, 0.}) - m_eye).length();
+        if (distance >= 5. && distance <= 300. && distance < nearest) {
+            nearest = distance;
+            result = ArchiveIndexTarget{entry.position, entry.lane - m_archiveCell.lane};
+        }
+    }
+    return result;
+}
+
+void NativeScene::setArchiveIndexHover(std::optional<QPointF> point) {
+    std::optional<int> nextHover;
+    if (point && archiveLayout() && m_mode == "archive" && m_archiveOverview > 0.01 &&
+        !m_archiveIndexHits.isEmpty() && !m_viewer->isOpen()) {
+        const auto inverse = (m_projection * m_view).inverse();
+        const auto direction =
+            (inverse.point({point->x() / m_width * 2 - 1, -point->y() / m_height * 2 + 1, 0.5}) - m_eye)
+                .normalized();
+        double nearest = 1e100;
+        for (const auto &entry : m_archiveIndexHits) {
+            const auto localOrigin = entry.inverseModel.point(m_eye);
+            const auto localDir = entry.inverseModel.direction(direction);
+            if (std::abs(localDir.z) < 1e-8) {
+                continue;
+            }
+            const double t = -localOrigin.z / localDir.z;
+            if (t <= 0.) {
+                continue;
+            }
+            const double u = localOrigin.x + localDir.x * t;
+            const double v = localOrigin.y + localDir.y * t;
+            if (u < entry.minU || u > entry.maxU || v < entry.minV || v > entry.maxV) {
+                continue;
+            }
+            const double distance = (entry.model.point({u, v, 0.}) - m_eye).length();
+            if (distance >= 5. && distance <= 300. && distance < nearest) {
+                nearest = distance;
+                nextHover = entry.lane;
+            }
+        }
+    }
+    const QString nextCursor = nextHover ? QStringLiteral("pointer") : QStringLiteral("grab");
+    if (m_archiveIndexHover != nextHover || m_cursor != nextCursor) {
+        m_archiveIndexHover = nextHover;
+        m_cursor = nextCursor;
+        m_changed = true;
+    }
 }
 
 void NativeScene::navigatePlane(SceneMotion::DragPosition coordinate) {
