@@ -59,6 +59,8 @@ class NativeScene {
     bool hasArchiveTracks() const { return m_archiveHasTracks; }
     QPointF archiveColumnAxis() const;
     std::optional<QPoint> archivePick(double x, double y);
+    std::optional<int> archiveIndexPick(double x, double y) const;
+    void setArchiveIndexHover(std::optional<QPointF> point);
     void pointer(QString type, double x, double y, double delta = 0);
     std::optional<SceneMotion::Cell> pick(double x, double y);
     void openViewer();
@@ -153,6 +155,14 @@ class NativeScene {
     Cell m_archivePreviewCell{2, 12};
     int m_archiveFirstLane = 2;
     int m_archiveLanePeriod = 1;
+    struct ArchiveIndexHit {
+        Matrix model;
+        Matrix inverseModel;
+        int lane = 0;
+        int position = 0;
+    };
+    QVector<ArchiveIndexHit> m_archiveIndexHits;
+    std::optional<int> m_archiveIndexHover;
     std::optional<QPointF> m_archiveCommitOffset;
     static constexpr double ArchiveOverviewRailShiftZ = 7.4;
     double m_archiveLaneOffset = 0;

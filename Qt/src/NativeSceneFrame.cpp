@@ -42,11 +42,14 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     if (m_viewer->isOpen()) {
         frame.remove("archiveSpines");
         frame.remove("archiveHudLabels");
+        frame.remove("archiveIndexItems");
         drawBuffers.remove(ArchiveHudDrawId);
+        drawBuffers.remove(ArchiveIndexDrawId);
         frame.remove("archiveOverview");
         frame.remove("lightEmitter");
         frame.remove("selectedEmission");
         drawBuffers.remove(ArchiveSpineDrawId);
+        m_archiveIndexHits.clear();
         frame = m_viewer->frame(frame, m_appearance, drawBuffers);
     }
     if (m_profileFrames) {
@@ -215,6 +218,8 @@ void NativeScene::emitFrame(double time) {
     };
     if (archiveLayout()) {
         emitArchiveMetadata(archiveOverviewLanes(3));
+    } else {
+        m_archiveIndexHits.clear();
     }
     const auto cell = [](Cell value) { return QJsonObject{{"lane", value.lane}, {"row", value.row}}; };
     QJsonArray pulses;
@@ -308,12 +313,36 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
     const auto top = m_appearance.boundsTopCenter;
     const Matrix local{{0, 0, width, 0, height, 0, 0, 0, 0, 1, 0, 0,
                         top.x + bottomAlignX, top.y + .92, top.z + anchorLeftZ + width / 2., 1}};
+    // 三维索引标尺位于取出唱片左侧（-Z），始终沿统一水平基准面保持笔直，并向两端延伸到视口范围之外。
+    constexpr double indexWidth = 3.6;
+    constexpr double indexHeight = 2.2;
+    constexpr double indexLocalCenterZ = -3.27;
+    constexpr double indexRailU = 0.14 - 0.5;
+    const double overviewBaseline = SceneMotion::cinematicField(12, 2, 26.56);
+    const double railY = -4.6 + overviewBaseline + 0.28 + top.y + 0.92;
+    const double rackBaseZ = rackTransforms.isEmpty() ? (-2.17 - ArchiveOverviewRailShiftZ * m_archiveOverview)
+                                                      : rackTransforms.constBegin()->values[14];
+    const double badgeCenterZ = rackBaseZ + top.z + indexLocalCenterZ;
+    const double railZ = badgeCenterZ + indexRailU * indexWidth;
+    const double trackX = m_columnCamera.value;
     const SceneMath::Frustum frustum(m_projection * m_view);
     const double radius = std::hypot(width, height) / 2.;
     const int focusLane = m_archivePreviewCell.lane;
+    const double smoothFocusLane =
+        m_overviewLightInitialized ? m_overviewLightLane.value : double(focusLane);
     QSet<int> labelledColumns;
     QJsonArray labels;
     SceneDrawData labelBuffer;
+    struct IndexBadge {
+        int lane = 0;
+        int stableLane = 0;
+        int position = 0;
+        Matrix model;
+        float distance = 0.f;
+        float selection = 0.f;
+    };
+    QVector<IndexBadge> badges;
+    m_archiveIndexHits.clear();
     for (const int lane : overviewLanes) {
         const int logicalLane = canonicalArchiveLane(lane);
         const auto rack = rackTransforms.constFind(lane);
@@ -327,12 +356,79 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes) {
             continue;
         }
         labelledColumns.insert(logicalLane);
+        const int stableLane = archiveStableCell({lane, m_archivePreviewCell.row}).lane;
+        const int position = 2 - logicalLane;
         auto label = column->metadata;
-        label["position"] = logicalLane - 2;
+        label["position"] = position;
         label["selected"] = lane == focusLane;
         labels.append(label);
         labelBuffer.matrices.append(model.bytes());
-        labelBuffer.ids.append(quint32(archiveStableCell({lane, m_archivePreviewCell.row}).lane));
+        labelBuffer.ids.append(quint32(stableLane));
+
+        const double badgeX = (lane - 2) * 5.2 - trackX + top.x + bottomAlignX;
+        const Matrix indexModel{{0., 0., indexWidth, 0., indexHeight, 0., 0., 0., 0., 1., 0., 0.,
+                                 badgeX, railY, badgeCenterZ, 1.}};
+        const bool selected = lane == focusLane;
+        const bool hovered = !selected && m_archiveIndexHover && *m_archiveIndexHover == lane;
+        const float selWeight = selected ? 1.f : (hovered ? 0.45f : 0.f);
+        badges.append({lane, stableLane, position, indexModel,
+                       float(lane - smoothFocusLane), selWeight});
+        m_archiveIndexHits.append({indexModel, indexModel.inverse(), lane, position});
+    }
+    if (!badges.isEmpty()) {
+        std::sort(badges.begin(), badges.end(),
+                  [](const IndexBadge &a, const IndexBadge &b) { return a.lane < b.lane; });
+        QJsonArray indexItems;
+        SceneDrawData indexBuffer;
+        const auto appendTheme = [&](float value) {
+            indexBuffer.themes.append(reinterpret_cast<const char *>(&value), sizeof(value));
+        };
+        // 先提交贯穿整个显示范围且延伸到视口外的笔直粗轨道段，再提交各行标牌，保证节点与准星精确压在直线上。
+        constexpr double ribbonWidth = 0.90;
+        constexpr int railHalfSpanLanes = 12;
+        for (int segLane = focusLane - railHalfSpanLanes; segLane < focusLane + railHalfSpanLanes; ++segLane) {
+            const double fromX = (segLane - 2) * 5.2 - trackX + top.x + bottomAlignX;
+            const double toX = (segLane + 1 - 2) * 5.2 - trackX + top.x + bottomAlignX;
+            const double centerX = (fromX + toX) * 0.5;
+            const Matrix segment{{0., 0., ribbonWidth, 0., toX - fromX, 0., 0., 0.,
+                                  0., 1., 0., 0., centerX, railY, railZ, 1.}};
+            const int segStableLane = archiveStableCell({segLane, m_archivePreviewCell.row}).lane;
+            indexBuffer.matrices.append(segment.bytes());
+            appendTheme(1.f);
+            indexBuffer.ids.append((quint32(quint16(segStableLane)) << 1) | 1u);
+            indexItems.append(QJsonObject{{"code", -2.}, {"dist", double(segLane) - smoothFocusLane}});
+        }
+        for (const auto &badge : badges) {
+            indexBuffer.matrices.append(badge.model.bytes());
+            appendTheme(badge.selection);
+            indexBuffer.ids.append((quint32(quint16(badge.stableLane)) << 1) | 0u);
+            indexItems.append(QJsonObject{{"code", double(badge.position + 1)},
+                                          {"dist", double(badge.distance)},
+                                          {"position", badge.position},
+                                          {"selected", badge.selection > 0.5f}});
+        }
+        // 最后提交固定在中心焦点槽位的黄色定位指示器，滚动切行时编号沿笔直轨道平滑滑入其中。
+        const Matrix fixedReticle{{0., 0., indexWidth, 0., indexHeight, 0., 0., 0., 0., 1., 0., 0.,
+                                   top.x + bottomAlignX, railY, badgeCenterZ, 1.}};
+        indexBuffer.matrices.append(fixedReticle.bytes());
+        appendTheme(1.f);
+        indexBuffer.ids.append(0xFFFFFFFFu);
+        indexItems.append(QJsonObject{{"code", -3.}, {"dist", 0.}});
+        auto draws = frame["draws"].toArray();
+        draws.append(QJsonObject{{"id", ArchiveIndexDrawId},
+                                 {"mesh", ArchiveIndexMesh},
+                                 {"name", "Archive_Index"},
+                                 {"count", indexItems.size()},
+                                 {"instanced", true},
+                                 {"transparent", true},
+                                 {"depthTest", false},
+                                 {"depthWrite", false},
+                                 {"side", 0},
+                                 {"opacity", m_archiveOverview},
+                                 {"order", 99}});
+        frame["draws"] = draws;
+        frame["archiveIndexItems"] = indexItems;
+        drawBuffers.insert(ArchiveIndexDrawId, std::move(indexBuffer));
     }
     if (!labels.isEmpty()) {
         auto draws = frame["draws"].toArray();

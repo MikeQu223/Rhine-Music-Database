@@ -57,6 +57,85 @@ vec4 archiveHudColor(sampler2D atlas, float state, vec2 uv, float opacity) {
     vec3 accent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, .81, .42), g.viewport.z);
     return vec4(linearColor(mix(ink, accent, step(7.5, state))), alpha * opacity);
 }
+// 三维全息索引标尺：解析绘制笔直粗轨道线、刻度、固定琥珀定位框与引导条，并从静态 0-9 数字图集采样三位编号。
+// code < -2.5 为固定于焦点槽位的黄色定位指示器（菱形准星、直角定位框、向右引导条）；
+// -2.5 <= code < -1.5 为贯穿并延伸至视口外的笔直粗轨道段；
+// code >= 0.5 为随歌单行滑动的三位编号与主刻度，未选中/选中色与透明度和 3D 歌单文字完全一致。
+vec4 archiveIndexColor(sampler2D digits, float code, float signedDist, float themeOrSpan,
+                       vec2 uv, vec2 uvFw, vec2 digitDx, vec2 digitDy, float opacity) {
+    uvFw = max(uvFw, vec2(1e-5));
+
+    // 与 archiveHudColor 保持完全一致的明暗主题墨色与琥珀强调色（#805600 / #FFCF6B）。
+    vec3 ink = mix(vec3(.125, .169, .161), vec3(.949, .949, .910), g.viewport.z);
+    vec3 accent = mix(vec3(128.0 / 255.0, 86.0 / 255.0, 0.0), vec3(1.0, .81, .42), g.viewport.z);
+
+    if (code < -2.5) {
+        // 固定于中心焦点槽位的黄色粗线定位指示器，让编号随歌单行平滑滑入框内。
+        float hx = max(0.022, 1.30 * uvFw.x);
+        float hy = max(0.034, 1.30 * uvFw.y);
+        vec2 rDelta = vec2((uv.x - 0.14) / 0.056, (uv.y - 0.5) / 0.098);
+        float diamond = abs(rDelta.x) + abs(rDelta.y);
+        float diamondFw = max(uvFw.x / 0.056 + uvFw.y / 0.098, 1e-4);
+        float reticleRing = 1.0 - smoothstep(0.26, 0.26 + diamondFw * 1.2, abs(diamond - 1.0));
+        float reticleCore = 1.0 - smoothstep(0.44, 0.44 + diamondFw * 1.2, diamond);
+
+        float inBoxX = step(0.22, uv.x) * step(uv.x, 0.84);
+        float inBoxY = step(0.14, uv.y) * step(uv.y, 0.86);
+        float cornerX = (step(0.22, uv.x) * step(uv.x, 0.33)) + (step(0.73, uv.x) * step(uv.x, 0.84));
+        float cornerY = (step(0.14, uv.y) * step(uv.y, 0.32)) + (step(0.68, uv.y) * step(uv.y, 0.86));
+        float frameH = (1.0 - smoothstep(hy * 0.50, hy * 1.35, min(abs(uv.y - 0.14), abs(uv.y - 0.86)))) *
+                       min(cornerX, 1.0) * inBoxX;
+        float frameV = (1.0 - smoothstep(hx * 0.50, hx * 1.35, min(abs(uv.x - 0.22), abs(uv.x - 0.84)))) *
+                       min(cornerY, 1.0) * inBoxY;
+        float bracket = max(frameH, frameV);
+
+        float leaderLine = (1.0 - smoothstep(hy * 0.50, hy * 1.35, abs(uv.y - 0.5))) *
+                           step(0.84, uv.x) * step(uv.x, 0.98);
+        float leaderCap = step(0.955, uv.x) * step(uv.x, 0.998) * step(0.41, uv.y) * step(uv.y, 0.59);
+
+        float cov = max(max(reticleRing, reticleCore), max(bracket, max(leaderLine, leaderCap)));
+        return vec4(linearColor(accent), cov * opacity);
+    }
+
+    if (code < -1.5) {
+        // 始终笔直延伸至视口外的粗结构轨道线与段内副刻度（位于 u = 0.5，沿 v = 0..1 均分相邻歌单行）。
+        float lineHalf = max(0.068, 1.35 * uvFw.x);
+        float spine = 1.0 - smoothstep(lineHalf * 0.50, lineHalf * 1.35, abs(uv.x - 0.5));
+        float subV = fract(uv.y * 4.0 + 0.5) - 0.5;
+        float tickHalf = max(0.022, 1.05 * uvFw.y);
+        float subTickMask = step(0.10, uv.y) * step(uv.y, 0.90) * step(0.16, uv.x) * step(uv.x, 0.50);
+        float subTick = (1.0 - smoothstep(tickHalf * 0.50, tickHalf * 1.35, abs(subV / 4.0))) * subTickMask * 0.85;
+        float cov = max(spine * 0.92, subTick * 0.82);
+        return vec4(linearColor(ink), cov * opacity);
+    }
+
+    if (code < 0.5) {
+        return vec4(0.0);
+    }
+
+    float sel = clamp(themeOrSpan, 0.0, 1.0);
+
+    // 随行滑动的主刻度（u = 0.02..0.24, v = 0.5）与三位等宽编号，按与 3D 歌单文字相同的不透明度与配色渲染。
+    float hy = max(0.032, 1.25 * uvFw.y);
+    float majorTick = (1.0 - smoothstep(hy * 0.50, hy * 1.35, abs(uv.y - 0.5))) *
+                      step(0.02, uv.x) * step(uv.x, 0.24);
+
+    float inDigitBox = step(0.26, uv.x) * step(uv.x, 0.80) * step(0.24, uv.y) * step(uv.y, 0.76);
+    float slotCoord = clamp((uv.x - 0.26) / 0.18, 0.0, 2.9999);
+    float slot = floor(slotCoord);
+    float localU = fract(slotCoord);
+    float localV = clamp(1.0 - (uv.y - 0.24) / 0.52, 0.0, 1.0);
+    float num = clamp(floor(code + 0.5), 0.0, 999.0);
+    float d0 = floor(num / 100.0);
+    float d1 = mod(floor(num / 10.0), 10.0);
+    float d2 = mod(num, 10.0);
+    float digit = slot < 0.5 ? d0 : (slot < 1.5 ? d1 : d2);
+    vec2 atlasUv = vec2((digit + (localU * 95.0 + 0.5) / 96.0) / 10.0, (localV * 127.0 + 0.5) / 128.0);
+    float digitAlpha = textureGrad(digits, atlasUv, digitDx, digitDy).a * inDigitBox;
+
+    float alpha = max(majorTick * 0.92, digitAlpha);
+    return vec4(linearColor(mix(ink, accent, sel)), alpha * opacity);
+}
 vec4 archiveSpineColor(sampler2D atlas, float index, vec2 uv, vec3 normal, vec3 world,
                        float viewDepth, vec3 bakedLight) {
     // Independent atlas cells stay a half texel away from their neighbours.

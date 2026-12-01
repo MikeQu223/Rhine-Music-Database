@@ -680,10 +680,6 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         m_trackListCurve.reset();
         m_trackListScope.clear();
     }
-    if (!m_archiveOverviewSelection || frame["mode"] != "archive" || frame["viewer"].toBool()) {
-        m_overviewListCurve.reset();
-        m_overviewListCount = 0;
-    }
     motion.sample(time);
     m_playerModeMotion.sample(time);
     m_lyricsControlsMotion.sample(time);
@@ -1277,8 +1273,7 @@ void NativeHud::archive(double width) {
         }
         if (modal.isEmpty() && !lyricsMode) {
             if (m_archiveOverviewSelection) {
-                archiveOverviewHeader();
-                archiveOverviewList(width);
+                archiveOverviewHeader(width);
             }
         }
         return;
@@ -1357,127 +1352,17 @@ void NativeHud::archiveTabButton(double width) {
     op({"path", symbol, 1.2, color});
 }
 
-void NativeHud::archiveOverviewHeader() {
+void NativeHud::archiveOverviewHeader(double width) {
     const double zoom = frame["archiveOverview"].toDouble();
     const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
     const auto top = 115.425 - 40 * (textScale() - 1);
+    const double right = width - 59.;
     save();
     alpha(opacity);
     aligned(QStringLiteral("俯瞰模式"), 59, top, 44, "bold");
     aligned(QStringLiteral("RHINE LAB / MUSIC DATABASE"), 59, 173, 14, "demibold", 1);
     control(QStringLiteral("← 返回"), 59, 211, 200, "archive:overview:cancel");
-    restore();
-}
-
-/** 用连续歌单索引驱动右侧列表滚动，与孤星模式共用同款速度衔接曲线。 */
-double NativeHud::archiveOverviewPosition(int selectedIndex, int count) {
-    auto position = m_overviewListCurve ? m_overviewListCurve->sample(lastTime)
-                                        : std::array<double, 2>{double(selectedIndex), 0.};
-    if (reduced || !m_overviewListCurve || m_overviewListCount != count ||
-        std::abs(selectedIndex - position[0]) > 8.) {
-        m_overviewListCurve = UiMotion::ReelCurve(selectedIndex, selectedIndex, 0., lastTime - 0.56, 0.56);
-        position = {double(selectedIndex), 0.};
-    } else if (m_overviewListTarget != selectedIndex) {
-        m_overviewListCurve = UiMotion::ReelCurve(position[0], selectedIndex, position[1], lastTime, 0.56);
-    }
-    m_overviewListTarget = selectedIndex;
-    m_overviewListCount = count;
-    return position[0];
-}
-
-void NativeHud::archiveOverviewList(double width) {
-    const auto &columns = m_archiveNavigation;
-    const auto selected = std::lower_bound(columns.cbegin(), columns.cend(), *m_archiveOverviewSelection,
-                                           [](const auto &column, int value) { return column.position < value; });
-    if (selected == columns.cend() || selected->position != *m_archiveOverviewSelection) {
-        return;
-    }
-
-    const double zoom = frame["archiveOverview"].toDouble();
-    const double opacity = reduced ? 1. : .2 + .8 * std::clamp(zoom / .74, 0., 1.);
-    const double left = width - 209.;
-    const double right = width - 59.;
-    const double rulerX = right - 31.;
-    constexpr double centerY = 520.;
-    const double rowHeight = std::max(62., 34. * textScale());
-    const double adjacentStep = rowHeight + 16.;
-    const auto foreground = ink();
-    const auto previewInk = dark ? QJsonArray{1., .81, .42, 1} : QJsonArray{128. / 255., 86. / 255., 0., 1};
-
-    const int count = int(columns.size());
-    const int current = int(selected - columns.cbegin());
-    int selectedIndex = current;
-    if (m_archiveOverviewIndex) {
-        selectedIndex = *m_archiveOverviewIndex;
-    } else if (m_overviewListCurve && m_overviewListCount == count && count > 0) {
-        const int wrappedTarget = (m_overviewListTarget % count + count) % count;
-        int delta = (current - wrappedTarget + count) % count;
-        if (delta > count / 2) {
-            delta -= count;
-        }
-        selectedIndex = m_overviewListTarget + delta;
-    }
-    const double position = archiveOverviewPosition(selectedIndex, count);
-
-    save();
-    alpha(opacity);
-    text("选择歌单", left, 209., 21., "demibold");
-    rule(left, 249., right - left, .32);
-    hit(left - 14., 189., right - left + 28., 751., "archive:overview:panel", QStringLiteral(""));
-
-    const int before = count >= 7 ? 4 : (count - 1) / 2;
-    const int after = count >= 7 ? 4 : count - before - 1;
-    const int first = int(std::floor(position)) - before;
-    const int last = int(std::ceil(position)) + after;
-    QVector<TrackRulerRow> rulerRows;
-    save();
-    clip(left - 16., 254., right - left + 32., 580.);
-    for (int index = first; index <= last; ++index) {
-        const double relative = index - position;
-        const double distance = std::abs(relative);
-        const double fade = std::clamp(3.6 - distance, 0., 1.);
-        if (fade <= 0.001) {
-            continue;
-        }
-        const auto &column = columns.at((index % count + count) % count);
-        const double offset =
-            distance <= 1. ? distance * adjacentStep : adjacentStep + (distance - 1.) * rowHeight;
-        const double y = centerY + std::copysign(offset, relative);
-        const double emphasis = std::max(0., 1. - distance);
-        const double size = 20. + 6. * emphasis;
-        const double rowOpacity = std::clamp((1. - .18 * distance) * fade, 0., 1.);
-        const QRectF bounds(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight);
-        const bool hovered = m_archiveHover && bounds.contains(*m_archiveHover);
-        const double accentWeight = hovered ? 1. : emphasis;
-        QJsonArray color;
-        for (int channel = 0; channel < 3; ++channel) {
-            color.append(foreground.at(channel).toDouble() * (1. - accentWeight) +
-                         previewInk.at(channel).toDouble() * accentWeight);
-        }
-        color.append(hovered ? 1. : rowOpacity);
-        if (emphasis > 0.001) {
-            auto backdrop = previewInk;
-            backdrop[3] = .1 * emphasis;
-            fill(left - 8., y - rowHeight / 2. + 4., rulerX - left + 8., rowHeight - 8., backdrop);
-            auto bar = previewInk;
-            bar[3] = emphasis;
-            fill(left - 8., y - rowHeight / 2. + 4., 2., rowHeight - 8., bar);
-        }
-        const auto name = column.title.isEmpty() ? QStringLiteral("未命名歌单") : column.title;
-        const auto shown = QStringLiteral("%1").arg(column.position + 1, 3, 10, QLatin1Char('0'));
-        const auto titleBounds = m_glyphs->bounds(shown, size, "bold");
-        const auto titleX = left - titleBounds["x"].toDouble();
-        const auto titleY = y - titleBounds["y"].toDouble() - titleBounds["height"].toDouble() / 2.;
-        text(shown, titleX, titleY, size, "bold", 0., color);
-        rulerRows.append({y, titleX + m_glyphs->width(shown, size, "bold"), emphasis, rowOpacity});
-        if (y >= 260. && y <= 820. && fade > 0.5) {
-            hit(left - 8., y - rowHeight / 2., rulerX - left + 8., rowHeight,
-                "archive:overview:select:" + QString::number(column.position), name);
-        }
-    }
-    archiveTrackRuler(rulerX, centerY, rulerRows);
-    restore();
-    control("确认 →", right - 138., 873., 128., "archive:overview:confirm", true);
+    control(QStringLiteral("确认 →"), right - 138., 873., 128., "archive:overview:confirm", true);
     restore();
 }
 

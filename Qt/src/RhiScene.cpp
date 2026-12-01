@@ -13,6 +13,7 @@
 #include "render/MetalTemporalResolve.h"
 #endif
 #include "render/ArchiveHudLabel.h"
+#include "render/ArchiveIndexDigits.h"
 #include "render/CoverPrepBudget.h"
 #include "render/HotPathProbe.h"
 #include "render/MaterialSlotKey.h"
@@ -365,6 +366,9 @@ class Renderer {
     std::array<QJsonObject, 8> archiveHudTiles;
     QVector<float> archiveHudSlots;
     QJsonArray archiveHudContents;
+    QRhiTexture *archiveIndexAtlas = nullptr;
+    QVector<float> archiveIndexCodes;
+    QVector<float> archiveIndexDistances;
     float selectedEmission = 1.f;
     QRhiTexture *archiveSpineAtlas = nullptr;
     QHash<QString, int> archiveSpineIndices;
@@ -901,7 +905,22 @@ class Renderer {
         placeholderCover = texture(placeholder.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
         uploadMipped(placeholderCover, placeholder);
     }
+    void ensureArchiveHudPlane() {
+        if (archiveHudPlane) {
+            return;
+        }
+        constexpr float l = -.5f, r = .5f;
+        const float vertices[] = {
+            l,l,0, 0,0,1, 0,0, r,l,0, 0,0,1, 1,0, r,r,0, 0,0,1, 1,1,
+            l,l,0, 0,0,1, 0,0, r,r,0, 0,0,1, 1,1, l,r,0, 0,0,1, 0,1
+        };
+        archiveHudPlane = buffer(QByteArray(reinterpret_cast<const char *>(vertices), sizeof(vertices)),
+                                 QRhiBuffer::VertexBuffer);
+    }
     float instanceQuality(int drawId, int index, float quality) const {
+        if (drawId == ArchiveIndexDrawId) {
+            return archiveIndexCodes.value(index, -1.f);
+        }
         if (drawId == ArchiveHudDrawId) {
             return archiveHudSlots.value(index, -1.f);
         }
@@ -909,6 +928,33 @@ class Renderer {
             return archiveSpineSlots.value(index, -1.f);
         }
         return quality;
+    }
+    float instanceClarity(int drawId, int index, float clarity) const {
+        if (drawId == ArchiveIndexDrawId) {
+            return archiveIndexDistances.value(index, 0.f);
+        }
+        return clarity;
+    }
+
+    void updateArchiveIndex(const QJsonArray &items) {
+        archiveIndexCodes.clear();
+        archiveIndexDistances.clear();
+        if (items.isEmpty()) {
+            return;
+        }
+        ensureArchiveHudPlane();
+        if (!archiveIndexAtlas) {
+            archiveIndexAtlas = texture({ArchiveIndexDigits::Width, ArchiveIndexDigits::Height},
+                                        QRhiTexture::RGBA8, QRhiTexture::MipMapped);
+            uploadMipped(archiveIndexAtlas, ArchiveIndexDigits::rasterize());
+        }
+        archiveIndexCodes.reserve(items.size());
+        archiveIndexDistances.reserve(items.size());
+        for (const auto &value : items) {
+            const auto entry = value.toObject();
+            archiveIndexCodes.append(float(entry["code"].toDouble(-1.)));
+            archiveIndexDistances.append(float(entry["dist"].toDouble(0.)));
+        }
     }
 
     void updateArchiveHud(const QJsonArray &labels) {
@@ -920,16 +966,10 @@ class Renderer {
         if (labels.isEmpty()) {
             return;
         }
+        ensureArchiveHudPlane();
         if (!archiveHudAtlas) {
             archiveHudAtlas = texture({ArchiveHudLabel::Width, ArchiveHudLabel::Height * 8},
                                       QRhiTexture::RGBA8, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
-            constexpr float l = -.5f, r = .5f;
-            const float vertices[] = {
-                l,l,0, 0,0,1, 0,0, r,l,0, 0,0,1, 1,0, r,r,0, 0,0,1, 1,1,
-                l,l,0, 0,0,1, 0,0, r,r,0, 0,0,1, 1,1, l,r,0, 0,0,1, 0,1
-            };
-            archiveHudPlane = buffer(QByteArray(reinterpret_cast<const char *>(vertices), sizeof(vertices)),
-                                     QRhiBuffer::VertexBuffer);
         }
         // 保留仍可见的图块。滚动只上传进入视野或状态发生变化的歌单。
         QJsonArray contents;
@@ -1761,6 +1801,7 @@ class Renderer {
         float type = isCoverMesh(mesh)                                     ? 6
                      : mesh == -3 || mesh == -4                            ? 8
                      : mesh == -6 || mesh == -7                            ? 7
+                     : mesh == ArchiveIndexMesh                            ? 12
                      : mesh == ArchiveHudMesh                              ? 11
                      : mesh == ArchiveSpineMesh                            ? 10
                      : d["label"].toBool()                                 ? 1
@@ -2782,7 +2823,8 @@ class Renderer {
             // state.w 标记"被聚焦的主体"：详情页与查看封面页只有焦点唱片用玻璃壳与主光。
             // 判断依据是 draw 的 id 与当前曲目 key 对应的装配体 id 是否匹配。
             const float level = instanceQuality(drawId, i, quality);
-            value.state = {level, clarity, theme, hero ? 1.f : 0.f};
+            const float instanceClarityValue = instanceClarity(drawId, i, clarity);
+            value.state = {level, instanceClarityValue, theme, hero ? 1.f : 0.f};
             if (motionTarget) {
                 const auto previous = metalHistory.previousMatrix(drawId, i, motionIds);
                 if (previous) {
@@ -2869,7 +2911,8 @@ class Renderer {
             // 查看封面页只有一张卡，viewer 打开时直接放行。
             const bool hero = isFocusedSceneCard(draw, detailMode, viewerMode);
             const float quality = instanceQuality(drawId, i, n(draw, "quality"));
-            value.state = {quality, n(draw, "clarity"), theme, hero ? 1.f : 0.f};
+            const float clarity = instanceClarity(drawId, i, n(draw, "clarity"));
+            value.state = {quality, clarity, theme, hero ? 1.f : 0.f};
 #ifdef Q_OS_LINUX
             value.previousModel = PackedMatrix();
             bool paired = false;
@@ -3002,7 +3045,7 @@ class Renderer {
                 vertices = caseLetteringSpine;
             } else if (mesh == ArchiveSpineMesh) {
                 vertices = archiveSpinePlane;
-            } else if (mesh == ArchiveHudMesh) {
+            } else if (mesh == ArchiveHudMesh || mesh == ArchiveIndexMesh) {
                 vertices = archiveHudPlane;
             } else if (mesh >= 0 && meshes.contains(d["asset"].toString()) &&
                        mesh < meshes[d["asset"].toString()].parts.size()) {
@@ -3038,6 +3081,8 @@ class Renderer {
                 label = archiveSpineAtlas;
             } else if (mesh == ArchiveHudMesh) {
                 label = archiveHudAtlas;
+            } else if (mesh == ArchiveIndexMesh) {
+                label = archiveIndexAtlas ? archiveIndexAtlas : white;
             } else if (d["label"].toBool()) {
                 // B02：只有当前曲目可以回落到 labelTexture；归位卡片缺标签用白色占位，
                 // 不许借别人的文字，否则滚动时上一首的标题会跟着卡片飞。
@@ -3741,6 +3786,7 @@ class Renderer {
         const auto mode = frame["mode"].toString();
         viewerMode = frame["viewer"].toBool();
         detailMode = mode == "detail" || mode == "boot" || viewerMode;
+        updateArchiveIndex(frame["archiveIndexItems"].toArray());
         updateArchiveHud(frame["archiveHudLabels"].toArray());
         updateArchiveSpines(frame["archiveSpines"].toArray(), item, cover, musicTextures);
         auto draws = musicDraws(frame);

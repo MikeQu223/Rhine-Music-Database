@@ -97,17 +97,8 @@ class NativeHud : public QObject {
         m_archiveGestureHint = std::move(hint);
         m_archiveGestureProgress = progress;
     }
-    void setArchiveNavigation(const QVector<MusicLibrary::ArchiveColumn> &columns) {
-        m_archiveNavigation.clear();
-        m_archiveNavigation.reserve(columns.size());
-        for (const auto &column : columns) {
-            m_archiveNavigation.append({column.position, column.title});
-        }
-    }
-    void setArchiveOverviewSelection(std::optional<int> position,
-                                     std::optional<int> continuousIndex = std::nullopt) {
+    void setArchiveOverviewSelection(std::optional<int> position) {
         m_archiveOverviewSelection = position;
-        m_archiveOverviewIndex = continuousIndex;
     }
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
     bool enterPlaysSelection() const;
@@ -324,15 +315,6 @@ class NativeHud : public QObject {
     QString m_archiveGestureHint;
     double m_archiveGestureProgress = 0.;
     std::optional<int> m_archiveOverviewSelection;
-    std::optional<int> m_archiveOverviewIndex;
-    std::optional<UiMotion::ReelCurve> m_overviewListCurve;
-    int m_overviewListTarget = 0;
-    int m_overviewListCount = 0;
-    struct NavigationRow {
-        int position;
-        QString title;
-    };
-    QVector<NavigationRow> m_archiveNavigation;
     QString m_sortNotice;
     // QObject 子对象拥有生命周期，封面回调不跨越 HUD 销毁。
     DiscoverArtwork *m_discoverArtwork = nullptr;
@@ -477,9 +459,7 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveTabButton(double width);
-    void archiveOverviewHeader();
-    void archiveOverviewList(double width);
-    double archiveOverviewPosition(int selectedIndex, int count);
+    void archiveOverviewHeader(double width);
     void archiveGestureHint(double width);
     void archiveChrome(double dx, double dy, const std::function<void()> &draw);
     void archiveTrackList(double x, double width);

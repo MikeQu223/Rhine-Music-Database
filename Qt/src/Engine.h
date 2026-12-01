@@ -324,6 +324,7 @@ class Engine : public QObject {
         double overviewIndex = 0;
         bool moving = false;
         bool horizontal = false;
+        bool enteredInOverview = false;
     };
     struct ArchiveOverview {
         struct Column {

@@ -186,6 +186,8 @@ void NativeScene::setMode(QString mode) {
     resetPointer();
     if (mode != "archive") {
         setArchiveGesture(false);
+        m_archiveIndexHover.reset();
+        m_archiveIndexHits.clear();
     }
     if (archiveLayout() && (m_mode != "detail" || m_actor.cell != m_archiveCell)) {
         m_actor.cell = m_archiveCell;
@@ -276,7 +278,8 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     if (!m_archiveInitialized) {
         m_origin = {};
     }
-    const int active = position + 2;
+    // 歌单编号按从上到下递增排列（001 在上方 +X，后续编号沿 -X 向下延伸）。
+    const int active = 2 - position;
     const int oldCanonical = canonicalArchiveLane(m_archiveCell.lane);
     const auto previous = m_archiveColumns.constFind(oldCanonical);
     const auto offset = m_archiveCommitOffset.value_or(QPointF{});
@@ -288,7 +291,7 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     int lastLane = active;
     for (const auto &value : columns) {
         auto metadata = value.toObject();
-        const auto column = metadata.take("position").toInt() + 2;
+        const auto column = 2 - metadata.take("position").toInt();
         firstLane = std::min(firstLane, column);
         lastLane = std::max(lastLane, column);
         auto songs = metadata.take("songs").toArray();
@@ -391,6 +394,8 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
         m_hoverLifts.clear();
         m_archiveLift.clear();
         m_archivePreviewLifts.clear();
+        m_archiveIndexHover.reset();
+        m_archiveIndexHits.clear();
         m_overviewLightInitialized = false;
         m_archiveOverview = 0;
         setArchiveGesture(false);
@@ -408,6 +413,8 @@ void NativeScene::clearArchiveColumns() {
     m_archiveLaneOrder.clear();
     m_archiveLift.clear();
     m_archivePreviewLifts.clear();
+    m_archiveIndexHover.reset();
+    m_archiveIndexHits.clear();
     m_overviewLightInitialized = false;
     m_archiveCommitOffset.reset();
     m_archiveFirstLane = 2;
@@ -434,6 +441,9 @@ void NativeScene::setArchiveGesture(bool overview, double laneOffset, double row
     m_archiveLaneOffset = laneOffset;
     m_archiveRowOffset = rowOffset;
     m_archiveLaneDirect = directLane;
+    if (!overview) {
+        m_archiveIndexHover.reset();
+    }
     m_lastInteraction = m_clock;
     m_hover.reset();
     m_changed = true;
@@ -526,6 +536,9 @@ void NativeScene::rebaseArchive() {
     if (m_hover) {
         move(*m_hover);
     }
+    if (m_archiveIndexHover) {
+        *m_archiveIndexHover -= shift.lane;
+    }
     m_origin.lane += shift.lane;
     m_origin.row += shift.row;
     m_laneFocus.value -= shift.lane;
@@ -553,7 +566,7 @@ std::optional<QPoint> NativeScene::archivePick(double x, double y) {
     if (track < 0) {
         return std::nullopt;
     }
-    return QPoint(canonicalArchiveLane(cell->lane) - 2, track);
+    return QPoint(2 - canonicalArchiveLane(cell->lane), track);
 }
 
 void NativeScene::freeze(std::optional<double> time) {

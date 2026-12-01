@@ -1297,7 +1297,7 @@ void Engine::key(QString value, bool command) {
                 const int pitch = columns.back().position - columns.front().position + 1;
                 const int target = int(found - columns.cbegin()) + (value == "ArrowLeft" ? -1 : 1);
                 const int wrapped = (target + count) % count;
-                const int offset = columns.at(wrapped).position - current + (target - wrapped) / count * pitch;
+                const int offset = -(columns.at(wrapped).position - current + (target - wrapped) / count * pitch);
                 scene.setArchiveCommitOffset(offset, 0);
                 m_archiveDirty = true;
             }
@@ -1405,7 +1405,6 @@ void Engine::syncArchiveScene() {
                                    {"total", column.total},
                                    {"songs", column.songs}});
     }
-    app->hud.setArchiveNavigation(archiveColumns);
     scene.setArchiveColumns(std::move(columns), app->music.archiveColumnPosition(),
                             app->music.archiveTrackIndex());
     if (!scene.hasArchiveTracks()) {
@@ -1425,7 +1424,8 @@ int Engine::ArchiveOverview::wrapped(int index) const {
 int Engine::ArchiveOverview::lane(int index) const {
     const int wrappedIndex = wrapped(index);
     const int pitch = columns.back().position - columns.front().position + 1;
-    return columns.at(wrappedIndex).position + (index - wrappedIndex) / int(columns.size()) * pitch;
+    // 与 NativeScene 保持一致：编号递增沿 -X 向下排列（001 在上方，后续依次向下）。
+    return -(columns.at(wrappedIndex).position + (index - wrappedIndex) / int(columns.size()) * pitch);
 }
 
 double Engine::ArchiveOverview::indexForLane(double targetLane) const {
@@ -1433,15 +1433,15 @@ double Engine::ArchiveOverview::indexForLane(double targetLane) const {
         return double(selected);
     }
     int lower = selected;
-    while (lane(lower) > targetLane) {
+    while (lane(lower) < targetLane) {
         --lower;
     }
-    while (lane(lower + 1) <= targetLane) {
+    while (lane(lower + 1) >= targetLane) {
         ++lower;
     }
     const double left = double(lane(lower));
     const double span = double(lane(lower + 1) - lane(lower));
-    return span > 0 ? lower + (targetLane - left) / span : double(lower);
+    return span < 0 ? lower + (targetLane - left) / span : double(lower);
 }
 
 void Engine::releaseArchiveGesture() {
@@ -1627,10 +1627,9 @@ void Engine::confirmArchiveOverview() {
 
 void Engine::updateArchiveGestureHint(qint64 now) {
     app->hud.setArchiveOverviewSelection(
-        m_archiveOverview ? std::optional{m_archiveOverview->position()} : std::nullopt,
-        m_archiveOverview ? std::optional{m_archiveOverview->selected} : std::nullopt);
+        m_archiveOverview ? std::optional{m_archiveOverview->position()} : std::nullopt);
     if (m_archiveOverview) {
-        app->hud.setArchiveGestureHint(QStringLiteral("↑ ↓ 或拖动选择歌单"), 1.);
+        app->hud.setArchiveGestureHint(QStringLiteral("↑ ↓、拖动或点击编号选择歌单"), 1.);
         return;
     }
     if (const auto &press = m_archivePress) {
@@ -1719,21 +1718,28 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
             m_archiveSwipeTimer.stop();
             if (m_archiveOverview) {
                 const auto &overview = *m_archiveOverview;
+                m_archivePress->enteredInOverview = true;
                 m_archivePress->overviewIndex =
                     overview.indexForLane(overview.lane(overview.anchor) + scene.archiveLaneCameraOffset());
+                scene.setArchiveIndexHover(std::nullopt);
             }
         }
         return true;
     }
     if (type == "pointerleave") {
+        scene.setArchiveIndexHover(std::nullopt);
         if (!m_archivePress) {
             scene.pointer(type, 0, 0);
         }
         return true;
     }
     if (!m_archivePress) {
-        if (type == "pointermove" && !m_archiveOverview && !m_archivePointerSequence && !archiveInputHit(point)) {
-            scene.pointer(type, point.x(), point.y());
+        if (type == "pointermove" && !m_archivePointerSequence) {
+            if (m_archiveOverview) {
+                scene.setArchiveIndexHover(archiveInputHit(point) ? std::nullopt : std::optional{point});
+            } else if (!archiveInputHit(point)) {
+                scene.pointer(type, point.x(), point.y());
+            }
         }
         if (type == "pointerup") {
             m_archivePointerSequence = false;
@@ -1765,7 +1771,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
                 press.dragBudget =
                     std::min(1.0, press.dragBudget + elapsedSeconds * ArchiveOverviewMaxDragPerSecond);
                 const auto delta = QPointF::dotProduct(point - press.lastDragPoint, scene.archiveColumnAxis());
-                const double requested = -delta / ArchiveColumnDragPitch;
+                const double requested = delta / ArchiveColumnDragPitch;
                 const double step = std::clamp(requested, -press.dragBudget, press.dragBudget);
                 press.dragBudget = std::max(0., press.dragBudget - std::abs(step));
                 press.overviewIndex += step;
@@ -1785,6 +1791,15 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
         const auto done = press;
         releaseArchiveGesture();
         if (m_archiveOverview) {
+            if (done.enteredInOverview && !done.moving && !archiveInputHit(point)) {
+                if (const auto picked = scene.archiveIndexPick(point.x(), point.y())) {
+                    if (*picked == m_archiveOverview->position()) {
+                        confirmArchiveOverview();
+                    } else {
+                        selectArchiveOverviewPosition(*picked);
+                    }
+                }
+            }
             return true;
         }
         auto &music = app->music;
@@ -2420,7 +2435,7 @@ int Engine::selfTest() {
                               : 0.;
         scene.sample(2.25);
         const double midOffset = scene.archiveLaneCameraOffset();
-        held = held && midOffset > 0. && midOffset < targetOffset;
+        held = held && midOffset * targetOffset > 0. && std::abs(midOffset) < std::abs(targetOffset);
         for (int i = 1; i <= 90; ++i) {
             scene.sample(2.25 + i / 30.);
         }

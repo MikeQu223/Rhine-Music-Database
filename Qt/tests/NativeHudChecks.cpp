@@ -1146,7 +1146,7 @@ bool checkDesktopArchiveScene(const QString &root) {
         qCritical() << "Resizing the viewport moved a playlist label in world space";
         return false;
     }
-    scene.setArchiveGesture(true, 1);
+    scene.setArchiveGesture(true, -1);
     frame = scene.sample(1.05);
     const auto preview = frame["archiveHudLabels"].toArray();
     const bool highlighted = std::any_of(preview.cbegin(), preview.cend(), [](const auto &value) {
@@ -1162,15 +1162,15 @@ bool checkDesktopArchiveScene(const QString &root) {
     scene.setArchiveColumns(columns, 4, 9);
     frame = scene.sample(1.1);
     if (!frame["archiveHudLabels"].toArray().isEmpty() ||
-        frame["stats"].toObject()["selectedCell"].toObject()["lane"].toInt() != 6) {
+        frame["stats"].toObject()["selectedCell"].toObject()["lane"].toInt() != -2) {
         return false;
     }
     // One more column continues to the next copy of rack-a instead of rewinding across the gap.
-    scene.setArchiveCommitOffset(1, 0);
+    scene.setArchiveCommitOffset(-1, 0);
     scene.setArchiveColumns(columns, 0, 9);
     frame = scene.sample(1.15);
     const auto wrapped = frame["stats"].toObject()["selectedCell"].toObject();
-    if (wrapped["lane"].toInt() != 7) {
+    if (wrapped["lane"].toInt() != -3) {
         return false;
     }
     // Multiple vertical turns retain the logical song, and the local scene origin is recentred.
@@ -1234,6 +1234,93 @@ bool checkDesktopArchiveScene(const QString &root) {
                     << centeredSelected << liftedDiscOnLeft << hudOnTop;
         return false;
     }
+    // 校验三维空间歌单索引指示器：位于取出唱片左侧、笔直且延伸至视口外、编号从上到下递增、不受视口尺寸影响且支持三维射线命中。
+    const auto indexItems = frame["archiveIndexItems"].toArray();
+    const auto indexSurfaces = scene.drawBuffers.value(ArchiveIndexDrawId);
+    const bool indexDrawValid = std::any_of(draws.cbegin(), draws.cend(), [](const QJsonValue &value) {
+        const auto draw = value.toObject();
+        return draw["id"].toInt() == ArchiveIndexDrawId && !draw["depthTest"].toBool(true) &&
+               !draw["depthWrite"].toBool(true) && draw["order"].toInt() == 99;
+    });
+    int railSegmentCount = 0;
+    int fixedReticleCount = 0;
+    int badgeCount = 0;
+    bool indexLeftOfDisc = false;
+    bool indexPickMatched = false;
+    bool railStraight = true;
+    std::optional<double> firstRailY;
+    std::optional<double> firstRailZ;
+    double railMinClipY = 1e9;
+    double railMaxClipY = -1e9;
+    double pos0ScreenY = -1.;
+    double pos1ScreenY = -1.;
+    for (int i = 0; i < indexItems.size(); ++i) {
+        const auto item = indexItems.at(i).toObject();
+        const double code = item["code"].toDouble();
+        if (code < -2.5) {
+            ++fixedReticleCount;
+            continue;
+        }
+        if (code < -1.5) {
+            ++railSegmentCount;
+            const auto seg = matrixAt(indexSurfaces.matrices, i);
+            const auto p0 = seg.point({0., -0.5, 0.});
+            const auto p1 = seg.point({0., 0.5, 0.});
+            if (!firstRailY) {
+                firstRailY = p0.y;
+                firstRailZ = p0.z;
+            }
+            if (std::abs(p0.y - *firstRailY) > 1e-4 || std::abs(p1.y - *firstRailY) > 1e-4 ||
+                std::abs(p0.z - *firstRailZ) > 1e-4 || std::abs(p1.z - *firstRailZ) > 1e-4) {
+                railStraight = false;
+            }
+            const auto c0 = screenMatrix.point(p0);
+            const auto c1 = screenMatrix.point(p1);
+            railMinClipY = std::min({railMinClipY, c0.y, c1.y});
+            railMaxClipY = std::max({railMaxClipY, c0.y, c1.y});
+            continue;
+        }
+        ++badgeCount;
+        const auto badge = matrixAt(indexSurfaces.matrices, i);
+        const auto badgeClip = screenMatrix.point(badge.point({}));
+        const double badgeScreenY = (1. - badgeClip.y) * 540.;
+        if (item["position"].toInt(-1) == 0) {
+            pos0ScreenY = badgeScreenY;
+        } else if (item["position"].toInt(-1) == 1) {
+            pos1ScreenY = badgeScreenY;
+        }
+        if (item["selected"].toBool()) {
+            const auto badgeRightClip = screenMatrix.point(badge.point({0.5, 0., 0.}));
+            const int selectedRow = frame["stats"].toObject()["selectedCell"].toObject()["row"].toInt();
+            const int rackIndex = settledSpines.ids.indexOf(((indexSurfaces.ids.at(i) >> 1) << 16) |
+                                                            quint16(selectedRow));
+            if (rackIndex >= 0) {
+                const auto discClip = screenMatrix.point(matrixAt(settledSpines.matrices, rackIndex).point({}));
+                indexLeftOfDisc = badgeRightClip.x < discClip.x;
+            }
+            const double pickX = (badgeClip.x + 1.) * 960.;
+            const auto picked = scene.archiveIndexPick(pickX, badgeScreenY);
+            indexPickMatched = picked.has_value() && *picked == item["position"].toInt(-1);
+        }
+    }
+    const bool railExtendsOffscreen = railMaxClipY > 1.0 && railMinClipY < -1.0;
+    const bool topToBottomOrder = pos0ScreenY >= 0. && pos1ScreenY >= 0. && pos0ScreenY < pos1ScreenY;
+    const auto savedIndexMatrices = indexSurfaces.matrices;
+    scene.resize(1152, 900);
+    scene.sample(1.81, false);
+    const bool worldSpaceStable = scene.drawBuffers.value(ArchiveIndexDrawId).matrices == savedIndexMatrices;
+    scene.resize(1920, 1080);
+    if (!indexDrawValid || badgeCount != settledLabels.size() || railSegmentCount < 16 ||
+        fixedReticleCount != 1 || !railStraight ||
+        !railExtendsOffscreen || !topToBottomOrder ||
+        indexSurfaces.matrices.size() != indexItems.size() * 64 || !indexLeftOfDisc ||
+        !indexPickMatched || !worldSpaceStable) {
+        qCritical() << "3D world-space archive index rail failed layout, straightness, order, or picking check"
+                    << indexDrawValid << badgeCount << settledLabels.size() << railSegmentCount
+                    << fixedReticleCount << railStraight << railExtendsOffscreen << topToBottomOrder
+                    << indexLeftOfDisc << indexPickMatched << worldSpaceStable;
+        return false;
+    }
 
     // 镜头先用五排建立远景。更远的排依次入场，仍只对最近三排生成标签。
     NativeScene wide(root);
@@ -1252,7 +1339,7 @@ bool checkDesktopArchiveScene(const QString &root) {
     wide.setArchiveGesture(true);
     wide.sample(2.025);
     const auto firstIds = wide.drawBuffers.value(ArchiveSpineDrawId).ids;
-    const auto distance = [](quint32 id) { return std::abs(qint16(id >> 16) - (center + 2)); };
+    const auto distance = [](quint32 id) { return std::abs(qint16(id >> 16) - (2 - center)); };
     if (firstIds.isEmpty() ||
         std::any_of(firstIds.cbegin(), firstIds.cend(), [&](quint32 id) { return distance(id) > 2; })) {
         qCritical() << "Archive overview submitted a distant rack before its entrance";
@@ -1323,16 +1410,30 @@ bool checkDesktopArchiveScene(const QString &root) {
         qCritical() << "Archive overview stopped breathing or entered idle sleep";
         return false;
     }
-    wide.setArchiveGesture(true, 1, 0, false);
-    wide.sample(7.10);
+    const auto reticleX = [&](const QJsonObject &sampleFrame) {
+        const auto items = sampleFrame["archiveIndexItems"].toArray();
+        const auto buf = wide.drawBuffers.value(ArchiveIndexDrawId);
+        for (int i = 0; i < items.size(); ++i) {
+            if (items.at(i).toObject()["code"].toDouble() < -2.5) {
+                return matrixAt(buf.matrices, i).point({}).x;
+            }
+        }
+        return 1e9;
+    };
+    const double reticleBefore = reticleX(breathB);
+    wide.setArchiveGesture(true, -1, 0, false);
+    const auto midSlideFrame = wide.sample(7.10);
     const double midLane = wide.archiveLaneCameraOffset();
+    const double reticleMid = reticleX(midSlideFrame);
     QJsonObject movedFrame;
     for (int tick = 1; tick <= 90; ++tick) {
         movedFrame = wide.sample(7.10 + tick / 30.);
     }
-    if (midLane <= 0. || midLane >= 1. || std::abs(wide.archiveLaneCameraOffset() - 1.) > 0.02) {
-        qCritical() << "Archive overview column switch did not follow the damped spring curve" << midLane
-                    << wide.archiveLaneCameraOffset();
+    const double reticleAfter = reticleX(movedFrame);
+    if (midLane >= 0. || midLane <= -1. || std::abs(wide.archiveLaneCameraOffset() + 1.) > 0.02 ||
+        std::abs(reticleBefore - reticleMid) > 1e-4 || std::abs(reticleBefore - reticleAfter) > 1e-4) {
+        qCritical() << "Archive overview column switch did not follow the damped spring curve or moved fixed reticle"
+                    << midLane << wide.archiveLaneCameraOffset() << reticleBefore << reticleMid << reticleAfter;
         return false;
     }
     const auto emitterAtOne = movedFrame["lightEmitter"].toArray();
@@ -1352,10 +1453,10 @@ bool checkDesktopArchiveScene(const QString &root) {
         }
         return double(y);
     };
-    const int laneOne = center + 3;
+    const int laneOne = 2 - center - 1;
     const double liftedY = cellY(laneOne, 12);
     const double neighborY = cellY(laneOne, 11);
-    wide.setArchiveGesture(true, 2, 0, false);
+    wide.setArchiveGesture(true, -2, 0, false);
     QJsonObject midSwitch;
     for (int tick = 1; tick <= 8; ++tick) {
         midSwitch = wide.sample(10.10 + tick * 0.05);
@@ -1370,6 +1471,41 @@ bool checkDesktopArchiveScene(const QString &root) {
         midSwitch["lightEmitter"].toArray().size() != 16) {
         qCritical() << "Archive overview did not smoothly lower the previously lifted disc"
                     << peakDelta << returningY << returnedDelta;
+        return false;
+    }
+    // 校验循环首尾衔接（从最后一首位置 12 跨步到位置 0）：三维索引编号与歌单名称逐帧一一对应，无跳变或错位。
+    wide.setArchiveGesture(true, -7, 0, false);
+    QJsonObject wrappedFrame;
+    for (int tick = 1; tick <= 90; ++tick) {
+        wrappedFrame = wide.sample(13.6 + tick / 30.);
+    }
+    const auto wrappedLabels = wrappedFrame["archiveHudLabels"].toArray();
+    const auto wrappedIndex = wrappedFrame["archiveIndexItems"].toArray();
+    QSet<int> labelPositions;
+    QSet<int> indexPositions;
+    int selectedLabelPos = -1;
+    int selectedIndexPos = -1;
+    for (const auto &v : wrappedLabels) {
+        const auto obj = v.toObject();
+        labelPositions.insert(obj["position"].toInt(-1));
+        if (obj["selected"].toBool()) {
+            selectedLabelPos = obj["position"].toInt(-1);
+        }
+    }
+    for (const auto &v : wrappedIndex) {
+        const auto obj = v.toObject();
+        if (obj["code"].toDouble() < 0.5) {
+            continue;
+        }
+        indexPositions.insert(obj["position"].toInt(-1));
+        if (obj["selected"].toBool()) {
+            selectedIndexPos = obj["position"].toInt(-1);
+        }
+    }
+    if (selectedLabelPos != 0 || selectedIndexPos != 0 || labelPositions != indexPositions ||
+        !indexPositions.contains(12) || !indexPositions.contains(0)) {
+        qCritical() << "3D index rail desynced across wrap-around boundary 013 -> 001"
+                    << selectedLabelPos << selectedIndexPos << labelPositions << indexPositions;
         return false;
     }
     return true;
@@ -3200,25 +3336,14 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         return command.at(0) == "translate" && command.at(1).toDouble() < -1;
     });
     zoom["archiveOverview"] = 1.;
-    hud.setArchiveNavigation(music.archiveColumns());
-    hud.setArchiveOverviewSelection(music.archiveColumnPosition(), 0);
+    hud.setArchiveOverviewSelection(music.archiveColumnPosition());
     hud.draw(zoom, 1920, 55.2);
-    if (!translated || hasText("Tab") || hasAction(hud.hits, "settings") || !hasText("俯瞰模式") ||
-        !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
-        !hasAction(hud.hits, "archive:overview:confirm") ||
-        !hasAction(hud.hits, "archive:overview:select:" + QString::number(music.archiveColumnPosition()))) {
-        qCritical() << "Archive HUD did not show the overview header, back action, or overview list";
+    if (!translated || hasText("Tab") || hasText("选择歌单") || hasAction(hud.hits, "settings") ||
+        !hasText("俯瞰模式") || !hasText("← 返回") || !hasAction(hud.hits, "archive:overview:cancel") ||
+        !hasAction(hud.hits, "archive:overview:confirm") || hasAction(hud.hits, "archive:overview:panel") ||
+        hasAction(hud.hits, "archive:overview:select:" + QString::number(music.archiveColumnPosition()))) {
+        qCritical() << "Archive HUD did not remove the 2D right-hand index list or keep overview actions";
         return false;
-    }
-    const auto columns = music.archiveColumns();
-    if (columns.size() > 1) {
-        const int nextPosition = columns.at(1).position;
-        hud.setArchiveOverviewSelection(nextPosition, 1);
-        hud.draw(zoom, 1920, 55.25);
-        if (!hud.animating(55.35)) {
-            qCritical() << "Archive overview right-hand list did not animate smoothly when switching rows";
-            return false;
-        }
     }
     hud.setArchiveOverviewSelection(std::nullopt);
 
