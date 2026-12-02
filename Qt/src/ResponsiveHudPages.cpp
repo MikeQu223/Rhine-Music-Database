@@ -968,6 +968,11 @@ double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
 }
 double ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &s) {
     double y = 130 - m_scroll;
+    const QRectF viewport(0, 130, 393, c.contentBottom - 130);
+    QVector<SettingsCard::OptionCell> menu;
+    if (!s["expandedPreference"].toString().isEmpty()) {
+        c.hit(viewport, "settings:dismiss-options", "收起选项");
+    }
     c.fill({20, y, 353, 96}, c.surface);
     c.fill({20, y, 2, 96}, c.amber);
     c.text("ACCESS / 音乐平台", 33, y + 12, 8, 220, "regular", c.muted);
@@ -1039,16 +1044,15 @@ double ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &
                 c.text(choice ? "⌄" : "↗", 355, y + 18, 12, 16, "regular", c.muted);
                 c.hit({195, y + 4, 178, 44}, route, d->titleZh);
             }
-            y += rowHeight;
             if (row.expanded) {
-                for (const auto &option : row.choices) {
-                    c.chip({20, y, 353, 40}, option.label, settingRoute(row) + option.value,
-                           option.value == row.value.canonical);
-                    y += 48;
-                }
+                menu = SettingsCard::choiceMenu(row, {201, y + 4, 172, 44}, viewport, 44., m_settings->optionOffset);
             }
+            y += rowHeight;
         }
         y += 14;
+    }
+    for (const auto &cell : menu) {
+        c.button(cell.bounds, cell.label, cell.action, false, cell.selected);
     }
     return y + m_scroll + 20;
 }

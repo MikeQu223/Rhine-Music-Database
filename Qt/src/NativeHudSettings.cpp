@@ -15,6 +15,7 @@
 #include "MusicPlayer.h"
 #include "PlatformFeatures.h"
 #include "SettingsCard.h"
+#include "UiSoundFeedback.h"
 #include "SettingsSchema.h"
 #include "render/RenderModePolicy.h"
 #include <QHash>
@@ -85,11 +86,13 @@ bool settingsMatch(const QString &text, const QString &query) {
 }
 
 // The title cycles the value, but focus belongs to the visible dropdown.
-QString settingsControlAction(const QString &action) {
+QString settingsControlAction(const QString &action, bool selectedOption = false) {
     for (const auto &descriptor : SettingsSchema::descriptors()) {
         if ((descriptor.kind == SettingsSchema::SettingKind::Choice ||
              descriptor.kind == SettingsSchema::SettingKind::Switch) &&
-            descriptor.binding.action == action && !action.isEmpty()) {
+            !action.isEmpty() && (descriptor.binding.action == action ||
+                (selectedOption && !descriptor.binding.actionPrefix.isEmpty() &&
+                 action.startsWith(descriptor.binding.actionPrefix)))) {
             return "expand:" + descriptor.id;
         }
     }
@@ -145,7 +148,6 @@ SettingsCard::Model buildSettingsModel(const SettingsSchema::SettingsContext &co
     model.viewport = viewport;
     model.scroll = scroll;
     model.textScale = textScale;
-    model.expandedId = expandedId;
     for (const auto &section : SettingsSchema::sections()) {
         if (section.visible && !section.visible(context)) {
             continue;
@@ -272,6 +274,7 @@ void NativeHud::settingsPanel(double x, double y, double width) {
                           SettingsViewportBottom - SettingsViewportTop);
     auto model =
         buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    model.optionOffset = settingsOptionOffset;
     if (m_responsive.compact()) {
         m_responsive.setSettings(model);
         for (const auto &section : model.sections) {
@@ -335,6 +338,9 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
     };
 
     const auto firstHit = hits.size();
+    if (!model.desktop && !expandedPreference.isEmpty()) {
+        hit(viewport.x(), viewport.y(), viewport.width(), viewport.height(), "settings:dismiss-options", "收起选项");
+    }
     save();
     clip(viewport.x(), viewport.y(), viewport.width(), viewport.height());
     SettingsCard::paint(model, layout, colors, canvas);
@@ -413,6 +419,7 @@ SettingsCard::Model NativeHud::desktopSettingsModel() {
     auto model = buildSettingsModel(settingsContext(), desktopSettingsViewport(), settingsScroll,
                                     expandedPreference, textScale());
     model.desktop = true;
+    model.optionOffset = settingsOptionOffset;
     // 输出状态与插件入口直接复用后端快照和既有动作。
     static const SettingsSchema::SettingsSection output{
         SettingsSchema::SectionId::Audio, 0, 0, QString(), QStringLiteral("音频设备"), "output-status", 82};
@@ -454,6 +461,17 @@ void NativeHud::rememberSettingsPage() {
     }
 }
 
+void NativeHud::setExpandedPreference(const QString &id) {
+    if (expandedPreference == id) {
+        return;
+    }
+    expandedPreference = id;
+    settingsOptionOffset = 0;
+    if (m_uiSounds) {
+        m_uiSounds->playSurface(!id.isEmpty());
+    }
+}
+
 void NativeHud::setSettingsSearch(const QString &text) {
     if (!desktopSettingsOpen() || closing || m_settingsSearch == text) {
         return;
@@ -463,7 +481,7 @@ void NativeHud::setSettingsSearch(const QString &text) {
     m_settingsMatches.clear();
     m_settingsFocus = "settings:search";
     settingsScroll = text.trimmed().isEmpty() ? m_settingsOffsets.value(m_settingsCategory) : 0.;
-    expandedPreference.clear();
+    setExpandedPreference({});
     m_host->invalidate();
 }
 
@@ -516,7 +534,7 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
         return hit.toObject().value("action").toString() == value;
     });
     if (found != hits.cend() && !value.startsWith("settings:scroll-") && value != "close-modal") {
-        m_settingsFocus = settingsControlAction(value);
+        m_settingsFocus = settingsControlAction(value, true);
     }
     return false;
 }
@@ -535,7 +553,7 @@ bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
             const auto hit = entry.toObject();
             const auto route = settingsControlAction(hit.value("action").toString());
             if (bounds.contains(hit.value("x").toDouble(), hit.value("y").toDouble()) && !route.isEmpty() &&
-                !actions.contains(route)) {
+                route != "settings:dismiss-options" && !actions.contains(route)) {
                 actions.append(route);
             }
         }
@@ -585,6 +603,9 @@ void NativeHud::desktopSettingsPanel() {
          dark ? QJsonArray{.12, .14, .13, 1} : QJsonArray{.96, .95, .92, 1});
     fill(bounds.left(), bounds.top(), bounds.width(), 2, accent);
     QScopedValueRollback<bool> controls(m_modalControls, true);
+    if (!expandedPreference.isEmpty()) {
+        hit(0, 0, m_settingsStageWidth, 984, "settings:dismiss-options", "收起选项");
+    }
     const auto wide = desktopSettingsWide();
     if (wide) {
         m_settingsShowCategories = false;

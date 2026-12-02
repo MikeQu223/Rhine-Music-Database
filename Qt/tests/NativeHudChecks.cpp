@@ -277,6 +277,18 @@ bool checkSettingsSchema() {
     model.viewport = {0, 0, 1000, 300};
     model.sections.append(sectionModel);
     const auto layout = SettingsCard::layout(model);
+    row.choices = {{"a", "A"}, {"b", "B"}, {"c", "C"}, {"d", "D"}, {"e", "E"}, {"f", "F"}, {"g", "G"}};
+    const QRectF anchor(600, 240, 240, 48);
+    const auto menu = SettingsCard::choiceMenu(row, anchor, model.viewport, 50, 0);
+    if (menu.size() != 4 || menu.last().action != "settings:options-from:3" ||
+        menu.last().bounds.bottom() != anchor.top() || !model.viewport.contains(menu.first().bounds)) {
+        qCritical() << "Long dropdown did not open above its anchor with reachable overflow choices";
+        return false;
+    }
+    const auto lastPage = SettingsCard::choiceMenu(row, anchor, model.viewport, 50, 6);
+    if (lastPage.size() != 2 || lastPage.first().label != "G" || lastPage.last().action != "settings:options-from:3") {
+        return false;
+    }
     SettingsCard::Colors colors;
     colors.ink = {0, 0, 0, 1};
     colors.muted = {0.5, 0.5, 0.5, 1};
@@ -4734,6 +4746,58 @@ bool checkArchiveHudAtlas() {
 }
 
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+static bool checkSettingsDropdown(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"detail", 1}};
+    hud.reduced = true;
+    hud.openModal("settings");
+    for (const double width : {1920., 880.}) {
+        const auto draw = [&] { hud.draw(frame, width, 1.); };
+        draw();
+        hud.action("settings:category:interface");
+        draw();
+        const auto below = getHit(hud.hits, "expand:case-appearance");
+        const auto height = hud.settingsContentBottom;
+        if (below.isEmpty() || !hasAction(hud.hits, "expand:theme")) {
+            return false;
+        }
+        for (const QString dismiss : {QString("setting:theme:light"), QString("setting:theme:light"),
+                                      QString("expand:theme"), QString("settings:dismiss-options"), QString("Escape")}) {
+            hud.action("expand:theme");
+            draw();
+            const auto light = getHit(hud.hits, "setting:theme:light");
+            if (light.isEmpty() || hud.settingsContentBottom != height ||
+                getHit(hud.hits, "expand:case-appearance") != below) {
+                return false;
+            }
+            const QPointF center(light["x"].toDouble() + light["width"].toDouble() / 2.,
+                                 light["y"].toDouble() + light["height"].toDouble() / 2.);
+            QString topAction;
+            for (const auto &entry : hud.hits) {
+                const auto hit = entry.toObject();
+                if (QRectF(hit["x"].toDouble(), hit["y"].toDouble(), hit["width"].toDouble(),
+                           hit["height"].toDouble()).contains(center)) {
+                    topAction = hit["action"].toString();
+                }
+            }
+            if (topAction != "setting:theme:light") {
+                return false;
+            }
+            if (dismiss == "Escape") {
+                hud.key(dismiss, false);
+            } else {
+                hud.action(dismiss);
+            }
+            draw();
+            if (hasAction(hud.hits, topAction) || hud.modal != "settings" || hud.closing) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool checkDesktopSettingsFade(Host &host, Glyphs &glyphs, const QJsonObject &content) {
     MusicLibrary music(&host, content);
     NativeHud hud(&host, &glyphs, &music, {});
@@ -4776,6 +4840,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     bool ok = settingsSchemaOk;
     ok &= record("desktop archive label atlas", checkArchiveHudAtlas());
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+    ok &= record("settings floating dropdown", checkSettingsDropdown(host, glyphs, content));
     ok &= record("desktop settings fade", checkDesktopSettingsFade(host, glyphs, content));
 #endif
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));

@@ -812,6 +812,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     }
     auto mobile = sourceState();
     mobile["viewerFrosted"] = frame["viewerState"].toObject()["surface"] == "frosted";
+    mobile["expandedPreference"] = expandedPreference;
     mobile["lyricsMode"] = lyricsMode;
     mobile["commentsMode"] = commentsMode;
     if (commentsMode) {

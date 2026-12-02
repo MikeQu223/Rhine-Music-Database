@@ -185,6 +185,8 @@ class NativeHud : public QObject {
     double settingsScroll = 0;
     // 设置页下拉块：非空时该偏好行展开成选项列表。
     QString expandedPreference;
+    int settingsOptionOffset = 0;
+    void setExpandedPreference(const QString &id);
     // 清除缓存后的结果提示；重新打开设置页时清空。
     QString cacheMessage;
     QString storageUsage;
