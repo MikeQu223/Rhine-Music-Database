@@ -4,6 +4,7 @@
 #include "MusicData.h"
 #include "ProviderRegistry.h"
 #include "SongDetailCard.h"
+#include <QTextBoundaryFinder>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -45,6 +46,49 @@ QString NativeHud::body() const {
            item["artist"].toString() + "\n已载入 " + QString::number(m_music->tracks.size()) + " 首";
 }
 
+QString NativeHud::detailIdLabel(const QString &raw) {
+    if (raw.isEmpty()) {
+        return {};
+    }
+    if (raw != m_detailIdRaw) {
+        m_detailIdRaw = raw;
+        m_detailIdStart = lastTime;
+        const QStringView digits = QStringView(raw).sliced(raw.startsWith("0x", Qt::CaseInsensitive) ? 2 : 0);
+        const bool hex = !digits.isEmpty() && std::all_of(digits.begin(), digits.end(), [](QChar c) {
+            return (c >= u'0' && c <= u'9') || (c >= u'A' && c <= u'F') || (c >= u'a' && c <= u'f');
+        });
+        m_detailIdCharacters.clear();
+        QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, raw);
+        qsizetype start = 0;
+        while (m_detailIdCharacters.size() < 10) {
+            const auto end = boundaries.toNextBoundary();
+            if (end < 0) {
+                break;
+            }
+            const auto character = raw.mid(start, end - start);
+            m_detailIdCharacters.append(hex ? character.toUpper() : character);
+            start = end;
+        }
+    }
+    m_detailIdDrawn = true;
+    const double elapsed = std::max(0., lastTime - m_detailIdStart);
+    if (reduced || elapsed >= DetailIdStep * m_detailIdCharacters.size()) {
+        return m_detailIdCharacters.join(QString());
+    }
+    constexpr QLatin1StringView noise("7@A4#B9%2D5&3F8?");
+    const int settled = int(elapsed / DetailIdStep);
+    const int tick = int(elapsed / .035);
+    QString label;
+    for (int i = 0; i < m_detailIdCharacters.size(); ++i) {
+        if (i < settled) {
+            label += m_detailIdCharacters[i];
+        } else {
+            label += noise[(tick * 3 + i * 7) % noise.size()];
+        }
+    }
+    return label;
+}
+
 void NativeHud::detail(double width, double opacity) {
     auto &music = *m_music;
     const auto item = music.current;
@@ -83,7 +127,7 @@ void NativeHud::detail(double width, double opacity) {
         if (music.archiveCanReturnToPlaybackSource()) {
             control("← 返回正在播放的列表", 59, 211, 310, "archive:return-playing");
         }
-        limited(item["id"].toString(), 60, 845, 37, 330);
+        text(detailIdLabel(item["id"].toString()), 60, 845, 37);
         text("MUSIC DATABASE", 60, 893, 10);
         text("DRAG TO INSPECT", 60, 917, 10);
         button("查看封面 ↗", 60, 944, 260, 35, "viewer", 14);
@@ -714,11 +758,15 @@ void NativeHud::viewer(double width) {
     button("← 返回音乐   ESC", 59, 69, 300, 54, "viewer:close", 20, "demibold");
     text("RHINE LAB / MUSIC DATABASE / COVER", width / 2 - 145, 70, 11, "regular", 1.5);
     limited(item["title"].toString() + " / 封面", width / 2 - 145, 95, 28, width / 2 - 250, "demibold");
-    text(item["id"].toString(), width / 2 - 145, 139, 12);
     text("360°", width - 185, 72, 55, "light");
-    button("清晰", width - 247, 189, 84, 38, "viewer:clear", 14);
-    button("磨砂", width - 147, 189, 84, 38, "viewer:frosted", 14);
-    text("拖动旋转     ↑ ↓ ← → 平移     滚轮缩放", 59, 965, 13);
+    const bool frosted = frame["viewerState"].toObject()["surface"] == "frosted";
+    cornerChoice(width - 287, 189, "清晰", "viewer:clear", !frosted);
+    cornerChoice(width - 167, 189, "磨砂", "viewer:frosted", frosted);
+    const double keyX = 78. + m_glyphs->width("拖动旋转", 15., "demibold");
+    const double rowHeight = 32. * textScale();
+    shortcutGuideRow(960. - 2 * rowHeight, keyX, "拖动旋转", {});
+    shortcutGuideRow(960. - rowHeight, keyX, "平移", {"↑", "↓", "←", "→"});
+    shortcutGuideRow(960., keyX, "缩放", {"滚轮"});
     button("原始视角", width / 2 - 165, 914, 154, 46, "viewer:reset", 15);
     button("封面正面", width / 2 + 18, 914, 154, 46, "music:cover-front", 15);
     button("复位视角 ↗", width - 194, 914, 135, 46, "viewer:reset", 14);

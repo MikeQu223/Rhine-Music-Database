@@ -78,8 +78,18 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         auto wash = c.paper;
         wash[3] = .85;
         c.fill({0, m_height - 150, 393, 150}, wash);
-        c.button({20, m_height - 132, 172, 44}, "清晰", "viewer:clear");
-        c.button({201, m_height - 132, 172, 44}, "磨砂", "viewer:frosted");
+        const bool frosted = source["viewerFrosted"].toBool();
+        const auto surfaceOption = [&](double x, const QString &label, const QString &action, bool checked) {
+            const QRectF rect(x, m_height - 132, 172, 44);
+            c.border(rect, c.ink);
+            c.text(label, x + 14, rect.top() + 13, 15, 125, "demibold");
+            if (checked) {
+                c.checkedCorner(c.commands, rect.right(), rect.top(), c.ink, c.paper);
+            }
+            c.hit(rect, action, label + (checked ? QStringLiteral("，已选中") : QStringLiteral("，未选中")));
+        };
+        surfaceOption(20, "清晰", "viewer:clear", !frosted);
+        surfaceOption(201, "磨砂", "viewer:frosted", frosted);
         c.button({20, m_height - 76, 172, 44}, "原始视角", "viewer:reset");
         c.button({201, m_height - 76, 172, 44}, "封面正面", "music:cover-front");
         c.field("playerBounds", {0, m_height - 150, 393, 150});

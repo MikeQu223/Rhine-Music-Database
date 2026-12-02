@@ -105,6 +105,7 @@ class NativeHud : public QObject {
     // 资料库中的 ENTER 是否直接播放当前曲目（由“切歌不打开详情”控制）。
     bool enterPlaysSelection() const;
     void clickArchiveDisc(int index);
+    void scrollArchiveTracks(int step);
     QVector<Row> rows(int lane);
     QRectF modalBounds(double width) const;
     double modalOffset() const {
@@ -253,6 +254,11 @@ class NativeHud : public QObject {
     double playMorph(double time) const;
     /// 进入 detail 的真实墙钟时刻（QDateTime 毫秒）。HUD 淡入不能只依赖
     /// frame["detail"]：那个值来自 m_animationTime 伪时钟，引擎休眠时会永久停住。
+    QString m_detailIdRaw;
+    QStringList m_detailIdCharacters;
+    double m_detailIdStart = 0;
+    static constexpr double DetailIdStep = .07;
+    bool m_detailIdDrawn = false;
     qint64 m_detailEnterWallMs = -1;
     UiMotion::SurfaceMotion motion;
     UiMotion::SurfaceMotion m_playerModeMotion;
@@ -470,6 +476,10 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveShortcutGuide(bool canReturnToPlaying);
+    void shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                          bool longPress = false);
+    void cornerChoice(double x, double y, const QString &label, const QString &action, bool checked);
+    QString detailIdLabel(const QString &raw);
     void archiveTabButton(double width);
     void archiveOverviewHeader(double width);
     void archiveGestureHint(double width);
@@ -528,6 +538,7 @@ class NativeHud : public QObject {
     void settingsPanel(double x, double y, double width);
     bool desktopSettingsOpen() const;
     MusicLibrary::TrackAction m_discClickAction = MusicLibrary::TrackAction::Play;
+    MusicLibrary::TrackAction m_wheelAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_trackKeyAction = MusicLibrary::TrackAction::Preview;
     bool m_columnKeyPlays = false;
     bool desktopSettingsWide() const;

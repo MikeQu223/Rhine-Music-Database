@@ -40,6 +40,11 @@ QVector<SettingChoice> trayQuitChoices() {
     return {{"quit", QStringLiteral("退出播放器")}, {"tray", QStringLiteral("最小化到托盘")}};
 }
 
+QVector<SettingChoice> archiveTrackChoices() {
+    return {{"play", QStringLiteral("直接播放")}, {"preview", QStringLiteral("查看下首歌名")},
+            {"details", QStringLiteral("展示详情")}};
+}
+
 QVector<SettingChoice> appendReplaceChoices() {
     return {{"replace", QStringLiteral("替换为所在列表")}, {"append", QStringLiteral("仅添加当前单曲")}};
 }
@@ -741,8 +746,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "DISC CLICK",
              .titleZh = "点唱片的操作",
              .defaultValue = "play",
-             .choices = {{"play", QStringLiteral("直接播放")}, {"preview", QStringLiteral("查看下首歌名")},
-                         {"details", QStringLiteral("展示详情")}}});
+             .choices = archiveTrackChoices()});
         add({.id = "archive-track-key-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -754,8 +758,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "TRACK ARROW KEYS",
              .titleZh = "上下方向键操作",
              .defaultValue = "preview",
-             .choices = {{"play", QStringLiteral("直接播放")}, {"preview", QStringLiteral("查看下首歌名")},
-                         {"details", QStringLiteral("展示详情")}}});
+             .choices = archiveTrackChoices()});
         add({.id = "archive-column-key-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -768,6 +771,18 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "左右方向键操作",
              .defaultValue = "preview",
              .choices = {{"preview", QStringLiteral("预览专辑")}, {"play", QStringLiteral("直接切换播放")}}});
+        add({.id = "archive-wheel-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-wheel-action",
+                         .actionPrefix = "setting:archive-wheel-action:"},
+             .storage = StorageType::Enum,
+             .order = 124,
+             .titleEn = "MOUSE WHEEL",
+             .titleZh = "鼠标滚轮操作",
+             .defaultValue = "play",
+             .choices = archiveTrackChoices()});
         add({.id = "lyrics-font-scale",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,

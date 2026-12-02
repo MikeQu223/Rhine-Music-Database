@@ -667,6 +667,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     } else if (!inDetail) {
         m_detailEnterWallMs = -1;
     }
+    if (!m_detailIdDrawn) {
+        m_detailIdRaw.clear();
+    }
+    m_detailIdDrawn = false;
     commands = {};
     hits = {};
     m_archiveMarqueeActive = m_playerAlbumMarqueeActive = false;
@@ -807,6 +811,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         commentsMode = false;
     }
     auto mobile = sourceState();
+    mobile["viewerFrosted"] = frame["viewerState"].toObject()["surface"] == "frosted";
     mobile["lyricsMode"] = lyricsMode;
     mobile["commentsMode"] = commentsMode;
     if (commentsMode) {
@@ -1329,40 +1334,13 @@ void NativeHud::archive(double width) {
 void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     const double guideScale = textScale();
     const double rowHeight = 32. * guideScale;
-    const double keyHeight = 23. * guideScale;
     const QString returnLabel = QStringLiteral("返回正在播放的列表");
     const double labelWidth = std::max(m_glyphs->width("切换歌单 / 专辑", 15., "demibold"),
                                        m_glyphs->width(returnLabel, 15., "demibold"));
     const double keyX = 60. + labelWidth + 18.;
     const int lastRow = canReturnToPlaying ? 5 : 4;
-    const auto color = ink();
-    const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
     const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
-        const double cy = 827. - (lastRow - index) * rowHeight;
-        const double top = cy - keyHeight / 2.;
-        double x = keyX;
-        for (const auto &key : keys) {
-            const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
-            fill(x, top, width, keyHeight, backing);
-            op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
-            centeredText(key, x + width / 2., cy, 14., "demibold", true);
-            x += width + 4.;
-        }
-        if (keys.isEmpty()) {
-            save();
-            translate(keyX, top);
-            scale(guideScale, guideScale);
-            op({"path", "M 3 9 Q 3 1 11 1 Q 19 1 19 9 L 19 16 Q 19 23 11 23 Q 3 23 3 16 Z", 1.4, color});
-            op({"fill-path", "M 4 10 L 4 8 Q 4 2 10 2 L 10 10 Z", color});
-            if (longPress) {
-                op({"path", "M 24 12 H 32 M 28 8 V 16", 1.4, color});
-                op({"arc", 46, 14, 8, 0, 6.283185307179586, 1.4, color});
-                op({"path", "M 43 2 H 49 M 46 2 V 6 M 46 14 L 50 10", 1.4, color});
-            }
-            restore();
-        }
-        fill(55., top, keyX - 62., keyHeight, backing);
-        centeredText(label, 60., cy, 15., "demibold");
+        shortcutGuideRow(827. - (lastRow - index) * rowHeight, keyX, label, keys, longPress);
     };
     row(0, "上下选曲", {"↑", "↓"});
     row(1, "切换歌单 / 专辑", {"←", "→"});
@@ -1376,6 +1354,38 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     if (canReturnToPlaying) {
         row(5, returnLabel, {"Esc"});
     }
+}
+
+void NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                                 bool longPress) {
+    const double guideScale = textScale();
+    const double keyHeight = 23. * guideScale;
+    const auto color = ink();
+    const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
+    const double top = cy - keyHeight / 2.;
+    double x = keyX;
+    for (const auto &key : keys) {
+        const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
+        fill(x, top, width, keyHeight, backing);
+        op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
+        centeredText(key, x + width / 2., cy, 14., "demibold", true);
+        x += width + 4.;
+    }
+    if (keys.isEmpty()) {
+        save();
+        translate(keyX, top);
+        scale(guideScale, guideScale);
+        op({"path", "M 3 9 Q 3 1 11 1 Q 19 1 19 9 L 19 16 Q 19 23 11 23 Q 3 23 3 16 Z", 1.4, color});
+        op({"fill-path", "M 4 10 L 4 8 Q 4 2 10 2 L 10 10 Z", color});
+        if (longPress) {
+            op({"path", "M 24 12 H 32 M 28 8 V 16", 1.4, color});
+            op({"arc", 46, 14, 8, 0, 6.283185307179586, 1.4, color});
+            op({"path", "M 43 2 H 49 M 46 2 V 6 M 46 14 L 50 10", 1.4, color});
+        }
+        restore();
+    }
+    fill(55., top, keyX - 62., keyHeight, backing);
+    centeredText(label, 60., cy, 15., "demibold");
 }
 
 /** Tab 按钮 */
@@ -1415,6 +1425,20 @@ void NativeHud::archiveTabButton(double width) {
     op({"path", symbol, 1.2, color});
 }
 
+void NativeHud::cornerChoice(double x, double top, const QString &label, const QString &action, bool checked) {
+    save();
+    translate(x, top);
+    const auto color = ink();
+    op({"path", "M 0 0 L 108 0 L 108 44 L 0 44 Z", 1.4, color});
+    centeredText(label, 14., 22., 17., "demibold");
+    if (checked) {
+        ResponsiveHudCanvas::checkedCorner(commands, 108., 0., color,
+                                           dark ? QJsonArray{.09, .1, .1, 1} : QJsonArray{1, 1, 1, 1});
+    }
+    restore();
+    hit(x, top, 108., 44., action, label + (checked ? QStringLiteral("，已选中") : QStringLiteral("，未选中")));
+}
+
 void NativeHud::archiveOverviewHeader(double width) {
     const double zoom = frame["archiveOverview"].toDouble();
     const double progress = std::clamp(zoom / .74, 0., 1.);
@@ -1431,22 +1455,8 @@ void NativeHud::archiveOverviewHeader(double width) {
     aligned(QStringLiteral("选择专辑"), 59, top, 44, "bold");
     aligned(QStringLiteral("RHINE LAB / MUSIC DATABASE"), 59, 173, 14, "demibold", 1);
     control(QStringLiteral("← 返回"), 59, 211, 200, "archive:overview:cancel");
-    const auto filter = [&](double x, const QString &label, const QString &action, bool checked) {
-        save();
-        translate(x, top);
-        const auto color = ink();
-        op({"path", "M 0 0 L 108 0 L 108 44 L 0 44 Z", 1.4, color});
-        centeredText(label, 14., 22., 17., "demibold");
-        if (checked) {
-            op({"fill-path", "M 78 0 L 108 0 L 108 30 Z", color});
-            op({"path", "M 91 8 L 96 13 L 103 4", 2.5,
-                dark ? QJsonArray{.09,.1,.1,1} : QJsonArray{1,1,1,1}});
-        }
-        restore();
-        hit(x, top, 108., 44., action, label + (checked ? QStringLiteral("，已选中") : QStringLiteral("，未选中")));
-    };
-    filter(right - 228., QStringLiteral("歌单"), "archive:overview:playlists", m_filterPlaylists);
-    filter(right - 108., QStringLiteral("专辑"), "archive:overview:albums", m_filterAlbums);
+    cornerChoice(right - 228., top, QStringLiteral("歌单"), "archive:overview:playlists", m_filterPlaylists);
+    cornerChoice(right - 108., top, QStringLiteral("专辑"), "archive:overview:albums", m_filterAlbums);
     if (m_archiveOverviewSelection.value_or(0) >= 0) {
         control(QStringLiteral("确认 →"), right - 138., 873., 128., "archive:overview:confirm", true);
     } else {

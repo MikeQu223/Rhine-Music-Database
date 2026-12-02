@@ -1726,7 +1726,7 @@ void Engine::advanceArchiveInput(qint64 now) {
                 scene.setArchiveCommitOffset(0, offset);
                 m_archiveDirty = true;
             }
-            app->music.archiveCommitTrackTarget(qint64(track) + offset, !app->hud.trackListMode);
+            app->hud.scrollArchiveTracks(offset);
         }
     }
 }
@@ -1867,7 +1867,8 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
     if (m_archiveOverview && archiveInputAvailable()) {
         return true;
     }
-    if (!archiveInputAvailable() || (!m_archivePress && archiveInputHit(point) && m_archiveWheelEnd < 0)) {
+    if (!archiveInputAvailable(PlatformFeatures::DesktopWindowControls) ||
+        (!m_archivePress && archiveInputHit(point) && m_archiveWheelEnd < 0)) {
         return false;
     }
     if (m_archivePress) {
@@ -1881,7 +1882,7 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
     }
     if (pixel.isNull() && phase == Qt::NoScrollPhase) {
         if (angle.y() != 0) {
-            music.archiveMoveTrack(angle.y() < 0 ? 1 : -1, !app->hud.trackListMode);
+            app->hud.scrollArchiveTracks(angle.y() < 0 ? 1 : -1);
             wake();
         }
         return true;

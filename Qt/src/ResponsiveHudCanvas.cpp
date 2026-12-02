@@ -45,6 +45,15 @@ void ResponsiveHudCanvas::fill(QRectF r, QJsonArray c) {
 void ResponsiveHudCanvas::ellipseOutline(QRectF r, QJsonArray c, double width) {
     commands.append(QJsonArray{"ellipse-stroke", c, r.x(), r.y(), r.width(), r.height(), width});
 }
+void ResponsiveHudCanvas::checkedCorner(QJsonArray &commands, double right, double top,
+                                        const QJsonArray &fill, const QJsonArray &check) {
+    commands.append(QJsonArray{"save"});
+    commands.append(QJsonArray{"translate", right, top});
+    commands.append(QJsonArray{"fill-path", "M -30 0 L 0 0 L 0 30 Z", fill});
+    commands.append(QJsonArray{"path", "M -17 8 L -12 13 L -5 4", 2.5, check});
+    commands.append(QJsonArray{"restore"});
+}
+
 void ResponsiveHudCanvas::border(QRectF r, QJsonArray c) {
     fill({r.x(), r.y(), r.width(), .7}, c);
     fill({r.x(), r.bottom(), r.width(), .7}, c);

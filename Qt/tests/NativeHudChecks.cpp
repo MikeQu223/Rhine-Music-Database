@@ -153,7 +153,7 @@ bool checkSettingsSchema() {
 #endif
           "global-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-          "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+          "archive-disc-action", "archive-track-key-action", "archive-column-key-action", "archive-wheel-action",
 #endif
           "detail-autoplay",
           "skip-detail-on-switch"}},
@@ -1085,6 +1085,64 @@ bool checkPlayerBar(Glyphs &glyphs) {
     if (empty.seek || empty.volume || hasAction(empty.hits, "player:lyrics")) {
         qCritical() << "Unavailable player operations remained interactive";
         return false;
+    }
+    return true;
+}
+
+bool checkDetailIdReveal(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = song(0);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject detail{{"mode", "detail"}, {"detail", 1}};
+    const auto labelAt = [&](double time) -> QString {
+        hud.draw(detail, 1920, time);
+        for (const auto &value : hud.commands) {
+            const auto cmd = value.toArray();
+            if (cmd[0] == "text" && cmd[2] == 60 && cmd[3] == 845) {
+                return cmd[1].toString();
+            }
+        }
+        return {};
+    };
+    music.current["id"] = "0xabcdef012345";
+    const auto first = labelAt(10.);
+    const auto partial = labelAt(10.15);
+    if (first.size() != 10 || first == partial || !partial.startsWith("0X") ||
+        partial == "0XABCDEF01" || labelAt(12.) != "0XABCDEF01" || hud.animating(12.)) {
+        return false;
+    }
+    hud.reduced = true;
+    music.current["id"] = QStringLiteral("abcde0123🎵-song");
+    return labelAt(13.) == QStringLiteral("abcde0123🎵") &&
+           music.current["id"] == QStringLiteral("abcde0123🎵-song");
+}
+
+bool checkCoverControls(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = MusicData::item("song", "cover-test-id", "Cover test");
+    NativeHud hud(&host, &glyphs, &music, {});
+    for (double width : {1920., 500.}) {
+        for (const auto &surface : {QStringLiteral("clear"), QStringLiteral("frosted")}) {
+            hud.draw({{"mode", "detail"}, {"viewer", true}, {"viewerState", QJsonObject{{"surface", surface}}}},
+                     width, 30.);
+            QStringList choices;
+            for (const auto &hit : hud.hits) {
+                const auto item = hit.toObject();
+                if (item["label"].toString().endsWith(QStringLiteral("，已选中"))) {
+                    choices.append(item["action"].toString());
+                }
+            }
+            if (choices != QStringList{"viewer:" + surface} ||
+                !hasAction(hud.hits, "viewer:clear") || !hasAction(hud.hits, "viewer:frosted")) {
+                return false;
+            }
+            for (const auto &value : hud.commands) {
+                const auto cmd = value.toArray();
+                if (cmd[0] == "text" && cmd[1] == music.current["id"]) {
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -2440,7 +2498,23 @@ bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject
         qCritical() << "Song list direct play remained active after leaving the list";
         return false;
     }
-    return true;
+
+    // The offline Host does not persist preferences; deliver the live update as the service would.
+    host.preferenceChanged("archive-wheel-action", "preview");
+    hud.scrollArchiveTracks(-1);
+    if (music.archiveTrackIndex() != selectedIndex || playbackStarts != 1 || music.frame["mode"] != "archive") {
+        return false;
+    }
+    host.preferenceChanged("archive-wheel-action", "details");
+    hud.scrollArchiveTracks(1);
+    if (music.archiveTrackIndex() != targetIndex || playbackStarts != 1 || music.frame["mode"] != "detail") {
+        return false;
+    }
+    music.frame["mode"] = "archive";
+    host.preferenceChanged("archive-wheel-action", "play");
+    hud.scrollArchiveTracks(-2);
+    return music.archiveTrackIndex() == targetIndex - 2 && playbackStarts == 2 &&
+           music.player.current["id"] == tracks.at(targetIndex - 2).toObject()["id"];
 }
 
 bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
@@ -4795,6 +4869,8 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("reverse collection sorting", checkReverseCollectionSort(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
+    ok &= record("cover controls", checkCoverControls(host, glyphs, content));
+    ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
