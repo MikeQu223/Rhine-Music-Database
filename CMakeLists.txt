@@ -1150,6 +1150,15 @@ if(MSVC)
 endif()
 add_test(NAME qt_playback_queue_regression COMMAND RhinePlaybackQueueRegression)
 
+if(UNIX AND NOT APPLE)
+    # MPRIS 适配器的纯映射回归：不连真实总线，只构造适配器并喂快照。
+    qt_add_executable(RhineMprisRegression Qt/tests/MprisChecks.cpp Qt/src/LinuxMediaSession.cpp
+                      Qt/src/LinuxMediaSession.h)
+    target_include_directories(RhineMprisRegression PRIVATE Qt/src)
+    target_link_libraries(RhineMprisRegression PRIVATE Qt6::Core Qt6::DBus)
+    add_test(NAME qt_mpris_regression COMMAND RhineMprisRegression)
+endif()
+
 qt_add_executable(RhineMvRegression Qt/tests/MvChecks.cpp Qt/src/MvController.cpp Qt/src/MvController.h
                   Qt/src/DesktopWallpaper.cpp Qt/src/DesktopWallpaper.h)
 target_include_directories(RhineMvRegression PRIVATE Qt/src)
