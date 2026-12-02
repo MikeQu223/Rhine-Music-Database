@@ -183,6 +183,7 @@ void NativeScene::navigate(QString axis, int direction) {
 void NativeScene::setMode(QString mode) {
     m_changed = true;
     m_sceneFreeze.reset();
+    const bool fromBoot = m_mode == "boot";
     m_mode = mode;
     resetPointer();
     if (mode != "archive") {
@@ -191,6 +192,14 @@ void NativeScene::setMode(QString mode) {
         m_archiveIndexHits.clear();
     }
     if (archiveLayout() && (m_mode != "detail" || m_actor.cell != m_archiveCell)) {
+        if (fromBoot && mode == "detail") {
+            // Rebase the rails to the real rack without moving the extracted disc on screen.
+            const auto shift = cellPosition(m_archiveCell) - cellPosition(m_actor.cell);
+            m_columnCamera.value += shift.x;
+            m_rail.value -= shift.z;
+            m_laneFocus.value += m_archiveCell.lane - m_actor.cell.lane;
+            m_shoulder.value += m_archiveCell.row - m_actor.cell.row;
+        }
         m_actor.cell = m_archiveCell;
         m_actor.musicKey = archiveSong(m_archiveCell, true)["key"].toString();
     }

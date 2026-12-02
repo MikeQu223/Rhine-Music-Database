@@ -25,6 +25,9 @@ class NativeScene {
     ~NativeScene();
     bool ready() const;
     QJsonObject sample(double time, bool advance = true);
+    bool bootFinishedAt(double time) const {
+        return m_mode == "boot" && m_freeze.value_or(time - m_bootStart) >= 35.;
+    }
     void setMode(QString mode);
     void select(int index, QJsonObject navigation = {});
     void navigate(QString axis, int direction);

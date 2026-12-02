@@ -11,7 +11,13 @@
 #include <cmath>
 
 HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
-    return {[this](QString mode) { setSceneMode(std::move(mode)); },
+    return {[this](QString mode) {
+                if (mode == "archive" && music.desktopArchiveEnabled() && m_scene->mode() == "boot") {
+                    finishDesktopStartup();
+                } else {
+                    setSceneMode(std::move(mode));
+                }
+            },
             [scene](bool dark) { scene->theme(dark); },
             [scene](bool reduced) { scene->reduced(reduced); },
             [scene](QString type, double x, double y, double delta) { scene->pointer(type, x, y, delta); },
@@ -33,7 +39,22 @@ HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
             [scene](bool front) { scene->coverFront(front); }};
 }
 
+void NativeApplication::finishDesktopStartup() {
+    const auto &track = music.current;
+    if (music.accountExpired || track["kind"] != "song" || track["id"].toString().isEmpty() ||
+        !music.desktopArchiveViewing() || music.directoryInfo) {
+        music.frame["mode"] = "archive";
+        setSceneMode("archive");
+        return;
+    }
+    music.frame["mode"] = "detail";
+    m_scene->setMode("detail");
+    m_startupDetailKey = track["key"].toString();
+    music.loadSongWiki();
+}
+
 void NativeApplication::setSceneMode(QString mode) {
+    m_startupDetailKey.clear();
     const bool wasDetail = m_scene->mode() == "detail";
     const bool isDetail = mode == "detail";
     m_scene->setMode(std::move(mode));
@@ -129,7 +150,9 @@ void NativeApplication::initialize() {
     if (!hud.modal.isEmpty()) {
         hud.action("close-modal");
     }
-    m_scene->setMode("archive");
+    if (!firstLaunch && !hud.startupAnimation) {
+        finishDesktopStartup();
+    }
 #endif
     // 会话先恢复浏览与播放状态，再决定是否展示初始化页，避免旧场景模式覆盖开关。
     if (firstLaunch || hud.startupAnimation) {
@@ -169,6 +192,19 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
     QElapsedTimer nacTimer;
     nacTimer.start();
 #endif
+    // A cached song can be ready before account verification returns.
+    if (!m_startupDetailKey.isEmpty() && !music.restoringAccount) {
+        if (music.accountExpired && m_scene->mode() == "detail" &&
+            (music.current.isEmpty() || music.current["key"] == m_startupDetailKey)) {
+            setSceneMode("archive");
+            reuseScene = false;
+        }
+        m_startupDetailKey.clear();
+    }
+    if (music.desktopArchiveEnabled() && m_scene->bootFinishedAt(time)) {
+        finishDesktopStartup();
+        reuseScene = false;
+    }
     const auto frame = reuseScene ? music.frame : m_scene->sample(time);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double nacSampleMs = double(nacTimer.nsecsElapsed()) / 1e6;

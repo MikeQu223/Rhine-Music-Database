@@ -91,6 +91,7 @@ void MusicLibrary::restoreIdentityName() {
 }
 
 void MusicLibrary::restoreCachedAccount() {
+    accountExpired = false;
     if (isLocal()) {
         uid.clear();
         nickname = QStringLiteral("本地音乐");
@@ -157,6 +158,7 @@ void MusicLibrary::restoreAccount(Completion done) {
         [this, done](MusicReply result) {
             restoringAccount = false;
             if (result.ok()) {
+                accountExpired = false;
                 const auto values = result.value.toObject();
                 const auto accountID = values["uid"].toString();
                 if (uid != accountID) {
@@ -168,6 +170,7 @@ void MusicLibrary::restoreAccount(Completion done) {
                 nickname = values["nickname"].toString();
                 rememberIdentityName(provider, nickname);
             } else if (result.failure["authExpired"].toBool()) {
+                accountExpired = true;
                 uid.clear();
                 nickname = QStringLiteral("登录已失效");
                 host->setPreference("account-id-" + accountKey(), "");
@@ -533,6 +536,7 @@ void MusicLibrary::confirmLogin(quint64 token, bool captcha) {
             }
             ++m_accountGeneration;
             host->bumpEpoch();
+            accountExpired = false;
             restoringAccount = false;
             m_accountError.clear();
             const auto values = result.value.toObject();

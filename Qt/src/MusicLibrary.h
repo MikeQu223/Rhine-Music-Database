@@ -158,6 +158,7 @@ class MusicLibrary : public QObject {
     }
     QString sourceMessage(int lane) const;
     bool restoringAccount = false;
+    bool accountExpired = false;
     quint64 accountGeneration() const {
         return m_accountGeneration;
     }

@@ -1772,10 +1772,49 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
         qCritical() << "Data arriving during startup interrupted the animation";
         return false;
     }
-    app.hud.draw(loading.sample(24.), 1920, 24.);
+    column["songs"] = QJsonArray{loadedSong};
+    column["position"] = 7;
+    loading.setArchiveColumns({column}, 7, 0);
+    app.step(33.23, 1920);
+    const auto before = app.music.frame["stats"].toObject()["modelPosition"].toArray();
+    app.step(33.25, 1920);
+    const auto after = app.music.frame["stats"].toObject()["modelPosition"].toArray();
+    if (loading.mode() != "detail" || app.music.current["id"] != loadedSong["id"] ||
+        !app.music.player.current.isEmpty() || app.music.frame["detail"].toDouble() < .99 ||
+        before.size() != 3 || after.size() != 3 ||
+        std::abs(before.at(0).toDouble() - after.at(0).toDouble()) > .1 ||
+        std::abs(before.at(2).toDouble() - after.at(2).toDouble()) > .1) {
+        qCritical() << "Startup did not hand off the extracted disc in place" << before << after;
+        return false;
+    }
+    app.hud.action("replay");
+    app.step(34., 1920);
     app.hud.key("Enter", false);
+    if (loading.mode() != "detail") {
+        qCritical() << "Skipping the intro did not open the selected song";
+        return false;
+    }
+    app.music.restoringAccount = true;
+    app.step(34.1, 1920);
+    app.music.accountExpired = true;
+    app.music.restoringAccount = false;
+    app.step(34.2, 1920, true);
+    if (loading.mode() != "archive" || app.music.frame["mode"] != "archive") {
+        qCritical() << "Late account expiration left the startup detail on screen";
+        return false;
+    }
+    app.hud.action("replay");
+    app.step(70., 1920);
     if (loading.mode() != "archive") {
-        qCritical() << "Enter did not open the archive from the startup animation";
+        qCritical() << "Expired startup session opened cached song details";
+        return false;
+    }
+    app.music.accountExpired = false;
+    app.music.current = {};
+    app.hud.action("replay");
+    app.step(106., 1920);
+    if (loading.mode() != "archive") {
+        qCritical() << "Startup opened a detail page without a song";
         return false;
     }
     return true;
