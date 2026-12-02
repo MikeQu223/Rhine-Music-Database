@@ -23,8 +23,11 @@ struct Cell {
     int lane = 0;
     int row = 0;
     bool operator==(const Cell &) const = default;
-    QString key() const;
 };
+
+inline size_t qHash(const Cell &cell, size_t seed = 0) noexcept {
+    return qHashMulti(seed, cell.lane, cell.row);
+}
 
 struct FieldPulse {
     Cell cell;
@@ -58,8 +61,8 @@ class ThemeWave {
   private:
     double m_start = -10;
     Cell m_origin{2, 12};
-    QHash<QString, double> m_from;
-    QHash<QString, double> m_latest;
+    QHash<Cell, double> m_from;
+    QHash<Cell, double> m_latest;
     double m_backgroundFrom = 0;
 };
 

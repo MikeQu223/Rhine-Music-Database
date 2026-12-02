@@ -152,7 +152,7 @@ class NativeScene {
     double m_archiveNextRackDrop = 0;
     bool m_archiveRacksDropping = false;
     QHash<int, double> m_archiveLift;
-    QHash<QString, SceneMotion::Spring> m_archivePreviewLifts;
+    QHash<Cell, SceneMotion::Spring> m_archivePreviewLifts;
     SceneMotion::Spring m_overviewLightLane{2, 0};
     SceneMotion::Spring m_overviewLightY{0, 0};
     Vector m_overviewLightPosition;
@@ -265,7 +265,7 @@ class NativeScene {
     std::optional<double> m_freeze;
     std::optional<double> m_sceneFreeze;
     std::optional<Cell> m_hover;
-    QHash<QString, double> m_hoverLifts;
+    QHash<Cell, double> m_hoverLifts;
     std::optional<QPointF> m_pendingHover;
     QPointF m_pointer;
     QPointF m_down;

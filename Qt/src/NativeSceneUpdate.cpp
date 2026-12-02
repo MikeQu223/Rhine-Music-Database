@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <numeric>
 #include <vector>
 
 namespace {
@@ -43,10 +42,10 @@ double NativeScene::field(double row, double lane) const {
     return value;
 }
 double NativeScene::hoverLift(Cell cell) const {
-    return m_hoverLifts.value(archiveStableCell(cell).key());
+    return m_hoverLifts.value(archiveStableCell(cell));
 }
 double NativeScene::archivePreviewLift(Cell cell) const {
-    return m_archivePreviewLifts.value(archiveStableCell(cell).key()).value;
+    return m_archivePreviewLifts.value(archiveStableCell(cell)).value;
 }
 
 void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time) {
@@ -148,12 +147,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         navigatePlane(m_momentum->value());
         m_lastInteraction = time;
     }
-    const auto hoverKey = !cinema && m_hover ? archiveStableCell(*m_hover).key() : QString();
-    if (!hoverKey.isEmpty() && !m_hoverLifts.contains(hoverKey)) {
-        m_hoverLifts.insert(hoverKey, 0);
+    const auto hoverCell = !cinema && m_hover ? std::optional{archiveStableCell(*m_hover)} : std::nullopt;
+    if (hoverCell) {
+        m_hoverLifts.try_emplace(*hoverCell, 0.);
     }
     for (auto entry = m_hoverLifts.begin(); entry != m_hoverLifts.end();) {
-        const auto target = entry.key() == hoverKey ? (archive ? 0.38 : 0.28) : 0;
+        const auto target = hoverCell == entry.key() ? (archive ? 0.38 : 0.28) : 0;
         auto next = cinema ? 0 : lerp(entry.value(), target, 1 - std::exp(-seconds * 14));
         if (!cinema && m_reduced) {
             next = target;
@@ -197,13 +196,13 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         const bool liftPreviewCell =
             (m_archivePreviewCell != m_actor.cell || !archiveActorInSlot(m_actor.cell.lane)) &&
             archiveTrackIndex(m_archivePreviewCell) >= 0;
-        const QString previewLiftKey =
-            liftPreviewCell ? archiveStableCell(m_archivePreviewCell).key() : QString();
-        if (!previewLiftKey.isEmpty() && !m_archivePreviewLifts.contains(previewLiftKey)) {
-            m_archivePreviewLifts.insert(previewLiftKey, {});
+        const auto previewCell = liftPreviewCell ? std::optional{archiveStableCell(m_archivePreviewCell)}
+                                                 : std::nullopt;
+        if (previewCell) {
+            m_archivePreviewLifts.try_emplace(*previewCell);
         }
         for (auto it = m_archivePreviewLifts.begin(); it != m_archivePreviewLifts.end();) {
-            const double target = it.key() == previewLiftKey ? 0.70 : 0.;
+            const double target = previewCell == it.key() ? 0.70 : 0.;
             if (m_reduced) {
                 it.value() = {target, 0.};
             } else {
@@ -447,6 +446,13 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
     const bool activeCard = !archive || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty());
+    struct VisibleCell {
+        Cell cell;
+        Vector position;
+        double distanceSquared;
+    };
+    std::vector<VisibleCell> visible;
+    visible.reserve(size_t(m_cells.size()));
     for (const auto cell : m_cells) {
         if ((!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(cell.lane)) ||
             (archive && (m_archiveLaneOrder.isEmpty() || !m_archiveColumns.contains(displayArchiveLane(cell.lane)))) ||
@@ -458,15 +464,23 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
                               -4.6 + field(cell.row, cell.lane) + hoverLift(cell) +
                                   m_archiveRackOffsets.value(cell.lane) + archivePreviewLift(cell),
                               (cell.row - 15.5) * 0.62 + entryZ + m_rail.value};
-        // 候选范围的视锥比颜色覆盖更宽，保留屏幕外的投影物体。
-        if (!fixed && !intersectsCard(candidates, position)) {
+        if ((!fixed && !intersectsCard(candidates, position)) || !intersectsCard(coverage, position)) {
             continue;
         }
+        const auto offset = position - m_eye;
+        visible.push_back({cell, position, offset.x * offset.x + offset.y * offset.y + offset.z * offset.z});
+    }
+    // 先裁剪并按近到远排序，再一次性生成矩阵与一一对应的实例数据。
+    std::stable_sort(visible.begin(), visible.end(), [](const VisibleCell &left, const VisibleCell &right) {
+        return left.distanceSquared < right.distanceSquared;
+    });
+    visibleMatrices.reserve(qsizetype(visible.size()) * 64);
+    themes.reserve(qsizetype(visible.size()) * qsizetype(sizeof(float)));
+    instanceIds.reserve(qsizetype(visible.size()));
+    for (const auto &entry : visible) {
+        const auto cell = entry.cell;
         const auto slope = field(cell.row + 0.5, cell.lane) - field(cell.row - 0.5, cell.lane);
-        const auto matrix = Matrix::compose(position, {slope * 0.024 * (1 - m_detail), 0, 0});
-        if (!intersectsCard(coverage, position)) {
-            continue;
-        }
+        const auto matrix = Matrix::compose(entry.position, {slope * 0.024 * (1 - m_detail), 0, 0});
         m_drawnCells.append(cell);
         m_drawnMatrices.append(matrix);
         visibleMatrices.append(matrix.bytes());
@@ -474,53 +488,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
         instanceIds.append(cellInstanceId(stableCell));
         const auto theme = float(m_theme.sample(stableCell, time));
         themes.append(reinterpret_cast<const char *>(&theme), sizeof(theme));
-    }
-    // 不透明实例按相机距离前到后重排：early-z 能提前拒绝被遮挡片元，
-    // 避免 251 层卡片把昂贵的表面着色重复执行十余次。顺序不影响不透明结果。
-    if (m_drawnCells.size() > 1) {
-        std::vector<int> order(size_t(m_drawnCells.size()));
-        std::iota(order.begin(), order.end(), 0);
-        const auto distance = [&](int index) {
-            const auto &value = m_drawnMatrices[index].values;
-            const auto dx = value[12] - m_eye.x;
-            const auto dy = value[13] - m_eye.y;
-            const auto dz = value[14] - m_eye.z;
-            return dx * dx + dy * dy + dz * dz;
-        };
-        std::stable_sort(order.begin(), order.end(),
-                         [&](int left, int right) { return distance(left) < distance(right); });
-        // 视角与批次不变时顺序已经是从近到远，跳过重建，静止画面下每帧零分配。
-        bool reordered = false;
-        for (size_t index = 0; index < order.size(); ++index) {
-            if (order[index] != int(index)) {
-                reordered = true;
-                break;
-            }
-        }
-        if (reordered) {
-            QVector<Cell> cells;
-            QVector<Matrix> matrices;
-            QByteArray sortedMatrices;
-            QByteArray sortedThemes;
-            QVector<quint32> sortedIds;
-            cells.reserve(m_drawnCells.size());
-            matrices.reserve(m_drawnMatrices.size());
-            sortedMatrices.reserve(visibleMatrices.size());
-            sortedThemes.reserve(themes.size());
-            sortedIds.reserve(instanceIds.size());
-            for (const auto index : order) {
-                cells.append(m_drawnCells[index]);
-                matrices.append(m_drawnMatrices[index]);
-                sortedMatrices.append(m_drawnMatrices[index].bytes());
-                sortedThemes.append(themes.constData() + index * int(sizeof(float)), sizeof(float));
-                sortedIds.append(instanceIds[index]);
-            }
-            m_drawnCells = cells;
-            m_drawnMatrices = matrices;
-            visibleMatrices = sortedMatrices;
-            themes = sortedThemes;
-            instanceIds = sortedIds;
-        }
     }
     drawBuffers[10] = {visibleMatrices, themes, instanceIds};
     double neighborTop = -1e100;

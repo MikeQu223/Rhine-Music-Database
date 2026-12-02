@@ -46,6 +46,7 @@
 #include <QRunnable>
 #include <QThreadPool>
 #include <QTextBoundaryFinder>
+#include <QtConcurrentRun>
 // Qt 6.8+ 的 qrhi.h 已提供各后端初始化参数，无需引用不存在的后端头文件。
 #include <rhi/qrhi.h>
 #if QT_CONFIG(vulkan) && __has_include(<vulkan/vulkan.h>) && !defined(Q_OS_DARWIN)
@@ -363,12 +364,13 @@ class Renderer {
     };
     QRhiBuffer *archiveHudPlane = nullptr;
     QRhiTexture *archiveHudAtlas = nullptr;
-    std::array<QJsonObject, 8> archiveHudTiles;
+    std::array<ArchiveHudLabel::Tile, ArchiveHudLabel::TileCount> archiveHudTiles;
     QVector<float> archiveHudSlots;
     QJsonArray archiveHudContents;
     QRhiTexture *archiveIndexAtlas = nullptr;
     QVector<float> archiveIndexCodes;
     QVector<float> archiveIndexDistances;
+    bool archiveIndexPending = false;
     float selectedEmission = 1.f;
     QRhiTexture *archiveSpineAtlas = nullptr;
     QHash<QString, int> archiveSpineIndices;
@@ -958,17 +960,24 @@ class Renderer {
         return theme;
     }
 
-    void updateArchiveIndex(const QJsonArray &items) {
+    void updateArchiveIndex(const QJsonArray &items, bool archiveScene) {
         archiveIndexCodes.clear();
         archiveIndexDistances.clear();
-        if (items.isEmpty()) {
-            return;
-        }
-        ensureArchiveHudPlane();
+        archiveIndexPending = false;
         if (!archiveIndexAtlas) {
+            if (!archiveScene && items.isEmpty()) {
+                return;
+            }
+            // 普通资料库即可预先栅格化数字。共享像素可跨 RHI 重建复用，渲染线程无需等待字形首次加载。
+            static const auto digits = QtConcurrent::run(ArchiveIndexDigits::rasterize);
+            archiveIndexPending = !items.isEmpty() && !referenceRender && !digits.isFinished();
+            if (items.isEmpty() || archiveIndexPending) {
+                return;
+            }
+            ensureArchiveHudPlane();
             archiveIndexAtlas = texture({ArchiveIndexDigits::Width, ArchiveIndexDigits::Height},
                                         QRhiTexture::RGBA8, QRhiTexture::MipMapped);
-            uploadMipped(archiveIndexAtlas, ArchiveIndexDigits::rasterize());
+            uploadMipped(archiveIndexAtlas, digits.result());
         }
         archiveIndexCodes.reserve(items.size());
         archiveIndexDistances.reserve(items.size());
@@ -990,46 +999,48 @@ class Renderer {
         }
         ensureArchiveHudPlane();
         if (!archiveHudAtlas) {
-            archiveHudAtlas = texture({ArchiveHudLabel::Width, ArchiveHudLabel::Height * 8},
-                                      QRhiTexture::RGBA8, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips);
-            QImage clear(archiveHudAtlas->pixelSize(), QImage::Format_RGBA8888);
-            clear.fill(Qt::transparent);
-            updates->uploadTexture(archiveHudAtlas, clear);
+            archiveHudAtlas = texture({ArchiveHudLabel::Width, ArchiveHudLabel::Height * ArchiveHudLabel::TileCount},
+                                      QRhiTexture::R8, QRhiTexture::MipMapped);
         }
-        // 保留仍可见的图块。滚动只上传进入视野或状态发生变化的歌单。
-        QJsonArray contents;
+        QList<ArchiveHudLabel::Content> contents;
+        contents.reserve(labels.size());
         for (const auto &value : labels) {
-            auto row = value.toObject();
-            row.remove("selected");
-            contents.append(row);
+            const auto row = value.toObject();
+            const auto title = row["title"].toString();
+            contents.append({title.isEmpty() ? QStringLiteral("未命名歌单") : title, row["total"].toInt(-1),
+                             row["position"].toInt(), row["kind"].toString(), row["playing"].toBool()});
         }
-        bool dirty = false;
-        const auto tileCount = int(archiveHudTiles.size());
-        for (int i = 0; i < contents.size(); ++i) {
-            const auto row = contents.at(i).toObject();
-            auto tile = std::find(archiveHudTiles.begin(), archiveHudTiles.end(), row);
-            if (tile == archiveHudTiles.end()) {
-                tile = std::find_if(archiveHudTiles.begin(), archiveHudTiles.end(),
-                                    [&](const auto &cached) { return !contents.contains(cached); });
-                if (tile == archiveHudTiles.end()) {
-                    archiveHudSlots.append(-1.f);
-                    continue;
-                }
-                *tile = row;
-                const auto name = row["title"].toString();
-                auto pixels = ArchiveHudLabel::rasterize(name.isEmpty() ? QStringLiteral("未命名歌单") : name,
-                    row["total"].toInt(-1), row["position"].toInt(), row["kind"].toString(),
-                    row["playing"].toBool());
-                QRhiTextureSubresourceUploadDescription upload(pixels);
-                upload.setDestinationTopLeft({0, int(tile - archiveHudTiles.begin()) * ArchiveHudLabel::Height});
-                updates->uploadTexture(archiveHudAtlas, QRhiTextureUploadDescription({0, 0, upload}));
-                dirty = true;
+        const auto assignments = ArchiveHudLabel::assignTiles(archiveHudTiles, contents, generation);
+        QList<QRhiTextureUploadEntry> entries;
+        for (qsizetype i = 0; i < assignments.size(); ++i) {
+            const auto &assignment = assignments.at(i);
+            if (assignment.slot < 0) {
+                archiveHudSlots.append(-1.f);
+                continue;
             }
-            const int selectedOffset = labels.at(i).toObject()["selected"].toBool() ? tileCount : 0;
-            archiveHudSlots.append(float(tile - archiveHudTiles.begin() + selectedOffset));
+            const bool selected = labels.at(i).toObject()["selected"].toBool();
+            archiveHudSlots.append(float(assignment.slot + (selected ? ArchiveHudLabel::TileCount : 0)));
+            if (!assignment.upload) {
+                continue;
+            }
+            const auto &row = contents.at(i);
+            auto coverage = ArchiveHudLabel::rasterize(row.title, row.count, row.position, row.kind, row.playing);
+            // 只初始化已经分配的图块。着色器读取的 0–6 层在图块可见前全部上传。
+            for (int level = 0; level <= ArchiveHudLabel::MaxMipLevel; ++level) {
+                const QByteArray pixels(reinterpret_cast<const char *>(coverage.constBits()), coverage.sizeInBytes());
+                QRhiTextureSubresourceUploadDescription upload(pixels);
+                upload.setSourceSize(coverage.size());
+                upload.setDestinationTopLeft({0, assignment.slot * coverage.height()});
+                entries.append(QRhiTextureUploadEntry(0, level, upload));
+                if (level < ArchiveHudLabel::MaxMipLevel) {
+                    coverage = ArchiveHudLabel::nextMip(coverage);
+                }
+            }
         }
-        if (dirty) {
-            updates->generateMips(archiveHudAtlas);
+        if (!entries.isEmpty()) {
+            QRhiTextureUploadDescription upload;
+            upload.setEntries(entries.cbegin(), entries.cend());
+            updates->uploadTexture(archiveHudAtlas, upload);
         }
     }
 
@@ -3081,6 +3092,9 @@ class Renderer {
             } else if (mesh == ArchiveSpineMesh) {
                 vertices = archiveSpinePlane;
             } else if (mesh == ArchiveHudMesh || mesh == ArchiveIndexMesh) {
+                if (mesh == ArchiveIndexMesh && !archiveIndexAtlas) {
+                    continue;
+                }
                 vertices = archiveHudPlane;
             } else if (mesh >= 0 && meshes.contains(d["asset"].toString()) &&
                        mesh < meshes[d["asset"].toString()].parts.size()) {
@@ -3117,7 +3131,7 @@ class Renderer {
             } else if (mesh == ArchiveHudMesh) {
                 label = archiveHudAtlas;
             } else if (mesh == ArchiveIndexMesh) {
-                label = archiveIndexAtlas ? archiveIndexAtlas : white;
+                label = archiveIndexAtlas;
             } else if (d["label"].toBool()) {
                 // B02：只有当前曲目可以回落到 labelTexture；归位卡片缺标签用白色占位，
                 // 不许借别人的文字，否则滚动时上一首的标题会跟着卡片飞。
@@ -3821,7 +3835,9 @@ class Renderer {
         const auto mode = frame["mode"].toString();
         viewerMode = frame["viewer"].toBool();
         detailMode = mode == "detail" || mode == "boot" || viewerMode;
-        updateArchiveIndex(frame["archiveIndexItems"].toArray());
+        const bool archiveScene = mode == "archive" && frame.contains("archiveOverview") &&
+                                  !frame["mobileHud"].toBool();
+        updateArchiveIndex(frame["archiveIndexItems"].toArray(), archiveScene);
         updateArchiveHud(frame["archiveHudLabels"].toArray());
         updateArchiveSpines(frame["archiveSpines"].toArray(), frame["archiveSpineReducedMotion"].toBool());
         auto draws = musicDraws(frame);
@@ -4373,11 +4389,12 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         backend->recordGeometryFrame(cachedSync.geometryRevision);
 #endif
 #endif
-        // 唱片脊的下一批需要重新标记 3D 层，呈现层宿主才能在引擎休眠时继续渲染。
+        // 待上传的数字图集和唱片脊需要重新标记 3D 层，确保引擎休眠时也能显示成品。
         // 冻结层的封面线程会自行唤醒宿主；这里只续传预算放不下的成品。
         const bool spineFading = !renderer->archiveSpineImmediate &&
                                  renderer->archiveSpineTime < renderer->archiveSpineFadeUntil;
-        if (renderer->archiveSpinePending || spineFading || (sceneFrozen && renderer->coverUploadPending())) {
+        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading ||
+            (sceneFrozen && renderer->coverUploadPending())) {
             QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
         } else if (!sceneFrozen && renderer->coverWorkPending()) {
             update();

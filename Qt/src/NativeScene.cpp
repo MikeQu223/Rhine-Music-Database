@@ -159,9 +159,10 @@ void NativeScene::selectCell(Cell cell) {
         m_returning.erase(returning);
     } else if (archiveLayout()) {
         // 俯瞰确认切到已抬升的预览唱片时接管其弹簧状态，避免先归零再弹起。
-        const auto key = archiveStableCell(cell).key();
-        if (m_archivePreviewLifts.contains(key)) {
-            m_actor.lift = m_archivePreviewLifts.take(key);
+        const auto lift = m_archivePreviewLifts.find(archiveStableCell(cell));
+        if (lift != m_archivePreviewLifts.end()) {
+            m_actor.lift = lift.value();
+            m_archivePreviewLifts.erase(lift);
         }
     }
     pulse(cell);

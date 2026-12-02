@@ -6,6 +6,7 @@
 #include "PlatformFeatures.h"
 #include "fg/FgCapability.h"
 #include "fg/FgConfig.h"
+#include "render/ArchiveHudLabel.h"
 #include "NativeApplication.h"
 #include "NativeCards.h"
 #ifdef Q_OS_MACOS
@@ -4380,6 +4381,47 @@ bool checkLyricPronunciation(const QString &root, Glyphs &glyphs, const QJsonObj
     return textY("annyeong") < 0 && requests == 1;
 }
 
+bool checkArchiveHudAtlas() {
+    using namespace ArchiveHudLabel;
+    std::array<Tile, TileCount> tiles;
+    QList<Content> rows;
+    for (int position = 0; position < TileCount - 1; ++position) {
+        rows.append({QStringLiteral("测试专辑"), 20, position, QStringLiteral("album"), false});
+    }
+    const auto initial = assignTiles(tiles, rows, 1);
+    const auto first = rows.takeFirst();
+    rows.append({QStringLiteral("远处歌单"), 30, TileCount - 1, QStringLiteral("playlist"), false});
+    const auto forward = assignTiles(tiles, rows, 2);
+    rows.removeLast();
+    rows.prepend(first);
+    const auto backward = assignTiles(tiles, rows, 3);
+    if (!forward.last().upload || forward.last().slot == initial.first().slot ||
+        backward.first().slot != initial.first().slot ||
+        std::any_of(backward.cbegin(), backward.cend(), [](const Assignment &tile) { return tile.upload; })) {
+        return false;
+    }
+
+    rows[0].playing = true;
+    const auto changed = assignTiles(tiles, rows, 4);
+    if (!changed.first().upload || changed.first().slot != forward.last().slot ||
+        changed.last().slot != backward.last().slot) {
+        return false;
+    }
+
+    QImage coverage(Width, Height, QImage::Format_Alpha8);
+    coverage.fill(0);
+    coverage.scanLine(0)[0] = 255;
+    coverage.scanLine(1)[1] = 127;
+    coverage = nextMip(coverage);
+    if (coverage.constScanLine(0)[0] != 96 || coverage.constScanLine(0)[1] != 0) {
+        return false;
+    }
+    for (int level = 1; level < MaxMipLevel; ++level) {
+        coverage = nextMip(coverage);
+    }
+    return coverage.size() == QSize(32, 3);
+}
+
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     Host host(root, true);
     const bool settingsSchemaOk = checkSettingsSchema();
@@ -4392,6 +4434,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         return passed;
     };
     bool ok = settingsSchemaOk;
+    ok &= record("desktop archive label atlas", checkArchiveHudAtlas());
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));
