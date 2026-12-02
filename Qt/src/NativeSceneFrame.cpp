@@ -5,6 +5,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 bool NativeScene::detailSettled() const {
     return m_mode == "detail" && m_detail >= .999 && std::abs(m_actor.lift.value - 4.05) < .01 &&
@@ -106,13 +107,22 @@ void NativeScene::emitFrame(double time) {
         draw["themeBuffer"] = -1;
         draw["theme"] = theme;
         if (m_glassCase && draw["transparent"].toBool()) {
-            // 盒内现在有真实的空隙，玻璃会叠画到后排。透明实例按从远到近提交。
+            // 镜头从 -X、+Z 一侧看向架子。按架位由远到近混合，避免呼吸动画改变盒底距离后交换玻璃层。
+            QList<qsizetype> order(instanceBytes.ids.size());
+            std::iota(order.begin(), order.end(), qsizetype{0});
+            std::sort(order.begin(), order.end(), [this](qsizetype left, qsizetype right) {
+                const auto first = m_drawnCells.at(left);
+                const auto second = m_drawnCells.at(right);
+                if (first.lane != second.lane) {
+                    return first.lane > second.lane;
+                }
+                return first.row < second.row;
+            });
             SceneDrawData glassInstances;
             glassInstances.matrices.reserve(instanceBytes.matrices.size());
             glassInstances.themes.reserve(instanceBytes.themes.size());
             glassInstances.ids.reserve(instanceBytes.ids.size());
-            for (qsizetype i = instanceBytes.ids.size(); i > 0; --i) {
-                const qsizetype index = i - 1;
+            for (const qsizetype index : order) {
                 glassInstances.matrices.append(instanceBytes.matrices.constData() + index * 64, 64);
                 glassInstances.themes.append(instanceBytes.themes.constData() + index * sizeof(float), sizeof(float));
                 glassInstances.ids.append(instanceBytes.ids[index]);

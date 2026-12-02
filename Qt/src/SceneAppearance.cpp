@@ -60,12 +60,17 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
     int partIndex = 0;
     int shelfMesh = -1;
     int shelfGlassMesh = -1;
+    int glassSpineMesh = -1;
     SceneMath::Vector minimum{1e100, 1e100, 1e100};
     SceneMath::Vector maximum{-1e100, -1e100, -1e100};
     for (int mesh = 0; mesh < meshes.size(); ++mesh) {
         const auto entry = meshes.at(mesh).toObject();
         const auto name = entry["name"].toString();
-        if (name == "Carbon_Ink" || name == "Glass_Spine") {
+        if (name == "Glass_Spine") {
+            glassSpineMesh = mesh;
+            continue;
+        }
+        if (name == "Carbon_Ink") {
             continue;
         }
         const auto lowBounds = entry["minimum"].toArray();
@@ -183,10 +188,10 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
     }
     // 透明（玻璃）主题的曲名在独立盒脊图集上，选中封面印在盘片上。
     if (shelfMesh >= 0) {
-        // 架上的内托略向内收，命中仍以实际外盖和盒脊为准。
-        pickingMeshes = {shelfMesh};
-        if (shelfGlassMesh >= 0) {
-            pickingMeshes.append(shelfGlassMesh);
+        // 架上与抽出时的外盖几何相同。盒脊独立绘制，也要参与命中。
+        pickingMeshes = {shelfGlassMesh >= 0 ? shelfGlassMesh : shelfMesh};
+        if (glassSpineMesh >= 0) {
+            pickingMeshes.append(glassSpineMesh);
         }
         return;
     }

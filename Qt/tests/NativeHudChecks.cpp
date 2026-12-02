@@ -1162,6 +1162,126 @@ bool checkSceneArchiveDrag(const QString &root) {
                before.value("selectedCell").toObject().value("lane");
 }
 
+SceneMath::Matrix matrixAt(const QByteArray &bytes, qsizetype index) {
+    std::array<float, 16> values;
+    std::memcpy(values.data(), bytes.constData() + index * 64, 64);
+    SceneMath::Matrix matrix;
+    std::copy(values.begin(), values.end(), matrix.values.begin());
+    return matrix;
+}
+
+SceneMath::Matrix matrixFromJson(const QJsonArray &values) {
+    SceneMath::Matrix matrix;
+    for (int i = 0; i < 16 && i < values.size(); ++i) {
+        matrix.values[i] = values.at(i).toDouble();
+    }
+    return matrix;
+}
+
+bool checkGlassArchiveScene(const QString &root) {
+    NativeScene scene(root);
+    constexpr int width = 1280;
+    constexpr int height = 720;
+    scene.resize(width, height);
+    scene.theme(true);
+    scene.setGlassCase(true);
+    scene.setMode("archive");
+    QJsonArray tracks;
+    for (int i = 1; i <= 32; ++i) {
+        tracks.append(song(i));
+    }
+    QJsonArray columns;
+    for (int i = 0; i < 8; ++i) {
+        columns.append(QJsonObject{{"position", i}, {"key", QString::number(i)},
+                                   {"title", QString("Archive %1").arg(i)}, {"songs", tracks}});
+    }
+    scene.setArchiveColumns(columns, 3, 12);
+    QJsonObject frame;
+    for (int tick = 1; tick <= 180; ++tick) {
+        frame = scene.sample(tick / 60.);
+    }
+    int glassId = -1;
+    for (const auto &entry : frame["draws"].toArray()) {
+        const auto draw = entry.toObject();
+        if (draw["name"] == "Glass_RackGlass") {
+            glassId = draw["id"].toInt();
+            break;
+        }
+    }
+    if (glassId < 0) {
+        return false;
+    }
+    const auto viewProjection =
+        matrixFromJson(frame["projection"].toArray()) * matrixFromJson(frame["view"].toArray());
+    const auto selected = frame["stats"].toObject()["selectedCell"].toObject();
+    const int selectedLane = selected["lane"].toInt();
+    const int selectedRow = selected["row"].toInt();
+    const auto rack = scene.drawBuffers.value(glassId);
+    QPointF hoverPoint;
+    quint32 hoverId = 0;
+    int tested = 0;
+    for (qsizetype i = 0; i < rack.ids.size(); ++i) {
+        const auto id = rack.ids.at(i);
+        const int lane = qint16(id >> 16);
+        const int row = qint16(id);
+        // 只采样前景架仍露出的盒脊，避开抽出的唱片以及遮挡的后排。
+        if (lane != selectedLane || row < selectedRow + 2 || row > selectedRow + 8) {
+            continue;
+        }
+        const auto local = SceneMath::Vector{-2.501, 3.25, 0.017};
+        const auto clip = viewProjection.point(matrixAt(rack.matrices, i).point(local));
+        if (std::abs(clip.x) >= 0.96 || std::abs(clip.y) >= 0.96) {
+            continue;
+        }
+        const QPointF point((clip.x + 1) * width / 2., (1 - clip.y) * height / 2.);
+        const auto hit = scene.pick(point.x(), point.y());
+        if (!hit || hit->lane != lane || hit->row != row) {
+            qCritical() << "透明主题盒脊命中错位" << lane << row;
+            return false;
+        }
+        hoverPoint = point;
+        hoverId = id;
+        ++tested;
+    }
+    if (tested < 2) {
+        return false;
+    }
+    scene.pointer("pointermove", hoverPoint.x(), hoverPoint.y());
+    scene.sample(3.05);
+    const auto spines = scene.drawBuffers.value(ArchiveSpineDrawId);
+    const auto hovered = spines.ids.indexOf(hoverId);
+    float glow = 0.f;
+    if (hovered >= 0 && (hovered + 1) * qsizetype(sizeof(glow)) <= spines.themes.size()) {
+        std::memcpy(&glow, spines.themes.constData() + hovered * sizeof(glow), sizeof(glow));
+    }
+    if (glow <= 0.f) {
+        qCritical() << "鼠标指向的盒脊未亮起" << hoverId;
+        return false;
+    }
+
+    scene.setArchiveGesture(true);
+    for (int tick = 184; tick <= 540; ++tick) {
+        frame = scene.sample(tick / 60.);
+        if (frame["archiveOverview"].toDouble() < 0.99) {
+            continue;
+        }
+        const auto glass = scene.drawBuffers.value(glassId);
+        const bool ordered = std::is_sorted(glass.ids.cbegin(), glass.ids.cend(), [](quint32 left, quint32 right) {
+            const auto leftLane = qint16(left >> 16);
+            const auto rightLane = qint16(right >> 16);
+            if (leftLane != rightLane) {
+                return leftLane > rightLane;
+            }
+            return qint16(left) < qint16(right);
+        });
+        if (glass.ids.size() < 2 || !ordered) {
+            qCritical() << "俯瞰呼吸期间玻璃混合顺序必须保持由远到近" << tick;
+            return false;
+        }
+    }
+    return frame["archiveOverview"].toDouble() >= 0.99;
+}
+
 bool checkDesktopArchiveScene(const QString &root) {
     NativeScene scene(root);
     scene.resize(1920, 1080);
@@ -1198,13 +1318,6 @@ bool checkDesktopArchiveScene(const QString &root) {
         surfaces.ids.size() != labels.size()) {
         return false;
     }
-    const auto matrixAt = [](const QByteArray &bytes, int index) {
-        std::array<float, 16> values;
-        std::memcpy(values.data(), bytes.constData() + index * 64, 64);
-        SceneMath::Matrix matrix;
-        std::copy(values.begin(), values.end(), matrix.values.begin());
-        return matrix;
-    };
     for (int i = 0; i < labels.size(); ++i) {
         const auto label = labels.at(i).toObject();
         const int rack = rackInstances.ids.indexOf((surfaces.ids.at(i) << 16) | 12);
@@ -1317,13 +1430,6 @@ bool checkDesktopArchiveScene(const QString &root) {
     for (int i = 1; i <= 12; ++i) {
         frame = scene.sample(1.2 + i * 0.05);
     }
-    const auto matrixFromJson = [](const QJsonArray &values) {
-        SceneMath::Matrix matrix;
-        for (int i = 0; i < 16 && i < values.size(); ++i) {
-            matrix.values[i] = values.at(i).toDouble();
-        }
-        return matrix;
-    };
     const auto screenMatrix =
         matrixFromJson(frame["projection"].toArray()) * matrixFromJson(frame["view"].toArray());
     const auto settledLabels = frame["archiveHudLabels"].toArray();
@@ -4686,6 +4792,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
     ok &= record("desktop archive scene", checkDesktopArchiveScene(root));
+    ok &= record("glass archive picking and blend order", checkGlassArchiveScene(root));
     QStringList providers;
     for (const auto &id : ProviderRegistry::instance().ids()) {
         if (id != "local" && id != "siren") {
