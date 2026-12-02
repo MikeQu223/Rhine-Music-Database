@@ -67,11 +67,14 @@ void MotionPass::resize(QSize dimensions) {
     sized.clear();
     m_pipelines[0] = nullptr;
     m_pipelines[1] = nullptr;
-    m_depth = texture(m_size, QRhiTexture::D32F, QRhiTexture::RenderTarget);
+    m_depth = m_sceneDepth ? m_sceneDepth : texture(m_size, QRhiTexture::D32F, QRhiTexture::RenderTarget);
     m_vectors = texture(m_size, QRhiTexture::RGBA16F, QRhiTexture::RenderTarget);
     QRhiTextureRenderTargetDescription description{QRhiColorAttachment(m_vectors)};
     description.setDepthTexture(m_depth);
     m_target = own(rhi->newTextureRenderTarget(description));
+    if (m_sceneDepth) {
+        m_target->setFlags(QRhiTextureRenderTarget::PreserveDepthStencilContents);
+    }
     auto pass = own(m_target->newCompatibleRenderPassDescriptor());
     m_target->setRenderPassDescriptor(pass);
     create(m_target);
@@ -102,14 +105,14 @@ QRhiGraphicsPipeline *MotionPass::pipeline(bool doubleSided) {
     result->setVertexInputLayout(layout);
     result->setCullMode(doubleSided ? QRhiGraphicsPipeline::None : QRhiGraphicsPipeline::Back);
     result->setDepthTest(true);
-    result->setDepthWrite(true);
-    result->setDepthOp(QRhiGraphicsPipeline::LessOrEqual);
+    result->setDepthWrite(!m_sceneDepth);
+    result->setDepthOp(m_sceneDepth ? QRhiGraphicsPipeline::Equal : QRhiGraphicsPipeline::LessOrEqual);
     result->setShaderResourceBindings(m_bindings);
     result->setRenderPassDescriptor(m_target->renderPassDescriptor());
     return create(result);
 }
 
-void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame,
+void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame, QPointF jitter,
                         const QList<MotionDraw> &draws, RhineFg::FrameInputs *output, QSize display) {
     transient.clear();
     resize(dimensions);
@@ -120,10 +123,6 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     const auto view = matrix(frame["view"]);
     auto projection = matrix(frame["projection"]);
     const auto originalProjection = projection;
-    const auto jitterValues = frame["jitter"].toArray();
-    const QPointF jitter = jitterValues.size() == 2
-                               ? QPointF(jitterValues[0].toDouble(), jitterValues[1].toDouble())
-                               : QPointF();
     const auto unjittered = projection * view;
     applyJitter(projection, jitter, dimensions);
     QByteArray uniform(544, '\0');
@@ -148,17 +147,14 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     commands->resourceUpdate(updates);
     updates = nullptr;
     commands->beginPass(m_target, Qt::black, {1, 0});
-    // 几何剔除：相机与某个 draw 的模型矩阵都没变时，它的屏幕空间速度恒为零，
-    // 清屏后的零值就是正确答案，不必再栅格化一遍。105 万三角形里大部分是静态场景，
-    // 省掉它们能直接砍掉运动矢量 pass 的几何开销（实测：这一项与分辨率无关）。
-    const bool cameraStatic = m_history.valid() && unjittered == m_history.viewProjection();
-    int skippedDraws = 0;
+    // With scene depth attached, stationary occluders already have the correct depth and zero velocity.
+    // The separate single-sample fallback must rasterize them after its depth clear.
+    const bool cameraStatic = m_sceneDepth && m_history.valid() && unjittered == m_history.viewProjection();
     for (int index = 0; index < draws.size(); ++index) {
         const auto &draw = draws[index];
         const auto *previousDraw = m_history.previousDraw(draw.id);
         if (cameraStatic && previousDraw && previousDraw->matrices == draw.matrices &&
             previousDraw->ids == draw.ids) {
-            ++skippedDraws;
             continue;
         }
         commands->setGraphicsPipeline(pipeline(draw.doubleSided));

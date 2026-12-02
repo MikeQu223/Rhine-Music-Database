@@ -23,9 +23,9 @@ struct MotionDraw {
 /** 共用深度和速度输出；按实例身份匹配历史，并包含上一帧相机变换。 */
 class MotionPass : public SceneResources {
   public:
-    explicit MotionPass(QRhi *rhi) : SceneResources(rhi) {
+    MotionPass(QRhi *rhi, QRhiTexture *sceneDepth) : SceneResources(rhi), m_sceneDepth(sceneDepth) {
     }
-    void render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame,
+    void render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame, QPointF jitter,
                 const QList<MotionDraw> &draws, RhineFg::FrameInputs *output, QSize display);
     QRhiTexture *depth() const {
         return m_depth;
@@ -38,6 +38,7 @@ class MotionPass : public SceneResources {
     void resize(QSize dimensions);
     QRhiGraphicsPipeline *pipeline(bool doubleSided);
     QSize m_size;
+    QRhiTexture *const m_sceneDepth;
     QRhiTexture *m_depth = nullptr;
     QRhiTexture *m_vectors = nullptr;
     QRhiTextureRenderTarget *m_target = nullptr;

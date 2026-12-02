@@ -311,7 +311,6 @@ class Renderer {
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     QJsonObject motionSelectedCell;
 #endif
-    std::unique_ptr<RhineRender::MotionPass> motion;
 #ifndef Q_OS_DARWIN
     std::unique_ptr<RhineRender::ScenePostProcess> postProcess;
     RhineFg::FrameInputs motionInputs;
@@ -337,6 +336,8 @@ class Renderer {
     QRhiTexture *normalAtlas = nullptr;
     QRhiTexture *white = nullptr;
     QRhiTexture *depth = nullptr;
+    // Destroy the motion target before its borrowed scene depth attachment.
+    std::unique_ptr<RhineRender::MotionPass> motion;
     QRhiBuffer *globalBuffer = nullptr, *floor = nullptr, *coverPlane = nullptr, *musicLabelPlane = nullptr,
                *discBody = nullptr, *discHub = nullptr, *caseDecoration = nullptr,
                *caseLetteringFront = nullptr, *caseLetteringSpine = nullptr, *archiveSpinePlane = nullptr;
@@ -1866,6 +1867,7 @@ class Renderer {
         previousInstanceBlocks.clear();
         motionHistoryValid = false;
 #endif
+        motion.reset();
         viewSize = value;
         size = nextSize;
         invalidateBindings();
@@ -1897,18 +1899,19 @@ class Renderer {
                 texture(value, QRhiTexture::RGBA8, rtFlags | QRhiTexture::UsedAsTransferSource, true));
         }
     }
-    /** 从选中壳体的原生矩阵定位光源，并将场景参数复制到本分支的独立常量缓冲区。 */
-    Globals globals(QJsonObject f) {
-        auto projection = matrix(f["projection"].toArray());
-        const auto jitter = f["jitter"].toArray();
+    QPointF rasterJitter(const QJsonObject &frame) const {
+        const auto jitter = frame["jitter"].toArray();
 #ifdef Q_OS_DARWIN
         const bool temporal = settings.temporal();
 #else
         const bool temporal = postProcess->temporal();
 #endif
-        if (temporal && jitter.size() == 2) {
-            RhineRender::applyJitter(projection, {jitter[0].toDouble(), jitter[1].toDouble()}, size);
-        }
+        return temporal && jitter.size() == 2 ? QPointF(jitter[0].toDouble(), jitter[1].toDouble()) : QPointF();
+    }
+    /** 从选中壳体的原生矩阵定位光源，并将场景参数复制到本分支的独立常量缓冲区。 */
+    Globals globals(QJsonObject f, QPointF jitter) {
+        auto projection = matrix(f["projection"].toArray());
+        RhineRender::applyJitter(projection, jitter, size);
         const auto drawsForTheme = f["draws"].toArray();
         auto theme = drawsForTheme.isEmpty() ? 0.f : n(drawsForTheme.first().toObject(), "theme");
         QMatrix4x4 emitter;
@@ -3238,6 +3241,11 @@ class Renderer {
         // arena 内偏移；instances 为 nullptr 时生效（0 也合法，表示 arena 起点）。
         // 池化路径全平台共用
         int instanceOffset = 0;
+
+        bool writesSurfaceDepth() const {
+            return data["depthTest"].toBool(true) &&
+                   (material.flags.x() == 2 || !data["transparent"].toBool() || data["depthWrite"].toBool());
+        }
     };
     QList<Draw> prepare(const QList<QJsonObject> &draws, bool decorationHigh) {
         QList<Draw> result;
@@ -3621,7 +3629,7 @@ class Renderer {
             const bool hashed = draw.material.flags.x() == 2;
             const bool blend = hashed || data["transparent"].toBool();
             const bool depthTest = data["depthTest"].toBool(true);
-            const bool depthWrite = depthTest && (hashed || !blend || data["depthWrite"].toBool());
+            const bool depthWrite = draw.writesSurfaceDepth();
 #ifdef Q_OS_DARWIN
             const bool doubleSided = data["side"].toInt() == 2;
             auto *pass =
@@ -3918,7 +3926,7 @@ class Renderer {
 #endif
     }
     /** 同一份几何生成深度和运动矢量，供时域处理与呈现层使用。 */
-    void velocityPass(QRhiCommandBuffer *cb, const QList<Draw> &draws, const QJsonObject &frame) {
+    void velocityPass(QRhiCommandBuffer *cb, const QList<Draw> &draws, const QJsonObject &frame, QPointF jitter) {
 #ifdef Q_OS_DARWIN
         const bool required =
             settings.temporal() || settings.frameGeneration();
@@ -3936,15 +3944,13 @@ class Renderer {
             return;
         }
         if (!motion) {
-            motion = std::make_unique<RhineRender::MotionPass>(rhi);
+            motion = std::make_unique<RhineRender::MotionPass>(rhi, sampleCount == 1 && sizedDepthStore ? depth : nullptr);
         }
         QList<RhineRender::MotionDraw> inputs;
         const auto selectedCell = frame["stats"].toObject()["selectedCell"].toObject();
         for (const auto &draw : draws) {
             const auto &data = draw.data;
-            const bool glassShell = draw.material.flags.x() == 15.f;
-            if (data["shadowOnly"].toBool() ||
-                (!glassShell && data["transparent"].toBool() && n(data, "transmission") <= .000001)) {
+            if (data["shadowOnly"].toBool() || !draw.writesSurfaceDepth()) {
                 continue;
             }
             const int id = data["id"].toInt();
@@ -3954,7 +3960,7 @@ class Renderer {
             inputs.append({id, draw.vertices, draw.indices, matrixBytes(data), draw.start,
                            draw.count, data["count"].toInt(), data["side"].toInt() == 2, ids});
         }
-        motion->render(cb, size, frame, inputs, frameInputs, viewSize);
+        motion->render(cb, size, frame, jitter, inputs, frameInputs, viewSize);
 #ifndef Q_OS_DARWIN
         RhineFg::publish(motionInputs);
 #endif
@@ -3991,7 +3997,8 @@ class Renderer {
         const double dbgPostMs = double(dbgPre.nsecsElapsed()) / 1e6;
         dbgPre.restart();
 #endif
-        auto g = globals(frame);
+        const auto jitter = rasterJitter(frame);
+        auto g = globals(frame, jitter);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
         // 速度用未抖动 VP（光栅位置仍带抖动），口径与 motion.vert 一致。
 #ifdef Q_OS_DARWIN
@@ -4348,7 +4355,7 @@ class Renderer {
             motionByIdHits = motionFallbackHits = motionMisses = 0;
         }
 #else
-        velocityPass(cb, data, frame);
+        velocityPass(cb, data, frame, jitter);
 #endif
         composite(cb, finalTarget ? finalTarget : target.rt);
     }
