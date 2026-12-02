@@ -299,6 +299,7 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
     SettingsCard::Colors colors;
     colors.ink = ink();
     colors.muted = fade(colors.ink, 0.55);
+    colors.timingHint = dark ? QJsonArray{0.74, 0.70, 0.57, 1} : QJsonArray{0.41, 0.37, 0.26, 1};
     colors.faint = fade(colors.ink, 0.12);
     colors.line = fade(colors.ink, 0.25);
     colors.soft = dark ? QJsonArray{1, 1, 1, 0.05} : QJsonArray{0, 0, 0, 0.04};

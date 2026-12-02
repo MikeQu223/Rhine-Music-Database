@@ -241,7 +241,8 @@ void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colo
         if (!timing.isEmpty()) {
             const auto top = row.descriptor->description.isEmpty() ? 36. : 56.;
             canvas.text(canvas.fit(timing, 12, titleWidth, "regular"), rect.left(),
-                        rect.top() + scaled(top, scale), 12, "regular", 0, muted);
+                        rect.top() + scaled(top, scale), 12, "regular", 0,
+                        row.enabled ? colors.timingHint : fade(colors.timingHint, 0.55));
         }
     } else {
         canvas.text(rowIndex(index), rect.left(), rect.top() + scaled(25, scale), 11, "regular", 0.04, muted);

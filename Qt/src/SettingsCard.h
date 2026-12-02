@@ -66,6 +66,7 @@ struct Layout {
 struct Colors {
     QJsonArray ink;
     QJsonArray muted;
+    QJsonArray timingHint;
     QJsonArray faint;
     QJsonArray line;
     QJsonArray soft;
