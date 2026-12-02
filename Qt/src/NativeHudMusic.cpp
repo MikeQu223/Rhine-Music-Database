@@ -111,18 +111,18 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
         trackOffset = 0;
         m_host->invalidate();
     } else if (name == "sort-menu") {
-        if (music.current["kind"] == "playlist" && frame["mode"] == "detail") {
+        if ((music.current["kind"] == "playlist" || music.current["kind"] == "album") && frame["mode"] == "detail") {
             openModal("detail-sort");
         }
     } else if (name == "sort") {
         const auto field = parts.value(3);
-        if (!QStringList{"none", "title", "album", "artist"}.contains(field)) {
+        if (!MusicData::trackSortFields().contains(field)) {
             return;
         }
-        const bool playlistDirectory = music.directory && music.directory->item["kind"] == "playlist";
-        const bool playlistPage = music.current["kind"] == "playlist" || playlistDirectory;
+        const auto kind = music.directory ? music.directory->item["kind"] : music.current["kind"];
+        const bool sortable = kind == "playlist" || kind == "album";
         if (parts.value(2) == "detail" && (frame["mode"] == "detail" || frame["mode"] == "archive") &&
-            playlistPage) {
+            sortable) {
             // 先收起菜单再补页，排序请求才能绑定仍然打开的歌单详情。
             if (modal == "detail-sort") {
                 playSurfaceSound(false);

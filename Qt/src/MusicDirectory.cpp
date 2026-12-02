@@ -32,8 +32,8 @@ void MusicDirectory::updateSongs(QJsonArray values, QString field) {
 }
 
 void MusicLibrary::setDirectorySort(QString field) {
-    if (!directory || directory->item["kind"] != "playlist" ||
-        !QStringList{"none", "title", "album", "artist"}.contains(field)) {
+    if (!directory || (directory->item["kind"] != "playlist" && directory->item["kind"] != "album") ||
+        !MusicData::trackSortFields().contains(field)) {
         return;
     }
     directory->updateSongs(directory->songs, field);

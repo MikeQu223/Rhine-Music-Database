@@ -392,7 +392,7 @@ QRectF NativeHud::modalBounds(double width) const {
     }
     if (modal == "detail-sort") {
         const auto layout = containerLayout(width);
-        return {layout.x + 195, 391, 240, 184};
+        return {layout.x + 195, 391, 240, 16. + 42. * MusicData::trackSortFields().size()};
     }
     if (modal == "lyrics-source") {
         // 来源菜单

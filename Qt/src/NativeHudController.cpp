@@ -910,12 +910,11 @@ void NativeHud::action(QString value) {
         return;
     }
     if (m_responsive.compact() && value == "mobile:playlist-sort") {
+        const QStringList fields{"none", "title", "artist", "album", "reverse"};
         if (m_music->directory && m_music->directory->item["kind"] == "playlist") {
-            const QStringList fields{"none", "title", "artist", "album"};
             const auto current = fields.indexOf(m_music->directory->sortField);
             action("music:sort:detail:" + fields.value((current + 1) % fields.size()));
         } else if (isLikedArchive()) {
-            const QStringList fields{"none", "title", "artist", "album"};
             const auto current = fields.indexOf(m_likedArchiveSort);
             m_likedArchiveSort = fields.value((current + 1) % fields.size());
             m_likedArchiveCacheDirty = true;

@@ -464,8 +464,8 @@ void NativeHud::container(double width, double opacity) {
     m_detailArtwork->show(music.provider + ":" + QString::number(music.accountGeneration()) + ":" +
                               containerKey + ":" + artistTab,
                           {});
-    const auto sortField =
-        !music.directory && !albums && item["kind"] == "playlist" ? detailSort : QString("none");
+    const bool sortable = item["kind"] == "playlist" || item["kind"] == "album";
+    const auto sortField = !music.directory && sortable ? detailSort : QString("none");
     const auto filter = item["kind"] == "playlist" ? detailQuery.trimmed() : QString();
     if (songs != m_sortTracks || sortField != m_sortField || filter != m_trackFilter) {
         m_sortTracks = songs;
@@ -557,8 +557,10 @@ void NativeHud::container(double width, double opacity) {
     if (music.archiveCanReturnToPlaybackSource()) {
         card.returnToPlayback = {"← 返回正在播放的列表", "archive:return-playing"};
     }
-    if (item["kind"] == "playlist" && !m_responsive.compact()) {
+    if (sortable && !m_responsive.compact()) {
         card.sort = {"排序方式 ▾", "music:sort-menu"};
+    }
+    if (item["kind"] == "playlist" && !m_responsive.compact()) {
         card.search = {detailQuery.isEmpty() ? QStringLiteral("搜索歌单曲目") : detailQuery,
                        "music:playlist-search"};
         card.searchEditing = playlistSearchActive;

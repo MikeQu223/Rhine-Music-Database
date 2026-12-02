@@ -162,11 +162,20 @@ QString time(const QJsonObject &track) {
 }
 }
 
+const QStringList &MusicData::trackSortFields() {
+    static const QStringList fields{"none", "reverse", "title", "album", "artist"};
+    return fields;
+}
+
 /** 返回稳定的显示索引；空名称排在末尾，相同名称保留接口原序，不改写原始曲目。 */
 QVector<int> MusicData::sortOrder(const QJsonArray &values, const QString &field) {
     QVector<int> indices;
     for (int index = 0; index < values.size(); ++index) {
         indices.append(index);
+    }
+    if (field == "reverse") {
+        std::reverse(indices.begin(), indices.end());
+        return indices;
     }
     if (!QStringList{"title", "album", "artist"}.contains(field)) {
         return indices;

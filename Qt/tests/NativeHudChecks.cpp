@@ -345,6 +345,42 @@ MusicLibrary *createTestMusicLibrary(Host *host, const QString &provider, const 
  * 验证关键交互逻辑和状态管理，不依赖像素对比。
  */
 namespace {
+bool checkReverseCollectionSort(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    const QJsonObject frame{{"mode", "detail"}, {"detail", 1}};
+    const QJsonArray original{song(1), song(2), song(3)};
+    const QJsonArray reversed{song(3), song(2), song(1)};
+    for (const auto &kind : {"playlist", "album"}) {
+        music.directory = std::make_shared<MusicDirectory>();
+        music.current = music.directory->item = MusicData::item(kind, "123", "倒序测试");
+        music.directoryInfo = true;
+        music.directory->songs = original;
+        music.directory->ids = {"1", "missing", "2", "3"};
+        music.directory->cursor = 4;
+        hud.draw(frame, 1920, 1.);
+        hud.action(getHit(hud.hits, "music:sort-menu")["action"].toString());
+        hud.draw(frame, 1920, 2.);
+        const auto option = getHit(hud.hits, "music:sort:detail:reverse");
+        if (option.isEmpty()) {
+            return false;
+        }
+        hud.action(option["action"].toString());
+        const auto queue = music.directorySource();
+        if (!hud.modal.isEmpty() || music.directory->orderedSongs() != reversed || queue.items != reversed ||
+            queue.ids != QJsonArray{"3", "2", "missing", "1"} || music.directory->index != 2 ||
+            !music.restoreSessionState(music.sessionState()) || music.directory->orderedSongs() != reversed) {
+            return false;
+        }
+        hud.action("music:sort:detail:none");
+        if (music.directory->orderedSongs() != original || music.directory->index != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** 固定分页输入验证全量排序、恢复原序与点击映射，不访问真实音乐服务。 */
 bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     Host host(root, true);
@@ -424,7 +460,7 @@ bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &conten
     }
     hud.action("music:sort-menu");
     hud.draw(frame, 1920, 51);
-    for (const auto &field : {"none", "title", "album", "artist"}) {
+    for (const auto &field : {"none", "reverse", "title", "album", "artist"}) {
         if (!hasAction(hud.hits, "music:sort:detail:" + QString(field))) {
             qCritical() << "Sorting menu is missing an option" << field;
             return false;
@@ -4420,6 +4456,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         }
     }
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
+    ok &= record("reverse collection sorting", checkReverseCollectionSort(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));

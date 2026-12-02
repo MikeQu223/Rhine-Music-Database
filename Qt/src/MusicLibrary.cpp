@@ -1789,6 +1789,12 @@ MusicLibrary::QueueSource MusicLibrary::directorySource() const {
             source.ids = directory->ids;
             return source;
         }
+        if (directory->sortField == "reverse" && !directory->ids.isEmpty()) {
+            for (auto index = directory->ids.size(); index > 0; --index) {
+                source.ids.append(directory->ids.at(index - 1));
+            }
+            return source;
+        }
         QSet<QString> loaded;
         for (const auto &song : source.items) {
             const auto id = song.toObject()["id"].toString();

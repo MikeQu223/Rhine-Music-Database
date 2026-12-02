@@ -116,7 +116,9 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
         const double sideWidth = (373. - sideX - actionGap) / 2.;
         const auto sortField = s["archiveSort"].toString();
         QString sortLabel = QStringLiteral("默认");
-        if (sortField == "title") {
+        if (sortField == "reverse") {
+            sortLabel = QStringLiteral("倒序");
+        } else if (sortField == "title") {
             sortLabel = QStringLiteral("歌名");
         } else if (sortField == "artist") {
             sortLabel = QStringLiteral("歌手");

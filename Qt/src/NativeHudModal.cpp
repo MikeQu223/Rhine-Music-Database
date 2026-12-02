@@ -1,3 +1,4 @@
+#include "MusicData.h"
 #include <QScopedValueRollback>
 #include <QtGlobal>
 #include "NativeHud.h"
@@ -116,8 +117,8 @@ void NativeHud::modalDraw(double width) {
         hit(0, -motion.offset, width, 1080, "close-modal", "关闭排序菜单");
         fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
              dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1});
-        const QStringList fields{"none", "title", "album", "artist"};
-        const QStringList labels{"默认排序", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
+        const auto &fields = MusicData::trackSortFields();
+        const QStringList labels{"默认排序", "倒序排列", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
         for (int index = 0; index < fields.size(); ++index) {
             const auto label = (detailSort == fields[index] ? QString("✓ ") : QString()) + labels[index];
             button(label, bounds.x() + 8, bounds.y() + 8 + index * 42, bounds.width() - 16, 42,
