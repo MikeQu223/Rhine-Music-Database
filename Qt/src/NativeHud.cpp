@@ -1264,7 +1264,7 @@ void NativeHud::archive(double width) {
         archiveChrome(-42, 64, [&] {
             if (desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
                 !trackListMode && modal.isEmpty()) {
-                archiveShortcutGuide();
+                archiveShortcutGuide(canReturnToPlaying);
             }
             text("TRACK / SELECT", 60, 865, 11);
             const auto number = MusicData::pad(music.libraryIndex() + 1);
@@ -1325,15 +1325,19 @@ void NativeHud::archive(double width) {
          nav, 850, 12);
 }
 
-void NativeHud::archiveShortcutGuide() {
+void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     const double guideScale = textScale();
     const double rowHeight = 32. * guideScale;
     const double keyHeight = 23. * guideScale;
-    const double keyX = 60. + m_glyphs->width("切换歌单 / 专辑", 15., "demibold") + 18.;
+    const QString returnLabel = QStringLiteral("返回正在播放的列表");
+    const double labelWidth = std::max(m_glyphs->width("切换歌单 / 专辑", 15., "demibold"),
+                                       m_glyphs->width(returnLabel, 15., "demibold"));
+    const double keyX = 60. + labelWidth + 18.;
+    const int lastRow = canReturnToPlaying ? 5 : 4;
     const auto color = ink();
     const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
     const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
-        const double cy = 827. - (4 - index) * rowHeight;
+        const double cy = 827. - (lastRow - index) * rowHeight;
         const double top = cy - keyHeight / 2.;
         double x = keyX;
         for (const auto &key : keys) {
@@ -1368,6 +1372,9 @@ void NativeHud::archiveShortcutGuide() {
 #endif
     row(3, "点击唱片切歌", {});
     row(4, "长按切换专辑", {}, true);
+    if (canReturnToPlaying) {
+        row(5, returnLabel, {"Esc"});
+    }
 }
 
 /** Tab 按钮 */

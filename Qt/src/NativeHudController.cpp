@@ -2010,7 +2010,9 @@ void NativeHud::key(QString value, bool command) {
             action("menu-bar-lyrics:back");
 #endif
         } else if (modal.isEmpty()) {
-            action("back");
+            const bool returnToPlaying = frame["mode"] == "archive" && !lyricsMode && !commentsMode &&
+                                         m_music->archiveCanReturnToPlaybackSource();
+            action(returnToPlaying ? "archive:return-playing" : "back");
         } else {
             action("close-modal");
         }

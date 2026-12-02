@@ -1990,7 +1990,9 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     auto browsing = song(52);
     playing["provider"] = music.provider;
     browsing["provider"] = music.provider;
-    if (!music.openArchiveSnapshot("Playing collection", {playing}, playing, true, true)) {
+    auto otherTrack = song(53);
+    otherTrack["provider"] = music.provider;
+    if (!music.openArchiveSnapshot("Playing collection", {playing, otherTrack}, playing, true, true)) {
         return false;
     }
     music.player.state["playing"] = true;
@@ -2058,10 +2060,39 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     }
     mode.clear();
     hud.key("Escape", false);
-    if (mode != "archive" || !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+    // History points at a different track than playback when we leave this collection.
+    if (mode != "archive" || !music.archiveSelectTrack(1, false) ||
+        !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+        return false;
+    }
+    const auto guideShows = [&](const QString &text) {
+        return std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&](const auto &value) {
+            const auto cmd = value.toArray();
+            return cmd[0] == "text" && cmd[1] == text;
+        });
+    };
+    hud.draw(detailFrame, 1920, 13.5);
+    mode.clear();
+    hud.key("Escape", false);
+    if (mode != "archive" || music.current["id"] != browsing["id"]) {
+        qCritical() << "Escape should close song details before returning to the playing collection";
         return false;
     }
     hud.draw(frame, 1920, 14.);
+    if (!guideShows("返回正在播放的列表") || !guideShows("Esc")) {
+        return false;
+    }
+    hud.key("Escape", false);
+    hud.draw(frame, 1920, 14.5);
+    if (!music.archiveSelectionIsPlaybackSource() || music.current["id"] != playing["id"] || playbackStarts ||
+        guideShows("返回正在播放的列表") || guideShows("Esc")) {
+        qCritical() << "Escape should locate the playing song and clear its return hint";
+        return false;
+    }
+    if (!music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+        return false;
+    }
+    hud.draw(frame, 1920, 14.8);
     hud.action(getHit(hud.hits, playAll)["action"].toString());
     hud.draw(frame, 1920, 15.);
     const auto info = getHit(hud.hits, "music:directory-info");

@@ -462,7 +462,7 @@ class NativeHud : public QObject {
     void footer(double width);
     void empty(double width);
     void archive(double width);
-    void archiveShortcutGuide();
+    void archiveShortcutGuide(bool canReturnToPlaying);
     void archiveTabButton(double width);
     void archiveOverviewHeader(double width);
     void archiveGestureHint(double width);
