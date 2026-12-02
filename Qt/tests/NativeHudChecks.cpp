@@ -4351,6 +4351,41 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         DiscoverArtwork artwork(&host);
         const auto first = QUrl::fromLocalFile(redPath).toString();
         const auto second = QUrl::fromLocalFile(greenPath).toString();
+        MusicLibrary library(&host, content);
+        library.directory = std::make_shared<MusicDirectory>();
+        auto illustrated = song(2);
+        illustrated["cover"] = first;
+        auto unillustrated = song(1);
+        unillustrated.remove("cover");
+        library.directory->songs = {unillustrated, illustrated};
+        NativeHud detailHud(&host, &glyphs, &library, {});
+        const QJsonObject detailFrame{{"mode", "detail"}, {"detail", 1}};
+        const auto paintsHeader = [&](const QString &key) {
+            detailHud.draw(detailFrame, 1920, 10.);
+            return std::any_of(detailHud.commands.cbegin(), detailHud.commands.cend(), [&](const auto &value) {
+                const auto cmd = value.toArray();
+                return cmd[0] == "image" && cmd[1] == key && cmd[4].toDouble() > 100;
+            });
+        };
+        for (const auto &kind : {"playlist", "album"}) {
+            library.current = library.directory->item = MusicData::item(kind, "cover-test", "封面测试");
+            library.coverImage.clear();
+            QElapsedTimer wait;
+            wait.start();
+            while (!paintsHeader(first) && wait.elapsed() < 3000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(5);
+            }
+            if (!paintsHeader(first)) {
+                qCritical() << "Collection header missed its first illustrated track" << kind;
+                ok = false;
+            }
+            library.coverImage = second;
+            if (!paintsHeader(second)) {
+                qCritical() << "Collection header lost its own artwork" << kind;
+                ok = false;
+            }
+        }
         artwork.show("old-account", {first});
         artwork.show("new-account", {second});
         QElapsedTimer elapsed;

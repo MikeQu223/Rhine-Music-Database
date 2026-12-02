@@ -324,6 +324,9 @@ class NativeHud : public QObject {
     DiscoverArtwork *m_discoverArtwork = nullptr;
     DiscoverArtwork *m_savedArtwork = nullptr;
     DiscoverArtwork *m_detailArtwork = nullptr;
+    DiscoverArtwork *m_collectionArtwork = nullptr;
+    QJsonArray m_collectionCoverTracks;
+    QString m_collectionTrackCover;
     DiscoverArtwork *m_queueArtwork = nullptr;
     DiscoverArtwork *m_audioCacheArtwork = nullptr;
     QString m_discoverScrollScope;

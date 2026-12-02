@@ -512,6 +512,29 @@ void NativeHud::container(double width, double opacity) {
     card.title = item["title"].toString();
     card.artist = item["artist"].toString();
     card.coverKey = music.coverImage;
+    if (card.coverKey.isEmpty() && item["cover"].toString().isEmpty() &&
+        (card.kind == "album" || card.kind == "playlist" || card.kind == "folder")) {
+        // 虚拟歌单通常没有独立封面。按来源顺序选图，搜索、排序和翻页不会改变已有头图。
+        const auto &sourceTracks = music.directory ? music.directory->songs : music.tracks;
+        if (m_collectionCoverTracks != sourceTracks) {
+            m_collectionCoverTracks = sourceTracks;
+            m_collectionTrackCover.clear();
+            for (const auto &track : sourceTracks) {
+                m_collectionTrackCover = track.toObject()["cover"].toString();
+                if (!m_collectionTrackCover.isEmpty()) {
+                    break;
+                }
+            }
+        }
+        if (!m_collectionTrackCover.isEmpty()) {
+            if (!m_collectionArtwork) {
+                m_collectionArtwork = new DiscoverArtwork(m_host, this, 1024);
+            }
+            m_collectionArtwork->show(music.provider + ":" + QString::number(music.accountGeneration()),
+                                      {m_collectionTrackCover});
+            card.coverKey = m_collectionArtwork->image(m_collectionTrackCover);
+        }
+    }
     card.coverSize = coverSize;
     const auto prefix = ProviderRegistry::instance().archivePrefix(music.provider);
     if (item["virtual"].toBool()) {
