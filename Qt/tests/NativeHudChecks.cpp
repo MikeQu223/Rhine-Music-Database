@@ -4380,6 +4380,35 @@ bool checkLyricPronunciation(const QString &root, Glyphs &glyphs, const QJsonObj
     return textY("annyeong") < 0 && requests == 1;
 }
 
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+static bool checkDesktopSettingsFade(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
+    const auto fading = [&] {
+        const auto state = hud.state();
+        const double opacity = state.value("modalOpacity").toDouble();
+        return opacity > 0 && opacity < 1 && state.value("settingsSearchRect").isObject() &&
+               hud.commands.contains(QJsonArray{"alpha", opacity});
+    };
+    hud.reduced = false;
+    hud.draw(frame, 1920, 0.);
+    hud.openModal("settings");
+    hud.draw(frame, 1920, .08);
+    if (!fading()) {
+        return false;
+    }
+    hud.draw(frame, 1920, 1.);
+    hud.closeModal();
+    hud.draw(frame, 1920, 1.08);
+    if (!fading()) {
+        return false;
+    }
+    hud.draw(frame, 1920, 2.);
+    return hud.modal.isEmpty() && hud.state().value("settingsSearchRect").isNull();
+}
+#endif
+
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     Host host(root, true);
     const bool settingsSchemaOk = checkSettingsSchema();
@@ -4392,6 +4421,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         return passed;
     };
     bool ok = settingsSchemaOk;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+    ok &= record("desktop settings fade", checkDesktopSettingsFade(host, glyphs, content));
+#endif
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));

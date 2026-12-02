@@ -233,7 +233,7 @@ void NativeHud::openModal(QString kind, bool returning) {
     if (!sentryDiagnosticBusy) {
         sentryDiagnosticMessage.clear();
     }
-    motion.set(true, lastTime, reduced || desktopSettingsOpen());
+    motion.set(true, lastTime, reduced);
     if (opening) {
         playSurfaceSound(!returning);
     }
@@ -324,8 +324,8 @@ void NativeHud::closeModal() {
         revealLyricsControls();
     }
     const bool directNavigation =
-        desktopSettingsOpen() ||
-        (m_responsive.compact() && QStringList{"search", "discover", "settings", "saved"}.contains(modal));
+        m_responsive.compact() && !desktopSettingsOpen() &&
+        QStringList{"search", "discover", "settings", "saved"}.contains(modal);
     motion.set(false, lastTime, reduced || directNavigation);
     if (wasOpen) {
         playSurfaceSound(false);

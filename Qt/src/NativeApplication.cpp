@@ -320,7 +320,7 @@ void NativeApplication::pointer(QString type, double x, double y) {
         } else if (type == "pointermove" && m_dragging && std::hypot(x - m_down.x(), y - m_down.y()) > 6) {
             m_moved = true;
         } else if (type == "pointerup") {
-            const auto bounds = hud.modalBounds(hud.width).translated(0, hud.motion.offset);
+            const auto bounds = hud.modalBounds(hud.width).translated(0, hud.modalOffset());
             const bool isClick = !m_moved && std::hypot(x - m_down.x(), y - m_down.y()) <= 6;
             if (m_dragging && isClick && !bounds.contains(m_down) && !bounds.contains(x, y) && !hud.closing) {
                 hud.closeModal();

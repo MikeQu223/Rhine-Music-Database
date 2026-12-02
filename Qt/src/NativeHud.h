@@ -106,6 +106,9 @@ class NativeHud : public QObject {
     bool enterPlaysSelection() const;
     QVector<Row> rows(int lane);
     QRectF modalBounds(double width) const;
+    double modalOffset() const {
+        return desktopSettingsOpen() ? 0. : motion.offset;
+    }
     QRectF detailBounds(double width) const;
     Layout containerLayout(double width) const;
     QJsonArray commands;
