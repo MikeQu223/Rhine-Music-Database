@@ -5,9 +5,11 @@
 表面图集额外生成完整 mip 链，并按需输出 BC7 压缩版本，运行时根据 RHI 能力选择。
 """
 
+import hashlib
 import math
 import pathlib
 import struct
+import zlib
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -425,10 +427,117 @@ def bake_normal_response():
     (OUTPUT / "archive-baked-normal.bin").write_bytes(pixels)
 
 
+def read_png_rgba(path):
+    """纯标准库解码 8 位非交错 RGB/RGBA PNG，供桌面构建期生成透明（玻璃）主题表面图集 BC7 压缩链。"""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Unsupported PNG signature: {path}")
+    offset = 8
+    width = height = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while offset < len(data):
+        length = struct.unpack_from(">I", data, offset)[0]
+        chunk_type = data[offset + 4 : offset + 8]
+        payload = data[offset + 8 : offset + 8 + length]
+        offset += 12 + length
+        if chunk_type == b"IHDR":
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(
+                ">IIBBBBB", payload
+            )
+        elif chunk_type == b"IDAT":
+            idat.extend(payload)
+        elif chunk_type == b"IEND":
+            break
+    if bit_depth != 8 or color_type not in (2, 6) or interlace != 0:
+        raise ValueError(
+            f"Unsupported PNG format ({bit_depth}-bit, type={color_type}, interlace={interlace}): {path}"
+        )
+    channels = 3 if color_type == 2 else 4
+    stride = width * channels
+    raw = zlib.decompress(bytes(idat))
+    rgba = bytearray(width * height * 4)
+    previous = bytearray(stride)
+    cursor = 0
+    for row in range(height):
+        filter_type = raw[cursor]
+        cursor += 1
+        current = bytearray(raw[cursor : cursor + stride])
+        cursor += stride
+        if filter_type == 1:
+            for index in range(channels, stride):
+                current[index] = (current[index] + current[index - channels]) & 0xFF
+        elif filter_type == 2:
+            for index in range(stride):
+                current[index] = (current[index] + previous[index]) & 0xFF
+        elif filter_type == 3:
+            for index in range(stride):
+                left = current[index - channels] if index >= channels else 0
+                current[index] = (current[index] + ((left + previous[index]) >> 1)) & 0xFF
+        elif filter_type == 4:
+            for index in range(stride):
+                left = current[index - channels] if index >= channels else 0
+                up = previous[index]
+                up_left = previous[index - channels] if index >= channels else 0
+                estimate = left + up - up_left
+                dist_left = abs(estimate - left)
+                dist_up = abs(estimate - up)
+                dist_up_left = abs(estimate - up_left)
+                if dist_left <= dist_up and dist_left <= dist_up_left:
+                    predictor = left
+                elif dist_up <= dist_up_left:
+                    predictor = up
+                else:
+                    predictor = up_left
+                current[index] = (current[index] + predictor) & 0xFF
+        elif filter_type != 0:
+            raise ValueError(f"Unsupported PNG scanline filter {filter_type}: {path}")
+        row_offset = row * width * 4
+        if channels == 4:
+            rgba[row_offset : row_offset + width * 4] = current
+        else:
+            for column in range(width):
+                src = column * 3
+                dst = row_offset + column * 4
+                rgba[dst] = current[src]
+                rgba[dst + 1] = current[src + 1]
+                rgba[dst + 2] = current[src + 2]
+                rgba[dst + 3] = 255
+        previous = current
+    return width, height, rgba
+
+
+def bake_glass_surface():
+    """把透明（玻璃）主题图集离线生成线性光 mip 链并编码为桌面 BC7，与原版表面图集保持同一压缩路径。"""
+    source = ROOT / "Assets/models/glass-surface.png"
+    if not source.exists():
+        return
+    glass_output = OUTPUT / "glass"
+    glass_output.mkdir(parents=True, exist_ok=True)
+    target = glass_output / "glass-surface-bc7.bin"
+    stamp = glass_output / "glass-surface-bc7.sha256"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if target.exists() and stamp.exists() and stamp.read_text(encoding="utf-8").strip() == digest:
+        return
+    width, height, rgba = read_png_rgba(source)
+    if width != ATLAS_SIZE or height != ATLAS_SIZE:
+        raise ValueError(f"Expected {ATLAS_SIZE}x{ATLAS_SIZE} glass atlas, got {width}x{height}")
+    levels = build_mips(rgba)
+    target.write_bytes(
+        b"".join(
+            bc7_encode_level(
+                level, max(1, ATLAS_SIZE >> index), max(1, ATLAS_SIZE >> index)
+            )
+            for index, level in enumerate(levels)
+        )
+    )
+    stamp.write_text(digest + "\n", encoding="utf-8")
+
+
 def main():
     """构建期生成二进制贴图；表面/光场为 sRGB8，法线响应仍为 RGBA16F。"""
     OUTPUT.mkdir(parents=True, exist_ok=True)
     bake_surface()
+    bake_glass_surface()
     bake_light_field()
     bake_normal_response()
 

@@ -135,7 +135,7 @@ bool checkSettingsSchema() {
     audio.append("audio-exclusive");
 #endif
     audio.append("alternative");
-    QStringList preferences{"theme", "text-scale", "archive-mask", "play-button-style"};
+    QStringList preferences{"theme", "case-appearance", "text-scale", "archive-mask", "play-button-style"};
     if constexpr (PlatformFeatures::InterfaceSounds) {
         preferences.append("ui-sounds");
     }
@@ -186,6 +186,21 @@ bool checkSettingsSchema() {
         SettingsSchema::normalize(*textScale, context, "200") != "130" ||
         !Host::isPreferenceKey("text-scale")) {
         qCritical() << "Interface scale preference is missing its default, choices, migration, or key";
+        return false;
+    }
+    const auto *caseAppearance = SettingsSchema::find("case-appearance");
+    const auto caseChoices = caseAppearance ? SettingsSchema::choices(*caseAppearance, context)
+                                            : QVector<SettingsSchema::SettingChoice>{};
+    if (!caseAppearance || caseAppearance->binding.preferenceKey != "case-appearance" ||
+        caseAppearance->titleZh != QStringLiteral("主题") ||
+        SettingsSchema::resolvedDefault(*caseAppearance, context) != "classic" ||
+        caseChoices.size() != 2 || caseChoices[0].value != "classic" ||
+        caseChoices[0].label != QStringLiteral("莱茵") || caseChoices[1].value != "glass" ||
+        caseChoices[1].label != QStringLiteral("透明") ||
+        SettingsSchema::normalize(*caseAppearance, context, "glass") != "glass" ||
+        SettingsSchema::normalize(*caseAppearance, context, "invalid") != "classic" ||
+        !Host::isPreferenceKey("case-appearance")) {
+        qCritical() << "主题设置缺少默认值、莱茵/透明候选项、归一化或偏好键";
         return false;
     }
     const auto *mask = SettingsSchema::find("archive-mask");
@@ -890,8 +905,30 @@ bool checkSupersamplingSettings(Host &host, Glyphs &glyphs, const QJsonObject &c
     const bool wasOffline = host.offline;
     host.offline = false;
     const auto restoreOffline = qScopeGuard([&host, wasOffline] { host.offline = wasOffline; });
+    hud.action("setting:theme:light");
+    hud.action("setting:case-appearance:glass");
+    const auto *themeSetting = SettingsSchema::find("theme");
+    SettingsSchema::SettingsContext transparentThemeContext;
+    transparentThemeContext.host = &host;
+    if (host.preference("case-appearance") != "glass" || hud.themeMode != "dark" || !hud.dark ||
+        host.preference("theme") != "dark" || !themeSetting ||
+        SettingsSchema::enabled(*themeSetting, transparentThemeContext)) {
+        qCritical() << "切换到透明主题后必须自动切到深色并锁死界面配色";
+        return false;
+    }
+    hud.action("setting:theme:light");
+    hud.action("theme");
+    if (hud.themeMode != "dark" || !hud.dark || host.preference("theme") != "dark") {
+        qCritical() << "透明主题锁死期间不得允许切换界面配色";
+        return false;
+    }
     host.setPreference("debug-mode", "on");
     hud.action("settings:restore-defaults");
+    if (host.preference("case-appearance") != "classic" ||
+        !SettingsSchema::enabled(*themeSetting, transparentThemeContext) || hud.themeMode != "system") {
+        qCritical() << "恢复默认设置后必须切回莱茵主题并解锁界面配色";
+        return false;
+    }
     const bool debugModeDisabled = host.preference("debug-mode") == "off";
     if (hud.archiveMaskStrength != 0) {
         qCritical() << "Restoring defaults must disable the right mask";

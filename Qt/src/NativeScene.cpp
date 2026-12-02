@@ -231,9 +231,32 @@ void NativeScene::setMode(QString mode) {
         m_actor.returnY.reset();
     }
 }
+void NativeScene::setGlassCase(bool requested) {
+    m_glassCaseRequested = requested;
+    const bool enabled = requested && m_theme.target == 1;
+    if (enabled == m_glassCase || !ready()) {
+        return;
+    }
+    const QString modelRoot = enabled ? m_root + "/glass" : m_root;
+    SceneAppearance appearance(read(modelRoot + "/archive-cassette.json"));
+    if (appearance.actorTemplate.isEmpty()) {
+        qWarning() << "Missing record case at" << modelRoot;
+        return;
+    }
+    m_appearance = std::move(appearance);
+    m_picking.setRoot(modelRoot);
+    m_viewer->setRoot(modelRoot, enabled);
+    m_glassCase = enabled;
+    if (enabled) {
+        // 切换网格时直接落在深色端，避免新盒体出现在主题过渡的浅色帧里。
+        m_theme.set(true, m_clock, archiveStableCell(m_actor.cell), true);
+    }
+    m_changed = true;
+}
 void NativeScene::theme(bool dark) {
     m_changed = true;
     m_theme.set(dark, m_clock, archiveStableCell(m_actor.cell));
+    setGlassCase(m_glassCaseRequested);
 }
 void NativeScene::reduced(bool value) {
     m_changed = true;
@@ -641,6 +664,9 @@ bool NativeScene::review(QString mode) {
     m_aoProjection = Matrix::perspective(34, m_width / m_height, 5, 300);
     m_decryption = {};
     m_theme = {};
+    if (m_glassCase) {
+        m_theme.set(true, m_clock, archiveStableCell(m_actor.cell), true);
+    }
     m_scanTime = 29.1;
     m_scanBlend = 0;
     m_looping = false;

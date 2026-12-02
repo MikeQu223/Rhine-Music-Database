@@ -71,6 +71,13 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
     if (themeMode.isEmpty()) {
         themeMode = "system";
     }
+    // 透明主题强制锁定深色界面，启动时同步修正残留的浅色或跟随系统偏好。
+    if (host->preference("case-appearance") == "glass") {
+        themeMode = "dark";
+        if (host->preference("theme") != "dark") {
+            host->setPreference("theme", "dark");
+        }
+    }
     dark = themeMode == "dark" || (themeMode == "system" && host->systemDark());
     // Host 已在系统配色变化时唤醒引擎；在下一帧前更新 HUD 和场景，避免复用旧主题的冻结帧。
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
@@ -1675,6 +1682,10 @@ void NativeHud::action(QString value) {
     } else if (value == "disc-rotation:cancel") {
         openModal("settings", true);
     } else if (value == "theme") {
+        const auto *themeSetting = SettingsSchema::find("theme");
+        if (themeSetting && !SettingsSchema::enabled(*themeSetting, settingsContext())) {
+            return;
+        }
         themeMode = cycle({"light", "dark", "system"}, themeMode);
         dark = themeMode == "dark" || (themeMode == "system" && m_host->systemDark());
         m_scene.theme(dark);

@@ -2205,6 +2205,7 @@ const QStringList &preferenceKeys() {
         "skip-detail-on-switch",
         "single-play-mode",
         "disc-rotation",
+        "case-appearance",
         "scene-enhancement",
         "play-button-style",
         "ui-sounds",

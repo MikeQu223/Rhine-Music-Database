@@ -312,6 +312,10 @@ QVector<SettingChoice> aaChoices(const SettingsContext &) {
 #endif
 }
 
+bool colorThemeEnabled(const SettingsContext &context) {
+    return !context.host || context.host->preference("case-appearance") != "glass";
+}
+
 QString themeLabel(const SettingsContext &, const SettingsValue &value) {
     for (const auto &choice : themeChoices()) {
         if (choice.value == value.canonical) {
@@ -493,7 +497,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "界面配色",
              .defaultValue = "system",
              .choices = themeChoices(),
+             .enabled = colorThemeEnabled,
              .label = themeLabel});
+        add({.id = "case-appearance",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "case-appearance",
+                         .actionPrefix = "setting:case-appearance:"},
+             .storage = StorageType::Enum,
+             .order = 103,
+             .titleEn = "THEME",
+             .titleZh = "主题",
+             .defaultValue = "classic",
+             .choices = {{"classic", "莱茵"}, {"glass", "透明"}}});
         add({.id = "text-scale",
              .section = SectionId::Preferences,
              .kind = SettingKind::Choice,

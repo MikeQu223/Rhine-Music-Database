@@ -9,6 +9,7 @@ class NativePicking {
   public:
     explicit NativePicking(QString root);
     ~NativePicking();
+    void setRoot(QString root);
     void prepare();
     void trimMemory();
     QVariantMap raycast(int mesh, const QVariantList &origin, const QVariantList &direction, int side);

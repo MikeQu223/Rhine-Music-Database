@@ -14,6 +14,10 @@ const files = [
     'archive-assembly.bin',
     'archive-assembly-indices.bin',
     'archive-assembly.json',
+    ...['archive-cassette', 'archive-assembly'].flatMap((name) =>
+        ['.json', '.bin', '-indices.bin'].map((suffix) => `glass/${name}${suffix}`),
+    ),
+    'glass/glass-surface-bc7.bin',
     'NotoSansSymbols2-Regular.ttf',
     'slots.json',
     'scene-fixture.json',

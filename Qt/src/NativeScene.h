@@ -43,6 +43,13 @@ class NativeScene {
     }
     void resize(double width, double height);
     void theme(bool dark);
+    void setGlassCase(bool requested);
+    bool glassCaseRequested() const {
+        return m_glassCaseRequested;
+    }
+    bool glassCase() const {
+        return m_glassCase;
+    }
     void reduced(bool value);
     void energyIdle(bool value);
     void musicIdentity(QString key);
@@ -128,6 +135,8 @@ class NativeScene {
     };
     using Pulse = SceneMotion::FieldPulse;
     QString m_root;
+    bool m_glassCaseRequested = false;
+    bool m_glassCase = false;
     SceneAppearance m_appearance;
     SceneMotion::BootTimeline m_boot;
     NativeCards m_cards;

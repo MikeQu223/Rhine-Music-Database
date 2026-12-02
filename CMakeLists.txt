@@ -477,6 +477,8 @@ qt_add_resources(
     "Assets/animation"
     FILES
     Assets/animation/boot-tracks.json)
+qt_add_resources(RhineMusicDatabase "rhine_case" PREFIX "/models" BASE "Assets/models"
+                 FILES Assets/models/glass-surface.png)
 qt_add_resources(
     RhineMusicDatabase
     "rhine_icons"
@@ -559,6 +561,26 @@ qt_add_shaders(
     Qt/shaders/enhancement/opticalWarpLate.frag
     Qt/shaders/enhancement/opticalWarpDebug.frag
     Qt/shaders/enhancement/opticalSurfaceNoMrt.frag)
+qt_add_shaders(
+    RhineMusicDatabase
+    "rhine_glass_shaders"
+    PREFIX
+    "/glass"
+    BASE
+    "Qt/shaders/enhancement"
+    DEFINES
+    ${RHINE_OPTICAL_SHADER_DEFINES}
+    GLSL
+    "130,150,300es"
+    HLSL
+    50
+    MSL
+    12
+    FILES
+    Qt/shaders/enhancement/glassGeometry.vert
+    Qt/shaders/enhancement/glassSurface.frag
+    Qt/shaders/enhancement/glassSurfaceNoMrt.frag
+    Qt/shaders/enhancement/glassFinalFragment.frag)
 if(APPLE)
     qt_add_shaders(
         RhineMusicDatabase

@@ -11,8 +11,9 @@ output_directory = root / "output/resources"
 config_directory = root / "Resources"
 output_directory.mkdir(parents=True, exist_ok=True)
 # 原始模型与材质一同导出，不改变几何、变换或光学参数。
-for asset in ["archive-cassette", "archive-assembly"]:
-    source_bytes = (source_directory / f"{asset}.glb").read_bytes()
+(output_directory / "glass").mkdir(exist_ok=True)
+for output_asset in ("archive-cassette", "archive-assembly", "glass/archive-cassette", "glass/archive-assembly"):
+    source_bytes = (source_directory / f"{output_asset}.glb").read_bytes()
     length = struct.unpack_from("<I", source_bytes, 12)[0]
     gltf = json.loads(source_bytes[20 : 20 + length])
     binary = source_bytes[28 + length :]
@@ -72,6 +73,8 @@ for asset in ["archive-cassette", "archive-assembly"]:
         for primitive in gltf["meshes"][node["mesh"]]["primitives"]:
             material = gltf["materials"][primitive["material"]]
             name = material["name"].split(".")[0]
+            if output_asset.startswith("glass/") and name.startswith("Limb_"):
+                name = "Glass_" + name[5:]
             if name in {
                 "Carbon_Ink",
                 # 藏在磨砂外壳之后的内部结构，经多点平均的透射采样后细节不可辨：
@@ -116,13 +119,13 @@ for asset in ["archive-cassette", "archive-assembly"]:
                 )
             )
     # 原生绘制与拾取共用二进制坐标，不再生成脚本侧坐标副本。
-    (output_directory / f"{asset}.bin").write_bytes(
+    (output_directory / f"{output_asset}.bin").write_bytes(
         struct.pack("<" + "f" * len(vertices), *vertices)
     )
-    (output_directory / f"{asset}-indices.bin").write_bytes(
+    (output_directory / f"{output_asset}-indices.bin").write_bytes(
         struct.pack("<" + "I" * len(index_values), *index_values)
     )
-    (output_directory / f"{asset}.json").write_text(
+    (output_directory / f"{output_asset}.json").write_text(
         json.dumps(
             dict(sourceSHA256=hashlib.sha256(source_bytes).hexdigest(), meshes=parts),
             ensure_ascii=False,

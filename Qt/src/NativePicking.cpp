@@ -202,6 +202,10 @@ NativePicking::NativePicking(QString root) : data(std::make_unique<Data>()) {
     data->root = std::move(root);
 }
 NativePicking::~NativePicking() = default;
+void NativePicking::setRoot(QString root) {
+    trimMemory();
+    data->root = std::move(root);
+}
 void NativePicking::trimMemory() {
     data->meshes.clear();
     data->meshes.shrink_to_fit();

@@ -105,7 +105,22 @@ void NativeScene::emitFrame(double time) {
         draw["matrixBuffer"] = -1;
         draw["themeBuffer"] = -1;
         draw["theme"] = theme;
-        drawBuffers[id] = instanceBytes;
+        if (m_glassCase && draw["transparent"].toBool()) {
+            // 盒内现在有真实的空隙，玻璃会叠画到后排。透明实例按从远到近提交。
+            SceneDrawData glassInstances;
+            glassInstances.matrices.reserve(instanceBytes.matrices.size());
+            glassInstances.themes.reserve(instanceBytes.themes.size());
+            glassInstances.ids.reserve(instanceBytes.ids.size());
+            for (qsizetype i = instanceBytes.ids.size(); i > 0; --i) {
+                const qsizetype index = i - 1;
+                glassInstances.matrices.append(instanceBytes.matrices.constData() + index * 64, 64);
+                glassInstances.themes.append(instanceBytes.themes.constData() + index * sizeof(float), sizeof(float));
+                glassInstances.ids.append(instanceBytes.ids[index]);
+            }
+            drawBuffers.insert(id, std::move(glassInstances));
+        } else {
+            drawBuffers[id] = instanceBytes;
+        }
         draws.append(draw);
     }
     QJsonArray returningKeys;
@@ -140,9 +155,9 @@ void NativeScene::emitFrame(double time) {
              {"projection", m_projection.json()},
              {"eye", m_eye.json()},
              {"background", SceneAppearance::blend(SceneAppearance::color("#eae5e1"),
-                                                   SceneAppearance::color("#11181b"), theme)},
+                                                   SceneAppearance::color(m_glassCase ? "#0e1420" : "#11181b"), theme)},
              {"fogColor", SceneAppearance::blend(SceneAppearance::color("#eae5e1"),
-                                                 SceneAppearance::color("#263136"), theme)},
+                                                 SceneAppearance::color(m_glassCase ? "#182132" : "#263136"), theme)},
              {"fogNear", m_fogNear},
              {"fogFar", m_fogFar},
              {"detail", SceneMotion::smooth((m_detail - 0.25) / 0.55)},
@@ -152,12 +167,13 @@ void NativeScene::emitFrame(double time) {
 
     QJsonArray actors;
     QByteArray actorBytes;
-    const bool drawArchiveSpines = archiveLayout() || decorativeArchive();
+    const bool drawArchiveSpines = m_glassCase || archiveLayout() || decorativeArchive();
     QList<const Actor *> spineActors;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
     int culled = 0;
     int shadowOnly = 0;
+    const double glassLiftScale = archiveLayout() ? 0.70 : 0.4;
     const auto add = [&](const Actor &actor, bool selected) {
         if (!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(actor.cell.lane)) {
             return;
@@ -184,11 +200,16 @@ void NativeScene::emitFrame(double time) {
         state[18] = actor.theme;
         state[19] = 0;
         actorBytes.append(reinterpret_cast<const char *>(state.data()), sizeof(state));
-        actors.append(QJsonObject{{"id", actor.id},
-                                  {"musicKey", actor.musicKey.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                                                        : QJsonValue(actor.musicKey)},
-                                  {"selected", selected},
-                                  {"shadowOnly", shadow}});
+        QJsonObject actorEntry{{"id", actor.id},
+                               {"musicKey", actor.musicKey.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                     : QJsonValue(actor.musicKey)},
+                               {"selected", selected},
+                               {"shadowOnly", shadow}};
+        if (m_glassCase) {
+            // 透明主题的封侧明灭与光盘封面淡入淡出共用放入/放出进度。
+            actorEntry["glassFade"] = SceneMotion::smooth(actor.lift.value / glassLiftScale);
+        }
+        actors.append(actorEntry);
         if (drawArchiveSpines && !shadow) {
             spineActors.append(&actor);
         }
@@ -205,6 +226,9 @@ void NativeScene::emitFrame(double time) {
     frame["culledCards"] = culled;
     frame["shadowCards"] = shadowOnly;
     frame["actorTemplate"] = m_appearance.actorTemplate;
+    if (m_glassCase) {
+        frame["glassCase"] = true;
+    }
     frame["appearanceRevision"] = double(m_appearance.revision);
     frame["actors"] = actors;
     failure = m_cards.expand(frame, actorBytes, drawBuffers);
@@ -269,11 +293,15 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     QJsonArray titles;
     SceneDrawData spineBuffer;
     spineBuffer.matrices.reserve((m_drawnCells.size() + visibleActors.size()) * 64);
+    if (m_glassCase) {
+        spineBuffer.themes.reserve((m_drawnCells.size() + visibleActors.size()) * qsizetype(sizeof(float)));
+    }
     spineBuffer.ids.reserve(m_drawnCells.size() + visibleActors.size());
     QHash<int, Matrix> rackTransforms;
     const bool hasTracks = archiveLayout();
+    const double glassLiftScale = hasTracks ? 0.70 : 0.4;
     const int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
-    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine) {
+    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine, float glow) {
         // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
         if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
             rackTransforms.insert(cell.lane, matrix);
@@ -293,17 +321,24 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
             titles.append(QJsonValue::Null);
         }
         spineBuffer.matrices.append(matrix.bytes());
+        if (m_glassCase) {
+            spineBuffer.themes.append(reinterpret_cast<const char *>(&glow), sizeof(glow));
+        }
         const auto stableCell = archiveStableCell(cell);
         spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
     };
     for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
-        append(m_drawnCells[i], m_drawnMatrices[i], {}, true);
+        const float glow =
+            m_glassCase ? float(SceneMotion::smooth(hoverLift(m_drawnCells[i]) / glassLiftScale)) : 0.f;
+        append(m_drawnCells[i], m_drawnMatrices[i], {}, true, glow);
     }
     const auto appendActor = [&](const Actor &actor) {
         if (archiveActorInSlot(actor.cell.lane) &&
             (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
+            const float glow =
+                m_glassCase ? float(SceneMotion::smooth(actor.lift.value / glassLiftScale)) : 0.f;
             append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey,
-                   visibleActors.contains(&actor));
+                   visibleActors.contains(&actor), glow);
         }
     };
     for (const auto &actor : m_returning) {
@@ -312,16 +347,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     appendActor(m_actor);
     if (!titles.isEmpty()) {
         auto draws = frame["draws"].toArray();
-        draws.append(QJsonObject{{"id", ArchiveSpineDrawId},
-                                 {"mesh", ArchiveSpineMesh},
-                                 {"name", "CD_Spine"},
-                                 {"count", titles.size()},
-                                 {"instanced", true},
-                                 {"transparent", true},
-                                 {"depthWrite", false},
-                                 {"side", 0},
-                                 {"opacity", 1},
-                                 {"order", 8}});
+        draws.append(archiveSpineDraw(int(titles.size()), m_glassCase));
         frame["draws"] = draws;
         frame["archiveSpines"] = titles;
         frame["archiveSpineReducedMotion"] = m_reduced;

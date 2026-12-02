@@ -1049,12 +1049,32 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
 
     // 主题需要同时更新缓存、磁盘与场景波形，不能只写偏好。
     if (id == "theme") {
+        if (!SettingsSchema::enabled(*descriptor, context)) {
+            return;
+        }
         themeMode = target;
         dark = target == "dark" || (target == "system" && m_host->systemDark());
         m_host->setPreference("theme", target);
         if (m_scene.theme) {
             m_scene.theme(dark);
         }
+        m_host->invalidate();
+        return;
+    }
+    if (id == "case-appearance") {
+        if (target == "glass") {
+            // 透明主题仅支持深色界面，先切到深色再切换场景外壳，避免出现浅色过渡帧。
+            themeMode = QStringLiteral("dark");
+            dark = true;
+            if (expandedPreference == QLatin1String("theme")) {
+                expandedPreference.clear();
+            }
+            m_host->setPreference("theme", themeMode);
+            if (m_scene.theme) {
+                m_scene.theme(true);
+            }
+        }
+        m_host->setPreference(descriptor->binding.preferenceKey, target);
         m_host->invalidate();
         return;
     }
@@ -1155,6 +1175,10 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
 
 void NativeHud::restoreSettingsDefaults() {
     expandedPreference.clear();
+    // 透明主题会锁死界面配色，恢复默认前先切回莱茵主题以解锁界面配色恢复。
+    if (m_host->preference("case-appearance") == "glass") {
+        applySettingValue(QStringLiteral("case-appearance"), QStringLiteral("classic"));
+    }
     const auto context = settingsContext();
     for (const auto &descriptor : SettingsSchema::descriptors()) {
         if (descriptor.kind == SettingsSchema::SettingKind::Action ||

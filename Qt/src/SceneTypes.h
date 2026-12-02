@@ -22,6 +22,19 @@ inline constexpr int ArchiveHudMesh = -9;
 inline constexpr int ArchiveIndexDrawId = 204;
 inline constexpr int ArchiveIndexMesh = -10;
 
+inline QJsonObject archiveSpineDraw(int count, bool opaque = false) {
+    return {{"id", ArchiveSpineDrawId},
+            {"mesh", ArchiveSpineMesh},
+            {"name", "CD_Spine"},
+            {"count", count},
+            {"instanced", true},
+            {"transparent", !opaque},
+            {"depthWrite", opaque},
+            {"side", 0},
+            {"opacity", 1},
+            {"order", 8}};
+}
+
 /**
  * 被聚焦的主体：详情页与查看封面页只有焦点唱片用玻璃壳与主光。
  *

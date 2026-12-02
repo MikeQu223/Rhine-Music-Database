@@ -112,6 +112,18 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
         }
     });
 #endif
+    const auto caseOverride = qEnvironmentVariable("RHINE_CASE_APPEARANCE").trimmed();
+    const QString initialCase =
+        caseOverride.isEmpty() ? host.preference("case-appearance") : caseOverride;
+    scene.setGlassCase(initialCase == "glass");
+    connect(&host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
+        if (key == "case-appearance") {
+            scene.setGlassCase(value == "glass");
+            ++m_geometryRevision;
+            m_hiddenSceneDirty = true;
+            resetTemporalState();
+        }
+    });
     app->initialize();
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this,
             [this] { app->saveSession(); });
