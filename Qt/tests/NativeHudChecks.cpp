@@ -153,7 +153,7 @@ bool checkSettingsSchema() {
 #endif
           "global-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-          "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+          "archive-disc-action", "archive-track-key-action", "archive-column-key-action", "archive-wheel-action",
 #endif
           "detail-autoplay",
           "skip-detail-on-switch"}},
@@ -2498,7 +2498,23 @@ bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject
         qCritical() << "Song list direct play remained active after leaving the list";
         return false;
     }
-    return true;
+
+    // The offline Host does not persist preferences; deliver the live update as the service would.
+    host.preferenceChanged("archive-wheel-action", "preview");
+    hud.scrollArchiveTracks(-1);
+    if (music.archiveTrackIndex() != selectedIndex || playbackStarts != 1 || music.frame["mode"] != "archive") {
+        return false;
+    }
+    host.preferenceChanged("archive-wheel-action", "details");
+    hud.scrollArchiveTracks(1);
+    if (music.archiveTrackIndex() != targetIndex || playbackStarts != 1 || music.frame["mode"] != "detail") {
+        return false;
+    }
+    music.frame["mode"] = "archive";
+    host.preferenceChanged("archive-wheel-action", "play");
+    hud.scrollArchiveTracks(-2);
+    return music.archiveTrackIndex() == targetIndex - 2 && playbackStarts == 2 &&
+           music.player.current["id"] == tracks.at(targetIndex - 2).toObject()["id"];
 }
 
 bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &content) {

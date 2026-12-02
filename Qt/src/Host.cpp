@@ -2205,6 +2205,7 @@ const QStringList &preferenceKeys() {
         "skip-detail-on-switch",
         "archive-disc-action",
         "archive-track-key-action",
+        "archive-wheel-action",
         "archive-column-key-action",
         "single-play-mode",
         "disc-rotation",

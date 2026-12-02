@@ -110,25 +110,31 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         PlatformFeatures::textScaleAvailable()
             ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
             : 1.;
-    const auto updateArchiveAction = [this](const QString &key, const QString &value) {
-        if (key == "archive-disc-action" || key == "archive-track-key-action") {
-            auto &target = key == "archive-disc-action" ? m_discClickAction : m_trackKeyAction;
-            const auto *descriptor = SettingsSchema::find(key);
-            if (descriptor) {
-                const auto mode = SettingsSchema::normalize(*descriptor, settingsContext(), value);
+    if constexpr (PlatformFeatures::DesktopWindowControls) {
+        const auto bindTrackAction = [this, host](const QString &key, MusicLibrary::TrackAction &target) {
+            const auto *setting = SettingsSchema::find(key);
+            const auto apply = [this, setting, &target](const QString &value) {
+                const auto mode = SettingsSchema::normalize(*setting, settingsContext(), value);
                 target = mode == "details" ? MusicLibrary::TrackAction::Details
                        : mode == "play"    ? MusicLibrary::TrackAction::Play
                                            : MusicLibrary::TrackAction::Preview;
+            };
+            apply(host->preference(key));
+            connect(host, &Host::preferenceChanged, this, [key, apply](const QString &changed, const QString &value) {
+                if (changed == key) {
+                    apply(value);
+                }
+            });
+        };
+        bindTrackAction("archive-disc-action", m_discClickAction);
+        bindTrackAction("archive-track-key-action", m_trackKeyAction);
+        bindTrackAction("archive-wheel-action", m_wheelAction);
+        m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
+        connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
+            if (key == "archive-column-key-action") {
+                m_columnKeyPlays = value == "play";
             }
-        } else if (key == "archive-column-key-action") {
-            m_columnKeyPlays = value == "play";
-        }
-    };
-    if constexpr (PlatformFeatures::DesktopWindowControls) {
-        for (const auto *key : {"archive-disc-action", "archive-track-key-action", "archive-column-key-action"}) {
-            updateArchiveAction(key, host->preference(key));
-        }
-        connect(host, &Host::preferenceChanged, this, updateArchiveAction);
+        });
     }
     connect(host, &Host::preferenceChanged, this,
             [this, textScaleSetting](const QString &key, const QString &value) {
@@ -2119,6 +2125,14 @@ bool NativeHud::supportsTrackList() const {
 
 void NativeHud::clickArchiveDisc(int index) {
     m_music->selectArchiveTrack(index, m_discClickAction, false);
+}
+
+void NativeHud::scrollArchiveTracks(int step) {
+    if (step != 0) {
+        const auto action = !PlatformFeatures::DesktopWindowControls && trackListMode
+                                ? MusicLibrary::TrackAction::Preview : m_wheelAction;
+        m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
+    }
 }
 
 bool NativeHud::enterPlaysSelection() const {
