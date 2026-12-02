@@ -14,36 +14,24 @@ vec3 glassSealEmission(vec3 color) {
 }
 
 #ifdef RHINE_SURFACE_FRAGMENT
-float glassSceneDepth(float depth) {
-    return clamp(depth / g.clip.y, 0.0, 1.0);
-}
-
-vec3 glassTransmission(sampler2D backdrop, vec3 n, float depth, float width) {
-    vec2 uv = gl_FragCoord.xy / g.viewport.xy;
-    vec2 viewNormal = (mat3(g.view) * n).xy;
-    viewNormal.y *= backend.x > 0.5 ? 1.0 : -1.0;
-    vec2 shift = -viewNormal * (0.38 * width / g.viewport.xy);
-    vec2 stepUV = vec2(width) / g.viewport.xy;
-    vec3 center = texture(backdrop, uv).rgb;
-    vec3 sum = center;
-    float total = 1.0;
-    float depthThreshold = glassSceneDepth(depth - 0.18);
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 offset = vec2(x, y);
-            vec4 tap = texture(backdrop, uv + shift + offset * stepUV);
-            // 小范围采样遇到前景遮挡时排除该点，避免在玻璃轮廓内复制前排文字。
-            float weight = step(depthThreshold, abs(tap.a)) / (1.0 + dot(offset, offset));
-            sum += tap.rgb * weight;
-            total += weight;
-        }
+// 外盖与盘印在唱片局部空间中相交，透视、倾斜和 MSAA 都使用同一条视线。
+float glassCoverMask(Surface material, vec3 local, vec3 localEye) {
+    vec3 ray = local - localEye;
+    if (abs(ray.z) < 0.00001) {
+        return 0.0;
     }
-    return sum / total;
+    float discZ = ray.z < 0.0 ? material.attenuation.w : material.attenuation.z;
+    float depth = discZ - local.z;
+    // 圆形边界两边同乘 ray.z²，可省掉斜视时的透视除法。
+    vec2 radial = (local.xy - material.attenuation.xy) * ray.z + depth * ray.xy;
+    float boundary = dot(radial, radial) - material.physical.x * ray.z * ray.z;
+    float edge = max(0.0001, fwidth(boundary));
+    return step(0.0, depth * ray.z) * (1.0 - smoothstep(-edge, edge, boundary)) *
+           saturate(material.optics.w);
 }
 
-vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, sampler2D backdrop,
-                  vec2 uv, vec3 normal, vec3 world,
-                  float depth, float clarity, vec3 local, float neighborRgb) {
+vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, vec2 uv, vec3 normal, vec3 world,
+                  float depth, float clarity, vec3 local, float neighborRgb, vec3 emitter, vec3 localEye) {
     vec3 eye = normalize(g.eye.xyz - world);
     vec3 n = faceforward(normalize(normal), -eye, normalize(normal));
     float ndv = clamp(dot(n, eye), 0.0, 1.0);
@@ -66,7 +54,6 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, sampler
         float ceiling = smoothstep(0.10, 0.92, n.y);
         illumination *= mix(0.55, 0.93, ceiling);
     }
-    vec3 emitter = (emitterInverse * vec4(world, 1.0)).xyz;
     // 发光区域覆盖整个折到正面的封条，亮度随离开封条的距离与放入/放出进度衰减。
     vec3 toSeal = vec3(clamp(emitter.x, -2.501, -2.159), clamp(emitter.y, 0.055, 3.704), 0.13) - emitter;
     float focusLight = opticalLight.w / (1.0 + 4.2 * dot(toSeal, toSeal));
@@ -86,18 +73,9 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, sampler
     if (glass) {
         // 同一个封闭盒体的窄面用负 U 标记，窄面的磨砂与大面共用透射颜色。
         bool rim = uv.x < 0.0;
-        // 选中与归位唱片的不透明通道以负深度标记封面像素，玻璃按封面淡入进度让过原始盘印。
         float coverMask = 0.0;
-        float sharpCover = saturate(material.optics.w);
-        if (!rim && sharpCover > 0.001) {
-            if (normalParams.w > 0.5) {
-                float coverDepth = texelFetch(backdrop, ivec2(gl_FragCoord.xy), 0).a;
-                if (coverDepth < 0.0 && abs(-coverDepth - glassSceneDepth(depth)) < 0.65 / g.clip.y) {
-                    coverMask = sharpCover;
-                }
-            } else if (length(local.xy - vec2(0.19, 1.85)) < 1.72) {
-                coverMask = sharpCover;
-            }
+        if (!rim && material.optics.w > 0.001) {
+            coverMask = glassCoverMask(material, local, localEye);
         }
         if (coverMask >= 0.999) {
             discard;
@@ -113,15 +91,11 @@ vec4 glassSurface(Surface material, sampler2D atlas, sampler2D coverTex, sampler
         float attenuation = exp(-density / max(ndv, 0.45));
         vec3 tint = rim ? vec3(0.032, 0.042, 0.061) : vec3(0.025, 0.034, 0.056);
         vec3 scatter = tint + sealLight * 0.19;
-        color = scatter + reflected;
-        alpha = 1.0 - attenuation;
-        if (normalParams.w > 0.5) {
-            float radius = mix(1.0, 7.5, roughness) * clamp(g.viewport.y / 940.0, 0.62, 1.65);
-            vec3 transmitted = glassTransmission(backdrop, n, depth, radius);
-            color = mix(scatter, transmitted, attenuation) + reflected;
-            alpha = rim ? 0.86 : mix(0.52, 0.93, roughness);
-        }
-        alpha *= 1.0 - coverMask;
+        // 用已有背景颜色做透射混合。覆膜权重独立于透射率，保留原有薄面和倒角的明度。
+        float coverage = rim ? 0.86 : mix(0.52, 0.93, roughness);
+        float absorption = 1.0 - attenuation;
+        color = scatter + reflected / max(absorption, 0.001);
+        alpha = coverage * absorption * (1.0 - coverMask);
     } else if (material.flags.x == 14.0 || material.flags.x == 16.0) {
         vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
         vec2 discUv = mat2(material.extra.z, -material.extra.w, material.extra.w, material.extra.z) * center + 0.5;

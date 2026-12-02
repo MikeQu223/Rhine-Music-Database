@@ -22,7 +22,21 @@ QMatrix4x4 matrix(const QJsonValue &value) {
     }
     return result;
 }
-QByteArray pairedMatrices(const QByteArray &current, const QByteArray &previous) {
+QByteArray pairedMatrices(const MotionDraw &draw, const SceneTransformHistory &history) {
+    const auto &current = draw.matrices;
+    if (!draw.ids.isEmpty()) {
+        QByteArray result;
+        result.reserve(current.size() * 2);
+        for (int index = 0; (index + 1) * 64 <= current.size(); ++index) {
+            const auto *model = current.constData() + index * 64;
+            const auto *previous = history.previousMatrix(draw.id, index, draw.ids);
+            result.append(model, 64);
+            result.append(previous ? previous : model, 64);
+        }
+        return result;
+    }
+    const auto *previousDraw = history.previousDraw(draw.id);
+    const auto previous = previousDraw && previousDraw->ids.isEmpty() ? previousDraw->matrices : QByteArray();
     QHash<QByteArray, int> translations;
     if (current.size() > 64 || previous.size() > 64) {
         for (int index = 0; (index + 1) * 64 <= previous.size(); ++index) {
@@ -48,10 +62,9 @@ void MotionPass::resize(QSize dimensions) {
     }
     m_size = dimensions;
     m_instances.clear();
-    m_previousModels.clear();
+    m_history.reset();
     resources.clear();
     sized.clear();
-    m_historyValid = false;
     m_pipelines[0] = nullptr;
     m_pipelines[1] = nullptr;
     m_depth = texture(m_size, QRhiTexture::D32F, QRhiTexture::RenderTarget);
@@ -102,11 +115,11 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     resize(dimensions);
     ++generation;
     if (frame["temporalReset"].toBool()) {
-        m_previousModels.clear();
-        m_historyValid = false;
+        m_history.reset();
     }
     const auto view = matrix(frame["view"]);
     auto projection = matrix(frame["projection"]);
+    const auto originalProjection = projection;
     const auto jitterValues = frame["jitter"].toArray();
     const QPointF jitter = jitterValues.size() == 2
                                ? QPointF(jitterValues[0].toDouble(), jitterValues[1].toDouble())
@@ -116,7 +129,7 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     QByteArray uniform(544, '\0');
     std::memcpy(uniform.data(), view.constData(), 64);
     std::memcpy(uniform.data() + 64, projection.constData(), 64);
-    const auto previous = m_historyValid ? m_previousViewProjection : unjittered;
+    const auto &previous = m_history.valid() ? m_history.viewProjection() : unjittered;
     std::memcpy(uniform.data() + 128, previous.constData(), 64);
     // 速度用未抖动当前投影，光栅位置仍使用带抖动投影，避免把采样相位误当几何运动。
     std::memcpy(uniform.data() + 192, unjittered.constData(), 64);
@@ -128,8 +141,7 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     for (const auto &draw : draws) {
         auto &state = m_instances[draw.id];
         if (state.used != generation) {
-            dynamicBuffer(state, pairedMatrices(draw.matrices, m_previousModels.value(draw.id)),
-                          QRhiBuffer::VertexBuffer);
+            dynamicBuffer(state, pairedMatrices(draw, m_history), QRhiBuffer::VertexBuffer);
         }
         buffers.append(state.buffer);
     }
@@ -139,13 +151,13 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
     // 几何剔除：相机与某个 draw 的模型矩阵都没变时，它的屏幕空间速度恒为零，
     // 清屏后的零值就是正确答案，不必再栅格化一遍。105 万三角形里大部分是静态场景，
     // 省掉它们能直接砍掉运动矢量 pass 的几何开销（实测：这一项与分辨率无关）。
-    const bool cameraStatic = m_historyValid && unjittered == m_previousViewProjection;
+    const bool cameraStatic = m_history.valid() && unjittered == m_history.viewProjection();
     int skippedDraws = 0;
     for (int index = 0; index < draws.size(); ++index) {
         const auto &draw = draws[index];
-        const auto previousModel = m_previousModels.constFind(draw.id);
-        if (cameraStatic && previousModel != m_previousModels.constEnd() &&
-            previousModel.value() == draw.matrices) {
+        const auto *previousDraw = m_history.previousDraw(draw.id);
+        if (cameraStatic && previousDraw && previousDraw->matrices == draw.matrices &&
+            previousDraw->ids == draw.ids) {
             ++skippedDraws;
             continue;
         }
@@ -161,9 +173,10 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
         }
     }
     commands->endPass();
-    m_previousModels.clear();
+    SceneDrawBuffers transforms;
+    transforms.reserve(draws.size());
     for (const auto &draw : draws) {
-        m_previousModels.insert(draw.id, draw.matrices);
+        transforms.insert(draw.id, {draw.matrices, {}, draw.ids});
     }
     for (auto iterator = m_instances.begin(); iterator != m_instances.end();) {
         if (iterator->used != generation) {
@@ -173,8 +186,7 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
             ++iterator;
         }
     }
-    m_previousViewProjection = unjittered;
-    m_historyValid = true;
+    m_history.commit(transforms, view, originalProjection);
     if (output) {
         RhineFg::FrameInputs inputs;
         inputs.depth = m_depth;
@@ -185,7 +197,6 @@ void MotionPass::render(QRhiCommandBuffer *commands, QSize dimensions, const QJs
         inputs.reset = frame["temporalReset"].toBool();
         inputs.frameTimeMs = m_clock.isValid() ? float(m_clock.nsecsElapsed()) / 1e6f : 16.6667f;
         m_clock.start();
-        const auto originalProjection = matrix(frame["projection"]);
         const float c = originalProjection(2, 2);
         const float translation = originalProjection(2, 3);
         if (std::abs(c - 1.f) > 1e-6f && std::abs(c + 1.f) > 1e-6f) {

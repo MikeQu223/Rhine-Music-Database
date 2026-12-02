@@ -24,7 +24,7 @@ vec4 effect() {
     hdr /= 16.0;
     // 浏览歌单或命中盘面封面像素时保留原始清晰采样。
     float overview = normalParams.y;
-    float sharpCover = normalParams.w > 0.5 && source.a < 0.0 ? 1.0 : 0.0;
+    float sharpCover = source.a < 0.0 ? 1.0 : 0.0;
     hdr = mix(hdr, center, max(overview, sharpCover));
     vec3 rgb = outputColor(aces(hdr, mix(0.76, 0.98, theme)));
     float shade = g.clip.z;

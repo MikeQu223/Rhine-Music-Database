@@ -1279,7 +1279,20 @@ bool checkGlassArchiveScene(const QString &root) {
             return false;
         }
     }
-    return frame["archiveOverview"].toDouble() >= 0.99;
+    if (frame["archiveOverview"].toDouble() < 0.99) {
+        return false;
+    }
+    const auto glass = scene.drawBuffers.value(glassId);
+    const auto solid = scene.drawBuffers.value(10);
+    for (qsizetype i = 0; i < glass.ids.size(); ++i) {
+        const auto solidIndex = solid.ids.indexOf(glass.ids.at(i));
+        if (solidIndex < 0 || glass.matrices.mid(i * 64, 64) != solid.matrices.mid(solidIndex * 64, 64) ||
+            glass.themes.mid(i * 4, 4) != solid.themes.mid(solidIndex * 4, 4)) {
+            qCritical() << "复用的玻璃实例缓冲没有保留同一架位的矩阵与主题数据";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool checkDesktopArchiveScene(const QString &root) {

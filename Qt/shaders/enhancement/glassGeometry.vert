@@ -24,6 +24,8 @@ layout(location = 5) out float v_clarity;
 layout(location = 6) out vec3 v_world;
 layout(location = 7) out vec3 v_normal;
 layout(location = 8) out float v_mode;
+layout(location = 11) out vec3 v_emitter;
+layout(location = 12) flat out vec3 v_localEye;
 #ifdef RHINE_SINGLE_PASS_MOTION
 #ifdef RHINE_METAL_MOTION
 layout(location = 9) out vec4 v_currentClip;
@@ -60,4 +62,7 @@ void main() {
     v_world = world.xyz;
     v_normal = normalize((model * vec4(normal, 0.0)).xyz);
     v_mode = state.w;
+    v_emitter = (emitterInverse * world).xyz;
+    // 唱片盒使用刚体矩阵。将眼睛投影到局部基底，在整个实例中复用。
+    v_localEye = transpose(mat3(model)) * (g.eye.xyz - model3.xyz);
 }

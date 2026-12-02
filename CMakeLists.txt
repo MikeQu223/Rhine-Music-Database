@@ -918,13 +918,16 @@ if(MSVC)
 endif()
 add_test(NAME qt_render_policy_regression COMMAND RhineRenderPolicyRegression)
 
-if(APPLE)
-    # 渲染帧历史不依赖窗口，覆盖稳定 ID 重排、集合增删、矩阵截断与重置。
-    qt_add_executable(RhineSceneTransformHistoryRegression Qt/tests/SceneTransformHistoryChecks.cpp)
-    target_include_directories(RhineSceneTransformHistoryRegression PRIVATE Qt/src)
-    target_link_libraries(RhineSceneTransformHistoryRegression PRIVATE Qt6::Core Qt6::Gui)
-    add_test(NAME qt_scene_transform_history_regression COMMAND RhineSceneTransformHistoryRegression)
+# 渲染帧历史不依赖窗口，覆盖稳定 ID 重排、集合增删、矩阵截断与重置。
+qt_add_executable(RhineSceneTransformHistoryRegression Qt/tests/SceneTransformHistoryChecks.cpp)
+target_include_directories(RhineSceneTransformHistoryRegression PRIVATE Qt/src)
+target_link_libraries(RhineSceneTransformHistoryRegression PRIVATE Qt6::Core Qt6::Gui)
+if(MSVC)
+    target_compile_options(RhineSceneTransformHistoryRegression PRIVATE /utf-8)
+endif()
+add_test(NAME qt_scene_transform_history_regression COMMAND RhineSceneTransformHistoryRegression)
 
+if(APPLE)
     qt_add_executable(RhineMacMenuBarRegression Qt/tests/MacMenuBarChecks.cpp Qt/src/MacMenuBar.cpp)
     target_include_directories(RhineMacMenuBarRegression PRIVATE Qt/src)
     target_link_libraries(RhineMacMenuBarRegression PRIVATE Qt6::Core)

@@ -12,6 +12,8 @@ layout(location = 5) in float v_clarity;
 layout(location = 6) in vec3 v_world;
 layout(location = 7) in vec3 v_normal;
 layout(location = 8) in float v_mode;
+layout(location = 11) in vec3 v_emitter;
+layout(location = 12) flat in vec3 v_localEye;
 layout(std140, binding = 1) uniform SurfaceBlock {
     Surface m;
 };
@@ -19,15 +21,14 @@ layout(binding = 2) uniform sampler2D surfaceAtlas;
 layout(binding = 3) uniform sampler3D lightAtlas;
 layout(binding = 4) uniform sampler2D label;
 layout(binding = 5) uniform sampler2D cover;
-layout(binding = 6) uniform sampler2D glassBackdrop;
 layout(location = 0) out vec4 fragColor;
 void main() {
     if (m.flags.x >= 13.0) {
-        fragColor = glassSurface(m, label, cover, glassBackdrop, v_uv, v_normal, v_world, v_viewZ, v_clarity,
-                                 v_local, v_quality);
-        if (normalParams.w > 0.5 && m.flags.x != 15.0) {
-            float depth = glassSceneDepth(v_viewZ);
-            fragColor.a = m.flags.x == 16.0 ? -depth : depth;
+        fragColor = glassSurface(m, label, cover, v_uv, v_normal, v_world, v_viewZ, v_clarity,
+                                 v_local, v_quality, v_emitter, v_localEye);
+        if (m.flags.x == 16.0) {
+            // 合成时保留高频盘印；HDR 颜色缓冲的 alpha 在这里充当清晰度标记。
+            fragColor.a = -1.0;
         }
         return;
     }
@@ -54,9 +55,6 @@ void main() {
         }
         fragColor = glassSpineColor(label, v_quality, v_theme, v_clarity, v_uv, v_normal, v_world, v_viewZ,
                                     v_mode);
-        if (normalParams.w > 0.5) {
-            fragColor.a = glassSceneDepth(v_viewZ);
-        }
         return;
     }
     vec3 color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + vec3(0.32);
@@ -67,5 +65,5 @@ void main() {
     float spec = pow(max(dot(n, normalize(l + v)), 0.0), mix(20.0, 90.0, 0.15)) * mix(0.18, 0.85, 0.15);
     color = color * (0.55 + 0.45 * ndl) + vec3(spec);
     color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-    fragColor = vec4(color, normalParams.w > 0.5 && m.flags.w > 0.5 ? glassSceneDepth(v_viewZ) : m.color.a);
+    fragColor = vec4(color, m.color.a);
 }

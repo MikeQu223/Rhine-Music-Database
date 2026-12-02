@@ -18,9 +18,6 @@
 #include "render/HotPathProbe.h"
 #include "render/MaterialSlotKey.h"
 #include "render/SceneSyncCache.h"
-#ifdef Q_OS_DARWIN
-#include "render/SceneTransformHistory.h"
-#endif
 #include "render/MotionPass.h"
 #include "render/RenderModePolicy.h"
 #include "render/RenderPolicy.h"
@@ -305,12 +302,14 @@ class Renderer {
 #ifdef Q_OS_DARWIN
     RhineRender::Settings settings;
     QJsonObject temporalFrame;
-    QJsonObject motionSelectedCell;
     RhineFg::FrameInputs *frameInputs = nullptr;
     std::unique_ptr<RhineRender::MetalFxTemporal> metalFx;
     std::unique_ptr<RhineRender::MetalTemporalResolve> lightTemporal;
     QString implementation = QStringLiteral("off");
     QRhiTexture *postColor = nullptr;
+#endif
+#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+    QJsonObject motionSelectedCell;
 #endif
     std::unique_ptr<RhineRender::MotionPass> motion;
 #ifndef Q_OS_DARWIN
@@ -343,6 +342,8 @@ class Renderer {
                *caseLetteringFront = nullptr, *caseLetteringSpine = nullptr, *archiveSpinePlane = nullptr;
     int glassSpineMesh = -1;
     QRhiTexture *glassAtlas = nullptr;
+    QVector4D glassDiscPlane;
+    float glassDiscRadiusSquared = 0.f;
     int discPrintCount = 0;
     int discBodyCount = 0;
     int discHubCount = 0;
@@ -386,6 +387,8 @@ class Renderer {
     QVector<int> archiveSpineSlots;
     // 与架上实例同序：迎光侧相邻封条的 RGB565 辐射色，以及投影盒沿的世界高度。
     QVector<QVector2D> glassNeighbors;
+    QVector<quint32> glassSpineIds;
+    QHash<quint32, int> glassSpinePositions;
     QVector<quint32> archiveSpineInstanceIds;
     QSet<quint32> archiveSpineDefaultIds;
     QJsonArray archiveSpineContents;
@@ -399,8 +402,7 @@ class Renderer {
     QRhiSampler *volume = nullptr;
     /// 法线图集按文件字节数判定为 RGBA8；传给着色器决定是否乘回 4.0/0.25。
     bool normalAtlasRgba8 = false;
-    Target color, target, glassTarget;
-    QRhiTexture *glassBackdrop = nullptr;
+    Target color, target;
     QRhiResourceUpdateBatch *updates = nullptr;
     QHash<QString, QRhiGraphicsPipeline *> pipelines;
     QHash<QString, QRhiShaderResourceBindings *> pipelineLayouts;
@@ -426,9 +428,6 @@ class Renderer {
     //    保留得住顺序，所以两张表并存；没有实例 id 的 draw（地台）也只能走这条。
     QHash<quint64, PackedMatrix> previousInstanceMatrices;
     QHash<int, QByteArray> previousInstanceBlocks;
-    // 上一帧逐 draw 记录到的实例条数：与当前 ids 条数不一致就说明可见集合刚变过，
-    // id 表必然缺项，这一帧整块退回平移列配对，避免大面积 zero-velocity。
-    QHash<int, int> previousInstanceCounts;
     QMatrix4x4 previousViewProjection;
     QElapsedTimer frameClock;
     bool motionHistoryValid = false;
@@ -781,10 +780,17 @@ class Renderer {
         }
         const auto cassetteParts = meshes.value("cassette").parts;
         for (int i = 0; i < cassetteParts.size(); ++i) {
-            if (cassetteParts[i].toObject()["name"] == "Glass_Spine") {
+            const auto part = cassetteParts[i].toObject();
+            if (part["name"] == "Glass_Spine") {
                 glassSpineMesh = i;
                 defaultSpineColor = QColor(239, 236, 231);
-                break;
+            } else if (part["name"] == "Glass_Disc") {
+                const auto low = vector(part["minimum"]);
+                const auto high = vector(part["maximum"]);
+                const auto center = (low + high) * 0.5f;
+                const float radius = (high.x() - low.x()) * 0.5f;
+                glassDiscPlane = {center.x(), center.y(), low.z(), high.z()};
+                glassDiscRadiusSquared = radius * radius;
             }
         }
         auto sampler = [&](QRhiSampler::Filter filter, QRhiSampler::Filter mip,
@@ -970,13 +976,21 @@ class Renderer {
                                  QRhiBuffer::VertexBuffer);
     }
     void updateGlassLighting(Globals &g, const QJsonObject &frame) {
-        const auto spines = nativeBuffers.value(ArchiveSpineDrawId);
-        const auto rack = nativeBuffers.value(10);
-        const int count = std::min(qsizetype(spines.ids.size()), spines.matrices.size() / 64);
-        QHash<quint32, int> positions;
-        positions.reserve(count);
-        for (int i = 0; i < count; ++i) {
-            positions.insert(spines.ids[i], i);
+        const auto &spines = nativeBuffers.value(ArchiveSpineDrawId);
+        const auto &rack = nativeBuffers.value(10);
+        // 呼吸只更新矩阵与盒沿高度，实例身份不变时直接复用邻接索引。
+        if (spines.ids != glassSpineIds) {
+            glassSpineIds = spines.ids;
+            if (glassSpinePositions.capacity() < spines.ids.size()) {
+                glassSpinePositions.reserve(spines.ids.size());
+            }
+            for (int i = 0; i < spines.ids.size(); ++i) {
+                glassSpinePositions.insert(spines.ids[i], i);
+            }
+            glassSpinePositions.removeIf([&spines](auto entry) {
+                const int index = entry.value();
+                return index >= spines.ids.size() || spines.ids.at(index) != entry.key();
+            });
         }
         const auto paper = [&](int index) {
             const int slot = archiveSpineSlots.value(index);
@@ -993,7 +1007,7 @@ class Renderer {
         };
         const auto selected = frame["stats"].toObject()["selectedCell"].toObject();
         const quint32 focus = quint32(quint16(selected["lane"].toInt())) << 16 | quint16(selected["row"].toInt());
-        const int source = positions.value(focus, -1);
+        const int source = glassSpinePositions.value(focus, -1);
         QColor tint = archiveSpineColors.value(musicItem["cover"].toString(), defaultSpineColor);
         if (frame["viewer"].toBool() || source >= 0) {
             tint = paper(frame["viewer"].toBool() ? 0 : source);
@@ -1004,10 +1018,10 @@ class Renderer {
         for (qsizetype i = 0; i < rack.ids.size(); ++i) {
             const quint32 id = rack.ids[i];
             const quint32 adjacent = (id & 0xffff0000u) | quint16(id + 1);
-            const int neighbor = positions.value(adjacent, -1);
+            const int neighbor = glassSpinePositions.value(adjacent, -1);
             auto &sample = glassNeighbors[i];
             sample = {0.f, -10000.f};
-            if (neighbor >= 0) {
+            if (neighbor >= 0 && (neighbor + 1) * 64 <= spines.matrices.size()) {
                 const QColor color = paper(neighbor);
                 const int rgb = ((color.red() >> 3) << 11) | ((color.green() >> 2) << 5) | (color.blue() >> 3);
                 float matrix[16];
@@ -1454,10 +1468,10 @@ class Renderer {
     }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     Target makeTarget(QRhiTexture *texture, QRhiTexture *depth = nullptr, QRhiTexture *resolve = nullptr,
-                      QRhiTexture *vectors = nullptr, bool discardDepth = false, bool preserve = false) {
+                      QRhiTexture *vectors = nullptr, bool discardDepth = false) {
 #else
     Target makeTarget(QRhiTexture *texture, QRhiTexture *depth = nullptr, QRhiTexture *resolve = nullptr,
-                      bool discardDepth = false, bool preserve = false) {
+                      bool discardDepth = false) {
 #endif
         QRhiTextureRenderTargetDescription desc;
         if (texture) {
@@ -1478,10 +1492,6 @@ class Renderer {
         }
         desc.setDepthTexture(depth);
         auto rt = own(rhi->newTextureRenderTarget(desc), true);
-        if (preserve) {
-            rt->setFlags(QRhiTextureRenderTarget::PreserveColorContents |
-                         QRhiTextureRenderTarget::PreserveDepthStencilContents);
-        }
         // D04：storeOp 与 loadOp 写在兼容 render pass 描述符里，所以必须在它创建之前打到目标上。
         // 只影响"pass 结束后深度内容是否落盘"，深度测试与清除照旧。
         if (discardDepth && depth) {
@@ -1791,7 +1801,7 @@ class Renderer {
         postColor = nullptr;
 #endif
     }
-    /** 新版唱片盒需要背景颜色快照，供磨砂层采样。 */
+    /** 根据采样率与时域消费者分配两种主题共用的场景目标。 */
     void resize(QSize value, bool needsReadbackTarget) {
         const int maxTextureDimension = rhi->resourceLimit(QRhi::TextureSizeMax);
 #ifdef Q_OS_DARWIN
@@ -1847,7 +1857,6 @@ class Renderer {
         // 早退分支在上面，所以静止画面不会每帧清表。
         previousInstanceMatrices.clear();
         previousInstanceBlocks.clear();
-        previousInstanceCounts.clear();
         motionHistoryValid = false;
 #endif
         viewSize = value;
@@ -1856,22 +1865,10 @@ class Renderer {
         clearPostBindings();
         clearPipelines();
         sized.clear();
-        QRhiTexture::Flags rtFlags = QRhiTexture::RenderTarget;
-        glassTarget = {};
-        glassBackdrop = nullptr;
-        // 多采样纹理的跨通道保留在 QRhi 后端间不统一，仍使用本地散射着色。
-        const bool captureGlass = glassAtlas && sampleCount == 1;
-        auto colorFlags = rtFlags;
-        if (captureGlass) {
-            colorFlags |= QRhiTexture::UsedAsTransferSource;
-            glassBackdrop = texture(size, QRhiTexture::RGBA16F, {}, true);
-        }
-        if (glassAtlas) {
-            normalAtlas = glassBackdrop ? glassBackdrop : white;
-        }
+        const QRhiTexture::Flags rtFlags = QRhiTexture::RenderTarget;
         depth = create(own(rhi->newTexture(QRhiTexture::D32F, size, sampleCount, rtFlags), true));
         auto attachment =
-            create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, sampleCount, colorFlags), true));
+            create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, sampleCount, rtFlags), true));
         auto resolved = sampleCount > 1 ? texture(size, QRhiTexture::RGBA16F, rtFlags, true) : nullptr;
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
         // 运动矢量只在 wantMotion 时分配：off/fxaa/msaa 或 FG 关闭时少一张 RGBA16F，
@@ -1882,15 +1879,9 @@ class Renderer {
         motionVectors = motionTarget
                             ? create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, 1, rtFlags), true))
                             : nullptr;
-        color = makeTarget(attachment, depth, resolved, motionVectors, !sizedDepthStore && !captureGlass);
-        if (captureGlass) {
-            glassTarget = makeTarget(attachment, depth, nullptr, motionVectors, !sizedDepthStore, true);
-        }
+        color = makeTarget(attachment, depth, resolved, motionVectors, !sizedDepthStore);
 #else
-        color = makeTarget(attachment, depth, resolved, !sizedDepthStore && !captureGlass);
-        if (captureGlass) {
-            glassTarget = makeTarget(attachment, depth, nullptr, !sizedDepthStore, true);
-        }
+        color = makeTarget(attachment, depth, resolved, !sizedDepthStore);
 #endif
         target = {};
         if (needsReadbackTarget) {
@@ -2020,7 +2011,7 @@ class Renderer {
         const float coverWeight = d.contains("sharpCover") ? float(d["sharpCover"].toDouble())
                                   : d.contains("coverFade") ? float(d["coverFade"].toDouble())
                                                             : 0.f;
-        return {v4(base, n(d, "opacity")),
+        Surface material{v4(base, n(d, "opacity")),
                 {n(d, "roughness"), n(d, "metalness"), n(d, "transmission"), n(d, "thickness")},
                 {n(d, "ior"), n(d, "attenuationDistance"), name == "Index_Inlay" ? 1.f : 0.f,
                  coverWeight},
@@ -2032,6 +2023,12 @@ class Renderer {
                 {type, n(d, "side"), n(d, "subdued"), d["floor"].toBool() ? 1.f : 0.f},
                 v4(darkColor, d["instanced"].toBool() ? 1.f : 0.f),
                 {d["musicSelected"].toBool() ? selectedEmission : 0.f, 0, 0, 0}};
+        if (type == 15.f) {
+            // 玻璃材质复用空闲参数，封面露出由同一唱片的局部盘面几何决定。
+            material.physical.setX(glassDiscRadiusSquared);
+            material.attenuation = glassDiscPlane;
+        }
+        return material;
     }
     QList<QJsonObject> musicDraws(QJsonObject f) {
         // Optical_Film 是包在唱片外的一层光学薄膜，详情页与查看封面页靠它出玻璃反射；
@@ -3105,20 +3102,19 @@ class Renderer {
 #ifdef Q_OS_LINUX
         // 探针开关只读一次环境变量；默认关闭时下面的计数分支整段是死代码（零成本）。
         static const bool motionProbe = qEnvironmentVariableIntValue("RHINE_MOTION_PROBE") == 1;
-        const auto &ids = native.ids;
-        // 主路径的准入条件：本帧带实例 id，且上一帧同一 draw 记录到的条数与之一致。
-        // 条数不一致说明可见格子刚增删过，上一帧 id 表必然缺项；这时整块退回旧路径，
-        // 比"按 id 只配上一半、另一半速度归零"更不容易看到撕裂。
-        const bool byId = !ids.isEmpty() && previousInstanceCounts.value(drawId, -1) == int(ids.size());
+        const auto ids = compactInstances ? QVector<quint32>{}
+                                          : RhineRender::motionInstanceIds(draw, native.ids, motionSelectedCell);
+        // 可见架位增删时仍按 ID 配对已有实例，只让新入镜的实例回退到当前矩阵。
+        const bool byId = !ids.isEmpty();
         // 旧路径：按平移列配对。列表滚动后顺序会变，按索引直接配对会给出错误速度。
-        // 保留给没有实例 id 的 draw（地台）以及上面条数对不上的那一帧。
+        // 保留给没有实例 id 的 draw（地台）。
         static const QByteArray noBlock;
         const auto blockFound = previousInstanceBlocks.constFind(drawId);
         const QByteArray &previousBytes =
             blockFound != previousInstanceBlocks.constEnd() ? *blockFound : noBlock;
         QHash<QByteArray, int> previousTranslations;
         QHash<int, int> previousMatched;
-        if (!byId) {
+        if (!compactInstances && !byId) {
             for (int index = 0; (index + 1) * 64 <= previousBytes.size(); ++index) {
                 previousTranslations.insert(previousBytes.mid(index * 64 + 48, 16), index);
             }
@@ -3935,14 +3931,20 @@ class Renderer {
             motion = std::make_unique<RhineRender::MotionPass>(rhi);
         }
         QList<RhineRender::MotionDraw> inputs;
+        const auto selectedCell = frame["stats"].toObject()["selectedCell"].toObject();
         for (const auto &draw : draws) {
             const auto &data = draw.data;
+            const bool glassShell = draw.material.flags.x() == 15.f;
             if (data["shadowOnly"].toBool() ||
-                (data["transparent"].toBool() && n(data, "transmission") <= .000001)) {
+                (!glassShell && data["transparent"].toBool() && n(data, "transmission") <= .000001)) {
                 continue;
             }
-            inputs.append({data["id"].toInt(), draw.vertices, draw.indices, matrixBytes(data), draw.start,
-                           draw.count, data["count"].toInt(), data["side"].toInt() == 2});
+            const int id = data["id"].toInt();
+            const auto native = nativeBuffers.constFind(id);
+            const auto ids = RhineRender::motionInstanceIds(data,
+                native == nativeBuffers.constEnd() ? QVector<quint32>{} : native->ids, selectedCell);
+            inputs.append({id, draw.vertices, draw.indices, matrixBytes(data), draw.start,
+                           draw.count, data["count"].toInt(), data["side"].toInt() == 2, ids});
         }
         motion->render(cb, size, frame, inputs, frameInputs, viewSize);
 #ifndef Q_OS_DARWIN
@@ -3950,7 +3952,7 @@ class Renderer {
 #endif
     }
     /**
-     * 先提交不透明几何，新版玻璃再从颜色快照获取透射，最后合成。
+     * 在同一场景通道绘制不透明几何与透明叠加层，再合成。
      * 帧数据和原生矩阵只读；临时绑定与实例缓冲区必须活到本帧命令提交结束。
      */
     void render(QRhiCommandBuffer *cb, QJsonObject frame, QSize dimensions, QJsonObject item, QImage cover,
@@ -3958,6 +3960,8 @@ class Renderer {
         transient.clear();
 #ifdef Q_OS_DARWIN
         temporalFrame = frame;
+#endif
+#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
         motionSelectedCell = frame["stats"].toObject()["selectedCell"].toObject();
 #endif
         if (qEnvironmentVariableIsSet("RHINE_DEBUG_DRAWS")) {
@@ -3986,10 +3990,14 @@ class Renderer {
         if (frame["temporalReset"].toBool()) {
             metalHistory.reset();
         }
-        const auto unjitteredVp = matrix(frame["projection"].toArray()) * matrix(frame["view"].toArray());
 #else
-        const auto unjitteredVp = matrix(frame["view"].toArray()) * matrix(frame["projection"].toArray());
+        if (frame["temporalReset"].toBool()) {
+            previousInstanceMatrices.clear();
+            previousInstanceBlocks.clear();
+            motionHistoryValid = false;
+        }
 #endif
+        const auto unjitteredVp = matrix(frame["projection"].toArray()) * matrix(frame["view"].toArray());
         g.currentViewProjection = PackedMatrix(unjitteredVp);
 #ifdef Q_OS_DARWIN
         g.previousViewProjection = PackedMatrix(metalHistory.valid() ? metalHistory.viewProjection()
@@ -4058,7 +4066,6 @@ class Renderer {
         updateArchiveSpines(spines, frame["archiveSpineReducedMotion"].toBool());
         if (glassAtlas) {
             updateGlassLighting(g, frame);
-            g.normalParams.setW(glassBackdrop ? 1.f : 0.f);
             updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
         }
         auto draws = musicDraws(frame);
@@ -4230,19 +4237,7 @@ class Renderer {
         dbgRecordClock.start();
 #endif
         geometry(cb, opaque, color.rp);
-        auto *transparentPass = color.rp;
-        if (glassBackdrop && !transparent.isEmpty()) {
-            cb->endPass();
-            if (vkProbe) {
-                ++vkWindow.passes;
-                ++vkWindow.depthStorePasses;
-            }
-            auto *copy = rhi->nextResourceUpdateBatch();
-            copy->copyTexture(glassBackdrop, color.texture);
-            cb->beginPass(glassTarget.rt, Qt::black, {1, 0}, copy);
-            transparentPass = glassTarget.rp;
-        }
-        geometry(cb, transparent, transparentPass);
+        geometry(cb, transparent, color.rp);
 #ifdef Q_OS_LINUX
         dbgPostSum += dbgPostMs;
         dbgTexSum += dbgTexMs;
@@ -4312,10 +4307,9 @@ class Renderer {
         previousViewProjection = unjitteredVp;
         previousInstanceMatrices.clear();
         previousInstanceBlocks.clear();
-        previousInstanceCounts.clear();
         // 没有运动矢量附件时（AA 模式让路或 FG 关闭）previousModel 根本没人读，
         // 每帧上千条记录纯属开销，直接跳过。重新分配目标一定会走 resize()，
-        // 那里已经把三张表清空，所以不会出现"跳过若干帧后接着用跨目标重建的旧矩阵"。
+        // 那里已经清空历史，所以不会跨目标重建复用旧矩阵。
         if (motionTarget) {
             for (const auto &draw : data) {
                 const int drawId = draw.data["id"].toInt();
@@ -4323,12 +4317,12 @@ class Renderer {
                 const auto bytes = matrixBytes(draw.data);
                 previousInstanceBlocks.insert(drawId, bytes);
                 const auto native = nativeBuffers.constFind(drawId);
-                if (native == nativeBuffers.constEnd() || native->ids.isEmpty()) {
+                const auto ids = RhineRender::motionInstanceIds(draw.data,
+                    native == nativeBuffers.constEnd() ? QVector<quint32>{} : native->ids, motionSelectedCell);
+                if (ids.isEmpty()) {
                     continue;  // 没有实例 id 的 draw（地台）下一帧只能走平移列配对。
                 }
-                const auto &ids = native->ids;
                 PackedMatrix previous;
-                int recorded = 0;
                 for (int index = 0; index < int(ids.size()); ++index) {
                     if ((index + 1) * 64 > bytes.size()) {
                         break;
@@ -4336,11 +4330,7 @@ class Renderer {
                     memcpy(previous.elements, bytes.constData() + index * 64, sizeof(previous.elements));
                     previousInstanceMatrices.insert(quint64(quint32(drawId)) << 32 | quint64(ids[index]),
                                                     previous);
-                    ++recorded;
                 }
-                // 条数按"真正写进去的"记：矩阵字节比 id 少时下一帧这条闸门就该判 false，
-                // 而不是被 ids.size() 蒙过去、让后半截实例静默丢速度。
-                previousInstanceCounts.insert(drawId, recorded);
             }
         }
         motionHistoryValid = true;

@@ -648,6 +648,7 @@ void NativeScene::freeze(std::optional<double> time) {
 void NativeScene::trimMemory() {
     m_fieldCache.squeeze();
     m_hoverLifts.squeeze();
+    m_glassInstanceOrder.squeeze();
     m_archivePreviewLifts.squeeze();
     m_returning.squeeze();
     m_viewer->trimMemory();

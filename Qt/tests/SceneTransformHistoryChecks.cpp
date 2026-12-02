@@ -38,6 +38,10 @@ int main() {
     buffers.insert(20, {matrixBytes(8, 0), {}});
     check(!history.previousMatrix(10, 0, {11, 22}), "首帧不能读取历史");
     history.commit(buffers, view, projection);
+    const auto *previousDraw = history.previousDraw(10);
+    check(previousDraw && previousDraw->ids == QVector<quint32>{11, 22} &&
+              previousDraw->matrices == buffers.value(10).matrices,
+          "深度与运动 Pass 必须读取同一帧的身份和矩阵");
     check(previousX(history.previousMatrix(10, 0, {22, 11})) == 2, "重排后须按实例 ID 取上一帧");
     check(previousX(history.previousMatrix(10, 1, {33, 11, 22})) == 1, "条数增加不能丢掉已有实例历史");
     check(!history.previousMatrix(10, 0, {33, 11, 22}), "新增实例没有历史");
@@ -89,5 +93,6 @@ int main() {
     check(RhineRender::motionInstanceIds({}, {}, cellA).isEmpty(), "普通单体仍由 draw ID 保持身份");
     history.reset();
     check(!history.valid() && !history.previousMatrix(10, 0, {22}), "重置后历史全部失效");
+    check(!history.previousDraw(10), "清空运动历史后不能读取旧场景的剔除状态");
     return failures == 0 ? 0 : 1;
 }

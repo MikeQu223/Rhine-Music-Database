@@ -5,6 +5,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 
 bool NativeScene::detailSettled() const {
@@ -108,26 +109,42 @@ void NativeScene::emitFrame(double time) {
         draw["theme"] = theme;
         if (m_glassCase && draw["transparent"].toBool()) {
             // 镜头从 -X、+Z 一侧看向架子。按架位由远到近混合，避免呼吸动画改变盒底距离后交换玻璃层。
-            QList<qsizetype> order(instanceBytes.ids.size());
-            std::iota(order.begin(), order.end(), qsizetype{0});
-            std::sort(order.begin(), order.end(), [this](qsizetype left, qsizetype right) {
+            m_glassInstanceOrder.resize(instanceBytes.ids.size());
+            std::iota(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), qsizetype{0});
+            const auto backToFront = [this](qsizetype left, qsizetype right) {
                 const auto first = m_drawnCells.at(left);
                 const auto second = m_drawnCells.at(right);
                 if (first.lane != second.lane) {
                     return first.lane > second.lane;
                 }
                 return first.row < second.row;
-            });
-            SceneDrawData glassInstances;
-            glassInstances.matrices.reserve(instanceBytes.matrices.size());
-            glassInstances.themes.reserve(instanceBytes.themes.size());
-            glassInstances.ids.reserve(instanceBytes.ids.size());
-            for (const qsizetype index : order) {
-                glassInstances.matrices.append(instanceBytes.matrices.constData() + index * 64, 64);
-                glassInstances.themes.append(instanceBytes.themes.constData() + index * sizeof(float), sizeof(float));
-                glassInstances.ids.append(instanceBytes.ids[index]);
+            };
+            std::sort(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), backToFront);
+            auto &glassInstances = drawBuffers[id];
+            const auto prepareBytes = [](QByteArray &bytes, qsizetype size) {
+                if (bytes.isDetached()) {
+                    bytes.resizeForOverwrite(size);
+                } else {
+                    bytes = QByteArray(size, Qt::Uninitialized);
+                }
+            };
+            prepareBytes(glassInstances.matrices, instanceBytes.matrices.size());
+            prepareBytes(glassInstances.themes, instanceBytes.themes.size());
+            if (!glassInstances.ids.isDetached()) {
+                glassInstances.ids = {};
             }
-            drawBuffers.insert(id, std::move(glassInstances));
+            glassInstances.ids.resizeForOverwrite(instanceBytes.ids.size());
+            auto *matrices = glassInstances.matrices.data();
+            auto *themes = glassInstances.themes.data();
+            auto *ids = glassInstances.ids.data();
+            // 渲染线程仍持有旧快照时只分配新内存，直接覆写，不复制将被替换的字节。
+            for (qsizetype i = 0; i < m_glassInstanceOrder.size(); ++i) {
+                const qsizetype source = m_glassInstanceOrder.at(i);
+                std::memcpy(matrices + i * 64, instanceBytes.matrices.constData() + source * 64, 64);
+                std::memcpy(themes + i * sizeof(float), instanceBytes.themes.constData() + source * sizeof(float),
+                            sizeof(float));
+                ids[i] = instanceBytes.ids.at(source);
+            }
         } else {
             drawBuffers[id] = instanceBytes;
         }
@@ -337,7 +354,9 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         const auto stableCell = archiveStableCell(cell);
         spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
     };
-    for (qsizetype i = 0; i < m_drawnCells.size(); ++i) {
+    for (qsizetype slot = 0; slot < m_drawnCells.size(); ++slot) {
+        // 封条的图集槽位和邻接索引沿用玻璃架位顺序，呼吸时不用按距离反复重排。
+        const qsizetype i = m_glassCase ? m_glassInstanceOrder.at(slot) : slot;
         const float glow =
             m_glassCase ? float(SceneMotion::smooth(hoverLift(m_drawnCells[i]) / glassLiftScale)) : 0.f;
         append(m_drawnCells[i], m_drawnMatrices[i], {}, true, glow);
