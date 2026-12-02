@@ -58,6 +58,14 @@ int main(int argc, char **argv) {
                "Duplicates must be rejected")) {
         return 1;
     }
+    for (const QString arrow : {"Up", "Down", "Left", "Right"}) {
+        const auto previous = keys.binding("next");
+        if (!check(!keys.setBinding("next", arrow) && keys.binding("next") == previous &&
+                       keys.message().contains(QStringLiteral("方向键")),
+                   "Bare arrow keys must remain reserved for archive navigation")) {
+            return 1;
+        }
+    }
     fake->occupied = "Ctrl+Shift+N";
     const auto previous = keys.binding("next");
     if (!check(!keys.setBinding("next", fake->occupied) && keys.binding("next") == previous &&
