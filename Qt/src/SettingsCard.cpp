@@ -95,10 +95,12 @@ void drawChoice(const RowLayout &layout, const RowModel &row, const Colors &colo
                    "expand:" + row.descriptor->id, row.descriptor->titleZh);
         // 保留旧版值循环动作的可达性：点标题区仍可切换，右侧控件负责下拉。
         if (!row.descriptor->binding.action.isEmpty()) {
-            const auto labelLeft = layout.bounds.left() + 30;
-            const auto labelWidth = control.left() - labelLeft - 8;
+            const bool stacked = layout.desktop && control.top() > layout.bounds.top() + scaled(50, scale);
+            const auto labelLeft = layout.bounds.left() + (layout.desktop ? 0. : 30.);
+            const auto labelWidth = stacked ? layout.bounds.width() : control.left() - labelLeft - 8.;
+            const auto labelHeight = stacked ? control.top() - layout.bounds.top() : layout.bounds.height();
             if (labelWidth > 0) {
-                canvas.hit(labelLeft, layout.bounds.top() + 4, labelWidth, layout.bounds.height() - 8,
+                canvas.hit(labelLeft, layout.bounds.top() + 4, labelWidth, labelHeight - 8,
                            row.descriptor->binding.action, row.descriptor->titleZh);
             }
         }

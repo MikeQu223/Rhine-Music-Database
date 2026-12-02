@@ -84,6 +84,18 @@ bool settingsMatch(const QString &text, const QString &query) {
     return true;
 }
 
+// The title cycles the value, but focus belongs to the visible dropdown.
+QString settingsControlAction(const QString &action) {
+    for (const auto &descriptor : SettingsSchema::descriptors()) {
+        if ((descriptor.kind == SettingsSchema::SettingKind::Choice ||
+             descriptor.kind == SettingsSchema::SettingKind::Switch) &&
+            descriptor.binding.action == action && !action.isEmpty()) {
+            return "expand:" + descriptor.id;
+        }
+    }
+    return action;
+}
+
 QString settingFocusAction(const SettingsCard::RowModel &row) {
     using SettingsSchema::SettingKind;
     const auto &descriptor = *row.descriptor;
@@ -503,7 +515,7 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
         return hit.toObject().value("action").toString() == value;
     });
     if (found != hits.cend() && !value.startsWith("settings:scroll-") && value != "close-modal") {
-        m_settingsFocus = value;
+        m_settingsFocus = settingsControlAction(value);
     }
     return false;
 }
@@ -520,7 +532,7 @@ bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
         const auto bounds = modalBounds(m_settingsStageWidth);
         for (const auto &entry : hits) {
             const auto hit = entry.toObject();
-            const auto route = hit.value("action").toString();
+            const auto route = settingsControlAction(hit.value("action").toString());
             if (bounds.contains(hit.value("x").toDouble(), hit.value("y").toDouble()) && !route.isEmpty() &&
                 !actions.contains(route)) {
                 actions.append(route);
