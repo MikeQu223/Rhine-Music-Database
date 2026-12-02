@@ -908,6 +908,23 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    if (modal == "settings" && !closing) {
+        if (value.startsWith("expand:")) {
+            cancelSettingEdit();
+            const auto id = value.mid(7);
+            m_settingsFocus = value;
+            setExpandedPreference(expandedPreference == id ? QString() : id);
+            return;
+        }
+        if (value.startsWith("settings:options-from:")) {
+            settingsOptionOffset = std::max(0, value.sliced(QStringLiteral("settings:options-from:").size()).toInt());
+            return;
+        }
+        setExpandedPreference({});
+        if (value == "settings:dismiss-options") {
+            return;
+        }
+    }
 #if RHINE_SENTRY
     if (value == "sentry:diagnose") {
         RhineSentry::action(value);
@@ -1782,13 +1799,6 @@ void NativeHud::action(QString value) {
         }
         expandedPreference.clear();
 #endif
-    } else if (value.startsWith("expand:")) {
-        // 设置页下拉块：点标题行展开/收起对应选项列表（抗锯齿与 FSR 档位共用）。
-        // 列表高度参与内容总高度，所以展开后立即重新夹紧滚动位置，避免停在超出末尾的位置。
-        const auto key = value.mid(7);
-        expandedPreference = expandedPreference == key ? QString() : key;
-        // 展开/收起会改变测量高度，立即重算上限再钳制滚动位置。
-        refreshSettingsLayout();
     } else if (value.startsWith("fsr-quality:")) {
         // FSR 超分档位：渲染器每帧读取，下一帧生效（内部尺寸变化会触发渲染目标重建）。
         if (RhineRender::currentRenderMode(qEnvironmentVariable("RHINE_AA_MODE"), false).supersampling) {
@@ -1982,6 +1992,13 @@ void NativeHud::runSentryDiagnostic() {
 #endif
 
 void NativeHud::key(QString value, bool command) {
+    if (modal == "settings" && !expandedPreference.isEmpty() && !command &&
+        (value == "Escape" || value == "ArrowDown" || value == "ArrowUp")) {
+        setExpandedPreference({});
+        if (value == "Escape") {
+            return;
+        }
+    }
     if (desktopSettingsOpen() && !closing && desktopSettingsKey(value, command)) {
         return;
     }

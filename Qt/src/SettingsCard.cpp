@@ -58,28 +58,6 @@ void drawSectionHeader(const SectionLayout &section, const Colors &colors, const
     canvas.fill(left, header.bottom() - 1, width, 1, colors.line);
 }
 
-void drawOptions(const RowLayout &layout, const RowModel &row, const Colors &colors, const Canvas &canvas) {
-    const auto options = layout.options;
-    canvas.fill(options.left(), options.top(), options.width(), options.height(), colors.soft);
-    canvas.stroke(options, colors.line);
-    const auto scale = layout.textScale;
-    const auto optionHeight = scaled(OptionHeight, scale);
-    for (int index = 0; index < row.choices.size(); ++index) {
-        const auto &choice = row.choices.at(index);
-        const auto rect = QRectF(options.left() + scaled(2, scale),
-                                 options.top() + scaled(2, scale) + index * optionHeight,
-                                 options.width() - scaled(4, scale), optionHeight - scaled(4, scale));
-        const bool active = choice.value == row.value.canonical;
-        if (active) {
-            canvas.fill(rect.left(), rect.top(), 3, rect.height(), colors.gold);
-        }
-        canvas.text(canvas.fit(choice.label, 15, rect.width() - 32, "regular"), rect.left() + 14,
-                    rect.top() + scaled(15, scale), 15, active ? "demibold" : "regular", 0, colors.ink);
-        canvas.hit(rect.left(), rect.top(), rect.width(), rect.height(), actionFor(row) + choice.value,
-                   choice.label);
-    }
-}
-
 void drawChoice(const RowLayout &layout, const RowModel &row, const Colors &colors, const Canvas &canvas) {
     const auto control = layout.control;
     const auto scale = layout.textScale;
@@ -215,7 +193,7 @@ void drawLink(const RowLayout &layout, const RowModel &row, const Colors &colors
 }
 
 void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colors &colors,
-             const Canvas &canvas, const QRectF &viewport) {
+             const Canvas &canvas) {
     if (row.descriptor->kind == SettingsSchema::SettingKind::Link) {
         drawLink(layout, row, colors, canvas);
         return;
@@ -283,13 +261,51 @@ void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colo
         break;
     }
 
-    if (row.expanded && row.enabled) {
-        const auto options = layout.options;
-        if (options.intersects(viewport)) {
-            drawOptions(layout, row, colors, canvas);
+}
+
+}
+
+QVector<OptionCell> choiceMenu(const RowModel &row, const QRectF &control, const QRectF &viewport,
+                               double rowHeight, int offset) {
+    const int count = int(row.choices.size());
+    if (!control.intersects(viewport) || !count) {
+        return {};
+    }
+    const double below = viewport.bottom() - control.bottom();
+    const double above = control.top() - viewport.top();
+    const bool down = below >= count * rowHeight || below >= above;
+    const double space = down ? below : above;
+    if (space <= 0.) {
+        return {};
+    }
+    rowHeight = std::min(rowHeight, space / std::min(count, 2));
+    const int capacity = std::max(1, int(space / rowHeight));
+    const bool paged = capacity < count;
+    const int pageSize = paged ? std::max(1, capacity - 1) : count;
+    const int first = paged ? std::clamp(offset, 0, count - 1) / pageSize * pageSize : 0;
+    const int end = std::min(count, first + pageSize);
+    double y = down ? control.bottom() : control.top() - (end - first + int(paged)) * rowHeight;
+    QVector<OptionCell> cells;
+    for (int i = first; i < end; ++i) {
+        const auto &choice = row.choices.at(i);
+        cells.append({{control.left(), y, control.width(), rowHeight}, choice.label,
+                      actionFor(row) + choice.value, choice.value == row.value.canonical});
+        y += rowHeight;
+    }
+    if (paged) {
+        const bool previous = first > 0;
+        const bool next = end < count;
+        const double width = previous && next ? control.width() / 2 : control.width();
+        if (previous) {
+            cells.append({{control.left(), y, width, rowHeight}, "↑ 上一页",
+                          "settings:options-from:" + QString::number(first - pageSize), false});
+        }
+        if (next) {
+            cells.append({{control.right() - width, y, width, rowHeight}, "↓ 下一页",
+                          "settings:options-from:" + QString::number(end), false});
         }
     }
-}
+    return cells;
 }
 
 Layout layout(const Model &model) {
@@ -347,14 +363,8 @@ Layout layout(const Model &model) {
                 rowLayout.control = QRectF(left + width - controlWidth,
                                            cursor + scaled(stacked ? (hasHint ? 77. : 61.) : 9., scale),
                                            controlWidth, scaled(48, scale));
-                if (row.expanded && row.enabled) {
-                    rowLayout.optionsHeight = row.choices.size() * scaled(OptionHeight, scale) + scaled(4, scale);
-                    rowLayout.options =
-                        QRectF(rowLayout.control.left(), cursor + rowHeight + scaled(2, scale), controlWidth,
-                               rowLayout.optionsHeight);
-                }
                 sectionLayout.rows.append(rowLayout);
-                cursor += rowHeight + scaled(RowGap, scale) + rowLayout.optionsHeight;
+                cursor += rowHeight + scaled(RowGap, scale);
             }
             sectionLayout.body = QRectF(left, bodyTop, width, cursor - bodyTop);
             sectionLayout.height = headerHeight + (cursor - bodyTop);
@@ -368,6 +378,7 @@ Layout layout(const Model &model) {
 }
 
 void paint(const Model &model, const Layout &layout, const Colors &colors, const Canvas &canvas) {
+    QVector<OptionCell> menu;
     for (const auto &section : layout.sections) {
         SectionLayout scrolled = section;
         scrolled.header.translate(0, -model.scroll);
@@ -375,7 +386,6 @@ void paint(const Model &model, const Layout &layout, const Colors &colors, const
         for (auto &row : scrolled.rows) {
             row.bounds.translate(0, -model.scroll);
             row.control.translate(0, -model.scroll);
-            row.options.translate(0, -model.scroll);
         }
         if (scrolled.header.intersects(model.viewport)) {
             drawSectionHeader(scrolled, colors, canvas);
@@ -388,17 +398,27 @@ void paint(const Model &model, const Layout &layout, const Colors &colors, const
         }
         int index = 0;
         for (const auto &rowLayout : scrolled.rows) {
-            const bool rowVisible = rowLayout.bounds.intersects(model.viewport);
-            const bool optionsVisible =
-                rowLayout.row->expanded && rowLayout.options.intersects(model.viewport);
-            if (rowVisible) {
-                drawRow(rowLayout, *rowLayout.row, index, colors, canvas, model.viewport);
-            }
-            if (optionsVisible && !rowVisible) {
-                drawOptions(rowLayout, *rowLayout.row, colors, canvas);
+            if (rowLayout.bounds.intersects(model.viewport)) {
+                drawRow(rowLayout, *rowLayout.row, index, colors, canvas);
+                if (rowLayout.row->expanded) {
+                    menu = choiceMenu(*rowLayout.row, rowLayout.control, model.viewport,
+                                      scaled(OptionHeight, rowLayout.textScale), model.optionOffset);
+                }
             }
             ++index;
         }
+    }
+    for (const auto &cell : menu) {
+        const auto &rect = cell.bounds;
+        canvas.fill(rect.x(), rect.y(), rect.width(), rect.height(), colors.panel);
+        canvas.stroke(rect, colors.line);
+        if (cell.selected) {
+            canvas.fill(rect.x(), rect.y(), 3., rect.height(), colors.gold);
+        }
+        const auto weight = cell.selected ? "demibold" : "regular";
+        canvas.text(canvas.fit(cell.label, 15, rect.width() - 28, weight), rect.x() + 14,
+                    rect.center().y() - scaled(7, model.textScale), 15, weight, 0, colors.ink);
+        canvas.hit(rect.x(), rect.y(), rect.width(), rect.height(), cell.action, cell.label);
     }
 }
 }

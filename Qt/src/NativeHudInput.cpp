@@ -12,6 +12,9 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
     if (frame.isEmpty() || !std::isfinite(delta)) {
         return;
     }
+    if (modal == "settings" && (delta != 0 || steps.value_or(0) != 0 || distance.value_or(0.) != 0.)) {
+        setExpandedPreference({});
+    }
     if (desktopSettingsOpen()) {
         const auto viewport = desktopSettingsViewport();
         if (!closing && viewport.contains(x, y)) {
