@@ -150,7 +150,11 @@ bool checkSettingsSchema() {
 #ifdef Q_OS_MACOS
           "menu-bar-lyrics",
 #endif
-          "global-shortcuts-settings", "single-play-mode", "detail-autoplay",
+          "global-shortcuts-settings", "single-play-mode",
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+          "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+#endif
+          "detail-autoplay",
           "skip-detail-on-switch"}},
         {SettingsSchema::SectionId::Preferences, preferences},
         {SettingsSchema::SectionId::Rendering,
@@ -2222,6 +2226,17 @@ bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject
         return false;
     }
 
+    host.preferenceChanged("archive-disc-action", "preview");
+    hud.clickArchiveDisc(selectedIndex);
+    if (music.archiveTrackIndex() != selectedIndex || playbackStarts != 1 || music.frame["mode"] != "archive") {
+        return false;
+    }
+    host.preferenceChanged("archive-disc-action", "details");
+    hud.clickArchiveDisc(targetIndex);
+    if (music.archiveTrackIndex() != targetIndex || playbackStarts != 1 || music.frame["mode"] != "detail") {
+        return false;
+    }
+    music.frame["mode"] = "archive";
     hud.key("Tab", false);
     hud.draw(archive, 1920, 12.);
     hud.action(directPlay);
@@ -3615,6 +3630,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Enter did not respect the detail autoplay preference";
         return false;
     }
+    host.preferenceChanged("archive-track-key-action", "play");
     hud.skipDetailOnSwitch = true;
     hud.key("PageDown", false);
     const bool pageDown = music.archiveTrackIndex() == 2;
@@ -3760,6 +3776,32 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     music.followPlayback(makeTrack(92), true);
     if (music.current["id"] != "92" || music.directoryInfo) {
         qCritical() << "Explicit song detail retained the playlist detail state";
+        return false;
+    }
+
+    music.archiveSelectColumnAtPosition(4);
+    hud.draw(archive, 1920, 57.);
+    host.preferenceChanged("archive-column-key-action", "play");
+    const int beforeAlbum = playRequests;
+    hud.key("ArrowRight", false);
+    if (!waitFor([&] { return playRequests == beforeAlbum + 1; }) ||
+        music.archiveColumnPosition() != 5 || !music.archiveSelectionIsPlaybackSource() ||
+        music.archiveTrackIndex() != 0 || music.player.current["id"] != "1") {
+        qCritical() << "Album arrow did not start the first track of the newly loaded column";
+        return false;
+    }
+    host.preferenceChanged("archive-track-key-action", "details");
+    hud.key("ArrowDown", false);
+    if (music.frame["mode"] != "detail" || music.current["id"] != "2" || playRequests != beforeAlbum + 1) {
+        qCritical() << "Track details implicitly started playback";
+        return false;
+    }
+    hud.draw(detail, 1920, 58.);
+    host.preferenceChanged("archive-track-key-action", "preview");
+    hud.key("ArrowDown", false);
+    if (music.frame["mode"] != "archive" || music.current["id"] != "3" ||
+        music.player.current["id"] != "1" || playRequests != beforeAlbum + 1) {
+        qCritical() << "Track preview from details changed playback";
         return false;
     }
     return true;

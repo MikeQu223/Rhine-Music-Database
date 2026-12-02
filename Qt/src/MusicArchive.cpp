@@ -495,7 +495,7 @@ void MusicLibrary::activateArchiveColumn(const QString &key, bool play) {
             archiveSelectTrack(0, false);
             playDirectory();
         } else if (entry->loading || directory->cursor < directory->ids.size()) {
-            m_archivePendingTrack = ArchiveTrackRequest{key, 0, true, -1, true};
+            m_archivePendingTrack = ArchiveTrackRequest{key, 0, TrackAction::Preview, -1, true};
         }
     }
     changed();
@@ -622,7 +622,7 @@ void MusicLibrary::loadRestoredArchiveDetails() {
         valid(m_accountGeneration, &m_accountGeneration));
 }
 
-bool MusicLibrary::archiveMoveColumn(int step, bool fromDetail) {
+bool MusicLibrary::archiveMoveColumn(int step, bool fromDetail, bool play) {
     if (!m_desktopArchiveEnabled || step == 0 || (!fromDetail && !desktopArchiveViewing()) ||
         (!fromDetail && std::none_of(m_archiveEntries.cbegin(), m_archiveEntries.cend(),
                                      [](const ArchiveEntry &entry) {
@@ -648,7 +648,7 @@ bool MusicLibrary::archiveMoveColumn(int step, bool fromDetail) {
     if (!fromDetail && order[target] == m_archiveKey) {
         return false;
     }
-    activateArchiveColumn(order[target]);
+    activateArchiveColumn(order[target], play && order[target] != m_archiveKey);
     return true;
 }
 
@@ -664,7 +664,7 @@ bool MusicLibrary::archiveSelectColumnAtPosition(int position) {
     return true;
 }
 
-bool MusicLibrary::archiveMoveDetailTrack(int step) {
+bool MusicLibrary::archiveMoveDetailTrack(int step, TrackAction action) {
     if (!m_desktopArchiveEnabled || step == 0) {
         return false;
     }
@@ -672,8 +672,11 @@ bool MusicLibrary::archiveMoveDetailTrack(int step) {
     const bool showingPlaying = !identity.isEmpty() && identity == PlaybackQueue::identity(player.current);
     if (showingPlaying && m_archivePlaybackFolder && !isArchivePlaybackFolder(directory) &&
         player.queue.size() > 1) {
-        player.next(step);
-        return true;
+        if (action == TrackAction::Play) {
+            player.next(step);
+            return true;
+        }
+        archiveReturnToPlaybackSource();
     }
     const auto findTrack = [&identity](const QJsonArray &songs) {
         const auto pos = std::find_if(songs.cbegin(), songs.cend(), [&identity](const auto &value) {
@@ -687,14 +690,24 @@ bool MusicLibrary::archiveMoveDetailTrack(int step) {
         if (index >= 0 || directoryInfo) {
             const int start = index >= 0 ? index : (step > 0 ? -1 : 0);
             if (desktopArchiveViewing()) {
-                return archiveCommitTrackTarget(qint64(start) + step, true);
+                if (action == TrackAction::Preview) {
+                    frame["mode"] = "archive";
+                    emit modeRequested("archive");
+                }
+                return selectArchiveTrack(qint64(start) + step, action, true);
             }
             const int target = cyclicIndex(qint64(start) + step, int(songs.size()));
-            selectDirectory(target, "detail");
-            return playDirectoryIndex(target);
+            selectDirectory(target, action == TrackAction::Preview ? "archive" : "detail");
+            if (action == TrackAction::Play) {
+                return playDirectoryIndex(target);
+            }
+            if (action == TrackAction::Details && host->preference("detail-autoplay") == "on") {
+                playDirectoryIndex(target, false);
+            }
+            return true;
         }
     }
-    if (showingPlaying && player.queue.size() > 1) {
+    if (showingPlaying && player.queue.size() > 1 && action == TrackAction::Play) {
         player.next(step);
         return true;
     }
@@ -706,7 +719,7 @@ bool MusicLibrary::archiveMoveTrack(int step, bool play) {
 }
 
 bool MusicLibrary::archiveCommitTrackTarget(qint64 index, bool play) {
-    return selectArchiveTrack(index, play, true);
+    return selectArchiveTrack(index, play ? TrackAction::Play : TrackAction::Preview, true);
 }
 
 bool MusicLibrary::archiveTrackHasMore() const {
@@ -717,10 +730,10 @@ bool MusicLibrary::archiveTrackHasMore() const {
 }
 
 bool MusicLibrary::archiveSelectTrack(int index, bool play) {
-    return selectArchiveTrack(index, play, false);
+    return selectArchiveTrack(index, play ? TrackAction::Play : TrackAction::Preview, false);
 }
 
-bool MusicLibrary::selectArchiveTrack(qint64 index, bool play, bool cyclic) {
+bool MusicLibrary::selectArchiveTrack(qint64 index, TrackAction action, bool cyclic) {
     if (!desktopArchiveViewing() || !directory || (!cyclic && index < 0)) {
         return false;
     }
@@ -732,7 +745,7 @@ bool MusicLibrary::selectArchiveTrack(qint64 index, bool play, bool cyclic) {
     const auto count = int(songs.size());
     m_archivePendingTrack.reset();
     if (index >= count && archiveTrackHasMore()) {
-        m_archivePendingTrack = ArchiveTrackRequest{m_archiveKey, index, play, -1, false, cyclic};
+        m_archivePendingTrack = ArchiveTrackRequest{m_archiveKey, index, action, -1, false, cyclic};
         if (!it->loaded && !it->loading) {
             loadArchiveColumn(m_archiveKey);
         }
@@ -754,7 +767,16 @@ bool MusicLibrary::selectArchiveTrack(qint64 index, bool play, bool cyclic) {
     if (current["kind"] != "song" || PlaybackQueue::identity(current) != PlaybackQueue::identity(item)) {
         choose(item, false, frame["mode"] == "detail");
     }
-    if (play) {
+    if (action == TrackAction::Details && !archiveOverviewActive) {
+        frame["mode"] = "detail";
+        emit modeRequested("detail");
+        if (!wantsSongDetails) {
+            loadSongWiki();
+        }
+        if (host->preference("detail-autoplay") == "on") {
+            playDirectoryIndex(target, false);
+        }
+    } else if (action == TrackAction::Play) {
         playDirectoryIndex(target);
     }
     changed();
@@ -778,11 +800,11 @@ void MusicLibrary::advanceArchiveTrackPage() {
     const bool more = lane > 0 ? hasMore[lane] : directory->cursor < directory->ids.size();
     if (pending.index < count || !more) {
         const auto index = pending.index;
-        const bool play = pending.play;
+        const auto action = pending.action;
         const bool playAll = pending.playAll;
         const bool cyclic = pending.cyclic;
         m_archivePendingTrack.reset();
-        if (count > 0 && selectArchiveTrack(index, play && !playAll, cyclic) && playAll) {
+        if (count > 0 && selectArchiveTrack(index, action, cyclic) && playAll) {
             playDirectory();
         }
         return;

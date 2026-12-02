@@ -1371,7 +1371,7 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
 #else
     row(2, "前后跳 8 首", {"PgUp", "PgDn"});
 #endif
-    row(3, "点击唱片切歌", {});
+    row(3, "点选唱片", {});
     row(4, "长按切换专辑", {}, true);
     if (canReturnToPlaying) {
         row(5, returnLabel, {"Esc"});

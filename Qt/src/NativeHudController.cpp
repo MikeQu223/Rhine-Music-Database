@@ -103,6 +103,26 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         PlatformFeatures::textScaleAvailable()
             ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
             : 1.;
+    const auto updateArchiveAction = [this](const QString &key, const QString &value) {
+        if (key == "archive-disc-action" || key == "archive-track-key-action") {
+            auto &target = key == "archive-disc-action" ? m_discClickAction : m_trackKeyAction;
+            const auto *descriptor = SettingsSchema::find(key);
+            if (descriptor) {
+                const auto mode = SettingsSchema::normalize(*descriptor, settingsContext(), value);
+                target = mode == "details" ? MusicLibrary::TrackAction::Details
+                       : mode == "play"    ? MusicLibrary::TrackAction::Play
+                                           : MusicLibrary::TrackAction::Preview;
+            }
+        } else if (key == "archive-column-key-action") {
+            m_columnKeyPlays = value == "play";
+        }
+    };
+    if constexpr (PlatformFeatures::DesktopWindowControls) {
+        for (const auto *key : {"archive-disc-action", "archive-track-key-action", "archive-column-key-action"}) {
+            updateArchiveAction(key, host->preference(key));
+        }
+        connect(host, &Host::preferenceChanged, this, updateArchiveAction);
+    }
     connect(host, &Host::preferenceChanged, this,
             [this, textScaleSetting](const QString &key, const QString &value) {
                 if (key == "play-button-style") {
@@ -117,6 +137,9 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
+    if (PlatformFeatures::DesktopWindowControls && host->preference("archive-track-key-action").isEmpty()) {
+        host->setPreference("archive-track-key-action", skipDetailOnSwitch ? "play" : "preview");
+    }
     bool hasMaskStrength = false;
     const auto savedMaskStrength = host->preference("archive-mask-strength").toInt(&hasMaskStrength);
     if (hasMaskStrength) {
@@ -1226,7 +1249,7 @@ void NativeHud::action(QString value) {
         bool ok = false;
         const auto index = value.mid(14).toInt(&ok);
         if (ok) {
-            m_music->archiveSelectTrack(index, true);
+            clickArchiveDisc(index);
         }
         return;
     }
@@ -2017,21 +2040,35 @@ void NativeHud::key(QString value, bool command) {
     if (!modal.isEmpty()) {
         return;
     }
-    if (!command && frame["mode"] == "detail" && m_music->desktopArchiveEnabled()) {
+    const bool detail = frame["mode"] == "detail";
+    if (!command && m_music->desktopArchiveEnabled() &&
+        (detail || (frame["mode"] == "archive" && m_music->desktopArchiveViewing()))) {
         if (value == "ArrowUp" || value == "ArrowDown") {
-            if (m_music->archiveMoveDetailTrack(value == "ArrowUp" ? -1 : 1)) {
+            const auto action = m_trackKeyAction;
+            const int step = value == "ArrowUp" ? -1 : 1;
+            if (action != MusicLibrary::TrackAction::Play) {
+                lyricsMode = false;
+                m_music->followPlaybackForLyrics = false;
+                suspendLyricsControls();
+                commentsMode = false;
+            }
+            if (detail) {
+                m_music->archiveMoveDetailTrack(step, action);
                 m_lyricsBrowse.reset();
                 commentsMode = false;
+            } else {
+                m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
             }
             return;
         }
         if (value == "ArrowLeft" || value == "ArrowRight") {
             lyricsMode = false;
+            m_music->followPlaybackForLyrics = false;
             suspendLyricsControls();
             commentsMode = false;
             playlistSearchActive = false;
             detailQuery.clear();
-            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, true);
+            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, detail, m_columnKeyPlays);
             return;
         }
     }
@@ -2067,6 +2104,10 @@ void NativeHud::key(QString value, bool command) {
 bool NativeHud::supportsTrackList() const {
     return modal.isEmpty() && frame["mode"] == "archive" && !frame["viewer"].toBool() && !lyricsMode &&
            m_music->current.value("kind") == "song";
+}
+
+void NativeHud::clickArchiveDisc(int index) {
+    m_music->selectArchiveTrack(index, m_discClickAction, false);
 }
 
 bool NativeHud::enterPlaysSelection() const {

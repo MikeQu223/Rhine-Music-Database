@@ -65,15 +65,17 @@ class MusicLibrary : public QObject {
     bool archiveSelectionIsPlaybackSource() const;
     bool archiveCanReturnToPlaybackSource() const;
     bool archiveReturnToPlaybackSource();
-    bool archiveMoveDetailTrack(int step);
+    enum class TrackAction { Preview, Play, Details };
+    bool archiveMoveDetailTrack(int step, TrackAction action);
     int archiveTrackIndex() const;
     void prefetchArchiveOverview(std::optional<int> position);
-    bool archiveMoveColumn(int step, bool fromDetail = false);
+    bool archiveMoveColumn(int step, bool fromDetail = false, bool play = false);
     bool archiveSelectColumnAtPosition(int position);
     bool archiveMoveTrack(int step, bool play);
     bool archiveCommitTrackTarget(qint64 index, bool play);
     bool archiveTrackHasMore() const;
     bool archiveSelectTrack(int index, bool play);
+    bool selectArchiveTrack(qint64 index, TrackAction action, bool cyclic);
     bool archiveHasReturn() const;
     bool archiveBack();
     bool openArchiveCollection(QJsonObject item, bool play = false, bool fromDiscovery = false);
@@ -331,7 +333,7 @@ class MusicLibrary : public QObject {
     struct ArchiveTrackRequest {
         QString key;
         qint64 index = 0;
-        bool play = false;
+        TrackAction action = TrackAction::Preview;
         int attemptedCursor = -1;
         bool playAll = false;
         bool cyclic = false;
@@ -353,7 +355,6 @@ class MusicLibrary : public QObject {
     void finishArchiveLoad(const QString &key, quint64 request, MusicReply reply);
     void loadRestoredArchiveDetails();
     void advanceArchiveTrackPage();
-    bool selectArchiveTrack(qint64 index, bool play, bool cyclic);
     StorageCoordinator m_storage;
     void searchInternal(QString text, QString kind, bool more);
     void setSearchStatus(QString message);
