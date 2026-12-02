@@ -275,14 +275,12 @@ void output(Painter &paint, const State &state, double x, double y, double right
         paint.label(QString::number(volume) + "%", volumeX + 108, y + 53, 11, 42 + 30 * (scale - 1),
                     "regular", true);
     }
-    if (state.showQueue) {
-        const auto queueX = right - 65;
-        paint.fill({queueX, y + 28, 19, 1.5}, paint.ink);
-        paint.fill({queueX, y + 34, 19, 1.5}, paint.ink);
-        paint.fill({queueX, y + 40, 13, 1.5}, paint.ink);
-        paint.label("队列", queueX - 3, y + 57, 11, 50);
-        paint.hit({queueX - 14, y + 16, 54, 65}, "player:open", "播放队列");
-    }
+    const auto queueX = right - 65;
+    paint.fill({queueX, y + 28, 19, 1.5}, paint.ink);
+    paint.fill({queueX, y + 34, 19, 1.5}, paint.ink);
+    paint.fill({queueX, y + 40, 13, 1.5}, paint.ink);
+    paint.label("队列", queueX - 3, y + 57, 11, 50);
+    paint.hit({queueX - 14, y + 16, 54, 65}, "player:open", "播放队列");
 }
 }
 

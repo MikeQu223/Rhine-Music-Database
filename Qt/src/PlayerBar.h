@@ -31,7 +31,6 @@ struct State {
     bool likeKnown = false;
     bool canLike = false;
     bool musicVideo = false;
-    bool showQueue = true;
 };
 
 enum class Surface { Embedded, Floating };

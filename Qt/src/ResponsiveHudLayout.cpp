@@ -352,7 +352,7 @@ void ResponsiveHudLayout::player(ResponsiveHudCanvas &c, bool immersive, const Q
         const QStringList icons{m_player.liked ? "heart-filled" : "heart", "prev", {}, "next", "queue"};
         const QStringList routes{"music:like-current", "player:prev", "player:toggle", "player:next",
                                  "player:open"};
-        const int controlCount = m_player.showQueue ? 5 : 4;
+        const int controlCount = routes.size();
         for (int index = 0; index < controlCount; ++index) {
             const double x = 26 + index * (292. / (controlCount - 1));
             if (index == 2) {

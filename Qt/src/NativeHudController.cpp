@@ -184,9 +184,6 @@ void NativeHud::playStartupSound() {
 }
 
 void NativeHud::openModal(QString kind, bool returning) {
-    if (m_music->desktopArchiveEnabled() && (kind == "player" || kind == "queue")) {
-        return;
-    }
     if (modal == "plugin-install" && kind != modal && !pluginInstall.isEmpty()) {
         pluginInstall = {};
         m_host->cancelPluginInstall();

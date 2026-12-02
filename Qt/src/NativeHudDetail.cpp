@@ -175,19 +175,16 @@ void NativeHud::detail(double width, double opacity) {
         }
         card.primaryActions[2] = {addLabel, "music:add-to-playlist"};
     }
-    const bool showQueue = !music.desktopArchiveEnabled();
     const bool hasPlaybackFeedback = m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
     card.secondaryActions = {{}, {}, {}};
-    if (showQueue) {
-        const auto label = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
-                                               : QStringLiteral("＋ 加入队列");
-        card.secondaryActions[0] = {label, "music:enqueue"};
-    }
+    const auto enqueueLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
+                                                : QStringLiteral("＋ 加入队列");
+    card.secondaryActions[0] = {enqueueLabel, "music:enqueue"};
     const auto nextLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("play-next", "▷ 下一首播放")
                                                : QStringLiteral("▷ 下一首播放");
-    card.secondaryActions[showQueue ? 1 : 0] = {nextLabel, "music:play-next"};
+    card.secondaryActions[1] = {nextLabel, "music:play-next"};
     if (!item["artists"].toArray().isEmpty()) {
-        card.secondaryActions[showQueue ? 2 : 1] = {"↗ 歌手作品", "music:artist:0"};
+        card.secondaryActions[2] = {"↗ 歌手作品", "music:artist:0"};
     }
     if (!m_responsive.compact()) {
         for (auto &action : card.primaryActions) {

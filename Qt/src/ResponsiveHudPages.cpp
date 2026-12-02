@@ -466,7 +466,7 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, Glyphs &glyphs, const Q
         auto divider = c.ink;
         divider[3] = .25;
         c.fill({20, utilityTop - 10, 353, .6}, divider);
-        const double columnWidth = 353. / (m_player.showQueue ? 5. : 4.);
+        constexpr double columnWidth = 353. / 5.;
         const auto utility = [&](int index, const QString &title, const QString &accessibilityLabel,
                                  const QString &route, bool available, const QJsonArray &color) {
             const double x = 20. + index * columnWidth;
@@ -492,10 +492,8 @@ double ResponsiveHudLayout::song(ResponsiveHudCanvas &c, Glyphs &glyphs, const Q
             modeLabel = "单曲循环";
         }
         utility(2, modeTitle, modeLabel, "player:mode", true, m_player.mode == "off" ? utilityInk : c.amber);
-        if (m_player.showQueue) {
-            utility(3, "队列", "播放队列", "player:open", true, utilityInk);
-        }
-        utility(m_player.showQueue ? 4 : 3, "更多", "更多操作", "mobile:song-options", true, utilityInk);
+        utility(3, "队列", "播放队列", "player:open", true, utilityInk);
+        utility(4, "更多", "更多操作", "mobile:song-options", true, utilityInk);
         c.restore();
     }
     return resultBottom;
@@ -519,7 +517,6 @@ double ResponsiveHudLayout::collection(ResponsiveHudCanvas &c) {
         c.button({20, y, 172, 44}, m.playAll.label, m.playAll.action, true);
     }
     double secondaryX = showPlayAll ? 201. : 20.;
-    bool hasActionRow = showPlayAll;
     if (!m.returnToPlayback.action.isEmpty()) {
         c.button({secondaryX, y, 172, 44}, m.returnToPlayback.label, m.returnToPlayback.action);
         if (showPlayAll) {
@@ -528,18 +525,13 @@ double ResponsiveHudLayout::collection(ResponsiveHudCanvas &c) {
         } else {
             secondaryX = 201.;
         }
-        hasActionRow = true;
     }
     if (!m.subscribe.action.isEmpty()) {
         c.button({secondaryX, y, 172, 44}, m.subscribe.label, m.subscribe.action, false, m.subscribe.selected);
-        hasActionRow = true;
-    } else if (m_player.showQueue) {
+    } else {
         c.button({secondaryX, y, 172, 44}, "查看队列", "player:open");
-        hasActionRow = true;
     }
-    if (hasActionRow) {
-        y += 61;
-    }
+    y += 61;
     c.fill({20, y, 353, .6}, c.line);
     y += 13;
     for (const auto &fact : m.facts) {
@@ -1397,9 +1389,7 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
         c.text("喜欢的歌曲", 32, y + 108, 24, 329, "demibold");
         y += 167;
         c.button({20, y, 172, 44}, "▶ 播放全部", "mobile:play-liked", true);
-        if (m_player.showQueue) {
-            c.button({201, y, 172, 44}, "查看队列", "player:open");
-        }
+        c.button({201, y, 172, 44}, "查看队列", "player:open");
         y += 63;
         for (int index = 0; index < entries.size(); ++index) {
             auto entry = entries[index].toObject();

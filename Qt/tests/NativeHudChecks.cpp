@@ -2033,15 +2033,22 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     }
     music.player.state["playing"] = true;
     NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
     const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
     hud.draw(frame, 1920, 10.);
     if (getHit(hud.hits, "music:directory-info")["label"] != "查看歌单详情" ||
         hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
-        hasAction(hud.hits, "player:open")) {
-        qCritical() << "Playing collection exposed repeated Play All, Return to Playing or the playback queue";
+        !hasAction(hud.hits, "player:open")) {
+        qCritical() << "Unexpected archive actions or missing queue button in the player bar";
         return false;
     }
-    hud.action("player:open");
+    hud.action(getHit(hud.hits, "player:open")["action"].toString());
+    hud.draw(frame, 1920, 10.1);
+    if (hud.modal != "player" || !hasAction(hud.hits, "player:queue:0") || !music.archiveSelectionIsPlaybackSource()) {
+        return false;
+    }
+    hud.key("Escape", false);
+    hud.draw(frame, 1920, 10.2);
     if (!hud.modal.isEmpty() ||
         !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
         return false;
@@ -2062,7 +2069,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
             }
         }
         if (!hasAction(hud.hits, play) || !hasAction(hud.hits, returnToPlaying) ||
-            hasAction(hud.hits, "player:open") || hasAction(hud.hits, "music:parent") ||
+            hasAction(hud.hits, "music:parent") ||
             hasAction(hud.hits, "back")) {
             qCritical() << "Browsing another desktop collection lost Play All or Return to Playing" << width;
             return false;
@@ -2075,6 +2082,28 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     if (!hasAction(hud.hits, returnToPlaying)) {
         return false;
     }
+    const auto collection = music.directory;
+    const auto size = music.player.queue.size();
+    hud.action(getHit(hud.hits, "music:enqueue")["action"].toString());
+    hud.draw(detailFrame, 1920, 11.6);
+    const auto newRow = "player:queue:" + QString::number(size);
+    if (music.player.queue.size() != size + 1 || music.player.queue.at(size)["id"] != browsing["id"] ||
+        !getHit(hud.hits, "music:enqueue")["label"].toString().contains("已加入队列")) {
+        return false;
+    }
+    hud.action("player:open");
+    hud.draw(detailFrame, 1920, 11.7);
+    if (!hasAction(hud.hits, newRow) || music.directory != collection ||
+        music.player.current["id"] != playing["id"] || playbackStarts != 0) {
+        return false;
+    }
+    hud.action(getHit(hud.hits, "player:remove:" + QString::number(size))["action"].toString());
+    hud.draw(detailFrame, 1920, 11.75);
+    if (music.player.queue.size() != size || hasAction(hud.hits, newRow) || music.directory != collection) {
+        return false;
+    }
+    hud.key("Escape", false);
+    hud.draw(detailFrame, 1920, 11.8);
     hud.action(returnToPlaying);
     hud.draw(frame, 1920, 12.);
     if (playbackStarts != 0 || music.current["id"] != playing["id"] ||
