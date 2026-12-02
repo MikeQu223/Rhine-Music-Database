@@ -1089,6 +1089,34 @@ bool checkPlayerBar(Glyphs &glyphs) {
     return true;
 }
 
+bool checkDetailIdReveal(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = song(0);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject detail{{"mode", "detail"}, {"detail", 1}};
+    const auto labelAt = [&](double time) -> QString {
+        hud.draw(detail, 1920, time);
+        for (const auto &value : hud.commands) {
+            const auto cmd = value.toArray();
+            if (cmd[0] == "text" && cmd[2] == 60 && cmd[3] == 845) {
+                return cmd[1].toString();
+            }
+        }
+        return {};
+    };
+    music.current["id"] = "0xabcdef012345";
+    const auto first = labelAt(10.);
+    const auto partial = labelAt(10.15);
+    if (first.size() != 10 || first == partial || !partial.startsWith("0X") ||
+        partial == "0XABCDEF01" || labelAt(12.) != "0XABCDEF01" || hud.animating(12.)) {
+        return false;
+    }
+    hud.reduced = true;
+    music.current["id"] = QStringLiteral("abcde0123🎵-song");
+    return labelAt(13.) == QStringLiteral("abcde0123🎵") &&
+           music.current["id"] == QStringLiteral("abcde0123🎵-song");
+}
+
 bool checkTitleMarquees(Host &host, Glyphs &glyphs, const QJsonObject &content) {
     const auto longTitle = QStringLiteral("很长的唱片标题 ").repeated(12);
     PlayerBar::State state;
@@ -4800,6 +4828,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("reverse collection sorting", checkReverseCollectionSort(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
+    ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));

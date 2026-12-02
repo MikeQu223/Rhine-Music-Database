@@ -2139,7 +2139,8 @@ bool NativeHud::animating(double time) const {
     const bool adaptiveColors = m_lyricsColorStart >= 0 && time - m_lyricsColorStart < .34;
     // 播放键变形期间保持出帧，否则引擎休眠会让图标停在半变形状态。
     const bool playMorphing = m_playMorphStart >= 0 && time - m_playMorphStart < PlayMorphDuration;
-    if (marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
+    const bool revealingId = m_detailIdDrawn && time < m_detailIdStart + DetailIdStep * m_detailIdCharacters.size();
+    if (revealingId || marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
         !m_lyricsControlsMotion.finished() || lyrics || adaptiveColors || trackList || playMorphing ||
         closing || time - m_resultStart < 0.5) {
         return true;

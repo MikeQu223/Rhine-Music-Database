@@ -253,6 +253,11 @@ class NativeHud : public QObject {
     double playMorph(double time) const;
     /// 进入 detail 的真实墙钟时刻（QDateTime 毫秒）。HUD 淡入不能只依赖
     /// frame["detail"]：那个值来自 m_animationTime 伪时钟，引擎休眠时会永久停住。
+    QString m_detailIdRaw;
+    QStringList m_detailIdCharacters;
+    double m_detailIdStart = 0;
+    static constexpr double DetailIdStep = .07;
+    bool m_detailIdDrawn = false;
     qint64 m_detailEnterWallMs = -1;
     UiMotion::SurfaceMotion motion;
     UiMotion::SurfaceMotion m_playerModeMotion;
@@ -470,6 +475,7 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveShortcutGuide(bool canReturnToPlaying);
+    QString detailIdLabel(const QString &raw);
     void archiveTabButton(double width);
     void archiveOverviewHeader(double width);
     void archiveGestureHint(double width);

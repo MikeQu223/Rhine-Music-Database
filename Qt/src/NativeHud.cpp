@@ -667,6 +667,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
     } else if (!inDetail) {
         m_detailEnterWallMs = -1;
     }
+    if (!m_detailIdDrawn) {
+        m_detailIdRaw.clear();
+    }
+    m_detailIdDrawn = false;
     commands = {};
     hits = {};
     m_archiveMarqueeActive = m_playerAlbumMarqueeActive = false;
