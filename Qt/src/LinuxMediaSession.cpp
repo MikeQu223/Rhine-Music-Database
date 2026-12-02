@@ -1,4 +1,6 @@
 #include "LinuxMediaSession.h"
+
+#include <cmath>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDBusConnection>
@@ -71,16 +73,10 @@ void MprisRootAdaptor::Raise() {
 void MprisRootAdaptor::Quit() {
 }
 
-MprisPlayerAdaptor::MprisPlayerAdaptor(LinuxMediaSession *session) : QDBusAbstractAdaptor(session) {
-    m_ticker.setInterval(1000);
-    connect(&m_ticker, &QTimer::timeout, this, [this] { publishPosition(); });
-}
+MprisPlayerAdaptor::MprisPlayerAdaptor(LinuxMediaSession *session) : QDBusAbstractAdaptor(session) {}
 
 void MprisPlayerAdaptor::setRegistered(bool registered) {
     m_registered = registered;
-    if (!m_registered) {
-        m_ticker.stop();
-    }
 }
 
 void MprisPlayerAdaptor::setCommands(std::function<void(QString, double)> commands) {
@@ -172,9 +168,18 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
     }
     // 能力值会随“有没有曲目”变化；客户端（面板、DMS 一类）通常只在 PropertiesChanged 时
     // 重读并解锁按钮，所以状态翻转时必须一并公告，否则按钮会一直保持初始化时的禁用态。
-    const bool wasControllable = controllable();
+    const bool wasCanControl = canControl();
+    const bool wasCanPlay = canPlay();
+    const bool wasCanPause = canPause();
+    const bool wasCanNext = canGoNext();
+    const bool wasCanPrev = canGoPrevious();
     m_hasTrack = hasTrack;
-    if (wasControllable != controllable()) {
+    // 队列边界由播放核心随快照上报：顺序播放到队尾时 Next 不该再被认为是可用的。
+    m_canNext = hasTrack && state.value("canNext").toBool();
+    m_canPrev = hasTrack && state.value("canPrev").toBool();
+    if (wasCanControl != canControl() || wasCanPlay != canPlay() ||
+        wasCanPause != canPause() || wasCanNext != canGoNext() ||
+        wasCanPrev != canGoPrevious()) {
         announce({{QStringLiteral("CanControl"), canControl()},
                   {QStringLiteral("CanPlay"), canPlay()},
                   {QStringLiteral("CanPause"), canPause()},
@@ -197,15 +202,8 @@ void MprisPlayerAdaptor::update(const QString &title, const QString &artist, con
         m_canSeek = seekable;
         announce({{QStringLiteral("CanSeek"), m_canSeek}});
     }
-    if (playing && m_registered) {
-        if (!m_ticker.isActive()) {
-            m_ticker.start();
-        }
-    } else {
-        m_ticker.stop();
-        // 暂停或停止时没有 ticker，位置变化（例如拖动后暂停）必须在这里补发。
-        announce({{QStringLiteral("Position"), position()}});
-    }
+    // Position 不在 PropertiesChanged 里周期广播：规范把它当作可轮询属性，位置跳变已由 Seeked
+    // 通知，状态切换时客户端会主动重读快照。
     const auto rawVolume = state.value("volume");
     const double volume = qBound(0.0, rawVolume.isValid() ? rawVolume.toDouble() : 1.0, 1.0);
     if (qAbs(volume - m_volume) > 0.001) {
@@ -240,8 +238,7 @@ void MprisPlayerAdaptor::setLoopStatus(const QString &status) {
 
 void MprisPlayerAdaptor::setRate(double rate) {
     Q_UNUSED(rate)
-    // 没有变速能力：Rate 必须保持 1.0；回告当前值，让客户端知道请求没有被采纳。
-    announce({{QStringLiteral("Rate"), 1.0}});
+    // 没有变速能力：规范要求 Rate 恒为 1.0，写入请求直接忽略，不回发属性变更。
 }
 
 void MprisPlayerAdaptor::setShuffle(bool shuffle) {
@@ -253,7 +250,9 @@ void MprisPlayerAdaptor::setShuffle(bool shuffle) {
     const auto mode = shuffle ? QStringLiteral("shuffle") : QStringLiteral("all");
     m_pendingMode = mode;
     m_pendingSince.restart();
-    m_loopStatus = QStringLiteral("None");
+    // 关闭随机回到顺序播放（mode=all），LoopStatus 必须同步公布为 Playlist，
+    // 否则面板先看到 None、下一拍快照才变成 Playlist，会闪一下。
+    m_loopStatus = shuffle ? QStringLiteral("None") : QStringLiteral("Playlist");
     announce({{QStringLiteral("Shuffle"), m_shuffle},
               {QStringLiteral("LoopStatus"), m_loopStatus}});
     m_commands(QStringLiteral("mode:") + mode, 0.0);
@@ -263,7 +262,11 @@ void MprisPlayerAdaptor::setVolume(double volume) {
     if (!m_commands) {
         return;
     }
-    // Volume 的有效范围是 0..1，负值按 0 处理，超过 1 的请求夹到 1。
+    // Volume 的有效范围是 0..1，负值按 0 处理，超过 1 的请求夹到 1；NaN/Inf 直接忽略，
+    // 因为 qBound 遇到 NaN 会原样返回，会先被广播出去。
+    if (!std::isfinite(volume)) {
+        return;
+    }
     const double next = qBound(0.0, volume, 1.0);
     if (qAbs(next - m_volume) < 0.001) {
         return;
@@ -301,10 +304,8 @@ void MprisPlayerAdaptor::Stop() {
     m_stopped = true;
     m_commands(QStringLiteral("pause"), 0.0);
     seekTo(0.0);
-    m_ticker.stop();
     m_status = QStringLiteral("Stopped");
-    announce({{QStringLiteral("PlaybackStatus"), m_status},
-              {QStringLiteral("Position"), position()}});
+    announce({{QStringLiteral("PlaybackStatus"), m_status}});
 }
 
 void MprisPlayerAdaptor::Play() {
@@ -316,7 +317,8 @@ void MprisPlayerAdaptor::Seek(qlonglong offset) {
     if (!m_commands || !m_canSeek) {
         return;
     }
-    // Seek 是相对当前 Position 的偏移（微秒）：回退越过开头就停在 0；越过结尾等同 Next。
+    // Seek 是相对当前 Position 的偏移（微秒）：回退越过开头就停在 0；越过结尾等同 Next，
+    // 这是产品选择（规范没有定义越界行为），改成忽略或夹取前先确认播放核心的预期。
     const qlonglong target = position() + offset;
     if (target < 0) {
         seekTo(0.0);
@@ -376,20 +378,14 @@ void MprisPlayerAdaptor::announce(const QVariantMap &changed) {
     QDBusConnection::sessionBus().send(signal);
 }
 
-void MprisPlayerAdaptor::publishPosition() {
-    if (!m_registered || !m_playing || m_status != QLatin1String("Playing")) {
-        return;
-    }
-    announce({{QStringLiteral("Position"), position()}});
-}
-
 LinuxMediaSession *LinuxMediaSession::instance() {
     static auto *session = new LinuxMediaSession();
     return session;
 }
 
 LinuxMediaSession::LinuxMediaSession() : QObject(nullptr) {
-    m_root = new MprisRootAdaptor(this);
+    // 根接口只提供身份信息，生命周期跟本对象走，不需要单独保存指针。
+    new MprisRootAdaptor(this);
     m_player = new MprisPlayerAdaptor(this);
     if (auto *application = QCoreApplication::instance()) {
         connect(application, &QCoreApplication::aboutToQuit, this, &LinuxMediaSession::release);

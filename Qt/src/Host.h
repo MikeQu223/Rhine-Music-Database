@@ -89,8 +89,8 @@ class Host : public QObject {
     bool isStreamingAudioCacheActive() const;
     Q_INVOKABLE void mediaControl(QString action, double value = 0);
     Q_INVOKABLE QVariantMap mediaState() const;
-    /** 播放服务同步当前模式与曲目身份，供系统媒体控件展示循环/随机与稳定的 trackid。 */
-    void setMediaContext(QString mode, QString trackId);
+    /** 播放服务同步当前模式、曲目身份与队列边界，供系统媒体控件展示循环/随机与能力状态。 */
+    void setMediaContext(QString mode, QString trackId, bool canNext, bool canPrev);
     bool isMusicPlaybackRequested() const;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void setAppleTransitionPreparation(AppleTransitionPreparation preparation);
@@ -215,6 +215,7 @@ class Host : public QObject {
     QString mediaTitle, mediaArtist, mediaAlbum;
     /** 系统媒体控件需要的播放模式与队列身份；只随媒体快照上报，不进入界面状态。 */
     QString mediaPlaybackMode = QStringLiteral("all"), mediaPlaybackTrackId;
+    bool mediaPlaybackCanNext = false, mediaPlaybackCanPrev = false;
     /** 系统媒体控件的封面：URL 是 QML 上报的原始地址，Path 是下载到私有缓存的落盘结果。 */
     QString mediaCoverUrl, mediaCoverPath;
     void refreshMediaCover();

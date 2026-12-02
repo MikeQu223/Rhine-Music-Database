@@ -365,8 +365,23 @@ void PlaybackService::read(QLocalSocket *socket) {
 
 void PlaybackService::pushMediaContext() {
     const auto track = m_player.queue.current();
-    m_host.setMediaContext(m_player.mode,
-                           track.isEmpty() ? QString() : PlaybackQueue::identity(track));
+    const auto mode = m_player.mode;
+    const int count = m_player.queue.size();
+    const int index = m_player.queue.index();
+    // CanGoNext/CanGoPrevious 的定义是“调用后当前曲目真的会变”，所以顺序播放在队尾/队首为 false；
+    // 单曲循环与列表循环都会绕回两端，至少两首才可能换曲。
+    bool canNext = false;
+    bool canPrev = false;
+    if (count > 1 && index >= 0) {
+        if (mode == QLatin1String("off")) {
+            canNext = index + 1 < count;
+            canPrev = index > 0;
+        } else {
+            canNext = canPrev = true;
+        }
+    }
+    m_host.setMediaContext(mode, track.isEmpty() ? QString() : PlaybackQueue::identity(track), canNext,
+                           canPrev);
 }
 
 /** 每个客户端只收到变化字段；无人连接时不组装队列、歌词或诊断快照。 */

@@ -2080,14 +2080,18 @@ QVariantMap Host::mediaState() const {
         auto report = state;
         report.insert(QStringLiteral("mode"), mediaPlaybackMode);
         report.insert(QStringLiteral("trackId"), mediaPlaybackTrackId);
+        report.insert(QStringLiteral("canNext"), mediaPlaybackCanNext);
+        report.insert(QStringLiteral("canPrev"), mediaPlaybackCanPrev);
         platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, report, mediaCoverPath);
     }
     return state;
 }
 
-void Host::setMediaContext(QString mode, QString trackId) {
+void Host::setMediaContext(QString mode, QString trackId, bool canNext, bool canPrev) {
     mediaPlaybackMode = std::move(mode);
     mediaPlaybackTrackId = std::move(trackId);
+    mediaPlaybackCanNext = canNext;
+    mediaPlaybackCanPrev = canPrev;
 }
 void Host::copy(QString text) {
     QGuiApplication::clipboard()->setText(text);

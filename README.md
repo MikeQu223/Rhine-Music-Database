@@ -142,6 +142,7 @@ Linux 和 Windows 默认使用 FFmpeg 音频后端。Windows 设置 `QT_MEDIA_BA
 - [x] 亮色、暗色、跟随系统与减少动效
 - [x] 音质选择、试听提示与可选替代音源
 - [x] macOS 系统媒体按钮
+- [x] Linux 系统媒体控制（MPRIS，需桌面环境提供 MPRIS 客户端）
 - [x] macOS Apple Silicon、Linux x86_64 与 Windows x64 构建和打包
 - [x] 歌曲关联 MV 自动播放（桌面端）
 

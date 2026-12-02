@@ -5,7 +5,6 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QStringList>
-#include <QTimer>
 #include <QVariantMap>
 #include <functional>
 #include <optional>
@@ -43,7 +42,7 @@ class MprisRootAdaptor : public QDBusAbstractAdaptor {
     QStringList supportedUriSchemes() const;
     QStringList supportedMimeTypes() const;
 
-  public Q_SLOTS:
+  public slots:
     void Raise();
     void Quit();
 };
@@ -51,6 +50,10 @@ class MprisRootAdaptor : public QDBusAbstractAdaptor {
 /**
  * MPRIS 播放器接口。属性值来自 Host 每秒推送一次的快照，位置在本对象内按经过时间插值；
  * 动作经 platformMediaCommands 注册的回调回到播放核心，和 macOS/Windows 的系统媒体控件共用一条通路。
+ *
+ * 注意：本应用的循环（off/all/one）与随机（shuffle）是互斥的单选模式，不是 MPRIS 里两个
+ * 独立属性；因此写 LoopStatus 会关闭 Shuffle，写 Shuffle 会把 LoopStatus 重置为 None，
+ * 与界面上的模式切换保持一致。
  */
 class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     Q_OBJECT
@@ -109,12 +112,12 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     double maximumRate() const {
         return 1.0;
     }
-    /** 队列两端由播放核心决定，这里只按“有曲目且回调可用”粗略公布；规范允许近似。 */
+    /** 队列边界由播放核心按当前索引与循环模式上报，队列只剩一首或顺序播放到头时为 false。 */
     bool canGoNext() const {
-        return controllable();
+        return controllable() && m_canNext;
     }
     bool canGoPrevious() const {
-        return controllable();
+        return controllable() && m_canPrev;
     }
     bool canPlay() const {
         return controllable();
@@ -129,7 +132,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
         return m_commands != nullptr;
     }
 
-  public Q_SLOTS:
+  public slots:
     void Next();
     void Previous();
     void Pause();
@@ -140,7 +143,7 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     void SetPosition(const QDBusObjectPath &track, qlonglong position);
     void OpenUri(const QString &uri);
 
-  Q_SIGNALS:
+  signals:
     void Seeked(qlonglong position);
 
   private:
@@ -156,6 +159,8 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     bool m_hasTrack = false;
     bool m_playing = false;
     bool m_canSeek = false;
+    bool m_canNext = false;
+    bool m_canPrev = false;
     /** Stop 与 Pause 的区别是“播完后从开始播放”：本地记住停止态，等快照确认后再回到 Paused。 */
     bool m_stopped = false;
     QString m_loopStatus = QStringLiteral("None");
@@ -167,13 +172,11 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     double m_durationMs = 0;
     double m_volume = 1.0;
     QElapsedTimer m_anchor;
-    QTimer m_ticker;
 
     void command(const QString &action);
     /** 面板拖动进度条：先就地更新 Position 并广播 Seeked，再把绝对毫秒交给播放核心。 */
     void seekTo(double positionMs);
     void announce(const QVariantMap &changed);
-    void publishPosition();
 };
 
 /** 进程内唯一的 MPRIS 连接：负责注册总线名、导出两个接口，并在退出时释放。 */
@@ -195,7 +198,6 @@ class LinuxMediaSession : public QObject {
     bool ensureRegistered();
     void release();
 
-    MprisRootAdaptor *m_root = nullptr;
     MprisPlayerAdaptor *m_player = nullptr;
     QString m_service;
     bool m_registered = false;
