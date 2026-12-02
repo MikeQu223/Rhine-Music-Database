@@ -71,6 +71,12 @@ void NativeHud::modalDraw(double width) {
     auto &music = *m_music;
     save();
     alpha(motion.opacity);
+    if (desktopSettingsOpen()) {
+        hits = {};
+        desktopSettingsPanel();
+        restore();
+        return;
+    }
     if (modal == "lyrics-offset") {
         const auto bounds = modalBounds(width);
         const auto x = bounds.x() + 16;

@@ -507,7 +507,7 @@ QJsonObject NativeHud::sourceState() const {
         {"query", visibleQuery},
         {"closing", closing},
         {"modalOpacity", motion.opacity},
-        {"modalOffset", desktopSettingsOpen() ? 0. : motion.offset},
+        {"modalOffset", modalOffset()},
         {"dark", dark},
         {"interfaceScale", m_interfaceScale},
         {"textScale", textScale()},
@@ -518,8 +518,8 @@ QJsonObject NativeHud::sourceState() const {
         {"editingSettingY", editingSettingRect.y()},
         {"editingSettingWidth", editingSettingRect.width()},
         {"editingSettingHeight", editingSettingRect.height()},
-        {"settingsSearchRect", desktopSettingsOpen() && !closing ? rect(desktopSettingsSearchRect())
-                                                                 : QJsonValue(QJsonValue::Null)},
+        {"settingsSearchRect", desktopSettingsOpen() ? rect(desktopSettingsSearchRect())
+                                                     : QJsonValue(QJsonValue::Null)},
         {"settingsSearchText", m_settingsSearch},
         {"settingsSearchFocus", desktopSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
         {"archiveMaskStrength", archiveMaskStrength},
@@ -689,9 +689,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         closing = false;
         clearPlaylistSearchScope();
     }
-    if (desktopSettingsOpen()) {
+    // During desktop transitions draw the archive beneath the fading settings page.
+    if (desktopSettingsOpen() && (motion.finished() || m_responsive.compact())) {
         width = actualStageWidth;
-        desktopSettingsPanel();
+        modalDraw(width);
         if (!m_responsive.compact() && frame["mode"] != "boot") {
             playerBar(0, 984, width);
         }
@@ -1370,7 +1371,7 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
 #else
     row(2, "前后跳 8 首", {"PgUp", "PgDn"});
 #endif
-    row(3, "点击唱片切歌", {});
+    row(3, "点选唱片", {});
     row(4, "长按切换专辑", {}, true);
     if (canReturnToPlaying) {
         row(5, returnLabel, {"Esc"});

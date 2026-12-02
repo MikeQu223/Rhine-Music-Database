@@ -28,5 +28,7 @@ class NativeApplication : public QObject {
     QPointF m_down;
     HudSceneActions sceneActions(NativeScene *scene);
     void setSceneMode(QString mode);
+    void finishDesktopStartup();
+    QString m_startupDetailKey;
     void playViewerTransition(bool wasVisible);
 };

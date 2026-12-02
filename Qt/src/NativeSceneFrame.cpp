@@ -22,7 +22,7 @@ QJsonObject NativeScene::sample(double time, bool advance) {
     advance = advance && !m_captureOnly;
     m_clock = time;
     const auto elapsed = m_freeze.value_or(time - m_bootStart);
-    if (m_mode == "boot" && elapsed >= 35) {
+    if (bootFinishedAt(time)) {
         setMode(m_archiveEnabled ? "archive" : "detail");
     }
     std::optional<Cinema> cinema;

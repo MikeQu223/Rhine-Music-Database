@@ -151,7 +151,11 @@ bool checkSettingsSchema() {
 #ifdef Q_OS_MACOS
           "menu-bar-lyrics",
 #endif
-          "global-shortcuts-settings", "single-play-mode", "detail-autoplay",
+          "global-shortcuts-settings", "single-play-mode",
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+          "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+#endif
+          "detail-autoplay",
           "skip-detail-on-switch"}},
         {SettingsSchema::SectionId::Preferences, preferences},
         {SettingsSchema::SectionId::Rendering,
@@ -1806,10 +1810,49 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
         qCritical() << "Data arriving during startup interrupted the animation";
         return false;
     }
-    app.hud.draw(loading.sample(24.), 1920, 24.);
+    column["songs"] = QJsonArray{loadedSong};
+    column["position"] = 7;
+    loading.setArchiveColumns({column}, 7, 0);
+    app.step(33.23, 1920);
+    const auto before = app.music.frame["stats"].toObject()["modelPosition"].toArray();
+    app.step(33.25, 1920);
+    const auto after = app.music.frame["stats"].toObject()["modelPosition"].toArray();
+    if (loading.mode() != "detail" || app.music.current["id"] != loadedSong["id"] ||
+        !app.music.player.current.isEmpty() || app.music.frame["detail"].toDouble() < .99 ||
+        before.size() != 3 || after.size() != 3 ||
+        std::abs(before.at(0).toDouble() - after.at(0).toDouble()) > .1 ||
+        std::abs(before.at(2).toDouble() - after.at(2).toDouble()) > .1) {
+        qCritical() << "Startup did not hand off the extracted disc in place" << before << after;
+        return false;
+    }
+    app.hud.action("replay");
+    app.step(34., 1920);
     app.hud.key("Enter", false);
+    if (loading.mode() != "detail") {
+        qCritical() << "Skipping the intro did not open the selected song";
+        return false;
+    }
+    app.music.restoringAccount = true;
+    app.step(34.1, 1920);
+    app.music.accountExpired = true;
+    app.music.restoringAccount = false;
+    app.step(34.2, 1920, true);
+    if (loading.mode() != "archive" || app.music.frame["mode"] != "archive") {
+        qCritical() << "Late account expiration left the startup detail on screen";
+        return false;
+    }
+    app.hud.action("replay");
+    app.step(70., 1920);
     if (loading.mode() != "archive") {
-        qCritical() << "Enter did not open the archive from the startup animation";
+        qCritical() << "Expired startup session opened cached song details";
+        return false;
+    }
+    app.music.accountExpired = false;
+    app.music.current = {};
+    app.hud.action("replay");
+    app.step(106., 1920);
+    if (loading.mode() != "archive") {
+        qCritical() << "Startup opened a detail page without a song";
         return false;
     }
     return true;
@@ -2260,6 +2303,17 @@ bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject
         return false;
     }
 
+    host.preferenceChanged("archive-disc-action", "preview");
+    hud.clickArchiveDisc(selectedIndex);
+    if (music.archiveTrackIndex() != selectedIndex || playbackStarts != 1 || music.frame["mode"] != "archive") {
+        return false;
+    }
+    host.preferenceChanged("archive-disc-action", "details");
+    hud.clickArchiveDisc(targetIndex);
+    if (music.archiveTrackIndex() != targetIndex || playbackStarts != 1 || music.frame["mode"] != "detail") {
+        return false;
+    }
+    music.frame["mode"] = "archive";
     hud.key("Tab", false);
     hud.draw(archive, 1920, 12.);
     hud.action(directPlay);
@@ -3653,6 +3707,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Enter did not respect the detail autoplay preference";
         return false;
     }
+    host.preferenceChanged("archive-track-key-action", "play");
     hud.skipDetailOnSwitch = true;
     hud.key("PageDown", false);
     const bool pageDown = music.archiveTrackIndex() == 2;
@@ -3798,6 +3853,32 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     music.followPlayback(makeTrack(92), true);
     if (music.current["id"] != "92" || music.directoryInfo) {
         qCritical() << "Explicit song detail retained the playlist detail state";
+        return false;
+    }
+
+    music.archiveSelectColumnAtPosition(4);
+    hud.draw(archive, 1920, 57.);
+    host.preferenceChanged("archive-column-key-action", "play");
+    const int beforeAlbum = playRequests;
+    hud.key("ArrowRight", false);
+    if (!waitFor([&] { return playRequests == beforeAlbum + 1; }) ||
+        music.archiveColumnPosition() != 5 || !music.archiveSelectionIsPlaybackSource() ||
+        music.archiveTrackIndex() != 0 || music.player.current["id"] != "1") {
+        qCritical() << "Album arrow did not start the first track of the newly loaded column";
+        return false;
+    }
+    host.preferenceChanged("archive-track-key-action", "details");
+    hud.key("ArrowDown", false);
+    if (music.frame["mode"] != "detail" || music.current["id"] != "2" || playRequests != beforeAlbum + 1) {
+        qCritical() << "Track details implicitly started playback";
+        return false;
+    }
+    hud.draw(detail, 1920, 58.);
+    host.preferenceChanged("archive-track-key-action", "preview");
+    hud.key("ArrowDown", false);
+    if (music.frame["mode"] != "archive" || music.current["id"] != "3" ||
+        music.player.current["id"] != "1" || playRequests != beforeAlbum + 1) {
+        qCritical() << "Track preview from details changed playback";
         return false;
     }
     return true;
@@ -4459,6 +4540,35 @@ bool checkArchiveHudAtlas() {
     return coverage.size() == QSize(32, 3);
 }
 
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+static bool checkDesktopSettingsFade(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
+    const auto fading = [&] {
+        const auto state = hud.state();
+        const double opacity = state.value("modalOpacity").toDouble();
+        return opacity > 0 && opacity < 1 && state.value("settingsSearchRect").isObject() &&
+               hud.commands.contains(QJsonArray{"alpha", opacity});
+    };
+    hud.reduced = false;
+    hud.draw(frame, 1920, 0.);
+    hud.openModal("settings");
+    hud.draw(frame, 1920, .08);
+    if (!fading()) {
+        return false;
+    }
+    hud.draw(frame, 1920, 1.);
+    hud.closeModal();
+    hud.draw(frame, 1920, 1.08);
+    if (!fading()) {
+        return false;
+    }
+    hud.draw(frame, 1920, 2.);
+    return hud.modal.isEmpty() && hud.state().value("settingsSearchRect").isNull();
+}
+#endif
+
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     Host host(root, true);
     const bool settingsSchemaOk = checkSettingsSchema();
@@ -4472,6 +4582,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     };
     bool ok = settingsSchemaOk;
     ok &= record("desktop archive label atlas", checkArchiveHudAtlas());
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+    ok &= record("desktop settings fade", checkDesktopSettingsFade(host, glyphs, content));
+#endif
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));

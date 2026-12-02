@@ -736,6 +736,8 @@ Item {
         id: settingsSearchBackground
         readonly property var region: rhine.state.settingsSearchRect
         visible: !!region
+        opacity: rhine.state.modalOpacity ?? 0
+        enabled: !rhine.state.closing
         x: region ? region.x * overlay.stageScale : 0
         y: region ? region.y * overlay.stageScale : 0
         width: region ? region.width * overlay.stageScale : 0

@@ -146,7 +146,14 @@ bool GlobalShortcuts::setBinding(const QString &id, const QString &text) {
     }
     const auto normalized = normalize(text);
     if (!text.isEmpty() && normalized.isEmpty()) {
-        m_message = "请组合 Ctrl / Alt / Command 等修饰键与字母、数字、方向键、空格或 F1–F20";
+        const auto sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
+        if (sequence.count() == 1 && sequence[0].keyboardModifiers() == Qt::NoModifier &&
+            (sequence[0].key() == Qt::Key_Up || sequence[0].key() == Qt::Key_Down ||
+             sequence[0].key() == Qt::Key_Left || sequence[0].key() == Qt::Key_Right)) {
+            m_message = QStringLiteral("方向键用于切歌和切换专辑，可在播放设置中调整操作");
+        } else {
+            m_message = "请组合 Ctrl / Alt / Command 等修饰键与字母、数字、方向键、空格或 F1–F20";
+        }
         emit changed();
         return false;
     }

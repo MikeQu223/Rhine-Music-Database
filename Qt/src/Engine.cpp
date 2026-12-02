@@ -1851,7 +1851,7 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
             if (const auto picked = scene.archivePick(point.x(), point.y());
                 picked && picked->x() == done.position) {
                 cancelArchiveSwipePlayback();
-                music.archiveSelectTrack(picked->y(), true);
+                app->hud.clickArchiveDisc(picked->y());
             }
         }
     }

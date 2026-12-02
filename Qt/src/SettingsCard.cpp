@@ -95,10 +95,12 @@ void drawChoice(const RowLayout &layout, const RowModel &row, const Colors &colo
                    "expand:" + row.descriptor->id, row.descriptor->titleZh);
         // 保留旧版值循环动作的可达性：点标题区仍可切换，右侧控件负责下拉。
         if (!row.descriptor->binding.action.isEmpty()) {
-            const auto labelLeft = layout.bounds.left() + 30;
-            const auto labelWidth = control.left() - labelLeft - 8;
+            const bool stacked = layout.desktop && control.top() > layout.bounds.top() + scaled(50, scale);
+            const auto labelLeft = layout.bounds.left() + (layout.desktop ? 0. : 30.);
+            const auto labelWidth = stacked ? layout.bounds.width() : control.left() - labelLeft - 8.;
+            const auto labelHeight = stacked ? control.top() - layout.bounds.top() : layout.bounds.height();
             if (labelWidth > 0) {
-                canvas.hit(labelLeft, layout.bounds.top() + 4, labelWidth, layout.bounds.height() - 8,
+                canvas.hit(labelLeft, layout.bounds.top() + 4, labelWidth, labelHeight - 8,
                            row.descriptor->binding.action, row.descriptor->titleZh);
             }
         }
@@ -239,7 +241,8 @@ void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colo
         if (!timing.isEmpty()) {
             const auto top = row.descriptor->description.isEmpty() ? 36. : 56.;
             canvas.text(canvas.fit(timing, 12, titleWidth, "regular"), rect.left(),
-                        rect.top() + scaled(top, scale), 12, "regular", 0, muted);
+                        rect.top() + scaled(top, scale), 12, "regular", 0,
+                        row.enabled ? colors.timingHint : fade(colors.timingHint, 0.55));
         }
     } else {
         canvas.text(rowIndex(index), rect.left(), rect.top() + scaled(25, scale), 11, "regular", 0.04, muted);
