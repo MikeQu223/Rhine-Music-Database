@@ -475,6 +475,9 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveShortcutGuide(bool canReturnToPlaying);
+    void shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                          bool longPress = false);
+    void cornerChoice(double x, double y, const QString &label, const QString &action, bool checked);
     QString detailIdLabel(const QString &raw);
     void archiveTabButton(double width);
     void archiveOverviewHeader(double width);

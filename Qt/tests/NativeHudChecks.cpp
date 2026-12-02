@@ -1117,6 +1117,36 @@ bool checkDetailIdReveal(Host &host, Glyphs &glyphs, const QJsonObject &content)
            music.current["id"] == QStringLiteral("abcde0123🎵-song");
 }
 
+bool checkCoverControls(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = MusicData::item("song", "cover-test-id", "Cover test");
+    NativeHud hud(&host, &glyphs, &music, {});
+    for (double width : {1920., 500.}) {
+        for (const auto &surface : {QStringLiteral("clear"), QStringLiteral("frosted")}) {
+            hud.draw({{"mode", "detail"}, {"viewer", true}, {"viewerState", QJsonObject{{"surface", surface}}}},
+                     width, 30.);
+            QStringList choices;
+            for (const auto &hit : hud.hits) {
+                const auto item = hit.toObject();
+                if (item["label"].toString().endsWith(QStringLiteral("，已选中"))) {
+                    choices.append(item["action"].toString());
+                }
+            }
+            if (choices != QStringList{"viewer:" + surface} ||
+                !hasAction(hud.hits, "viewer:clear") || !hasAction(hud.hits, "viewer:frosted")) {
+                return false;
+            }
+            for (const auto &value : hud.commands) {
+                const auto cmd = value.toArray();
+                if (cmd[0] == "text" && cmd[1] == music.current["id"]) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool checkTitleMarquees(Host &host, Glyphs &glyphs, const QJsonObject &content) {
     const auto longTitle = QStringLiteral("很长的唱片标题 ").repeated(12);
     PlayerBar::State state;
@@ -4828,6 +4858,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("reverse collection sorting", checkReverseCollectionSort(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
+    ok &= record("cover controls", checkCoverControls(host, glyphs, content));
     ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));

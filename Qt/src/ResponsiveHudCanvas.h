@@ -28,6 +28,8 @@ class ResponsiveHudCanvas {
     void fill(QRectF rect, QJsonArray color);
     void ellipseOutline(QRectF rect, QJsonArray color, double width = 1.);
     void border(QRectF rect, QJsonArray color);
+    static void checkedCorner(QJsonArray &commands, double right, double top,
+                              const QJsonArray &fill, const QJsonArray &check);
     void save();
     void restore();
     void alpha(double opacity);
