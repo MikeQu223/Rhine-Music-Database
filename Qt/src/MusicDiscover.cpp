@@ -227,6 +227,9 @@ void MusicDiscover::openSection(const QString &id, int index) {
     m_store->privateSelection = id == "daily" || id == "artists";
     m_store->playContext = section->items;
     if (value["kind"] == "song") {
+        if (m_store->openDiscoveredSong(QStringLiteral("发现"), section->items, value)) {
+            return;
+        }
         m_store->player.play(value, section->items);
         m_store->choose(value);
         emit m_store->modeRequested("detail");
@@ -296,6 +299,9 @@ void MusicDiscover::open(int index) {
     // 发现页条目作为单曲打开时，替换队列
     m_store->playContext = items;
     if (value["kind"] == "song") {
+        if (m_store->openDiscoveredSong(QStringLiteral("发现"), items, value)) {
+            return;
+        }
         m_store->player.play(value, items);
         m_store->choose(value);
         emit m_store->modeRequested("detail");

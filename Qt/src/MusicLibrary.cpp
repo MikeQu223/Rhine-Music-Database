@@ -136,9 +136,11 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
             (directoryInfo || current["kind"] != "song") && !followPlaybackForLyrics) {
             return;
         }
+        // 资料库主动播放已选中的唱片时，沿用点击或导航动作指定的页面。
+        const bool selectedArchiveDisc = desktopArchiveViewing() && frame["mode"] == "archive" &&
+                                         PlaybackQueue::identity(current) == PlaybackQueue::identity(track);
         const bool openDetails = !archiveOverviewActive &&
-            (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch &&
-                                         !(desktopArchiveViewing() && frame["mode"] == "archive")));
+            (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch && !selectedArchiveDisc));
         followPlayback(track, openDetails);
     });
     connect(this, &MusicLibrary::invalidated, this, [this] {

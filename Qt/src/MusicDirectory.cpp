@@ -651,37 +651,34 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
     }
     if (desktopArchiveEnabled()) {
         const bool playingFolder = isArchivePlaybackFolder(directory);
-        if (!showDetails && (directoryInfo || (frame["mode"] == "detail" && current["kind"] != "song") ||
-                             (skipDetailOnSwitch && !playingFolder))) {
+        if (!showDetails && (directoryInfo || (frame["mode"] == "detail" && current["kind"] != "song"))) {
             return;
         }
         if (showDetails) {
             directoryInfo = false;
         }
-        const bool detail = showDetails || frame["mode"] == "detail";
-        if (playingFolder) {
+        const bool detail = !archiveOverviewActive && value["kind"] == "song" &&
+                            (showDetails || (frame["mode"] == "detail" && (!skipDetailOnSwitch || playingFolder)));
+        if (detail) {
+            if (selectArchiveSongForDetail(value)) {
+                if (frame["mode"] != "detail") {
+                    frame["mode"] = "detail";
+                    emit modeRequested("detail");
+                }
+                if (!wantsSongDetails) {
+                    loadSongWiki();
+                }
+            }
+            return;
+        }
+        if (directory && desktopArchiveViewing() && (playingFolder || !archiveOverviewActive)) {
             const auto songs = directory->orderedSongs();
             const auto target = PlaybackQueue::identity(value);
             const auto track = std::find_if(songs.cbegin(), songs.cend(), [&target](const auto &entry) {
                 return PlaybackQueue::identity(entry.toObject()) == target;
             });
             if (track != songs.cend()) {
-                if (desktopArchiveViewing()) {
-                    archiveSelectTrack(int(track - songs.cbegin()), false);
-                } else if (detail) {
-                    selectDirectory(int(track - songs.cbegin()), "detail");
-                }
-            }
-        }
-        if (detail) {
-            if (showDetails && frame["mode"] != "detail") {
-                frame["mode"] = "detail";
-                emit modeRequested("detail");
-            }
-            if (PlaybackQueue::identity(current) != PlaybackQueue::identity(value)) {
-                choose(std::move(value), false, true);
-            } else if (!wantsSongDetails) {
-                loadSongWiki();
+                archiveSelectTrack(int(track - songs.cbegin()), false);
             }
         }
         return;

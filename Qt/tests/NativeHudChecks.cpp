@@ -3948,12 +3948,6 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     }
 
     music.frame = detail;
-    music.followPlayback(makeTrack(96));
-    if (music.directory != playingFolder || music.current["id"] != "96" ||
-        music.directory->item["key"] == "playback:queue") {
-        qCritical() << "A track outside the collection created a playback queue directory";
-        return false;
-    }
     hud.draw(detail, 1920, 56.2);
     hud.key("ArrowRight", false);
     if (hud.lyricsMode || music.frame["mode"] != "archive" ||
@@ -3970,8 +3964,9 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         return false;
     }
     music.followPlayback(makeTrack(92), true);
-    if (music.current["id"] != "92" || music.directoryInfo) {
-        qCritical() << "Explicit song detail retained the playlist detail state";
+    if (music.current["id"] != "92" || music.directoryInfo || !music.desktopArchiveViewing() ||
+        !music.directory || music.directory->item["key"] != "playback:queue") {
+        qCritical() << "Explicit song detail outside the archive did not use a playback queue slot";
         return false;
     }
 

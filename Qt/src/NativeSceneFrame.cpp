@@ -27,6 +27,10 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
     if (bootFinishedAt(time)) {
         setMode(m_archiveEnabled ? "archive" : "detail");
     }
+    if (m_mode == "detail" && songDetail) {
+        // 切到另一架位会清除上张唱片的解密状态，即使当前页仍是 detail 也要重新启动。
+        m_decryption.enter();
+    }
     std::optional<Cinema> cinema;
     if (m_mode == "boot") {
         cinema = Cinema{elapsed, SceneMotion::ease((elapsed - 22) / 0.4),
@@ -43,12 +47,12 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
     emitFrame(elapsed, songDetail);
     if (m_viewer->isOpen()) {
         frame.remove("archiveSpines");
+        frame.remove("archiveSpineFocus");
+        frame.remove("archiveSpineFocusedOnly");
         frame.remove("archiveSpineReducedMotion");
         frame.remove("archiveHudLabels");
         frame.remove("archiveIndexItems");
         drawBuffers.remove(ArchiveHudDrawId);
-        frame.remove("archiveSpineFocus");
-        frame.remove("archiveSpineFocusedOnly");
         drawBuffers.remove(ArchiveIndexDrawId);
         frame.remove("archiveOverview");
         frame.remove("lightEmitter");
@@ -68,7 +72,8 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
     // 开唱片旋转能绕过，正是因为 m_discRotating 让 workPending 恒真、引擎不休眠。
     // 把「详情淡入未收敛」也算作场景有变化，让所有依赖 scene.changed() 的判据
     // （reuse / workPending / m_sceneSleeping）自动保持工作，不另设定时器。
-    const bool detailFading = m_mode == "detail" && frame.value("detail").toDouble() < 0.99;
+    const bool detailFading = m_mode == "detail" &&
+                              (frame.value("detail").toDouble() < 0.99 || !detailSettled());
     const double targetColumnX = cellPosition(m_actor.cell).x + m_archiveLaneOffset * 5.2;
     const double targetRailZ =
         -2.17 - cellPosition(m_actor.cell).z - m_archiveRowOffset * 0.62 -
@@ -160,6 +165,9 @@ void NativeScene::emitFrame(double time, bool songDetail) {
         }
         returningAgeMax = std::max(returningAgeMax, actor.age);
     }
+    const double detail = archiveLayout() && songDetail && m_mode == "detail" && !m_reduced
+                              ? std::min(m_detail, SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4))
+                              : m_detail;
     frame = {{"pendingAnimations", m_viewer->pending()},
              {"pointerCursor", m_cursor},
              {"aoProjection", m_aoProjection.json()},
@@ -189,7 +197,7 @@ void NativeScene::emitFrame(double time, bool songDetail) {
                                                  SceneAppearance::color(m_glassCase ? "#182132" : "#263136"), theme)},
              {"fogNear", m_fogNear},
              {"fogFar", m_fogFar},
-             {"detail", SceneMotion::smooth((m_detail - 0.25) / 0.55)},
+             {"detail", SceneMotion::smooth((detail - 0.25) / 0.55)},
              {"boot", m_boot.sample(time)},
              {"focus", m_focus},
              {"aperture", m_aperture}};
@@ -388,6 +396,9 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         draws.append(archiveSpineDraw(int(titles.size()), m_glassCase));
         frame["draws"] = draws;
         frame["archiveSpines"] = titles;
+        if (!drawRackSpines) {
+            frame["archiveSpineFocusedOnly"] = true;
+        }
         frame["archiveSpineReducedMotion"] = m_reduced;
         drawBuffers.insert(ArchiveSpineDrawId, std::move(spineBuffer));
     }
@@ -396,9 +407,6 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         return;
     }
     // 标识沿唱片顶面展开，贴近架位下沿（-X 唱片脊一侧）对齐，并沿 +Z 留足全名展开空间。
-        if (!drawRackSpines) {
-            frame["archiveSpineFocusedOnly"] = true;
-        }
     // 3D 架位整体沿 -Z 左移后，文字层按等量反向补偿，使文字屏幕位置不变、取出的唱片位于文字左方。
     constexpr double height = 2.9;
     constexpr double width = height * (2048. / 192.);

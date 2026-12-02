@@ -128,6 +128,7 @@ void NativeScene::selectCell(Cell cell) {
     if (m_looping && changed && m_actor.lift.value > 0.0001) {
         auto old = m_actor;
         old.id = m_nextActor++;
+        old.returningFromDetail = archiveLayout() && old.lift.value > 0.70 && !old.musicKey.isEmpty();
         old.returnY = old.rotation.y != 0 ? std::optional<double>(old.position.y) : std::nullopt;
         old.quality = SceneMotion::smooth(old.lift.value / 0.4);
         old.clarity = m_reduced ? m_targetDetail : m_decryption.clarity;
@@ -315,7 +316,6 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     // 歌单编号按从上到下递增排列（001 在上方 +X，后续编号沿 -X 向下延伸）。
     const int active = 2 - position;
     const int oldCanonical = canonicalArchiveLane(m_archiveCell.lane);
-    const auto previous = m_archiveColumns.constFind(oldCanonical);
     const auto offset = m_archiveCommitOffset.value_or(QPointF{});
     const bool committedGesture = m_archiveCommitOffset.has_value();
     m_archiveCommitOffset.reset();
@@ -343,24 +343,50 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
                                       formerRemote->metadata["title"] != activeColumn->metadata["title"] ||
                                       formerRemote->songs != activeColumn->songs);
     const auto oldRepeat = (m_archiveCell.lane + m_origin.lane - oldCanonical) / m_archiveLanePeriod;
-    const bool jump = !committedGesture && newRemote && active != oldCanonical;
+    const bool jump = m_mode != "detail" && !committedGesture && newRemote && active != oldCanonical;
+    int previousLane = m_archiveCell.lane;
+    if (m_archiveInitialized && m_mode == "detail" && period != m_archiveLanePeriod) {
+        // 新增临时架会改变循环周期。先把旧唱片对齐到原收藏的有效副本，再定位新架。
+        const auto mapLane = [&](int lane) {
+            const int canonical = canonicalArchiveLane(lane);
+            const auto before = m_archiveColumns.constFind(canonical);
+            const auto after = next.constFind(canonical);
+            if (before != m_archiveColumns.cend() && after != next.cend() &&
+                before->metadata["key"] == after->metadata["key"]) {
+                return nearestCopy(canonical - m_origin.lane, lane, period);
+            }
+            return lane;
+        };
+        previousLane = mapLane(previousLane);
+        const int mappedActorLane = mapLane(m_actor.cell.lane);
+        const int shift = mappedActorLane - m_actor.cell.lane;
+        m_actor.cell.lane = mappedActorLane;
+        m_columnCamera.value += shift * 5.2;
+        m_laneFocus.value += shift;
+        for (auto &actor : m_returning) {
+            actor.cell.lane = mapLane(actor.cell.lane);
+        }
+    }
     int lane = active - m_origin.lane;
     if (m_archiveInitialized) {
-        lane = jump ? lane + oldRepeat * period : nearestCopy(lane, m_archiveCell.lane + offset.x(), period);
+        lane = jump ? lane + oldRepeat * period : nearestCopy(lane, previousLane + offset.x(), period);
     }
     const auto current = next.find(active);
     int row = oldRow;
     if (current != next.end()) {
         track = std::clamp(track, 0, std::max(0, int(current->songs.size()) - 1));
-        const bool sameColumn = m_archiveInitialized && previous != m_archiveColumns.cend() &&
-                                previous->metadata["key"] == current->metadata["key"];
+        const auto former = m_archiveColumns.constFind(active);
+        const bool sameColumn = m_archiveInitialized && former != m_archiveColumns.cend() &&
+                                former->metadata["key"] == current->metadata["key"];
         current->selected = track;
         const int size = int(current->songs.size());
-        if (sameColumn && size && !previous->songs.isEmpty()) {
-            const int oldSize = int(previous->songs.size());
+        if (sameColumn && size && !former->songs.isEmpty() && (active == oldCanonical || m_mode == "detail")) {
+            const int oldSize = int(former->songs.size());
             // Extending a page changes the period. Keep the old focused copy in place.
-            current->firstRow = oldSize == size ? previous->firstRow
-                                               : oldRow - wrap(oldRow - previous->firstRow, oldSize);
+            current->firstRow = former->firstRow;
+            if (active == oldCanonical && oldSize != size) {
+                current->firstRow = oldRow - wrap(oldRow - former->firstRow, oldSize);
+            }
             row = nearestCopy(current->firstRow + track, oldRow + offset.y(), size);
         } else {
             current->firstRow = oldRow - track;
@@ -370,6 +396,12 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     for (auto it = next.begin(); it != next.end(); ++it) {
         if (it.key() != active) {
             it->firstRow = row - it->selected;
+            const auto former = m_archiveColumns.constFind(it.key());
+            if (m_mode == "detail" && former != m_archiveColumns.cend() &&
+                former->metadata["key"] == it->metadata["key"] && former->songs == it->songs) {
+                // 镜头切去另一列时保留已抽出唱片在原列的落位。
+                it->firstRow = former->firstRow;
+            }
         }
     }
     if (m_archiveEnabled && m_archiveCell == Cell{lane, row} && m_archiveColumns == next) {

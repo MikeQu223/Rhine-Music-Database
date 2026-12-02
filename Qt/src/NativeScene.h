@@ -128,6 +128,7 @@ class NativeScene {
         double clarity = 0;
         double theme = 0;
         QString musicKey;
+        bool returningFromDetail = false;
         /// E04：归位已存在多久（秒）。用来丢弃"最老的一份"，也用来观察积压年龄。
         double age = 0;
     };
@@ -297,7 +298,7 @@ class NativeScene {
     double m_momentumTime = 0;
     bool activeActorVisible(bool songDetail) const;
     void update(double time, std::optional<Cinema> cinema, bool songDetail = false);
-    void updateCamera(double seconds, std::optional<Cinema> cinema);
+    void updateCamera(double seconds, std::optional<Cinema> cinema, const Actor &focusActor);
     void emitFrame(double time, bool songDetail);
     void rebase();
     void resetPointer(bool stopMomentum = true);

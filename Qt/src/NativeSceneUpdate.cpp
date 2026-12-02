@@ -172,10 +172,23 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     const auto chosen = cellPosition(m_actor.cell);
     const auto selectedRow = m_actor.cell.row;
     const auto selectedLane = m_actor.cell.lane;
-    const double previewLane = selectedLane + (archive ? m_archiveLaneOffset : 0);
-    const double previewRow = selectedRow + (archive ? m_archiveRowOffset : 0);
+    // 先跟随旧唱片落回原架位，再把轨道滑向新唱片。减弱动态效果时沿用快速切换。
+    constexpr double returnedLift = 0.05;
+    int returningFocusId = -1;
+    auto cameraCell = m_actor.cell;
+    if (archive && songDetail && !m_reduced && m_mode == "detail") {
+        const auto returning = std::find_if(m_returning.crbegin(), m_returning.crend(), [](const Actor &actor) {
+            return actor.returningFromDetail && (actor.returnY || actor.lift.value > returnedLift);
+        });
+        if (returning != m_returning.crend()) {
+            returningFocusId = returning->id;
+            cameraCell = returning->cell;
+        }
+    }
+    const double previewLane = cameraCell.lane + (archive ? m_archiveLaneOffset : 0);
+    const double previewRow = cameraCell.row + (archive ? m_archiveRowOffset : 0);
     const int previousPreviewLane = m_archivePreviewCell.lane;
-    m_archivePreviewCell = m_actor.cell;
+    m_archivePreviewCell = cameraCell;
     if (archive) {
         if (m_archiveLaneOffset != 0) {
             m_archivePreviewCell.lane = nearestArchiveLane(previewLane);
@@ -198,7 +211,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             }
         }
         // 俯瞰切换行时，新旧预览唱片的取出与放回均使用与主唱片一致的弹簧曲线，避免瞬移。
-        const bool liftPreviewCell =
+        const bool liftPreviewCell = returningFocusId < 0 &&
             (m_archivePreviewCell != m_actor.cell || !archiveActorInSlot(m_actor.cell.lane)) &&
             archiveTrackIndex(m_archivePreviewCell) >= 0;
         const auto previewCell = liftPreviewCell ? std::optional{archiveStableCell(m_archivePreviewCell)}
@@ -225,6 +238,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     }
     m_shoulder.damp(previewRow, m_reduced ? 35 : 5, seconds);
     m_laneFocus.damp(previewLane, m_reduced ? 35 : 4, seconds);
+    const double detailColumnX = chosen.x;
+    const double detailRailZ = -2.17 - chosen.z;
     if (!m_holding && !m_momentum) {
         const double targetX = chosen.x + (previewLane - selectedLane) * 5.2;
         const double overviewShiftZ = archive ? -ArchiveOverviewRailShiftZ * m_archiveOverview : 0.;
@@ -307,6 +322,9 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     m_field.pulses = m_pulses;
     m_fieldCache.clear();
     const auto selectedBase = chosen.y + field(selectedRow, selectedLane);
+    const bool waitingToExtract = archive && songDetail && !m_reduced &&
+        (returningFocusId >= 0 || std::abs(m_columnCamera.value - detailColumnX) > 0.9 ||
+         std::abs(m_rail.value - detailRailZ) > 0.45);
     if (!cinema) {
         if (m_actor.returnY && m_rotation != 0) {
             m_actor.lift = {*m_actor.returnY - selectedBase, 0};
@@ -315,7 +333,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             const double browseLift = archive ? (m_archivePreviewCell == m_actor.cell ? 0.70 : 0.) : 0.4;
             double target = browseLift * m_targetReveal;
             if (m_targetDetail != 0) {
-                target = 4.05;
+                target = waitingToExtract ? 0. : 4.05;
             } else if (std::any_of(m_returning.cbegin(), m_returning.cend(),
                                    [selectedLane, selectedRow](const Actor &actor) {
                                        return actor.returnY && actor.cell.lane == selectedLane &&
@@ -332,7 +350,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     }
     double cameraTarget;
     if (m_targetDetail != 0) {
-        cameraTarget = SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4);
+        cameraTarget = waitingToExtract ? 0. : SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4);
     } else if (m_actor.returnY) {
         cameraTarget = m_detail;
     } else {
@@ -383,7 +401,9 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     m_actor.rotation = {(field(selectedRow + 0.5, selectedLane) - field(selectedRow - 0.5, selectedLane)) *
                             0.024 * (1 - m_detail) * (1 - m_actor.quality),
                         cinema ? 0 : m_rotation, 0};
-    updateCamera(seconds, cinema);
+    const auto focusActor = std::find_if(m_returning.cbegin(), m_returning.cend(),
+                                        [returningFocusId](const Actor &actor) { return actor.id == returningFocusId; });
+    updateCamera(seconds, cinema, focusActor == m_returning.cend() ? m_actor : *focusActor);
     const bool fixed = cinema.has_value() || !m_looping;
     // Keep visible racks under their labels throughout the camera's return from a distant column.
     const int rackCenter = !m_archiveOverviewTarget && m_archiveOverview > .01

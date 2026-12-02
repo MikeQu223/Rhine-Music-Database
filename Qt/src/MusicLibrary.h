@@ -81,6 +81,7 @@ class MusicLibrary : public QObject {
     bool openArchiveCollection(QJsonObject item, bool play = false, bool fromDiscovery = false);
     bool openArchiveSnapshot(QString title, QJsonArray songs, QJsonObject selected, bool play,
                              bool fromDiscovery = false);
+    bool openDiscoveredSong(QString title, const QJsonArray &songs, const QJsonObject &song);
     MusicLibrary(Host *host, const QJsonObject &content, QObject *parent = nullptr);
     ~MusicLibrary() override;
     QJsonObject sessionState() const;
@@ -351,7 +352,8 @@ class MusicLibrary : public QObject {
     QString archiveKeyAtPosition(int position) const;
     QStringList archiveColumnOrder() const;
     void loadArchiveOverview();
-    void activateArchiveColumn(const QString &key, bool play = false);
+    void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
+    bool selectArchiveSongForDetail(const QJsonObject &song);
     void loadArchiveColumn(const QString &key);
     void finishArchiveLoad(const QString &key, quint64 request, MusicReply reply);
     void loadRestoredArchiveDetails();
