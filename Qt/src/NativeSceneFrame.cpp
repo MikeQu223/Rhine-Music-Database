@@ -13,7 +13,7 @@ bool NativeScene::detailSettled() const {
            (m_reduced || m_decryption.settled()) && themeSettled();
 }
 
-QJsonObject NativeScene::sample(double time, bool advance) {
+QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
     if (!ready()) {
         return {};
     }
@@ -34,19 +34,21 @@ QJsonObject NativeScene::sample(double time, bool advance) {
                             0.45 * SceneMotion::ease((elapsed - 29) / 5)};
     }
     if (advance && !m_sceneFreeze && (!cinema || elapsed >= 21.9)) {
-        update(time, cinema);
+        update(time, cinema, songDetail);
     }
     if (advance) {
         m_viewer->update(time, m_theme.background(time));
     }
     const auto simulation = m_profileFrames ? clock.nsecsElapsed() : 0;
-    emitFrame(elapsed);
+    emitFrame(elapsed, songDetail);
     if (m_viewer->isOpen()) {
         frame.remove("archiveSpines");
         frame.remove("archiveSpineReducedMotion");
         frame.remove("archiveHudLabels");
         frame.remove("archiveIndexItems");
         drawBuffers.remove(ArchiveHudDrawId);
+        frame.remove("archiveSpineFocus");
+        frame.remove("archiveSpineFocusedOnly");
         drawBuffers.remove(ArchiveIndexDrawId);
         frame.remove("archiveOverview");
         frame.remove("lightEmitter");
@@ -84,7 +86,7 @@ QJsonObject NativeScene::sample(double time, bool advance) {
 }
 
 /** 直接交付原生缓冲区；场景 JSON 只保存小型材质与相机参数，没有跨引擎数值转换。 */
-void NativeScene::emitFrame(double time) {
+void NativeScene::emitFrame(double time, bool songDetail) {
     QSet<int> retained{1};
     const auto theme = m_theme.background(m_clock);
     QJsonArray draws;
@@ -194,7 +196,8 @@ void NativeScene::emitFrame(double time) {
 
     QJsonArray actors;
     QByteArray actorBytes;
-    const bool drawArchiveSpines = m_glassCase || archiveLayout() || decorativeArchive();
+    const bool drawRackSpines = m_glassCase || archiveLayout() || decorativeArchive();
+    const bool drawDetailSpine = m_mode == "detail" && songDetail;
     QList<const Actor *> spineActors;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
@@ -237,14 +240,14 @@ void NativeScene::emitFrame(double time) {
             actorEntry["glassFade"] = SceneMotion::smooth(actor.lift.value / glassLiftScale);
         }
         actors.append(actorEntry);
-        if (drawArchiveSpines && !shadow) {
+        if ((drawRackSpines || (selected && drawDetailSpine)) && !shadow) {
             spineActors.append(&actor);
         }
         for (const auto &part : m_appearance.actorTemplate) {
             retained.insert(-(actor.id * 256 + part.toObject()["partIndex"].toInt() + 1));
         }
     };
-    if (!archiveLayout() || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty())) {
+    if (activeActorVisible(songDetail)) {
         add(m_actor, true);
     }
     for (const auto &actor : m_returning) {
@@ -276,9 +279,9 @@ void NativeScene::emitFrame(double time) {
     if (archiveLayout()) {
         // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
         const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
-        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors);
-    } else if (drawArchiveSpines) {
-        emitArchiveMetadata({}, spineActors);
+        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors, drawRackSpines);
+    } else if (drawRackSpines || drawDetailSpine) {
+        emitArchiveMetadata({}, spineActors, drawRackSpines);
     } else {
         m_archiveIndexHits.clear();
     }
@@ -316,14 +319,15 @@ void NativeScene::emitFrame(double time) {
                     {"holdingArchive", m_holding}};
 }
 void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
-                                      const QList<const Actor *> &visibleActors) {
+                                      const QList<const Actor *> &visibleActors, bool drawRackSpines) {
     QJsonArray titles;
     SceneDrawData spineBuffer;
-    spineBuffer.matrices.reserve((m_drawnCells.size() + visibleActors.size()) * 64);
+    const auto count = (drawRackSpines ? m_drawnCells.size() : 0) + visibleActors.size();
+    spineBuffer.matrices.reserve(count * 64);
     if (m_glassCase) {
-        spineBuffer.themes.reserve((m_drawnCells.size() + visibleActors.size()) * qsizetype(sizeof(float)));
+        spineBuffer.themes.reserve(count * qsizetype(sizeof(float)));
     }
-    spineBuffer.ids.reserve(m_drawnCells.size() + visibleActors.size());
+    spineBuffer.ids.reserve(count);
     QHash<int, Matrix> rackTransforms;
     const bool hasTracks = archiveLayout();
     const double glassLiftScale = hasTracks ? 0.70 : 0.4;
@@ -354,7 +358,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         const auto stableCell = archiveStableCell(cell);
         spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
     };
-    for (qsizetype slot = 0; slot < m_drawnCells.size(); ++slot) {
+    for (qsizetype slot = 0; drawRackSpines && slot < m_drawnCells.size(); ++slot) {
         // 封条的图集槽位和邻接索引沿用玻璃架位顺序，呼吸时不用按距离反复重排。
         const qsizetype i = m_glassCase ? m_glassInstanceOrder.at(slot) : slot;
         const float glow =
@@ -362,12 +366,17 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         append(m_drawnCells[i], m_drawnMatrices[i], {}, true, glow);
     }
     const auto appendActor = [&](const Actor &actor) {
-        if (archiveActorInSlot(actor.cell.lane) &&
+        const bool focused = &actor == &m_actor && m_mode == "detail";
+        if ((focused || archiveActorInSlot(actor.cell.lane)) &&
             (m_archiveRackOffsets.isEmpty() || m_archiveRackOffsets.contains(actor.cell.lane))) {
             const float glow =
                 m_glassCase ? float(SceneMotion::smooth(actor.lift.value / glassLiftScale)) : 0.f;
-            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey,
-                   visibleActors.contains(&actor), glow);
+            const bool visible = visibleActors.contains(&actor);
+            if (visible && focused) {
+                // 详情页主体沿用该实例的几何，由 Engine 填入当前歌曲的标题和封面。
+                frame["archiveSpineFocus"] = int(titles.size());
+            }
+            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey, visible, glow);
         }
     };
     for (const auto &actor : m_returning) {
@@ -387,6 +396,9 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         return;
     }
     // 标识沿唱片顶面展开，贴近架位下沿（-X 唱片脊一侧）对齐，并沿 +Z 留足全名展开空间。
+        if (!drawRackSpines) {
+            frame["archiveSpineFocusedOnly"] = true;
+        }
     // 3D 架位整体沿 -Z 左移后，文字层按等量反向补偿，使文字屏幕位置不变、取出的唱片位于文字左方。
     constexpr double height = 2.9;
     constexpr double width = height * (2048. / 192.);

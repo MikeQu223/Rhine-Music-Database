@@ -1968,7 +1968,11 @@ void Engine::updateArchiveSpineCovers(const QJsonArray &tracks) {
     for (const auto &entry : tracks) {
         const auto track = entry.toObject();
         const auto url = track.value("cover").toString();
-        if (!url.isEmpty() && track.value("priority").toBool() && !priorityCovers.contains(url)) {
+        if (!url.isEmpty() && track.value("focused").toBool()) {
+            m_archiveSpineCovers.removeOne(url);
+            m_archiveSpineCovers.prepend(url);
+            priorityCovers.insert(url);
+        } else if (!url.isEmpty() && track.value("priority").toBool() && !priorityCovers.contains(url)) {
             priorityCovers.insert(url);
             m_archiveSpineCovers.append(url);
         }
@@ -2111,6 +2115,17 @@ void Engine::step(double time) {
         m_frame["mobileHud"] = true;
         const bool retainPanelMask = keepFrozen && !hudState.value("songPanelTop").isDouble();
         m_frame["songPanelTop"] = retainPanelMask ? previousPanelTop : hudState.value("songPanelTop");
+    const auto current = object["current"].toObject();
+    const int focusedSpine = m_frame.value("archiveSpineFocus").toInt(-1);
+    if (focusedSpine >= 0 && (current["kind"] == "song" || m_frame.value("viewer").toBool())) {
+        auto spines = m_frame.value("archiveSpines").toArray();
+        spines.replace(focusedSpine, QJsonObject{{"key", current["key"]},
+                                                {"title", current["title"]},
+                                                {"cover", current["cover"]},
+                                                {"priority", true},
+                                                {"focused", true}});
+        m_frame["archiveSpines"] = spines;
+    }
         m_frame["songPanelTransition"] = retainPanelMask ? previousPanelTransition
                                                         : hudState.value("songPanelTransition");
     }
@@ -2198,7 +2213,6 @@ void Engine::step(double time) {
     const bool compactSong = compact && hudState.value("songPanelTop").isDouble();
     const bool dedicatedScene = m_frame.value("viewer").toBool() || m_frame.value("mode") == "boot";
     const bool compactHome = compact && m_frame.value("mode") == "archive" && !compactSceneObscured();
-    const auto current = object["current"].toObject();
     const auto cover = object["cover"].toString();
     const auto coverRevision = host.image(cover).cacheKey();
     const auto &player = app->music.player;

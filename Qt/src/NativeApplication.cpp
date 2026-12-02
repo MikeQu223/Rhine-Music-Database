@@ -205,7 +205,7 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
         finishDesktopStartup();
         reuseScene = false;
     }
-    const auto frame = reuseScene ? music.frame : m_scene->sample(time);
+    const auto frame = reuseScene ? music.frame : m_scene->sample(time, true, music.current.value("kind") == "song");
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double nacSampleMs = double(nacTimer.nsecsElapsed()) / 1e6;
 #endif

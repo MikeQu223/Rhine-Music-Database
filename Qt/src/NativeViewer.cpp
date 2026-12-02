@@ -356,6 +356,9 @@ QJsonObject NativeViewer::frame(QJsonObject base, const SceneAppearance &appeara
         auto draws = base["draws"].toArray();
         draws.append(archiveSpineDraw(1, true));
         base["draws"] = draws;
+        base["archiveSpines"] = QJsonArray{QJsonValue::Null};
+        base["archiveSpineFocus"] = 0;
+        base["archiveSpineReducedMotion"] = m_reduced;
         const float glow = 1.f;
         QByteArray glowBytes(reinterpret_cast<const char *>(&glow), sizeof(glow));
         buffers.insert(ArchiveSpineDrawId, {root.bytes(), std::move(glowBytes), {0}});

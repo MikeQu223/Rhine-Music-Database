@@ -24,7 +24,7 @@ class NativeScene {
     explicit NativeScene(QString root);
     ~NativeScene();
     bool ready() const;
-    QJsonObject sample(double time, bool advance = true);
+    QJsonObject sample(double time, bool advance = true, bool songDetail = false);
     bool bootFinishedAt(double time) const {
         return m_mode == "boot" && m_freeze.value_or(time - m_bootStart) >= 35.;
     }
@@ -215,7 +215,8 @@ class NativeScene {
     void rebaseArchive();
     QJsonObject archiveSong(Cell cell, bool sourceLane = false) const;
     void selectCell(Cell cell);
-    void emitArchiveMetadata(const QVector<int> &overviewLanes, const QList<const Actor *> &visibleActors);
+    void emitArchiveMetadata(const QVector<int> &overviewLanes, const QList<const Actor *> &visibleActors,
+                             bool drawRackSpines);
     std::array<QVector<int>, 5> m_columns;
     std::array<int, 5> m_memories{};
     Actor m_actor;
@@ -294,9 +295,10 @@ class NativeScene {
     SceneMotion::DragPosition m_startTrack;
     std::optional<SceneMotion::ArchivePlaneMomentum> m_momentum;
     double m_momentumTime = 0;
-    void update(double time, std::optional<Cinema> cinema);
+    bool activeActorVisible(bool songDetail) const;
+    void update(double time, std::optional<Cinema> cinema, bool songDetail = false);
     void updateCamera(double seconds, std::optional<Cinema> cinema);
-    void emitFrame(double time);
+    void emitFrame(double time, bool songDetail);
     void rebase();
     void resetPointer(bool stopMomentum = true);
     void moveArchive(double x, double y);

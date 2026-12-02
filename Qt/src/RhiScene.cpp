@@ -1009,8 +1009,9 @@ class Renderer {
         const quint32 focus = quint32(quint16(selected["lane"].toInt())) << 16 | quint16(selected["row"].toInt());
         const int source = glassSpinePositions.value(focus, -1);
         QColor tint = archiveSpineColors.value(musicItem["cover"].toString(), defaultSpineColor);
-        if (frame["viewer"].toBool() || source >= 0) {
-            tint = paper(frame["viewer"].toBool() ? 0 : source);
+        const int focusedSpine = frame.value("archiveSpineFocus").toInt(source);
+        if (focusedSpine >= 0) {
+            tint = paper(focusedSpine);
         }
         g.emissionColor = {tint.redF(), tint.greenF(), tint.blueF(), 1.f};
         g.normalParams.setZ(1.f);
@@ -1343,8 +1344,12 @@ class Renderer {
             }
             const auto track = entry.toObject();
             // 先准备当前列和相邻列的成品，槽位仍按原模型顺序交付。
-            auto &queue = track["priority"].toBool() ? paintOrder : otherSpines;
-            queue.append(visible.size());
+            if (track["focused"].toBool()) {
+                paintOrder.prepend(visible.size());
+            } else {
+                auto &queue = track["priority"].toBool() ? paintOrder : otherSpines;
+                queue.append(visible.size());
+            }
             const auto title = track["title"].toString();
             const auto coverKey = track["cover"].toString();
             const auto key = track["key"].toString() + QChar(0x1f) + title + QChar(0x1f) + coverKey;
@@ -1416,7 +1421,9 @@ class Renderer {
                     std::next(archiveSpineTiles.begin()), archiveSpineTiles.end(),
                     [](const SpineTile &a, const SpineTile &b) { return a.frame < b.frame; });
                 index = int(oldest - archiveSpineTiles.begin());
-                archiveSpineIndices.remove(oldest->key);
+                if (archiveSpineIndices.value(oldest->key, 0) == index) {
+                    archiveSpineIndices.remove(oldest->key);
+                }
                 archiveSpineIndices.insert(entry.key, index);
                 --available;
             }
@@ -2076,7 +2083,8 @@ class Renderer {
                 continue;
             }
             if (removed.contains(name) ||
-                (name == "Case_Lettering_Spine" && f.contains("archiveSpines") && !f["viewer"].toBool())) {
+                (name == "Case_Lettering_Spine" && f.contains("archiveSpines") && !f["viewer"].toBool() &&
+                 (!f["archiveSpineFocusedOnly"].toBool() || d["musicSelected"].toBool()))) {
                 continue;
             }
             const bool shell =
@@ -4057,13 +4065,7 @@ class Renderer {
                                   !frame["mobileHud"].toBool();
         updateArchiveIndex(frame["archiveIndexItems"].toArray(), archiveScene);
         updateArchiveHud(frame["archiveHudLabels"].toArray());
-        auto spines = frame["archiveSpines"].toArray();
-        if (glassAtlas && viewerMode) {
-            // 查看器共用资料库的封条贴图，矩阵使用查看器自身的唱片盒位置。
-            spines = {QJsonObject{{"key", item["key"]}, {"title", item["title"]},
-                                  {"cover", item["cover"]}, {"priority", true}}};
-        }
-        updateArchiveSpines(spines, frame["archiveSpineReducedMotion"].toBool());
+        updateArchiveSpines(frame["archiveSpines"].toArray(), frame["archiveSpineReducedMotion"].toBool());
         if (glassAtlas) {
             updateGlassLighting(g, frame);
             updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);

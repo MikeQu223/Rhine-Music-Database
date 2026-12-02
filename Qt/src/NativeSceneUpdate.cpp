@@ -97,8 +97,13 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
     }
 }
 
+bool NativeScene::activeActorVisible(bool songDetail) const {
+    return !archiveLayout() || (m_mode == "detail" && songDetail) ||
+           (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty());
+}
+
 /** 一次推进原生根状态、相机与可见实例；归位卡片保留物理状态，不分配几何或材质树。 */
-void NativeScene::update(double time, std::optional<Cinema> cinema) {
+void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDetail) {
     auto elapsed = std::max(0.0, time - m_last);
     if (time == m_last) {
         elapsed = 0.016;
@@ -445,7 +450,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema) {
     candidateProjection.values[0] /= 1.18;
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
-    const bool activeCard = !archive || (archiveActorInSlot(m_actor.cell.lane) && !archiveSong(m_actor.cell).isEmpty());
+    const bool activeCard = activeActorVisible(songDetail);
     struct VisibleCell {
         Cell cell;
         Vector position;
