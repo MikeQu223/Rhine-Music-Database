@@ -1192,16 +1192,14 @@ void NativeHud::archive(double width) {
     const bool desktop = music.desktopArchiveEnabled();
     const bool hasItem = !item.isEmpty() && !item["id"].toString().isEmpty();
     const bool canReturnToPlaying = music.archiveCanReturnToPlaybackSource();
-    if (hasItem || canReturnToPlaying) {
+    if (canReturnToPlaying) {
         archiveChrome(-88, -18, [&] {
-            if (!hasItem) {
-                control("← 返回正在播放的列表", 59, 211, 310, "archive:return-playing");
-                return;
-            }
+            control("← 返回正在播放的列表", 59, 211, 310, "archive:return-playing");
+        });
+    } else if (!desktop && hasItem) {
+        archiveChrome(-88, -18, [&] {
             if (music.directory) {
-                if (!desktop) {
-                    control("← 返回上一级", 59, 211, 280, "music:parent");
-                }
+                control("← 返回上一级", 59, 211, 280, "music:parent");
                 const auto kind = music.directory->item["kind"].toString();
                 QString label = "查看歌单详情 ↗";
                 if (kind == "album") {
@@ -1216,17 +1214,12 @@ void NativeHud::archive(double width) {
                 (music.directory && QStringList{"playlist", "album", "folder"}.contains(
                                         music.directory->item["kind"].toString())) ||
                 (!music.directory && music.selectedLane == 1) || sirenSource;
-            const bool showPlayAll = playableCollection && (!desktop || !music.archiveSelectionIsPlaybackSource());
             const double playY = music.directory ? 319 : 211;
-            if (showPlayAll) {
+            if (playableCollection) {
                 control("播放全部 →", 59, playY, 310, "music:play-loaded");
             }
             if (sirenSource) {
                 control("在资料库中打开 →", 59, 265, 310, "music:open-all-siren");
-            }
-            if (canReturnToPlaying) {
-                const double returnY = sirenSource ? 319 : playY + (showPlayAll ? 54 : 0);
-                control("← 返回正在播放的列表", 59, returnY, 310, "archive:return-playing");
             }
         });
     }
@@ -1258,6 +1251,14 @@ void NativeHud::archive(double width) {
                     label = "浏览歌手作品 →";
                 }
                 control(label, x, 703, 190, "open", true);
+                if (desktop && kind == "song" && music.directory) {
+                    const bool playing = music.archiveSelectionIsPlaybackSource();
+                    const bool album = music.directory->item["kind"] == "album";
+                    const QString collection = album ? QStringLiteral("专辑") : QStringLiteral("歌单");
+                    const auto caption = playing ? "查看" + collection + "详情" : "播放该" + collection;
+                    pluginButton(caption, x + 212, 703, 210, 54,
+                                 playing ? "music:directory-info" : "music:play-loaded", 20, true);
+                }
             }
         });
         archiveChrome(-42, 64, [&] {

@@ -80,7 +80,9 @@ void NativeHud::detail(double width, double opacity) {
             fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
                  dark ? QJsonArray{0.08, 0.095, 0.09, 0.96} : QJsonArray{0.973, 0.969, 0.933, 0.96});
         }
-        button("← 返回资料库   ESC", 59, 211, 360, 54, "back", 20, "demibold");
+        if (music.archiveCanReturnToPlaybackSource()) {
+            control("← 返回正在播放的列表", 59, 211, 310, "archive:return-playing");
+        }
         limited(item["id"].toString(), 60, 845, 37, 330);
         text("MUSIC DATABASE", 60, 893, 10);
         text("DRAG TO INSPECT", 60, 917, 10);

@@ -1997,7 +1997,8 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     NativeHud hud(&host, &glyphs, &music, {});
     const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
     hud.draw(frame, 1920, 10.);
-    if (hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
+    if (getHit(hud.hits, "music:directory-info")["label"] != "查看歌单详情" ||
+        hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
         hasAction(hud.hits, "player:open")) {
         qCritical() << "Playing collection exposed repeated Play All, Return to Playing or the playback queue";
         return false;
@@ -2010,6 +2011,18 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     for (const double width : {1920., 760.}) {
         hud.draw(frame, width, 11.);
         const auto play = width >= 1080. ? playAll : "mobile:play-archive";
+        if (width >= 1080.) {
+            const auto button = getHit(hud.hits, play);
+            const auto rightOfDetail = std::any_of(hud.hits.cbegin(), hud.hits.cend(), [&](const auto &value) {
+                const auto other = value.toObject();
+                return other["action"] == "open" && other["y"] == button["y"] &&
+                       other["x"].toDouble() + other["width"].toDouble() < button["x"].toDouble();
+            });
+            if (!rightOfDetail || button["label"] != "播放该歌单" || hasAction(hud.hits, "music:directory-info")) {
+                qCritical() << "Collection play action should sit beside song details";
+                return false;
+            }
+        }
         if (!hasAction(hud.hits, play) || !hasAction(hud.hits, returnToPlaying) ||
             hasAction(hud.hits, "player:open") || hasAction(hud.hits, "music:parent") ||
             hasAction(hud.hits, "back")) {
@@ -2019,6 +2032,11 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     }
     int playbackStarts = 0;
     QObject::connect(&music.player, &MusicPlayer::playbackStarting, &hud, [&] { ++playbackStarts; });
+    const QJsonObject detailFrame{{"mode", "detail"}, {"detail", 1}};
+    hud.draw(detailFrame, 1920, 11.5);
+    if (!hasAction(hud.hits, returnToPlaying)) {
+        return false;
+    }
     hud.action(returnToPlaying);
     hud.draw(frame, 1920, 12.);
     if (playbackStarts != 0 || music.current["id"] != playing["id"] ||
@@ -2027,7 +2045,32 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
         qCritical() << "Return to Playing restarted the track or failed to restore its collection";
         return false;
     }
-    return true;
+    QString mode;
+    QObject::connect(&music, &MusicLibrary::modeRequested, &hud, [&](const QString &next) { mode = next; });
+    hud.draw(detailFrame, 1920, 13.);
+    const auto close = getHit(hud.hits, "back");
+    if (close["label"] != "关闭歌曲详情" || close["x"].toDouble() < 1800. || hasAction(hud.hits, returnToPlaying)) {
+        return false;
+    }
+    hud.action(close["action"].toString());
+    if (mode != "archive") {
+        return false;
+    }
+    mode.clear();
+    hud.key("Escape", false);
+    if (mode != "archive" || !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+        return false;
+    }
+    hud.draw(frame, 1920, 14.);
+    hud.action(getHit(hud.hits, playAll)["action"].toString());
+    hud.draw(frame, 1920, 15.);
+    const auto info = getHit(hud.hits, "music:directory-info");
+    if (!music.archiveSelectionIsPlaybackSource() || music.player.current["id"] != browsing["id"] ||
+        info["label"] != "查看歌单详情" || hasAction(hud.hits, returnToPlaying)) {
+        return false;
+    }
+    hud.action(info["action"].toString());
+    return music.directoryInfo && music.current["title"] == "Other collection" && playbackStarts == 1;
 }
 
 bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject &content) {

@@ -58,7 +58,12 @@ void paint(const Model &model, const Canvas &canvas) {
     const auto inverse = model.dark ? QJsonArray{0.12, 0.15, 0.13, 1} : QJsonArray{0.973, 0.969, 0.933, 1};
     canvas.text("01", model.x + 4, 282, 10, "regular", inverse);
     canvas.text("TRACK RECORD / 歌曲档案", model.x + 36, 282, 11, "regular", muted);
-    canvas.limited("ID · " + model.id, model.x + model.width * 0.65, 282, 10, model.width * 0.35, "regular");
+    constexpr double closeSize = 44;
+    const double closeX = model.x + model.width - closeSize;
+    canvas.limited("ID · " + model.id, model.x + model.width * 0.65, 282, 10,
+                   model.width * 0.35 - closeSize - 8, "regular");
+    canvas.text("×", closeX + 12, 273, std::min(24., 30. / model.textScale), "demibold", foreground);
+    canvas.hit(closeX, 265, closeSize, closeSize, "back", "关闭歌曲详情");
     rule(model, canvas, 314, 0.18);
     canvas.limited(model.album.isEmpty() ? "AUDIO ARCHIVE / 音频档案" : model.album, model.x, 332, 15,
                    model.width, "regular");
