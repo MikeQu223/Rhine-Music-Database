@@ -238,6 +238,11 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
     m_save.setInterval(5000);
     connect(&m_save, &QTimer::timeout, this, &PlaybackService::saveSession);
     m_save.start();
+#ifdef Q_OS_WIN
+    m_seekSave.setSingleShot(true);
+    m_seekSave.setInterval(250);
+    connect(&m_seekSave, &QTimer::timeout, this, &PlaybackService::saveSession);
+#endif
     bool valid = false;
     const auto volume = m_host.preference("volume").toDouble(&valid);
     m_player.volume(valid ? volume : 0.7);
@@ -515,7 +520,9 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
             error = QStringLiteral("未知播放命令");
         }
 #ifdef Q_OS_WIN
-        else {
+        else if (method == "player.seek") {
+            m_seekSave.start();
+        } else if (method != "player.volume") {
             saveSession();
         }
 #endif
@@ -679,6 +686,9 @@ void PlaybackService::restoreSession() {
 }
 
 void PlaybackService::saveSession() {
+#ifdef Q_OS_WIN
+    m_seekSave.stop();
+#endif
     if (m_host.offline) {
         return;
     }

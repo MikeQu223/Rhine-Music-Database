@@ -45,6 +45,9 @@ class PlaybackService : public QObject {
     QTimer m_poll;
     QTimer m_save;
 #ifdef Q_OS_WIN
+    QTimer m_seekSave;
+#endif
+#ifdef Q_OS_WIN
     QTimer m_interfaceDeadline;
 #endif
     // 会话落盘可能被慢盘或病毒扫描拖到数百毫秒，不能占用音频泵所在线程。
