@@ -133,15 +133,6 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
         }
     }
     const double bottom = std::min(viewBottom, m_height - BottomGestureInset) - 8;
-    if (m_lyricsPage && !m_followLyrics && hasActive) {
-        constexpr double buttonHeight = 44;
-        if (bottom - buttonHeight >= viewTop) {
-            // 固定在歌词区下缘，可在播放控件隐藏时继续返回当前句。
-            c.button({20 + width - 128, bottom - buttonHeight, 128, buttonHeight}, "回到当前句",
-                     "player:lyrics-follow");
-        }
-    }
-
     constexpr double diameter = 40;
     constexpr double buttonStep = 47;
     double controlY = std::max(viewTop + 4, bottom - controls.size() * buttonStep + (buttonStep - diameter));
