@@ -121,6 +121,9 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
         } else if (sortField == "album") {
             sortLabel = QStringLiteral("专辑");
         }
+        if (sortField != "none" && sortField != "reverse" && s["archiveSortDescending"].toBool()) {
+            sortLabel += QStringLiteral("↓");
+        }
         const bool playEnabled = s["archivePlayEnabled"].toBool();
         const auto playAction = playEnabled ? s["archivePlayAction"].toString() : QString();
         if (showPlayAll) {

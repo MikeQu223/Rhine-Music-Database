@@ -4356,8 +4356,15 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         return false;
     }
     playlistTrack = 6;
-    return music.openArchiveCollection(playlist, false) &&
-           waitFor([&] { return music.current["id"] == "6"; }) && playlistRequests == 2;
+    if (!music.openArchiveCollection(playlist, false) ||
+        !waitFor([&] { return music.current["id"] == "6"; }) || playlistRequests != 2) {
+        return false;
+    }
+    music.setDirectorySort("title", true);
+    Glyphs glyphs(root);
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.draw(QJsonObject{{"mode", "archive"}}, 500, 1.);
+    return getHit(hud.hits, "mobile:playlist-sort")["label"] == QStringLiteral("歌名↓");
 }
 
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {

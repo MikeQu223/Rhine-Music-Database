@@ -518,6 +518,7 @@ QJsonObject NativeHud::sourceState() const {
         {"archiveKind", archiveKind},
         {"archiveKey", archiveKey},
         {"archiveSort", archiveSort},
+        {"archiveSortDescending", m_music->directory && m_music->directory->sortDescending},
         {"inputX", inputX},
         {"inputY", inputY},
         {"inputWidth", inputWidth},
