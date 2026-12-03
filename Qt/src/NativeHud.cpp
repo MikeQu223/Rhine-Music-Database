@@ -578,6 +578,7 @@ void NativeHud::updateLyricsColors(double time) {
 void NativeHud::draw(QJsonObject next, double stageWidth, double time, double windowWidth) {
     if (stageWidth != m_settingsStageWidth) {
         stopSettingsFlick();
+        stopCompactFlick();
     }
     const bool settingsLayoutChanged = modal == "settings" && m_responsive.compact() != (stageWidth < 1080.);
     if (settingsLayoutChanged) {
@@ -697,6 +698,9 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         closing = false;
         clearPlaylistSearchScope();
     }
+    if (closing || frame["viewer"].toBool() || frame["mode"] == "boot") {
+        stopCompactFlick();
+    }
     // During desktop transitions draw the archive beneath the fading settings page.
     if (desktopSettingsOpen() && motion.finished()) {
         width = actualStageWidth;
@@ -723,6 +727,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         const bool home = modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode && !commentsMode;
         m_responsive.prepare(scope, home);
         if (!frame["viewer"].toBool()) {
+            continueCompactScroll(m_responsive.advanceFlick(), home);
             if (modal == "player") {
                 playerPanel(0, 0, width);
             } else if (modal == "discover") {

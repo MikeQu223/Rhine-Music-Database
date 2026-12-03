@@ -15,6 +15,7 @@ void ResponsiveHudLayout::resize(double stageWidth, double windowWidth) {
     }
     const bool next = stageWidth < 1080;
     if (next != m_compact) {
+        stopFlick();
         m_scroll = 0;
         m_scope.clear();
         m_discoverHorizontal.clear();
@@ -34,6 +35,10 @@ void ResponsiveHudLayout::resize(double stageWidth, double windowWidth) {
 void ResponsiveHudLayout::prepare(const QString &scope, bool home) {
     if (scope == m_scope) {
         return;
+    }
+    // 首页列表滑过选中槽时会更新当前曲目，列表本身仍是同一个滚动目标。
+    if (!home || !m_archiveActive) {
+        stopFlick();
     }
     m_scope = scope;
     m_scopeChanged = true;
@@ -244,11 +249,11 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
     } else if (m_settings) {
         settings(c, source);
     } else {
-        c.beginContent(terminalPage ? 130
-                       : comments   ? 158
-                       : songPage   ? (lyricVisual ? 60. : m_songLayout.panelTop - 12.)
-                       : lyric      ? lyricsTop
-                                    : 158);
+        const double contentTop = terminalPage ? 130
+                                  : songPage   ? (lyricVisual ? 60. : m_songLayout.panelTop - 12.)
+                                  : lyric      ? lyricsTop
+                                               : 158;
+        c.beginContent(contentTop);
         if (modal == "player") {
             end = queue(c, newScope, source);
         } else if (modal == "audio-cache") {
@@ -295,6 +300,12 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         c.endContent();
         m_maximum = std::max(0., end - c.contentBottom);
         m_scroll = std::clamp(m_scroll, 0., m_maximum);
+        if (!songPage) {
+            c.field("compactScrollRect", {0, contentTop, 393, std::max(0., c.contentBottom - contentTop)});
+        } else if (lyric && !m_songOptionsExpanded && playerModeProgress > .001) {
+            const double bottom = c.fields.value("playerBounds").toObject().value("y").toDouble() / m_unit;
+            c.field("compactScrollRect", {0, lyricsTop, 393, std::max(0., bottom - lyricsTop)});
+        }
     }
     if (songPage) {
         if (!lyricVisual) {
@@ -411,6 +422,7 @@ QJsonObject ResponsiveHudLayout::state(QJsonObject s) const {
         (m_song ? m_songLayout.progressTop : m_height - BottomGestureInset - 250.) * m_unit;
     s["lyricsContentTop"] = (m_song ? m_songLayout.lyricsTop : TopSafeInset + 112.) * m_unit;
     s["archiveListY"] = m_archiveListY;
+    s["compactScrollRect"] = m_fields.value("compactScrollRect");
     s["discoverSwipeZones"] = m_discoverSwipeZones;
     QJsonObject discoverOffsets;
     for (auto it = m_discoverHorizontal.cbegin(); it != m_discoverHorizontal.cend(); ++it) {
@@ -458,16 +470,40 @@ bool ResponsiveHudLayout::nearEnd() const {
     return m_scroll >= std::max(0., m_maximum - 160);
 }
 
-bool ResponsiveHudLayout::scroll(double distance) {
+double ResponsiveHudLayout::archiveScrollMaximum() const {
+    return std::max(0., (m_archiveCount - 1) * ArchiveRowHeight);
+}
+
+double ResponsiveHudLayout::scrollMaximum(const QString &discoverRail) const {
+    if (!discoverRail.isEmpty()) {
+        return m_discoverHorizontalMaximum.value(discoverRail);
+    }
+    return m_archiveActive ? archiveScrollMaximum() : m_maximum;
+}
+
+double ResponsiveHudLayout::scrollOffset(const QString &discoverRail) const {
+    if (!discoverRail.isEmpty()) {
+        return m_discoverHorizontal.value(discoverRail);
+    }
+    if (m_archiveActive) {
+        return m_archiveOffset;
+    }
+    return m_lyricsPage && m_followLyrics ? m_lyricScroll : m_scroll;
+}
+
+bool ResponsiveHudLayout::scroll(double distance, const QString &discoverRail) {
     if (!m_compact || !std::isfinite(distance)) {
         return false;
     }
+    if (!discoverRail.isEmpty()) {
+        scrollDiscoverRail(discoverRail, distance / m_unit);
+        return true;
+    }
     // 主界面列表保留连续位移；拖动结束后由绘制阶段吸附到最近一行。
     if (m_archiveActive) {
-        const double maximum = std::max(0., (m_archiveCount - 1) * ArchiveRowHeight);
         m_archiveCurve.reset();
         m_archiveLastScroll = m_time;
-        m_archiveOffset = std::clamp(m_archiveOffset + distance / m_unit, 0., maximum);
+        m_archiveOffset = std::clamp(m_archiveOffset + distance / m_unit, 0., archiveScrollMaximum());
         const int selected = int(std::lround(m_archiveOffset / ArchiveRowHeight));
         if (selected != m_archiveSelected) {
             m_archiveSelected = selected;
@@ -487,6 +523,59 @@ bool ResponsiveHudLayout::scroll(double distance) {
     m_scroll = next;
     return true;
 }
+
+void ResponsiveHudLayout::scrollDiscoverRail(const QString &group, double designDistance) {
+    auto offset = m_discoverHorizontal.find(group);
+    if (offset != m_discoverHorizontal.end() && std::isfinite(designDistance)) {
+        const double maximum = m_discoverHorizontalMaximum.value(group);
+        offset.value() = std::clamp(offset.value() + designDistance, 0., maximum);
+    }
+}
+
+bool ResponsiveHudLayout::stopFlick() {
+    if (!m_scrollFlick) {
+        return false;
+    }
+    m_scrollFlick.reset();
+    if (m_archiveActive) {
+        m_archiveReleaseRequested = !m_reduced;
+    }
+    return true;
+}
+
+bool ResponsiveHudLayout::startFlick(double stageVelocity, const QString &discoverRail) {
+    if (!m_compact || m_reduced || (!m_archiveActive && !m_fields.contains("compactScrollRect"))) {
+        return false;
+    }
+    const double offset = scrollOffset(discoverRail);
+    const double maximum = scrollMaximum(discoverRail);
+    if (const auto curve = HudScroll::Flick::begin(offset, maximum, stageVelocity / m_unit, m_time)) {
+        m_scrollFlick = ScrollFlick{*curve, discoverRail};
+        return true;
+    }
+    return false;
+}
+
+double ResponsiveHudLayout::advanceFlick() {
+    if (!m_scrollFlick || m_reduced) {
+        stopFlick();
+        return 0.;
+    }
+    const auto &flick = *m_scrollFlick;
+    const bool vertical = flick.discoverRail.isEmpty();
+    const double offset = scrollOffset(flick.discoverRail);
+    const double maximum = scrollMaximum(flick.discoverRail);
+    const double next = flick.curve.sample(m_time);
+    const double distance = std::clamp(next, 0., maximum) - offset;
+    if (distance != 0.) {
+        scroll(distance * m_unit, flick.discoverRail);
+    }
+    if (flick.curve.finished(m_time, next, maximum)) {
+        stopFlick();
+    }
+    return vertical ? distance : 0.;
+}
+
 bool ResponsiveHudLayout::handleAction(const QString &action) {
     if (!m_compact) {
         return false;
@@ -518,25 +607,18 @@ bool ResponsiveHudLayout::handleAction(const QString &action) {
     }
     if (action.startsWith("mobile:discover-scroll:")) {
         const auto parts = action.split(':');
-        const auto group = parts.value(2);
-        auto offset = m_discoverHorizontal.find(group);
-        if (offset == m_discoverHorizontal.end()) {
-            return true;
-        }
         bool valid = false;
         const double delta = parts.value(3).toDouble(&valid);
-        if (valid && std::isfinite(delta)) {
-            const double maximum = m_discoverHorizontalMaximum.value(group, 0.);
+        if (valid) {
             // 手指向左拖动（负位移）时轨道向右推进。
-            offset.value() = std::clamp(offset.value() - delta, 0., maximum);
+            scrollDiscoverRail(parts.value(2), -delta);
         }
         return true;
     }
     // 主界面列表点选：直接对齐到固定槽位，再由 takeArchiveSelection 交给音乐层。
     if (m_archiveActive && action.startsWith("mobile:archive:")) {
         const int index = action.mid(15).toInt();
-        const double maximum = std::max(0., (m_archiveCount - 1) * ArchiveRowHeight);
-        m_archiveOffset = std::clamp(index * ArchiveRowHeight, 0., maximum);
+        m_archiveOffset = std::clamp(index * ArchiveRowHeight, 0., archiveScrollMaximum());
         m_archiveCurve.reset();
         m_archiveSelection = index;
         m_archiveSelected = index;
@@ -661,6 +743,9 @@ void ResponsiveHudLayout::focusDiscoverSection(const QString &id) {
 bool ResponsiveHudLayout::animating(double time) const {
     if (m_reduced || !m_compact) {
         return false;
+    }
+    if (m_scrollFlick) {
+        return true;
     }
     for (const auto &indicator : m_indicators) {
         if (time < indicator.start + .24) {

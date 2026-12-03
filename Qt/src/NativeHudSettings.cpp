@@ -337,20 +337,13 @@ void NativeHud::dragSettings(double stageDistance) {
 }
 
 bool NativeHud::flickSettings(double stageVelocity) {
-    if (!compactSettingsOpen() || closing || reduced || !std::isfinite(stageVelocity)) {
+    if (!compactSettingsOpen() || closing || reduced) {
         return false;
     }
-    constexpr double MaximumSpeed = 2300.;
-    constexpr double Deceleration = 3100.;
     const double unit = m_settingsStageWidth / 393.;
-    const double velocity = std::clamp(stageVelocity / unit, -MaximumSpeed, MaximumSpeed);
-    const double speed = std::abs(velocity);
-    if (speed < 90. || (velocity < 0. && settingsScroll <= 0.) ||
-        (velocity > 0. && settingsScroll >= settingsScrollMaximum())) {
-        return false;
-    }
-    m_settingsFlick = SettingsFlick{settingsScroll, velocity, lastTime, speed / Deceleration};
-    return true;
+    m_settingsFlick = HudScroll::Flick::begin(settingsScroll, settingsScrollMaximum(),
+                                            stageVelocity / unit, lastTime);
+    return m_settingsFlick.has_value();
 }
 
 void NativeHud::advanceSettingsFlick(double time) {
@@ -358,13 +351,11 @@ void NativeHud::advanceSettingsFlick(double time) {
         stopSettingsFlick();
         return;
     }
-    // 以松手速度匀减速，解析计算位移，滑动距离不受屏幕刷新率影响。
     const auto &flick = *m_settingsFlick;
-    const auto elapsed = std::clamp(time - flick.start, 0., flick.duration);
-    const double next = flick.offset + flick.velocity * elapsed * (1. - elapsed / (2. * flick.duration));
+    const double next = flick.sample(time);
     const double maximum = settingsScrollMaximum();
     settingsScroll = std::clamp(next, 0., maximum);
-    if (elapsed >= flick.duration || next <= 0. || next >= maximum) {
+    if (flick.finished(time, next, maximum)) {
         stopSettingsFlick();
     }
 }

@@ -10,6 +10,39 @@
 namespace HudScroll {
 constexpr double DefaultWheelStep = 60.;
 
+// 偏移与速度使用设计像素，以解析曲线保持不同刷新率下的滑动距离一致。
+struct Flick {
+    double offset;
+    double velocity;
+    double start;
+    double duration;
+
+    static std::optional<Flick> begin(double offset, double maximum, double velocity, double time) {
+        constexpr double MaximumSpeed = 2300.;
+        constexpr double Deceleration = 3100.;
+        if (!std::isfinite(velocity)) {
+            return std::nullopt;
+        }
+        velocity = std::clamp(velocity, -MaximumSpeed, MaximumSpeed);
+        const double speed = std::abs(velocity);
+        if (speed < 90. || maximum <= 0. || (velocity < 0. && offset <= 0.) ||
+            (velocity > 0. && offset >= maximum)) {
+            return std::nullopt;
+        }
+        return Flick{offset, velocity, time, speed / Deceleration};
+    }
+
+    double sample(double time) const {
+        const double elapsed = std::clamp(time - start, 0., duration);
+        return offset + velocity * elapsed * (1. - elapsed / (2. * duration));
+    }
+
+    bool finished(double time, double next, double maximum) const {
+        return time - start >= duration || (velocity < 0. && next <= 0.) ||
+               (velocity > 0. && next >= maximum);
+    }
+};
+
 inline double maximum(double contentHeight, double viewportHeight) {
     return std::max(0., contentHeight - viewportHeight);
 }

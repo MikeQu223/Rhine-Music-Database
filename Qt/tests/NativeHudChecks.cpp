@@ -2868,6 +2868,33 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     // 后续检查仍以原选中项为基准，滚动验证后恢复。
     music->selectLibraryIndex(beforeScroll);
     hud.draw(frame, width, 70);
+    hud.reduced = false;
+    hud.draw(frame, width, 90);
+    const double flickDirection = beforeScroll < music->libraryItems().size() / 2 ? 1. : -1.;
+    hud.action("mobile:archive-begin");
+    hud.dragCompactScroll(flickDirection * 12. * unit, {});
+    hud.action("mobile:archive-release");
+    if (!hud.flickCompactScroll(flickDirection * 750. * unit, {})) {
+        qCritical() << "Portrait archive list did not start coasting after release";
+        return false;
+    }
+    hud.draw(frame, width, 90.08);
+    const int coastedIndex = music->libraryIndex();
+    hud.draw(frame, width, 90.16);
+    if (coastedIndex == beforeScroll || music->libraryIndex() == coastedIndex ||
+        music->selectedLane != selectedLane) {
+        qCritical() << "Portrait archive list stopped coasting at a selection change";
+        return false;
+    }
+    hud.draw(frame, width, 90.4);
+    hud.draw(frame, width, 90.7);
+    if (std::abs(getHit(hud.hits, "open")["y"].toDouble() - (listTop + 48. * unit)) > .01) {
+        qCritical() << "Portrait archive list did not settle into the fixed slot";
+        return false;
+    }
+    music->selectLibraryIndex(beforeScroll);
+    hud.reduced = true;
+    hud.draw(frame, width, 91);
     const QStringList discoverSectionIds = {"playlists",  "daily",   "charts", "albums",
                                             "categories", "artists", "history"};
     const auto seedDiscoverSections = [&] {
@@ -3011,6 +3038,45 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
             if (std::abs(hud.state()["discoverHorizontalOffsets"].toObject()["categories"].toDouble()) >
                 .01) {
                 qCritical() << "Discovery short category rail scrolled into empty space";
+                return false;
+            }
+
+            hud.reduced = false;
+            hud.draw(frame, width, 50.5);
+            const auto firstCardY = [&] {
+                return getHit(hud.hits, "discover:item:featured:0")["y"].toDouble();
+            };
+            const double beforeVerticalFlick = firstCardY();
+            if (hud.flickCompactScroll(500. * unit, "categories") ||
+                !hud.flickCompactScroll(-500. * unit, "featured")) {
+                qCritical() << "Portrait discovery did not distinguish short and scrollable rails";
+                return false;
+            }
+            hud.draw(frame, width, 50.57);
+            const auto coastedOffsets = hud.state()["discoverHorizontalOffsets"].toObject();
+            if (coastedOffsets["featured"].toDouble() >= releasedOffsets["featured"].toDouble() ||
+                coastedOffsets["daily"] != releasedOffsets["daily"] || firstCardY() != beforeVerticalFlick ||
+                !hud.stopCompactFlick()) {
+                qCritical() << "Portrait discovery rail inertia affected another scroll target";
+                return false;
+            }
+            hud.dragCompactScroll(20. * unit, {});
+            hud.draw(frame, width, 50.6);
+            const double afterDrag = firstCardY();
+            if (afterDrag >= beforeVerticalFlick || !hud.flickCompactScroll(500. * unit, {})) {
+                qCritical() << "Portrait discovery vertical drag did not start inertia";
+                return false;
+            }
+            hud.draw(frame, width, 50.67);
+            if (firstCardY() >= afterDrag ||
+                hud.state()["discoverHorizontalOffsets"].toObject() != coastedOffsets) {
+                qCritical() << "Portrait discovery vertical inertia changed the rail offsets";
+                return false;
+            }
+            hud.reduced = true;
+            hud.draw(frame, width, 50.7);
+            if (hud.stopCompactFlick() || hud.flickCompactScroll(500. * unit, {})) {
+                qCritical() << "Portrait discovery inertia ignored reduced motion";
                 return false;
             }
 

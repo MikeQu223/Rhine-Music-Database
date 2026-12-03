@@ -139,6 +139,9 @@ class Engine : public QObject {
     Q_INVOKABLE bool stopSettingsFlick();
     Q_INVOKABLE void dragSettings(double stageDistance);
     Q_INVOKABLE void flickSettings(double stageVelocity);
+    Q_INVOKABLE bool stopCompactFlick();
+    Q_INVOKABLE void dragCompactScroll(double stageDistance, QString discoverRail);
+    Q_INVOKABLE void flickCompactScroll(double stageVelocity, QString discoverRail);
     Q_INVOKABLE void pointer(QString type, double x, double y);
     Q_INVOKABLE void wheel(double x, double y, double delta, bool pixels = false);
     Q_INVOKABLE void snapshot(QString path);

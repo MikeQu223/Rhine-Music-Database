@@ -250,6 +250,7 @@ void NativeHud::openModal(QString kind, bool returning) {
     }
     rememberSettingsPage();
     stopSettingsFlick();
+    stopCompactFlick();
     const bool opening = modal != kind || closing;
     if (kind == "provider" && opening) {
         m_providerFromCompactSettings = compactSettingsOpen();
@@ -342,6 +343,7 @@ void NativeHud::closeModal() {
     }
     rememberSettingsPage();
     stopSettingsFlick();
+    stopCompactFlick();
     if (modal == "plugin-install") {
         m_host->cancelPluginInstall();
         return;
@@ -373,6 +375,7 @@ void NativeHud::closeModal() {
 }
 
 void NativeHud::setQuery(QString value, bool submit) {
+    stopCompactFlick();
     if (isPlaylistSearchScoped()) {
         m_playlistSearchQuery = value;
         listOffset = 0;
@@ -913,6 +916,7 @@ void NativeHud::playerAction(const QStringList &parts) {
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
     stopSettingsFlick();
+    stopCompactFlick();
     if (value == "settings" && modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
         closeModal();
         return;
@@ -2011,6 +2015,7 @@ void NativeHud::runSentryDiagnostic() {
 
 void NativeHud::key(QString value, bool command) {
     stopSettingsFlick();
+    stopCompactFlick();
     const bool settingsScrollKey = value == "ArrowDown" || value == "ArrowUp";
     if (modal == "settings" && !expandedPreference.isEmpty() && !command &&
         (value == "Escape" || (!compactSettingsOpen() && settingsScrollKey))) {

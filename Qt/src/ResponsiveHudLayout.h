@@ -10,6 +10,7 @@
 #include "AudioCacheCard.h"
 #include "SettingsCard.h"
 #include "UiMotion.h"
+#include "HudScroll.h"
 #include <optional>
 
 // 宽屏不经过移动布局；共享卡片模型与已有路由是两个布局的唯一业务输入。
@@ -98,7 +99,10 @@ class ResponsiveHudLayout {
     void arrange(QJsonArray &commands, QJsonArray &hits, const QJsonObject &source, const QString &scope,
                  Glyphs &glyphs);
     QJsonObject state(QJsonObject source) const;
-    bool scroll(double distance);
+    bool scroll(double distance, const QString &discoverRail = {});
+    bool stopFlick();
+    bool startFlick(double stageVelocity, const QString &discoverRail);
+    double advanceFlick();
     bool nearEnd() const;
     bool animating(double time) const;
     double tabIndicator(const QString &group, double target);
@@ -149,6 +153,15 @@ class ResponsiveHudLayout {
     double m_height = 852;
     double m_scroll = 0;
     double m_maximum = 0;
+    double archiveScrollMaximum() const;
+    double scrollMaximum(const QString &discoverRail) const;
+    double scrollOffset(const QString &discoverRail) const;
+    void scrollDiscoverRail(const QString &group, double designDistance);
+    struct ScrollFlick {
+        HudScroll::Flick curve;
+        QString discoverRail;
+    };
+    std::optional<ScrollFlick> m_scrollFlick;
     QString m_scope;
     bool m_scopeChanged = false;
     QJsonObject m_fields;

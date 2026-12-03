@@ -83,6 +83,9 @@ class NativeHud : public QObject {
     bool stopSettingsFlick();
     void dragSettings(double stageDistance);
     bool flickSettings(double stageVelocity);
+    bool stopCompactFlick();
+    void dragCompactScroll(double stageDistance, const QString &discoverRail);
+    bool flickCompactScroll(double stageVelocity, const QString &discoverRail);
     bool animating(double time) const;
     bool supportsTrackList() const;
     bool marqueeActive() const {
@@ -549,6 +552,7 @@ class NativeHud : public QObject {
     SettingsCard::Model categorizedSettingsModel();
     void prepareCompactSettings();
     void advanceSettingsFlick(double time);
+    void continueCompactScroll(double movement, bool archive);
     void findSettingsMatches(const SettingsCard::Model &model, const QString &query);
     bool categorizedSettingsAction(const QString &value);
     bool categorizedSettingsKey(const QString &value, bool command);
@@ -570,13 +574,7 @@ class NativeHud : public QObject {
     QString m_settingsTarget;
     QString m_settingsTargetRenderer;
     QString m_settingsTargetAction;
-    struct SettingsFlick {
-        double offset;
-        double velocity;
-        double start;
-        double duration;
-    };
-    std::optional<SettingsFlick> m_settingsFlick;
+    std::optional<HudScroll::Flick> m_settingsFlick;
     void paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll);
     SettingsSchema::SettingsContext settingsContext() const;
     void applySettingValue(const QString &id, const QString &value);

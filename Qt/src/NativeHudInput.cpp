@@ -6,6 +6,61 @@
 #include <algorithm>
 #include <cmath>
 
+bool NativeHud::stopCompactFlick() {
+    return m_responsive.stopFlick();
+}
+
+void NativeHud::dragCompactScroll(double stageDistance, const QString &discoverRail) {
+    if (!m_responsive.compact() || compactSettingsOpen() || closing || frame["viewer"].toBool() ||
+        !std::isfinite(stageDistance) || stageDistance == 0.) {
+        return;
+    }
+    stopCompactFlick();
+    if (!discoverRail.isEmpty()) {
+        if (modal == "discover") {
+            m_responsive.scroll(stageDistance, discoverRail);
+        }
+        return;
+    }
+    if (lyricsMode && modal.isEmpty()) {
+        revealLyricsControls();
+    }
+    if (m_responsive.scroll(stageDistance)) {
+        const bool archive = modal.isEmpty() && frame["mode"] == "archive" && !lyricsMode && !commentsMode;
+        continueCompactScroll(stageDistance, archive);
+    }
+}
+
+bool NativeHud::flickCompactScroll(double stageVelocity, const QString &discoverRail) {
+    if (compactSettingsOpen() || closing || frame["viewer"].toBool() ||
+        (!discoverRail.isEmpty() && modal != "discover")) {
+        return false;
+    }
+    return m_responsive.startFlick(stageVelocity, discoverRail);
+}
+
+void NativeHud::continueCompactScroll(double movement, bool archive) {
+    if (movement <= 0. || !m_responsive.nearEnd() || closing) {
+        return;
+    }
+    auto &music = *m_music;
+    if (modal == "search" && isPlaylistSearchScoped()) {
+        ensurePlaylistSearchLoaded();
+    } else if (modal == "search" && query.trimmed() == music.keyword && !music.searchLoading &&
+               music.hasMore[0]) {
+        music.loadMoreSource(0);
+    } else if (modal == "saved" && !music.sourceLoading() && music.hasMore[musicCollection]) {
+        music.loadMoreSource(musicCollection);
+    } else if (commentsMode && music.comments.hasMore && !music.comments.loadingMore) {
+        music.comments.loadMore();
+    } else if (archive && music.directory) {
+        music.loadDirectoryPage();
+    } else if (archive && music.hasMore[music.selectedLane] && music.groupLane != music.selectedLane &&
+               !music.sourceLoading()) {
+        music.loadMoreSource(music.selectedLane);
+    }
+}
+
 /** 滚轮优先交给当前面板；歌词使用连续距离，资料库保留合并后的整数步数。 */
 void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps,
                       std::optional<double> distance) {
@@ -48,6 +103,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         if (delta == 0 && steps.value_or(0) == 0 && distance.value_or(0.) == 0) {
             return;
         }
+        stopCompactFlick();
         const auto movement = distance.value_or(steps.value_or(delta < 0 ? 1 : -1) * 60.);
         const auto compactState = m_responsive.state(sourceState());
         const bool archive = modal.isEmpty() && compactState["mode"] == "archive";
@@ -61,25 +117,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         }
         // 场景滚动走原有三维输入，列表手势只移动自己的固定槽位。
         if ((!archive || listRegion) && m_responsive.scroll(movement)) {
-            if (movement > 0 && m_responsive.nearEnd() && !closing) {
-                auto &music = *m_music;
-                if (modal == "search" && isPlaylistSearchScoped()) {
-                    ensurePlaylistSearchLoaded();
-                } else if (modal == "search" && query.trimmed() == music.keyword && !music.searchLoading &&
-                           music.hasMore[0]) {
-                    music.loadMoreSource(0);
-                } else if (modal == "saved" && !music.sourceLoading() && music.hasMore[musicCollection]) {
-                    music.loadMoreSource(musicCollection);
-                } else if (commentsMode && m_music->comments.hasMore && !m_music->comments.loadingMore) {
-                    m_music->comments.loadMore();
-                } else if (archive && music.directory) {
-                    music.loadDirectoryPage();
-                } else if (archive && music.hasMore[music.selectedLane] &&
-                           music.groupLane != music.selectedLane && !music.sourceLoading()) {
-                    music.loadMoreSource(music.selectedLane);
-                }
-            }
-            return;
+            continueCompactScroll(movement, archive);
         }
         return;
     }

@@ -156,6 +156,7 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
     const QString key = s["archiveKey"].toString(s["archiveName"].toString() + ":" +
                                                  QString::number(s["archiveColumnIndex"].toInt()));
     if (key != m_archiveKey) {
+        stopFlick();
         m_archiveKey = key;
         m_archiveSelection = -1;
         m_archiveCurve.reset();
@@ -164,6 +165,7 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
         m_archiveOffset = std::clamp(selected * ArchiveRowHeight, 0., maximum);
         m_archiveSelected = selected;
     } else if (m_archiveSelection < 0 && selected != m_archiveSelected) {
+        stopFlick();
         // 外部选曲（播放队列、收藏集异步更新）时让该行回到选中槽。
         m_archiveOffset = std::clamp(selected * ArchiveRowHeight, 0., maximum);
         m_archiveCurve.reset();
@@ -173,7 +175,7 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
     }
     m_archiveCount = int(rows.size());
     const double targetOffset = std::round(m_archiveOffset / ArchiveRowHeight) * ArchiveRowHeight;
-    if (!m_archiveDragging && !m_archiveCurve &&
+    if (!m_archiveDragging && !m_archiveCurve && !m_scrollFlick &&
         (m_archiveReleaseRequested || m_time - m_archiveLastScroll > .12) &&
         std::abs(m_archiveOffset - targetOffset) > .01) {
         m_archiveCurve.emplace(m_archiveOffset, targetOffset, 0, m_time, .24);

@@ -1357,7 +1357,25 @@ void Engine::flickSettings(double stageVelocity) {
     }
 }
 
+bool Engine::stopCompactFlick() {
+    return app->hud.stopCompactFlick();
+}
+
+void Engine::dragCompactScroll(double stageDistance, QString discoverRail) {
+    app->hud.dragCompactScroll(stageDistance, discoverRail);
+    wake();
+}
+
+void Engine::flickCompactScroll(double stageVelocity, QString discoverRail) {
+    if (app->hud.flickCompactScroll(stageVelocity, discoverRail)) {
+        wake();
+    }
+}
+
 void Engine::pointer(QString type, double x, double y) {
+    if (type == "pointerdown") {
+        stopCompactFlick();
+    }
     if (type == "pointermove" && m_archivePress) {
         routeArchivePointer(type, {x, y});
         wake();
