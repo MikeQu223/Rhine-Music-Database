@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import QtQuick.Window
 import QtQuick.Dialogs
 import Rhine.Native 1.0
@@ -278,19 +279,64 @@ Item {
         Repeater {
             model: rhine.hits
             delegate: Item {
+                id: hitItem
                 required property var modelData
                 readonly property bool backdrop: modelData.action === "archive:overview:panel" || modelData.action === "settings:dismiss-options"
+                readonly property bool radioOption: modelData.radio === true
                 property rect area: overlay.hitArea(modelData)
                 x: area.x
                 y: area.y + (rhine.state.modal && !modelData.fixed ? rhine.state.modalOffset || 0 : 0)
                 width: area.width
                 height: area.height
-                Accessible.ignored: backdrop
+                Accessible.ignored: backdrop || radioOption
                 Accessible.role: Accessible.Button
                 Accessible.name: modelData.label
                 Accessible.onPressAction: rhine.action(modelData.action)
+                Loader {
+                    anchors.fill: parent
+                    active: hitItem.radioOption
+                    clip: true
+                    sourceComponent: Item {
+                        readonly property real unit: rhine.state.compactUnit || 1
+                        Controls.RadioDelegate {
+                            id: option
+                            readonly property color accent: rhine.state.dark ? "#f2ac29" : "#805600"
+                            y: hitItem.modelData.fullTop - hitItem.area.y
+                            width: hitItem.width / parent.unit
+                            height: hitItem.modelData.fullHeight / parent.unit
+                            scale: parent.unit
+                            transformOrigin: Item.TopLeft
+                            padding: 10
+                            spacing: 8
+                            text: hitItem.modelData.label
+                            checked: hitItem.modelData.checked
+                            font.family: rhineFontFamily
+                            font.pixelSize: 14
+                            font.weight: checked ? Font.DemiBold : Font.Normal
+                            focusPolicy: Qt.NoFocus
+                            palette.text: rhine.state.dark ? "#eceee2" : "#121314"
+                            indicator: Text {
+                                x: option.mirrored ? option.leftPadding : option.width - width - option.rightPadding
+                                y: (option.height - height) / 2
+                                width: 18
+                                horizontalAlignment: Text.AlignHCenter
+                                text: "✓"
+                                font.pixelSize: 16
+                                color: option.accent
+                                visible: option.checked
+                            }
+                            background: Rectangle {
+                                color: "transparent"
+                                border.width: hitItem.modelData.focused ? 1 : 0
+                                border.color: option.accent
+                            }
+                            onClicked: rhine.action(hitItem.modelData.action)
+                        }
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
+                    enabled: !hitItem.radioOption
                     hoverEnabled: true
                     cursorShape: backdrop ? Qt.ArrowCursor : Qt.PointingHandCursor
                     onEntered: rhine.pointer("pointerleave", 0, 0)
@@ -735,36 +781,47 @@ Item {
     Rectangle {
         id: settingsSearchBackground
         readonly property var region: rhine.state.settingsSearchRect
+        readonly property real designUnit: overlay.compactLayout
+            ? (rhine.state.compactUnit || 1) * overlay.stageScale : overlay.stageScale
         visible: !!region
-        opacity: rhine.state.modalOpacity ?? 0
+        opacity: overlay.compactLayout ? 1 : (rhine.state.modalOpacity ?? 0)
         enabled: !rhine.state.closing
         x: region ? region.x * overlay.stageScale : 0
         y: region ? region.y * overlay.stageScale : 0
         width: region ? region.width * overlay.stageScale : 0
         height: region ? region.height * overlay.stageScale : 0
-        color: rhine.state.dark ? "#222924" : "#f0efe5"
-        border.width: Math.max(1, overlay.stageScale)
+        color: overlay.compactLayout ? "transparent" : (rhine.state.dark ? "#222924" : "#f0efe5")
+        border.width: overlay.compactLayout ? 0 : Math.max(1, overlay.stageScale)
         border.color: settingsSearchInput.activeFocus ? "#d5a348" : rhine.state.dark ? "#596052" : "#a4aa9a"
         Text {
             anchors.fill: settingsSearchInput
             verticalAlignment: Text.AlignVCenter
-            visible: settingsSearchInput.text.length === 0
+            visible: !overlay.compactLayout && settingsSearchInput.text.length === 0
             font: settingsSearchInput.font
             color: rhine.state.dark ? "#aeb6a5" : "#60685a"
             text: "搜索设置"
+        }
+        TapHandler {
+            enabled: overlay.compactLayout
+            onTapped: {
+                settingsSearchInput.forceActiveFocus();
+                Qt.inputMethod.show();
+            }
         }
         TextInput {
             id: settingsSearchInput
             objectName: "settingsSearchInput"
             anchors.fill: parent
-            anchors.leftMargin: 14 * overlay.stageScale
-            anchors.rightMargin: 14 * overlay.stageScale
+            anchors.leftMargin: (overlay.compactLayout ? 38 : 14) * settingsSearchBackground.designUnit
+            anchors.rightMargin: 14 * settingsSearchBackground.designUnit
             readonly property string pageText: rhine.state.settingsSearchText || ""
             readonly property bool pageFocused: rhine.state.settingsSearchFocus === true
             verticalAlignment: TextInput.AlignVCenter
             font.family: rhineFontFamily
-            font.pixelSize: 16 * overlay.stageScale * overlay.textScale
-            color: rhine.state.dark ? "#e9e7da" : "#222a25"
+            font.pixelSize: (overlay.compactLayout ? 14 : 16) * settingsSearchBackground.designUnit *
+                overlay.textScale
+            color: overlay.compactLayout ? (rhine.state.dark ? "#eceee2" : "#121314")
+                                         : (rhine.state.dark ? "#e9e7da" : "#222a25")
             clip: true
             selectByMouse: true
             maximumLength: 200
@@ -775,10 +832,13 @@ Item {
                     text = pageText;
             }
             onPageFocusedChanged: {
-                if (pageFocused && visible)
+                if (pageFocused && visible) {
                     forceActiveFocus();
-                else if (activeFocus)
+                } else if (activeFocus) {
+                    if (overlay.compactLayout)
+                        Qt.inputMethod.hide();
                     inputLayer.forceActiveFocus();
+                }
             }
             onActiveFocusChanged: {
                 if (activeFocus)
@@ -795,52 +855,6 @@ Item {
         }
     }
 
-    // 通用设置文本输入：位置由 Schema 行控制区提供，原生面板只负责背景与命中。
-    Rectangle {
-        id: settingEditBackground
-        visible: rhine.state.editingSetting === true
-        x: (rhine.state.editingSettingX || 0) * overlay.stageScale
-        y: ((rhine.state.editingSettingY || 0) + (rhine.state.modalOffset || 0)) * overlay.stageScale
-        width: (rhine.state.editingSettingWidth || 0) * overlay.stageScale
-        height: (rhine.state.editingSettingHeight || 0) * overlay.stageScale
-        color: rhine.state.dark ? "#2b332c" : "#e5e7da"
-        border.width: 1 * overlay.stageScale
-        border.color: rhine.state.dark ? "#4a554b" : "#aab0a0"
-    }
-    TextInput {
-        id: settingEditInput
-        objectName: "musicSettingEditInput"
-        visible: rhine.state.editingSetting === true
-        x: settingEditBackground.x + 12 * overlay.stageScale
-        y: settingEditBackground.y
-        width: Math.max(0, settingEditBackground.width - 24 * overlay.stageScale)
-        height: settingEditBackground.height
-        verticalAlignment: TextInput.AlignVCenter
-        font.family: rhineFontFamily
-        font.pixelSize: 16 * overlay.stageScale * overlay.textScale
-        color: rhine.state.dark ? "#e9e7da" : "#222a25"
-        clip: true
-        selectByMouse: true
-        cursorVisible: activeFocus && !rhine.performance.idle
-        Accessible.name: "设置文本"
-        onTextEdited: rhine.settingEditText(text)
-        onVisibleChanged: {
-            if (visible) {
-                text = rhine.state.editingSettingValue || "";
-                forceActiveFocus();
-            } else {
-                inputLayer.forceActiveFocus();
-            }
-        }
-        Keys.onReturnPressed: rhine.settingEditAccepted()
-        Keys.onEscapePressed: rhine.settingEditCancel()
-        Keys.onPressed: function (event) {
-            if (settingsSearchBackground.visible && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
-                rhine.key(event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? "Backtab" : "Tab", false);
-                event.accepted = true;
-            }
-        }
-    }
     // 两条呈现路径共用真实宿主的窗口按钮、拖动与边缘缩放。
     Loader {
         id: chromeLoader

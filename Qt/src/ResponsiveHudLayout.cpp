@@ -3,13 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
-void ResponsiveHudLayout::resize(double stageWidth) {
+void ResponsiveHudLayout::resize(double stageWidth, double windowWidth) {
     m_fields = {};
     m_song.reset();
     m_collection.reset();
     m_discover.reset();
     m_settings.reset();
-    m_settingsCustom.clear();
     m_auxiliary.clear();
     if (!std::isfinite(stageWidth) || stageWidth <= 0) {
         return;
@@ -26,6 +25,10 @@ void ResponsiveHudLayout::resize(double stageWidth) {
     m_compact = next;
     m_unit = stageWidth / 393;
     m_height = 1080 / m_unit;
+    if (m_compact && std::isfinite(windowWidth) && windowWidth > 0) {
+        // 设置行按设计坐标排版，热区下限按窗口逻辑像素计算。
+        m_settingsTouchSize = 44. * std::max(1., 393. / windowWidth);
+    }
 }
 /** 先复位页面滚动，再构建可见模型，避免新页按上一页的偏移取错窗口。 */
 void ResponsiveHudLayout::prepare(const QString &scope, bool home) {
@@ -114,15 +117,15 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
     }
     const bool songPage = m_song.has_value() && modal.isEmpty() && !comments;
     const bool immersive = modal == "player" || lyric;
-    double bottomInset = 110;
+    double bottomInset = MiniPlayerNavigationHeight;
     if (immersive) {
         bottomInset = 172;
     }
     c.contentBottom = songPage ? m_height : m_height - BottomGestureInset - bottomInset;
-    const bool terminalPage = modal == "discover" || modal == "search" || modal == "settings";
+    const bool terminalPage = modal == "discover" || modal == "search";
 
     // 歌词页由独立的 LyricsBackdrop 提供纸色底和色彩流动，HUD 不再整页盖住它。
-    if (!home && !songPage && !lyric) {
+    if (!home && !songPage && !lyric && !m_settings) {
         if ((modal == "discover" || modal == "audio-cache") && !source["dark"].toBool()) {
             // 发现页浅色主题使用规范中的精确语义色，深色主题保留现有可读性配色。
             c.paper = {241. / 255., 240. / 255., 231. / 255., 1.};
@@ -139,9 +142,8 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
                     : modal == "audio-cache"    ? "本地缓存"
                     : modal == "search"         ? "音乐检索"
                     : modal == "saved"          ? "我的音乐"
-                    : modal == "settings"       ? "设置"
                     : modal == "discover"       ? "发现音乐"
-                    : modal == "provider"       ? "音乐平台"
+                    : modal == "provider"       ? "音乐来源"
                     : modal == "plugins"        ? "插件管理"
                     : modal == "plugin-detail"  ? "插件详情"
                     : modal == "plugin-install" ? "确认安装"
@@ -188,39 +190,20 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         c.icon("more", 352, infoTop + 12., 20);
         c.hit({340, infoTop, 44, 44}, "mobile:song-options", "歌曲更多操作");
     } else if (terminalPage) {
-        // 左右品牌信息与主页相同，中央为灵动岛保留完整留白。
-        c.text("RHINE LAB", 23, 22, 17, 115, "bold");
-        c.text("AUDIO TERMINAL", 23, 43, 7, 115, "regular", c.muted);
-        c.rightText("RL–004", 370, 29, 7, "regular", c.muted);
         if (scopedPlaylistSearch) {
             c.icon("back", 20, 66, 20);
             c.hit({10, 55, 44, 44}, "close-modal", "返回歌单");
         }
-        c.text(title, scopedPlaylistSearch ? 56 : 20, 66, 23, scopedPlaylistSearch ? 300 : 290, "demibold");
-        QString code = "03";
-        QString identifier = "SETTINGS / 终端配置";
         if (modal == "discover") {
-            code = "01";
-            identifier = "DISCOVER / 音乐观察";
-        } else if (modal == "search") {
-            code = "02";
-            identifier = scopedPlaylistSearch
-                             ? "PLAYLIST SEARCH / " + source["playlistSearchTitle"].toString()
-                             : "SEARCH / 档案检索";
+            c.terminalHeader(title, "01", "DISCOVER / 音乐观察");
+        } else {
+            const auto identifier = scopedPlaylistSearch
+                                        ? "PLAYLIST SEARCH / " + source["playlistSearchTitle"].toString()
+                                        : "SEARCH / 档案检索";
+            c.terminalHeader(title, "02", identifier, scopedPlaylistSearch ? 56. : 20.);
         }
-        c.fill({20, 101, 25, 14}, c.amber);
-        c.centered(code, 32.5, 108, 8, "demibold", c.ink);
-        c.text(identifier, 53, 104, 7, 265, "regular", c.muted);
-        c.fill({20, 120, 353, .6}, c.ink);
-        // 边缘坐标刻度不进入正文，用于贯穿各研究终端页面的视觉定位。
-        auto calibration = c.line;
-        calibration[3] = .6;
-        for (double tick = 132; tick < c.contentBottom; tick += 16) {
-            c.fill({8, tick, 4, .5}, calibration);
-        }
-    } else if (!home) {
-        c.header(title, modal != "search" && (modal != "saved" || !m_savedOverview) && modal != "discover",
-                 m_collection.has_value(), !comments);
+    } else if (!home && !m_settings) {
+        c.header(title, modal != "saved" || !m_savedOverview, m_collection.has_value(), !comments);
         if (comments) {
             c.text("COMMENT ARCHIVE / 评论档案", 20, 126, 8, 353, "regular", c.muted);
         }
@@ -258,6 +241,8 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         end = archive(c, source);
         m_maximum = std::max(0., end - c.contentBottom);
         m_scroll = std::clamp(m_scroll, 0., m_maximum);
+    } else if (m_settings) {
+        settings(c, source);
     } else {
         c.beginContent(terminalPage ? 130
                        : comments   ? 158
@@ -268,8 +253,6 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             end = queue(c, newScope, source);
         } else if (modal == "audio-cache") {
             end = audioCachePage(c);
-        } else if (m_settings && modal == "settings") {
-            end = settings(c, source);
         } else if (modal == "provider") {
             end = providerPage(c, source);
         } else if (modal == "plugins") {
@@ -319,12 +302,13 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             c.field("playerBounds", {0, visibleTop, 393, m_height - visibleTop});
         }
     } else {
+        const bool settingsTab = modal == "settings" || source["providerFromCompactSettings"].toBool();
         player(c, immersive,
                home                  ? "home"
                : modal == "discover" ? "discover"
                : modal == "search"   ? "search"
                : modal == "saved"    ? "saved"
-               : modal == "settings" ? "settings"
+               : settingsTab         ? "settings"
                                      : "");
     }
     if (m_songOptionsExpanded && (m_song || m_lyricsPage)) {
@@ -441,6 +425,12 @@ QJsonObject ResponsiveHudLayout::state(QJsonObject s) const {
     }
     s["searchListWidth"] = 0;
     s["searchListHeight"] = 0;
+    s["settingsSearchRect"] = s["modal"] == "settings" && m_fields.contains("settingsSearch")
+                                  ? m_fields.value("settingsSearch")
+                                  : QJsonValue(QJsonValue::Null);
+    s["settingsScrollRect"] = s["modal"] == "settings" && m_fields.contains("settingsScroll")
+                                   ? m_fields.value("settingsScroll")
+                                   : QJsonValue(QJsonValue::Null);
     auto input = m_fields.value("input").toObject();
     if (input.isEmpty()) {
         for (const auto &name : {"account", "captcha", "submit"}) {
@@ -457,14 +447,6 @@ QJsonObject ResponsiveHudLayout::state(QJsonObject s) const {
     s["compactInputVisible"] = !input.isEmpty();
     for (const auto &name : {QString("account"), QString("captcha"), QString("submit")}) {
         s["compact" + name] = m_fields.value(name);
-    }
-    if (s["editingSetting"].toBool()) {
-        const auto setting = m_fields["setting"].toObject();
-        s["editingSetting"] = !setting.isEmpty();
-        s["editingSettingX"] = setting["x"];
-        s["editingSettingY"] = setting["y"];
-        s["editingSettingWidth"] = setting["width"];
-        s["editingSettingHeight"] = setting["height"];
     }
     return s;
 }

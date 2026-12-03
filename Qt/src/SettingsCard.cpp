@@ -164,22 +164,6 @@ void drawAction(const RowLayout &layout, const RowModel &row, const Colors &colo
     }
 }
 
-void drawTextInput(const RowLayout &layout, const RowModel &row, const Colors &colors, const Canvas &canvas) {
-    const auto control = layout.control;
-    const auto scale = layout.textScale;
-    canvas.fill(control.left(), control.top(), control.width(), control.height(), colors.soft);
-    canvas.stroke(control, colors.line);
-    canvas.text(canvas.fit(row.label, 15, control.width() - 48, "regular"), control.left() + 14,
-                control.center().y() - scaled(7, scale), 15, "regular", 0,
-                row.enabled ? colors.ink : fade(colors.ink, 0.35));
-    canvas.text("✎", control.right() - 24, control.center().y() - scaled(7, scale), 14, "regular", 0,
-                row.enabled ? colors.muted : fade(colors.muted, 0.3));
-    if (row.enabled) {
-        canvas.hit(control.left(), control.top(), control.width(), control.height(),
-                   "setting-edit:" + row.descriptor->id, row.descriptor->titleZh);
-    }
-}
-
 void drawLink(const RowLayout &layout, const RowModel &row, const Colors &colors, const Canvas &canvas) {
     const auto rect = layout.bounds;
     const auto scale = layout.textScale;
@@ -253,9 +237,6 @@ void drawRow(const RowLayout &layout, const RowModel &row, int index, const Colo
         break;
     case SettingsSchema::SettingKind::Link:
         drawLink(layout, row, colors, canvas);
-        break;
-    case SettingsSchema::SettingKind::TextInput:
-        drawTextInput(layout, row, colors, canvas);
         break;
     case SettingsSchema::SettingKind::Custom:
         break;

@@ -12,19 +12,27 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
     if (frame.isEmpty() || !std::isfinite(delta)) {
         return;
     }
-    if (modal == "settings" && (delta != 0 || steps.value_or(0) != 0 || distance.value_or(0.) != 0.)) {
+    if (modal == "settings" && !compactSettingsOpen() &&
+        (delta != 0 || steps.value_or(0) != 0 || distance.value_or(0.) != 0.)) {
         setExpandedPreference({});
     }
     if (desktopSettingsOpen()) {
         const auto viewport = desktopSettingsViewport();
         if (!closing && viewport.contains(x, y)) {
-            cancelSettingEdit();
             const int step = steps.value_or(delta < 0 ? 1 : -1);
             if (delta != 0 || step != 0 || distance.value_or(0.) != 0.) {
                 settingsScroll =
                     HudScroll::applyWheel(settingsScroll, settingsContentBottom - SettingsViewportTop,
                                           viewport.height(), distance, step, 66.);
             }
+        }
+        return;
+    }
+    if (compactSettingsOpen()) {
+        if (!closing && m_responsive.settingsViewport().contains(x, y) &&
+            (delta != 0 || steps.value_or(0) != 0 || distance.value_or(0.) != 0.)) {
+            const auto movement = distance.value_or(steps.value_or(delta < 0 ? 1 : -1) * 60.);
+            dragSettings(movement);
         }
         return;
     }
@@ -53,9 +61,6 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         }
         // 场景滚动走原有三维输入，列表手势只移动自己的固定槽位。
         if ((!archive || listRegion) && m_responsive.scroll(movement)) {
-            if (modal == "settings" && !editingSettingId.isEmpty()) {
-                cancelSettingEdit();
-            }
             if (movement > 0 && m_responsive.nearEnd() && !closing) {
                 auto &music = *m_music;
                 if (modal == "search" && isPlaylistSearchScoped()) {
@@ -102,9 +107,6 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
     }
     auto &music = *m_music;
     if (modal == "settings") {
-        if (!editingSettingId.isEmpty()) {
-            cancelSettingEdit();
-        }
         const auto bounds = modalBounds(width);
         const auto localY = y - motion.offset;
         if (!closing && x >= bounds.x() + 53 && x <= bounds.right() - 53 &&

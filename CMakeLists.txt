@@ -195,6 +195,7 @@ set(RHINE_APP_SOURCES
     Qt/src/LyricPronunciation.h
     Qt/src/ResponsiveComments.cpp
     Qt/src/ResponsiveHudPages.cpp
+    Qt/src/ResponsiveSettings.cpp
     Qt/src/ResponsiveHudContent.cpp
     Qt/src/ResponsiveHudContent.h
     Qt/src/ResponsiveHudLayout.cpp

@@ -1335,22 +1335,26 @@ void Engine::key(QString value, bool command) {
     app->hud.key(value, command);
     wake();
 }
-void Engine::settingEditText(QString text) {
-    app->hud.setSettingEditText(text);
-    wake();
-}
 void Engine::settingsSearch(QString text) {
     app->hud.setSettingsSearch(text);
     wake();
 }
-void Engine::settingEditAccepted() {
-    app->hud.commitSettingEdit();
+
+bool Engine::stopSettingsFlick() {
+    return app->hud.stopSettingsFlick();
+}
+
+void Engine::dragSettings(double stageDistance) {
+    app->hud.dragSettings(stageDistance);
     wake();
 }
-void Engine::settingEditCancel() {
-    app->hud.cancelSettingEdit();
-    wake();
+
+void Engine::flickSettings(double stageVelocity) {
+    if (app->hud.flickSettings(stageVelocity)) {
+        wake();
+    }
 }
+
 void Engine::pointer(QString type, double x, double y) {
     if (type == "pointermove" && m_archivePress) {
         routeArchivePointer(type, {x, y});
@@ -2102,7 +2106,7 @@ void Engine::step(double time) {
         m_sceneDark = app->hud.dark;
     }
     updateArchiveGestureHint(clock.elapsed());
-    const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged);
+    const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged, m_width);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double stepAppMs = stepProbe ? double(stepAppTimer.nsecsElapsed()) / 1e6 : 0.0;
 #endif

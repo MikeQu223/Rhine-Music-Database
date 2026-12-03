@@ -56,7 +56,7 @@ class NativeHud : public QObject {
     LyricPronunciation::Display &lyricDisplay() {
         return m_lyricDisplay;
     }
-    void draw(QJsonObject frame, double width, double time);
+    void draw(QJsonObject frame, double width, double time, double windowWidth = 393.);
     QJsonObject state() const;
     bool compactLayout() const {
         return m_responsive.compact();
@@ -79,12 +79,10 @@ class NativeHud : public QObject {
     void pageResults(int direction);
     // 重新测量设置页内容高度；会话恢复和展开下拉前必须调用。
     void refreshSettingsLayout();
-    // 通用文本设置的编辑入口；QML 浮层通过这三个方法提交/取消。
-    void beginSettingEdit(const QString &id);
-    void setSettingEditText(const QString &text);
     void setSettingsSearch(const QString &text);
-    void commitSettingEdit();
-    void cancelSettingEdit();
+    bool stopSettingsFlick();
+    void dragSettings(double stageDistance);
+    bool flickSettings(double stageVelocity);
     bool animating(double time) const;
     bool supportsTrackList() const;
     bool marqueeActive() const {
@@ -166,10 +164,6 @@ class NativeHud : public QObject {
     static constexpr double PluginColumnGap = 34;
     double pluginMarketScroll = 0;
     double pluginInstalledScroll = 0;
-    // 通用文本设置的 QML 编辑浮层状态；清空 id 即隐藏。
-    QString editingSettingId;
-    QString editingSettingText;
-    QRectF editingSettingRect;
     // 六行同专辑
     static constexpr int AlbumTrackRowCount = 6;
     static constexpr double AlbumTrackTop = 630;
@@ -215,6 +209,9 @@ class NativeHud : public QObject {
     DesktopLyrics::Appearance desktopLyricsAppearance;
     bool desktopLyricsAppearanceLoaded = false;
     double settingsScrollMaximum() const {
+        if (compactSettingsOpen()) {
+            return m_responsive.settingsScrollMaximum();
+        }
         return HudScroll::maximum(settingsContentBottom - SettingsViewportTop,
                                   SettingsViewportBottom - SettingsViewportTop);
     }
@@ -539,6 +536,8 @@ class NativeHud : public QObject {
     void pluginDetailPanel(double x, double y, double width);
     void settingsPanel(double x, double y, double width);
     bool desktopSettingsOpen() const;
+    bool compactSettingsOpen() const;
+    bool categorizedSettingsOpen() const;
     MusicLibrary::TrackAction m_discClickAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_wheelAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_trackKeyAction = MusicLibrary::TrackAction::Preview;
@@ -547,10 +546,14 @@ class NativeHud : public QObject {
     QRectF desktopSettingsViewport() const;
     QRectF desktopSettingsSearchRect() const;
     void desktopSettingsPanel();
-    SettingsCard::Model desktopSettingsModel();
-    bool desktopSettingsAction(const QString &value);
-    bool desktopSettingsKey(const QString &value, bool command);
+    SettingsCard::Model categorizedSettingsModel();
+    void prepareCompactSettings();
+    void advanceSettingsFlick(double time);
+    void findSettingsMatches(const SettingsCard::Model &model, const QString &query);
+    bool categorizedSettingsAction(const QString &value);
+    bool categorizedSettingsKey(const QString &value, bool command);
     void rememberSettingsPage();
+    QHash<QString, double> &settingsOffsets();
     void paintSettingsCards(const SettingsCard::Model &model, const SettingsCard::Layout &layout);
     QVector<ResponsiveHudContent::Item> settingsCustomContent(const QString &renderer, double width);
     void paintNarrowSettingsCustomSection(const QString &renderer, const QRectF &body);
@@ -558,20 +561,22 @@ class NativeHud : public QObject {
     QString m_settingsSearch;
     QString m_settingsFocus;
     QHash<QString, double> m_settingsOffsets;
+    QHash<QString, double> m_compactSettingsOffsets;
     QHash<QString, QString> m_settingsFocusByCategory;
     double m_settingsStageWidth = 1920;
     bool m_settingsShowCategories = true;
-    struct SettingsMatch {
-        QString category;
-        QString title;
-        QString note;
-        QString settingId;
-        QString renderer;
-        QString action;
-    };
-    QList<SettingsMatch> m_settingsMatches;
+    bool m_providerFromCompactSettings = false;
+    QList<ResponsiveHudLayout::SettingsMatch> m_settingsMatches;
     QString m_settingsTarget;
     QString m_settingsTargetRenderer;
+    QString m_settingsTargetAction;
+    struct SettingsFlick {
+        double offset;
+        double velocity;
+        double start;
+        double duration;
+    };
+    std::optional<SettingsFlick> m_settingsFlick;
     void paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll);
     SettingsSchema::SettingsContext settingsContext() const;
     void applySettingValue(const QString &id, const QString &value);

@@ -54,7 +54,10 @@ Item {
     DragHandler {
         target: null
         acceptedDevices: PointerDevice.TouchScreen
-        enabled: root.stage.compactLayout && !(root.stage.compactLayout && root.backend.state.lyricsMode && !root.backend.state.modal) && root.backend.state.modal !== "discover" && (!!root.backend.state.modal || root.backend.state.mode === "detail")
+        enabled: root.stage.compactLayout &&
+            !(root.backend.state.lyricsMode && !root.backend.state.modal) &&
+            root.backend.state.modal !== "discover" && root.backend.state.modal !== "settings" &&
+            (!!root.backend.state.modal || root.backend.state.mode === "detail")
         xAxis.enabled: false
         property real previousY: 0
         onActiveChanged: previousY = 0
@@ -63,6 +66,85 @@ Item {
                 const delta = translation.y - previousY;
                 previousY = translation.y;
                 root.backend.wheelInput(centroid.scenePosition.x / root.stage.stageScale, centroid.scenePosition.y / root.stage.stageScale, root.stage.compactLayout ? delta : delta / root.stage.stageScale, 0);
+            }
+        }
+    }
+
+    // 设置正文以稳定输入面接收点按和拖动，滚动过程中行重建也不会改变按压目标。
+    MouseArea {
+        id: settingsInput
+        objectName: "settingsScrollInput"
+        readonly property var region: root.backend.state.settingsScrollRect
+        visible: !!region && !root.backend.state.closing && !root.backend.state.viewer
+        x: region ? region.x * root.stage.stageScale : 0
+        y: region ? region.y * root.stage.stageScale : 0
+        width: region ? region.width * root.stage.stageScale : 0
+        height: region ? region.height * root.stage.stageScale : 0
+        property string pressedAction: ""
+
+        onPressed: function (mouse) {
+            root.stage.focusInputLayer();
+            pressedAction = "";
+            if (root.backend.stopSettingsFlick()) {
+                return;
+            }
+            const stageX = (x + mouse.x) / root.stage.stageScale;
+            const stageY = (y + mouse.y) / root.stage.stageScale;
+            for (let index = root.backend.hits.length - 1; index >= 0; --index) {
+                const hit = root.backend.hits[index];
+                if (stageX >= hit.x && stageX <= hit.x + hit.width &&
+                    stageY >= hit.y && stageY <= hit.y + hit.height) {
+                    pressedAction = hit.action;
+                    break;
+                }
+            }
+        }
+        onClicked: {
+            if (pressedAction !== "") {
+                root.backend.action(pressedAction);
+            }
+            pressedAction = "";
+        }
+        onCanceled: pressedAction = ""
+        onWheel: function (wheel) {
+            root.backend.wheelInput((x + wheel.x) / root.stage.stageScale,
+                (y + wheel.y) / root.stage.stageScale, wheel.pixelDelta.y, wheel.angleDelta.y);
+            wheel.accepted = true;
+        }
+
+        DragHandler {
+            target: null
+            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Mouse
+            xAxis.enabled: false
+            property real previousY: 0
+            property real velocity: 0
+            property real lastMoveMs: 0
+            onActiveChanged: {
+                if (active) {
+                    settingsInput.pressedAction = "";
+                    root.backend.stopSettingsFlick();
+                    previousY = 0;
+                    velocity = 0;
+                    lastMoveMs = 0;
+                }
+            }
+            onActiveTranslationChanged: {
+                if (active) {
+                    const delta = activeTranslation.y - previousY;
+                    previousY = activeTranslation.y;
+                    if (delta !== 0) {
+                        root.backend.dragSettings(-delta / root.stage.stageScale);
+                        velocity = -centroid.velocity.y / root.stage.stageScale;
+                        lastMoveMs = Date.now();
+                    }
+                }
+            }
+            onGrabChanged: function (transition, point) {
+                // 停顿后松手、系统取消或跨页面时都不续滑。
+                if (transition === PointerDevice.UngrabExclusive && settingsInput.visible &&
+                    Date.now() - lastMoveMs <= 90) {
+                    root.backend.flickSettings(velocity);
+                }
             }
         }
     }

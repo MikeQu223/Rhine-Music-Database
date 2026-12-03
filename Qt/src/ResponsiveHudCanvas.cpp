@@ -204,20 +204,21 @@ void ResponsiveHudCanvas::roundedImage(QString key, QRectF r, double radius) {
         commands.append(QJsonArray{"rounded-image", key, r.x(), r.y(), r.width(), r.height(), radius});
     }
 }
-void ResponsiveHudCanvas::hit(QRectF r, QString action, QString label) {
+void ResponsiveHudCanvas::hit(QRectF r, QString action, QString label, QJsonObject details) {
     if (m_content) {
         r = r.intersected(QRectF(0, m_clipTop, 393, std::max(0., contentBottom - m_clipTop)));
     }
     if (action.isEmpty() || r.isEmpty()) {
         return;
     }
-    hits.append(QJsonObject{{"x", r.x() * unit},
-                            {"y", r.y() * unit},
-                            {"width", r.width() * unit},
-                            {"height", r.height() * unit},
-                            {"action", action},
-                            {"label", label},
-                            {"fixed", true}});
+    details["x"] = r.x() * unit;
+    details["y"] = r.y() * unit;
+    details["width"] = r.width() * unit;
+    details["height"] = r.height() * unit;
+    details["action"] = action;
+    details["label"] = label;
+    details["fixed"] = true;
+    hits.append(details);
 }
 void ResponsiveHudCanvas::field(QString name, QRectF r) {
     if (m_content) {
@@ -330,6 +331,30 @@ void ResponsiveHudCanvas::endContent() {
     commands.append(QJsonArray{"restore"});
     m_content = false;
 }
+void ResponsiveHudCanvas::terminalHeader(const QString &title, const QString &code, const QString &identifier,
+                                         double titleLeft) {
+    // 品牌信息分列两端，为灵动岛保留中央留白。
+    text("RHINE LAB", 23, 22, 17, 115, "bold");
+    text("AUDIO TERMINAL", 23, 43, 7, 115, "regular", muted);
+    rightText("RL–004", 370, 29, 7, "regular", muted);
+    text(title, titleLeft, 66, 23, titleLeft == 20. ? 290. : 356. - titleLeft, "demibold");
+    fill({20, 101, 25, 14}, amber);
+    centered(code, 32.5, 108, 8, "demibold", ink);
+    text(identifier, 53, 104, 7, 265, "regular", muted);
+    fill({20, 120, 353, .6}, ink);
+    auto calibration = line;
+    calibration[3] = .6;
+    for (double tick = 132; tick < contentBottom; tick += 16) {
+        fill({8, tick, 4, .5}, calibration);
+    }
+}
+void ResponsiveHudCanvas::terminalSearchField(QRectF bounds, bool focused, bool canSubmit) {
+    fill(bounds, surface);
+    border(bounds, focused ? amber : line);
+    const double iconTop = bounds.center().y() - 8.5;
+    icon("search", bounds.left() + 12., iconTop, 17.);
+    icon("right", bounds.right() - 28., iconTop, 17., canSubmit ? ink : muted);
+}
 void ResponsiveHudCanvas::header(QString title, bool back, bool libraryBack, bool showSettings) {
     if (back) {
         icon("back", 28, 88);
@@ -350,8 +375,8 @@ void ResponsiveHudCanvas::header(QString title, bool back, bool libraryBack, boo
     if (!showSettings) {
         return;
     }
-    icon(title == "设置" ? "user" : "settings", 341, 79);
-    hit({329, 66, 44, 44}, title == "设置" ? "saved" : "settings", title == "设置" ? "我的音乐" : "设置");
+    icon("settings", 341, 79);
+    hit({329, 66, 44, 44}, "settings", "设置");
 }
 void ResponsiveHudCanvas::finish() {
     commands.append(QJsonArray{"restore"});

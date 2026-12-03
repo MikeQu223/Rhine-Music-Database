@@ -21,7 +21,7 @@ class ResponsiveHudLayout {
     static constexpr double SongInfoGap = 8;
     static constexpr double SongInfoHeight = 48;
     static constexpr double SourceWidth = 1920;
-    void resize(double stageWidth);
+    void resize(double stageWidth, double windowWidth = 393.);
     bool compact() const {
         return m_compact;
     }
@@ -52,17 +52,47 @@ class ResponsiveHudLayout {
     void setDiscover(const DiscoverMusicCard::Model &v) {
         m_discover = v;
     }
-    void setSettings(const SettingsCard::Model &v) {
-        m_settings = v;
+    struct SettingsMatch {
+        QString category;
+        QString title;
+        QString note;
+        QString settingId;
+        QString renderer;
+        QString action;
+    };
+    struct SettingsCategory {
+        QString id;
+        QString name;
+        QString icon;
+    };
+    struct SettingsPage {
+        SettingsCard::Model model;
+        QVector<SettingsCategory> categories;
+        QList<SettingsMatch> matches;
+        QHash<QString, QVector<ResponsiveHudContent::Item>> custom;
+        QString title;
+        QString focus;
+        QString target;
+        QString targetRenderer;
+        QString targetAction;
+        bool showCategories = true;
+        bool searching = false;
+    };
+    void setSettings(SettingsPage page) {
+        m_settings = std::move(page);
+    }
+    QRectF settingsViewport() const;
+    std::optional<double> settingsScroll() const {
+        return m_settings ? std::optional{m_settings->model.scroll} : std::nullopt;
+    }
+    double settingsScrollMaximum() const {
+        return m_settingsMaximum;
     }
     QPair<int, int> resultWindow(int count, bool search, bool gallery, bool liked) const;
     QVector<QPair<int, int>> discoverVisibleEntries(const DiscoverMusicCard::Model &model) const;
     void focusDiscoverSection(const QString &id);
     void setAuxiliary(QVector<ResponsiveHudContent::Item> items) {
         m_auxiliary = std::move(items);
-    }
-    void setSettingsCustom(QString key, QVector<ResponsiveHudContent::Item> items) {
-        m_settingsCustom[key] = std::move(items);
     }
     void prepare(const QString &scope, bool home);
     void arrange(QJsonArray &commands, QJsonArray &hits, const QJsonObject &source, const QString &scope,
@@ -85,6 +115,9 @@ class ResponsiveHudLayout {
     bool handleAction(const QString &action);
 
   private:
+    static constexpr double MiniPlayerNavigationHeight = 110.;
+    double settingsContentTop() const;
+    double m_settingsTouchSize = 44.;
     bool m_compact = false;
     bool m_queueModesExpanded = false;
     bool m_savedOverview = true;
@@ -150,9 +183,9 @@ class ResponsiveHudLayout {
     std::optional<SongDetailCard::Model> m_song;
     std::optional<CollectionDetailCard::Model> m_collection;
     std::optional<DiscoverMusicCard::Model> m_discover;
-    std::optional<SettingsCard::Model> m_settings;
+    std::optional<SettingsPage> m_settings;
+    double m_settingsMaximum = 0.;
     QVector<ResponsiveHudContent::Item> m_auxiliary;
-    QHash<QString, QVector<ResponsiveHudContent::Item>> m_settingsCustom;
     struct SongLayout {
         double panelTop = 260;
         double panelTransition = 32;
@@ -174,7 +207,7 @@ class ResponsiveHudLayout {
     double discover(ResponsiveHudCanvas &c);
     double queue(ResponsiveHudCanvas &c, bool newScope, const QJsonObject &source);
     double audioCachePage(ResponsiveHudCanvas &c);
-    double settings(ResponsiveHudCanvas &c, const QJsonObject &source);
+    void settings(ResponsiveHudCanvas &c, const QJsonObject &source);
     double providerPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginsPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginDetailPage(ResponsiveHudCanvas &c, const QJsonObject &source);

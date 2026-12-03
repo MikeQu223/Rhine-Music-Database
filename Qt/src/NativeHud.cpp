@@ -512,16 +512,10 @@ QJsonObject NativeHud::sourceState() const {
         {"interfaceScale", m_interfaceScale},
         {"textScale", textScale()},
         {"reduced", reduced},
-        {"editingSetting", !editingSettingId.isEmpty()},
-        {"editingSettingValue", editingSettingText},
-        {"editingSettingX", editingSettingRect.x()},
-        {"editingSettingY", editingSettingRect.y()},
-        {"editingSettingWidth", editingSettingRect.width()},
-        {"editingSettingHeight", editingSettingRect.height()},
         {"settingsSearchRect", desktopSettingsOpen() ? rect(desktopSettingsSearchRect())
                                                      : QJsonValue(QJsonValue::Null)},
         {"settingsSearchText", m_settingsSearch},
-        {"settingsSearchFocus", desktopSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
+        {"settingsSearchFocus", categorizedSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
         {"archiveMaskStrength", archiveMaskStrength},
         {"trackListMode", trackListMode},
         {"detailSort", detailSort},
@@ -581,7 +575,15 @@ void NativeHud::updateLyricsColors(double time) {
 }
 
 /** 每帧清空绘制与命中数组，再按原顺序生成；文字动画由原生曲线维护。 */
-void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
+void NativeHud::draw(QJsonObject next, double stageWidth, double time, double windowWidth) {
+    if (stageWidth != m_settingsStageWidth) {
+        stopSettingsFlick();
+    }
+    const bool settingsLayoutChanged = modal == "settings" && m_responsive.compact() != (stageWidth < 1080.);
+    if (settingsLayoutChanged) {
+        rememberSettingsPage();
+        setExpandedPreference({});
+    }
     m_settingsStageWidth = stageWidth;
     // 探针（RHINE_HUD_PROBE=1）：HUD 的舞台宽度必须等于"离屏层实际宽度 / (高度/1080)"，
     // 否则所有按 width 相对定位的内容（导航、列表、弹窗右列）都会被画到层外。
@@ -593,10 +595,12 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
             qWarning().noquote() << "HUD 探针: 舞台宽度" << stageWidth << "模式" << next["mode"].toString();
         }
     }
-    m_responsive.resize(stageWidth);
+    m_responsive.resize(stageWidth, windowWidth);
+    if (settingsLayoutChanged) {
+        settingsScroll = m_settingsSearch.trimmed().isEmpty() ? settingsOffsets().value(m_settingsCategory) : 0.;
+    }
     const bool compactLayout = m_responsive.compact();
-    const auto appliedScale =
-        (compactLayout && !desktopSettingsOpen()) || next["mode"] == "boot" ? 1. : m_interfaceScale;
+    const auto appliedScale = compactLayout || next["mode"] == "boot" ? 1. : m_interfaceScale;
     if (appliedScale != textScale()) {
         m_appliedInterfaceScale = appliedScale;
         m_fitCache.clear();
@@ -694,10 +698,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
         clearPlaylistSearchScope();
     }
     // During desktop transitions draw the archive beneath the fading settings page.
-    if (desktopSettingsOpen() && (motion.finished() || m_responsive.compact())) {
+    if (desktopSettingsOpen() && motion.finished()) {
         width = actualStageWidth;
         modalDraw(width);
-        if (!m_responsive.compact() && frame["mode"] != "boot") {
+        if (frame["mode"] != "boot") {
             playerBar(0, 984, width);
         }
         return;
@@ -724,7 +728,8 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time) {
             } else if (modal == "discover") {
                 discoverPanel(0, 0, width);
             } else if (modal == "settings") {
-                settingsPanel(0, 0, width);
+                advanceSettingsFlick(time);
+                prepareCompactSettings();
             } else if (modal == "audio-cache") {
                 audioCachePanel(0, 0, width);
             } else if (!modal.isEmpty() && modal != "search" && modal != "saved" && modal != "provider" &&
@@ -812,7 +817,6 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     }
     auto mobile = sourceState();
     mobile["viewerFrosted"] = frame["viewerState"].toObject()["surface"] == "frosted";
-    mobile["expandedPreference"] = expandedPreference;
     mobile["lyricsMode"] = lyricsMode;
     mobile["commentsMode"] = commentsMode;
     if (commentsMode) {
@@ -836,7 +840,6 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["providerName"] = m_music->providerName();
     mobile["loggedIn"] = !m_music->uid.isEmpty();
     mobile["userName"] = m_music->nickname;
-    mobile["editingSettingId"] = editingSettingId;
     mobile["musicCollection"] = musicCollection;
     mobile["searchKind"] = m_music->searchKind;
     mobile["collectionLabels"] = QJsonArray::fromStringList(m_music->columns);
@@ -974,6 +977,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     if (modal == "provider") {
         mobile["providers"] = providerCardsState();
         mobile["providerPlaylistEditors"] = providerPlaylistEditors();
+        mobile["providerFromCompactSettings"] = m_providerFromCompactSettings;
     } else if (modal == "plugins") {
         mobile["pluginMarketplace"] = m_host->pluginMarketplaceState();
         mobile["pluginInstalled"] = m_host->pluginManagerState();
@@ -988,6 +992,9 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["pluginInstallLines"] = QJsonArray::fromStringList(pluginInstallLines());
     }
     m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs);
+    if (const auto scroll = m_responsive.settingsScroll()) {
+        settingsScroll = *scroll;
+    }
     QString pageKey = modal + ":" + frame["mode"].toString();
     if (commentsMode && modal.isEmpty()) {
         pageKey = "comments";

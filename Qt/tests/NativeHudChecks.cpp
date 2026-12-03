@@ -2529,6 +2529,88 @@ bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject
            music.player.current["id"] == tracks.at(targetIndex - 2).toObject()["id"];
 }
 
+bool checkPortraitSettings(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    constexpr double width = 375. * 1080. / 667.;
+    constexpr double unit = width / 393.;
+    const QJsonObject frame{{"mode", "archive"}, {"detail", 1}, {"selected", 0}};
+    const auto draw = [&](double time = 50.) { hud.draw(frame, width, time, 375.); };
+    draw();
+    hud.openModal("settings");
+    draw();
+
+    if (!hasAction(hud.hits, "settings:category:sources")) {
+        qCritical() << "Portrait settings did not open on the category index";
+        return false;
+    }
+    hud.action("settings:category:sources");
+    draw();
+    if (hud.modal != "provider" || !hasAction(hud.hits, "provider:siren") ||
+        !hasAction(hud.hits, "plugins")) {
+        qCritical() << "Portrait music sources did not open the combined platform page";
+        return false;
+    }
+    hud.action("close-modal");
+    draw();
+    if (!hasAction(hud.hits, "settings:category:sources")) {
+        qCritical() << "The combined source page did not return to the settings index";
+        return false;
+    }
+
+    hud.setSettingsSearch(QStringLiteral("界面配色"));
+    draw();
+    if (!hasAction(hud.hits, "settings:search-submit")) {
+        qCritical() << "Portrait settings search did not find the theme setting";
+        return false;
+    }
+    hud.action("settings:search-submit");
+    draw();
+    if (!hasAction(hud.hits, "expand:theme")) {
+        qCritical() << "Portrait search did not reveal its target";
+        return false;
+    }
+    hud.action("expand:theme");
+    draw();
+    const auto theme = getHit(hud.hits, "expand:theme");
+    const auto originalTheme = hud.themeMode;
+    const QString targetTheme = originalTheme == "light" ? "dark" : "light";
+    const auto optionAction = "setting:theme:" + targetTheme;
+    const auto option = getHit(hud.hits, optionAction);
+    if (!option["radio"].toBool() ||
+        option["y"].toDouble() < theme["y"].toDouble() + theme["height"].toDouble() - .01 ||
+        hasAction(hud.hits, "settings:dismiss-options")) {
+        qCritical() << "Portrait settings rendered the options outside the inline radio group";
+        return false;
+    }
+    hud.action(optionAction);
+    draw();
+    const bool selected = hud.themeMode == targetTheme && getHit(hud.hits, optionAction)["checked"].toBool();
+    hud.action("setting:theme:" + originalTheme);
+    hud.key("Escape", false);
+    if (!selected) {
+        qCritical() << "Portrait inline setting did not keep the new selection checked";
+        return false;
+    }
+
+    hud.reduced = false;
+    draw(51.);
+    hud.settingsScroll = 0.;
+    hud.dragSettings(20. * unit);
+    const auto beforeFlick = hud.settingsScroll;
+    if (beforeFlick <= 0. || !hud.flickSettings(500. * unit)) {
+        qCritical() << "Portrait settings did not start scrolling with inertia";
+        return false;
+    }
+    draw(51.07);
+    if (hud.settingsScroll <= beforeFlick || !hud.stopSettingsFlick()) {
+        qCritical() << "Portrait settings inertia did not advance or stop on a new press";
+        return false;
+    }
+    return true;
+}
+
 bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     ResponsiveHudLayout policy;
     for (const double aspect : {.54, .99, 1., 1.01, .999, 1.}) {
@@ -4747,7 +4829,7 @@ static bool checkSettingsDropdown(Host &host, Glyphs &glyphs, const QJsonObject 
     const QJsonObject frame{{"mode", "archive"}, {"detail", 1}};
     hud.reduced = true;
     hud.openModal("settings");
-    for (const double width : {1920., 880.}) {
+    for (const double width : {1920., 1160.}) {
         const auto draw = [&] { hud.draw(frame, width, 1.); };
         draw();
         hud.action("settings:category:interface");
@@ -4838,6 +4920,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("settings floating dropdown", checkSettingsDropdown(host, glyphs, content));
     ok &= record("desktop settings fade", checkDesktopSettingsFade(host, glyphs, content));
 #endif
+    ok &= record("portrait settings", checkPortraitSettings(host, glyphs, content));
     ok &= record("supersampling settings", checkSupersamplingSettings(host, glyphs, content));
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));

@@ -249,7 +249,11 @@ void NativeHud::openModal(QString kind, bool returning) {
         m_scene.pointer("pointerleave", 0, 0, 0);
     }
     rememberSettingsPage();
+    stopSettingsFlick();
     const bool opening = modal != kind || closing;
+    if (kind == "provider" && opening) {
+        m_providerFromCompactSettings = compactSettingsOpen();
+    }
     modal = kind;
     if (lyricsMode) {
         suspendLyricsControls();
@@ -259,9 +263,6 @@ void NativeHud::openModal(QString kind, bool returning) {
         queueOffset = std::max(0, m_music->player.queue.indexOf(m_music->player.current));
     }
     closing = false;
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
     lyricsSourceNotice.clear();
     // 换页时收起所有下拉块，避免展开状态跨页面残留。
     expandedPreference.clear();
@@ -315,10 +316,10 @@ void NativeHud::openModal(QString kind, bool returning) {
         query = m_music->keyword;
     }
     if (kind == "settings") {
-        if (desktopSettingsOpen()) {
+        if (categorizedSettingsOpen()) {
             m_settingsSearch.clear();
             m_settingsMatches.clear();
-            settingsScroll = m_settingsOffsets.value(m_settingsCategory);
+            settingsScroll = settingsOffsets().value(m_settingsCategory);
             m_settingsFocus = m_settingsFocusByCategory.value(m_settingsCategory);
         }
         // 首次绘制前也先测量内容高度，会话恢复才能按真实上限钳制滚动位置。
@@ -334,7 +335,13 @@ void NativeHud::openModal(QString kind, bool returning) {
 }
 
 void NativeHud::closeModal() {
+    if (modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
+        openModal("settings", true);
+        categorizedSettingsAction("settings:index");
+        return;
+    }
     rememberSettingsPage();
+    stopSettingsFlick();
     if (modal == "plugin-install") {
         m_host->cancelPluginInstall();
         return;
@@ -351,9 +358,6 @@ void NativeHud::closeModal() {
     if (modal == "saved") {
         m_music->cancelPersonalRefresh();
     }
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
     lyricsSourceNotice.clear();
     closing = true;
     if (lyricsMode && m_responsive.compact()) {
@@ -908,19 +912,38 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    stopSettingsFlick();
+    if (value == "settings" && modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
+        closeModal();
+        return;
+    }
+    if (value == "settings" && compactSettingsOpen() && !closing &&
+        (!m_settingsShowCategories || !m_settingsSearch.isEmpty())) {
+        value = "settings:index";
+    }
     if (modal == "settings" && !closing) {
         if (value.startsWith("expand:")) {
-            cancelSettingEdit();
             const auto id = value.mid(7);
             m_settingsFocus = value;
-            setExpandedPreference(expandedPreference == id ? QString() : id);
+            const bool expanding = expandedPreference != id;
+            setExpandedPreference(expanding ? id : QString());
+            if (compactSettingsOpen() && expanding) {
+                m_settingsTarget = id;
+            }
             return;
         }
         if (value.startsWith("settings:options-from:")) {
             settingsOptionOffset = std::max(0, value.sliced(QStringLiteral("settings:options-from:").size()).toInt());
             return;
         }
-        setExpandedPreference({});
+        const bool inlineOption = compactSettingsOpen() && !expandedPreference.isEmpty() &&
+            std::any_of(hits.cbegin(), hits.cend(), [&value](const auto &entry) {
+                const auto hit = entry.toObject();
+                return hit["radio"].toBool() && hit["action"].toString() == value;
+            });
+        if (!inlineOption) {
+            setExpandedPreference({});
+        }
         if (value == "settings:dismiss-options") {
             return;
         }
@@ -1094,13 +1117,6 @@ void NativeHud::action(QString value) {
         setQuery(query, true);
         return;
     }
-    if (!editingSettingId.isEmpty() && !value.startsWith("setting-edit:")) {
-        cancelSettingEdit();
-    }
-    if (value.startsWith("setting-edit:")) {
-        beginSettingEdit(value.mid(13));
-        return;
-    }
     if (value == "menu") {
         if (closing) {
             return;
@@ -1141,7 +1157,7 @@ void NativeHud::action(QString value) {
         (!PlatformFeatures::ApplicationVolume && value.startsWith("player:volume"))) {
         return;
     }
-    if (desktopSettingsOpen() && !closing && desktopSettingsAction(value)) {
+    if (categorizedSettingsOpen() && !closing && categorizedSettingsAction(value)) {
         return;
     }
     if (modal == "settings" && !closing &&
@@ -1157,7 +1173,9 @@ void NativeHud::action(QString value) {
         return;
     }
     if (value.startsWith("desktop-lyrics:")) {
-        applyDesktopLyricsAction(value);
+        if constexpr (PlatformFeatures::DesktopLyrics) {
+            applyDesktopLyricsAction(value);
+        }
         return;
     }
 #ifdef Q_OS_MACOS
@@ -1992,14 +2010,19 @@ void NativeHud::runSentryDiagnostic() {
 #endif
 
 void NativeHud::key(QString value, bool command) {
+    stopSettingsFlick();
+    const bool settingsScrollKey = value == "ArrowDown" || value == "ArrowUp";
     if (modal == "settings" && !expandedPreference.isEmpty() && !command &&
-        (value == "Escape" || value == "ArrowDown" || value == "ArrowUp")) {
+        (value == "Escape" || (!compactSettingsOpen() && settingsScrollKey))) {
+        if (compactSettingsOpen()) {
+            m_settingsFocus = "expand:" + expandedPreference;
+        }
         setExpandedPreference({});
         if (value == "Escape") {
             return;
         }
     }
-    if (desktopSettingsOpen() && !closing && desktopSettingsKey(value, command)) {
+    if (categorizedSettingsOpen() && !closing && categorizedSettingsKey(value, command)) {
         return;
     }
     if (!command && value == "Enter" && frame["mode"] == "boot") {
@@ -2025,9 +2048,7 @@ void NativeHud::key(QString value, bool command) {
     }
     if (modal == "settings" && !closing && (value == "ArrowDown" || value == "ArrowUp")) {
         const auto movement = value == "ArrowDown" ? 66. : -66.;
-        settingsScroll =
-            HudScroll::clampOffset(settingsScroll + movement, settingsContentBottom - SettingsViewportTop,
-                                   SettingsViewportBottom - SettingsViewportTop);
+        settingsScroll = std::clamp(settingsScroll + movement, 0., settingsScrollMaximum());
         return;
     }
     if (modal == "desktop-lyrics" && !closing && (value == "ArrowDown" || value == "ArrowUp")) {
@@ -2159,6 +2180,9 @@ bool NativeHud::enterPlaysSelection() const {
 bool NativeHud::animating(double time) const {
     if (reduced) {
         return !motion.finished() || closing;
+    }
+    if (m_settingsFlick) {
+        return true;
     }
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {
         return true;

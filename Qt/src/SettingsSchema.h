@@ -22,7 +22,7 @@ enum class SectionId {
     Update,
     Project
 };
-enum class SettingKind { Switch, Choice, Stepper, Slider, TextInput, Action, Link, Custom };
+enum class SettingKind { Switch, Choice, Stepper, Slider, Action, Link, Custom };
 enum class BindingKind { Preference, HudState, Player, External, Capability, Updater, Action, CustomSection };
 enum class StorageType {
     None,

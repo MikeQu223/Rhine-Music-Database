@@ -186,7 +186,7 @@ static double nacSampleMax = 0, nacObserveMax = 0, nacDrawMax = 0, nacRestMax = 
 static int nacFrames = 0;
 
 #endif
-QJsonObject NativeApplication::step(double time, double width, bool reuseScene) {
+QJsonObject NativeApplication::step(double time, double width, bool reuseScene, double windowWidth) {
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const bool nacProbe = qEnvironmentVariableIntValue("RHINE_STEP_PROBE") == 1;
     QElapsedTimer nacTimer;
@@ -228,7 +228,7 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene) 
     QElapsedTimer nacDrawClock;
     nacDrawClock.start();
 #endif
-    hud.draw(frame, width, time);
+    hud.draw(frame, width, time, windowWidth);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double nacDrawMs = double(nacDrawClock.nsecsElapsed()) / 1e6;
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
