@@ -668,7 +668,10 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     }
     if (!reply.ok()) {
         if (currentColumn) {
-            m_archivePendingTrack.reset();
+            // 刷新失败时，已经加载的曲目仍可满足等待中的播放操作。
+            if (!entry->loaded) {
+                m_archivePendingTrack.reset();
+            }
             status = QStringLiteral("读取失败：") + reply.error;
         }
         changed();

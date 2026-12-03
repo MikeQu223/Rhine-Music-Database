@@ -4321,6 +4321,9 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         } else if (route.endsWith("/detail") &&
                    parameters["args"].toArray().first().toObject()["id"] == "302") {
             ++playlistRequests;
+            if (playlistTrack == 0) {
+                return QJsonObject{{"body", QJsonObject{{"code", 503}, {"message", "离线"}}}};
+            }
             items = {playlist, QJsonArray{track(playlistTrack)}, QJsonArray{QString::number(playlistTrack)}};
         } else if (route.endsWith("/songs")) {
             items = {track(3), track(4)};
@@ -4364,7 +4367,14 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
     Glyphs glyphs(root);
     NativeHud hud(&host, &glyphs, &music, {});
     hud.draw(QJsonObject{{"mode", "archive"}}, 500, 1.);
-    return getHit(hud.hits, "mobile:playlist-sort")["label"] == QStringLiteral("歌名↓");
+    if (getHit(hud.hits, "mobile:playlist-sort")["label"] != QStringLiteral("歌名↓") ||
+        !music.archiveSelectColumnAtPosition(0)) {
+        return false;
+    }
+    // 显式播放需先尝试刷新。离线时保留已有曲目和播放意图。
+    playlistTrack = 0;
+    return music.openArchiveCollection(playlist, true) &&
+           waitFor([&] { return music.player.current["id"] == "6"; }) && playlistRequests == 3;
 }
 
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
