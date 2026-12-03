@@ -4298,10 +4298,19 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         value["provider"] = music.provider;
         return value;
     };
+    const auto playlist = MusicData::item("playlist", "302", "在线歌单", {}, music.provider);
+    music.lists[1] = {track(1)};
+    music.lists[2] = {playlist};
+    int playlistTrack = 5;
+    int playlistRequests = 0;
     host.fixture = [&](const QString &route, const QJsonObject &parameters) {
         QJsonArray items;
         if (route.endsWith("/detail") && parameters["args"].toArray().first().toObject()["id"] == "301") {
             items = {album, QJsonArray{track(1), track(2)}, QJsonArray{"1", "2", "3", "4"}};
+        } else if (route.endsWith("/detail") &&
+                   parameters["args"].toArray().first().toObject()["id"] == "302") {
+            ++playlistRequests;
+            items = {playlist, QJsonArray{track(playlistTrack)}, QJsonArray{QString::number(playlistTrack)}};
         } else if (route.endsWith("/songs")) {
             items = {track(3), track(4)};
         }
@@ -4317,6 +4326,10 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         return predicate();
     };
     music.setDesktopArchiveEnabled(true);
+    if (!music.openArchiveCollection(playlist, false) ||
+        !waitFor([&] { return music.current["id"] == "5"; })) {
+        return false;
+    }
     if (!music.openArchiveCollection(album, false, true) || !music.directoryLoading) {
         return false;
     }
@@ -4327,8 +4340,13 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
     }
     music.returnToDirectory();
     music.setDirectorySort("none", true);
-    return music.archiveSelectTrack(1, false) && music.current["id"] == "1" &&
-           music.archiveMoveTrack(1, false) && waitFor([&] { return music.current["id"] == "4"; });
+    if (!music.archiveSelectTrack(1, false) || music.current["id"] != "1" ||
+        !music.archiveMoveTrack(1, false) || !waitFor([&] { return music.current["id"] == "4"; })) {
+        return false;
+    }
+    playlistTrack = 6;
+    return music.openArchiveCollection(playlist, false) &&
+           waitFor([&] { return music.current["id"] == "6"; }) && playlistRequests == 2;
 }
 
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {

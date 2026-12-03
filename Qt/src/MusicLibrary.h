@@ -361,7 +361,7 @@ class MusicLibrary : public QObject {
     void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
     bool openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey);
     bool selectArchiveSongForDetail(const QJsonObject &song);
-    void loadArchiveColumn(const QString &key);
+    void loadArchiveColumn(const QString &key, bool refresh = false);
     void finishArchiveLoad(const QString &key, quint64 request, MusicReply reply);
     void loadRestoredArchiveDetails();
     void advanceArchiveTrackPage();

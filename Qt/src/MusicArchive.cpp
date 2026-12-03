@@ -355,7 +355,7 @@ void MusicLibrary::refreshDesktopArchive() {
                     auto &entry = m_archiveEntries[key];
                     if (entry.folder) {
                         entry.folder->item["title"] = item["title"];
-                        if (entry.folder != directory && entry.item["trackCount"] != item["trackCount"]) {
+                        if (entry.item["trackCount"] != item["trackCount"]) {
                             entry.loaded = entry.loading = false;
                             entry.request = 0;
                             entry.fetchedMs = 0;
@@ -428,6 +428,11 @@ void MusicLibrary::refreshDesktopArchive() {
                                                                        : *firstUsable);
         }
     }
+    const auto active = m_archiveEntries.constFind(m_archiveKey);
+    if (desktopArchiveViewing() && active != m_archiveEntries.cend() && active->lane == 0 &&
+        !active->loaded && !active->loading && active->request == 0) {
+        loadArchiveColumn(m_archiveKey, true);
+    }
     if (columnsChanged) {
         // The earlier source notification may have rendered before the queued archive refresh.
         ++revision;
@@ -491,11 +496,13 @@ void MusicLibrary::activateArchiveColumn(const QString &key, bool play, bool pre
                    false, false);
         }
     }
-    if (!entry->loaded && !entry->loading) {
-        loadArchiveColumn(key);
+    const bool refresh = !same && !preserveDetail && entry->loaded && !isLocal() &&
+                         entry->item["kind"] == "playlist" && !entry->item["localCollection"].toBool();
+    if (!entry->loading && (!entry->loaded || refresh)) {
+        loadArchiveColumn(key, refresh);
     }
     if (play) {
-        if (entry->loaded && !directory->songs.isEmpty()) {
+        if (entry->loaded && !entry->loading && !directory->songs.isEmpty()) {
             archiveSelectTrack(0, false);
             playDirectory();
         } else if (entry->loading || directory->cursor < directory->ids.size()) {
@@ -594,9 +601,9 @@ bool MusicLibrary::selectArchiveSongForDetail(const QJsonObject &song) {
     return select(PlaybackQueueKey, index);
 }
 
-void MusicLibrary::loadArchiveColumn(const QString &key) {
+void MusicLibrary::loadArchiveColumn(const QString &key, bool refresh) {
     auto entry = m_archiveEntries.find(key);
-    if (entry == m_archiveEntries.end() || entry->loaded || entry->loading) {
+    if (entry == m_archiveEntries.end() || (entry->loaded && !refresh) || entry->loading) {
         return;
     }
     if (!entry->folder) {
@@ -638,7 +645,8 @@ void MusicLibrary::loadArchiveColumn(const QString &key) {
     }
     api.call(
         "detail", {item},
-        [this, key, request](MusicReply reply) { finishArchiveLoad(key, request, std::move(reply)); }, alive);
+        [this, key, request](MusicReply reply) { finishArchiveLoad(key, request, std::move(reply)); },
+        alive, refresh);
 }
 
 void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicReply reply) {
@@ -667,8 +675,14 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
         entry->needsDetails = false;
         details.insert(detail["key"].toString(), detail);
     }
-    folder.updateSongs(result.at(1).toArray(), folder.sortField);
-    folder.ids = result.at(2).toArray();
+    auto songs = result.at(1).toArray();
+    const auto ids = result.at(2).toArray();
+    if (!ids.isEmpty() && ids == folder.ids && songs.size() < folder.songs.size()) {
+        // 曲目顺序未变时保留已经补齐的页，首批元数据仍以新响应为准。
+        songs = MusicData::ordered(ids, MusicData::unique(songs, folder.songs));
+    }
+    folder.updateSongs(songs, folder.sortField);
+    folder.ids = ids;
     folder.cursor = MusicData::cursor(folder.songs, folder.ids);
     folder.item["trackCount"] =
         std::max({folder.item["trackCount"].toInt(), int(folder.ids.size()), int(folder.songs.size())});
@@ -682,8 +696,12 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
             showDirectoryInfo();
             return;
         }
-        if (!folder.songs.isEmpty() && !m_archivePendingTrack) {
-            archiveSelectTrack(folder.index, false);
+        if (!m_archivePendingTrack) {
+            if (!folder.songs.isEmpty()) {
+                archiveSelectTrack(folder.index, false);
+            } else if (frame["mode"] == "archive") {
+                choose({}, false, false);
+            }
         }
     }
     changed();
