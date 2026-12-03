@@ -9,6 +9,7 @@
 class NativeViewer {
   public:
     explicit NativeViewer(QString root);
+    void setRoot(QString root, bool sealed);
     bool isOpen() const;
     bool targetVisible() const {
         return m_open && !m_closing;
@@ -42,6 +43,7 @@ class NativeViewer {
     bool m_dragging = false;
     bool m_resetting = false;
     bool m_ready = false;
+    bool m_sealed = false;
     QPointF m_previous;
     double m_width = 1920;
     double m_height = 1080;
@@ -64,6 +66,7 @@ class NativeViewer {
     Spherical m_resetFrom;
     QString m_transition = "closed";
     QString m_surface = "clear";
+    void loadMeshes();
     void reset(bool animated);
     void interrupt();
     static Spherical spherical(Vector vector);

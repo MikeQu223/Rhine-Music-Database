@@ -15,6 +15,7 @@
 #include "MusicPlayer.h"
 #include "PlatformFeatures.h"
 #include "SettingsCard.h"
+#include "UiSoundFeedback.h"
 #include "SettingsSchema.h"
 #include "render/RenderModePolicy.h"
 #include <QHash>
@@ -23,6 +24,7 @@
 #include <QPointer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 constexpr double SettingTitleSize = 17.;
@@ -35,12 +37,16 @@ constexpr double SettingsCompactItemHeight = 36.;
 struct SettingsCategory {
     const char *id;
     QString name;
+    const char *icon;
 };
 
 const SettingsCategory SettingsCategories[]{
-    {"playback", QStringLiteral("播放与音频")},  {"lyrics", QStringLiteral("歌词")},
-    {"interface", QStringLiteral("外观与操作")}, {"sources", QStringLiteral("音乐来源")},
-    {"graphics", QStringLiteral("渲染与诊断")},  {"storage", QStringLiteral("存储与更新")},
+    {"playback", QStringLiteral("播放与音频"), "volume"},
+    {"lyrics", QStringLiteral("歌词"), "lyrics-lines"},
+    {"interface", QStringLiteral("外观与操作"), "settings"},
+    {"sources", QStringLiteral("音乐来源"), "queue-note"},
+    {"graphics", QStringLiteral("渲染与诊断"), "compass"},
+    {"storage", QStringLiteral("存储与更新"), "database"},
 };
 
 const SettingsCategory *findCategory(const QString &id) {
@@ -75,6 +81,14 @@ QString settingsCategory(SettingsSchema::SectionId section, const QString &id = 
     }
 }
 
+bool lyricsSettingsAvailable(const SettingsSchema::SettingsContext &context) {
+    const auto &descriptors = SettingsSchema::descriptors();
+    return std::any_of(descriptors.cbegin(), descriptors.cend(), [&](const auto &descriptor) {
+        return settingsCategory(descriptor.section, descriptor.id) == "lyrics" &&
+               SettingsSchema::visible(descriptor, context);
+    });
+}
+
 bool settingsMatch(const QString &text, const QString &query) {
     for (const auto &term : query.split(' ', Qt::SkipEmptyParts)) {
         if (!text.contains(term, Qt::CaseInsensitive)) {
@@ -84,15 +98,30 @@ bool settingsMatch(const QString &text, const QString &query) {
     return true;
 }
 
-QString settingFocusAction(const SettingsCard::RowModel &row) {
+// The title cycles the value, but focus belongs to the visible dropdown.
+QString settingsControlAction(const QString &action, bool selectedOption = false) {
+    for (const auto &descriptor : SettingsSchema::descriptors()) {
+        if ((descriptor.kind == SettingsSchema::SettingKind::Choice ||
+             descriptor.kind == SettingsSchema::SettingKind::Switch) &&
+            !action.isEmpty() && (descriptor.binding.action == action ||
+                (selectedOption && !descriptor.binding.actionPrefix.isEmpty() &&
+                 action.startsWith(descriptor.binding.actionPrefix)))) {
+            return "expand:" + descriptor.id;
+        }
+    }
+    return action;
+}
+
+QString settingFocusAction(const SettingsCard::RowModel &row, bool compact = false) {
     using SettingsSchema::SettingKind;
     const auto &descriptor = *row.descriptor;
+    if (compact && descriptor.storage == SettingsSchema::StorageType::OnOff) {
+        return QStringLiteral("settings:toggle:") + descriptor.id;
+    }
     switch (descriptor.kind) {
     case SettingKind::Choice:
     case SettingKind::Switch:
         return QStringLiteral("expand:") + descriptor.id;
-    case SettingKind::TextInput:
-        return QStringLiteral("setting-edit:") + descriptor.id;
     case SettingKind::Stepper:
     case SettingKind::Slider:
         return descriptor.binding.actionPrefix +
@@ -133,7 +162,6 @@ SettingsCard::Model buildSettingsModel(const SettingsSchema::SettingsContext &co
     model.viewport = viewport;
     model.scroll = scroll;
     model.textScale = textScale;
-    model.expandedId = expandedId;
     for (const auto &section : SettingsSchema::sections()) {
         if (section.visible && !section.visible(context)) {
             continue;
@@ -185,13 +213,13 @@ SettingsSchema::SettingsContext NativeHud::settingsContext() const {
 }
 
 void NativeHud::refreshSettingsLayout() {
-    if (modal != "settings") {
+    if (modal != "settings" || compactSettingsOpen()) {
         return;
     }
     const auto bounds = modalBounds(width);
     const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
                           SettingsViewportBottom - SettingsViewportTop);
-    const auto model = desktopSettingsOpen() ? desktopSettingsModel()
+    const auto model = desktopSettingsOpen() ? categorizedSettingsModel()
                                              : buildSettingsModel(settingsContext(), viewport, settingsScroll,
                                                                   expandedPreference, textScale());
     const auto layout = SettingsCard::layout(model);
@@ -199,81 +227,12 @@ void NativeHud::refreshSettingsLayout() {
     settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, model.viewport.height());
 }
 
-void NativeHud::beginSettingEdit(const QString &id) {
-    const auto *descriptor = SettingsSchema::find(id);
-    if (!descriptor || descriptor->kind != SettingsSchema::SettingKind::TextInput) {
-        return;
-    }
-    const auto bounds = modalBounds(width);
-    const QRectF viewport(bounds.x() + 40, bounds.y() + SettingsViewportTop, bounds.width() - 80,
-                          SettingsViewportBottom - SettingsViewportTop);
-    const auto model = desktopSettingsOpen() ? desktopSettingsModel()
-                                             : buildSettingsModel(settingsContext(), viewport, settingsScroll,
-                                                                  expandedPreference, textScale());
-    const auto layout = SettingsCard::layout(model);
-    for (const auto &section : layout.sections) {
-        for (const auto &row : section.rows) {
-            if (row.row->descriptor->id != id || !row.row->enabled) {
-                continue;
-            }
-            editingSettingId = id;
-            editingSettingText = row.row->value.canonical;
-            editingSettingRect = row.control.translated(0, -settingsScroll);
-            m_host->invalidate();
-            return;
-        }
-    }
-}
-
-void NativeHud::setSettingEditText(const QString &text) {
-    if (!editingSettingId.isEmpty()) {
-        editingSettingText = text;
-    }
-}
-
-void NativeHud::commitSettingEdit() {
-    if (editingSettingId.isEmpty()) {
-        return;
-    }
-    const auto id = editingSettingId;
-    const auto text = editingSettingText;
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
-    applySettingValue(id, text);
-    refreshSettingsLayout();
-    m_host->invalidate();
-}
-
-void NativeHud::cancelSettingEdit() {
-    if (editingSettingId.isEmpty()) {
-        return;
-    }
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
-    m_host->invalidate();
-}
-
 void NativeHud::settingsPanel(double x, double y, double width) {
     const QRectF viewport(x + 40, y + SettingsViewportTop, width - 80,
                           SettingsViewportBottom - SettingsViewportTop);
     auto model =
         buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
-    if (m_responsive.compact()) {
-        m_responsive.setSettings(model);
-        for (const auto &section : model.sections) {
-            const auto renderer = section.meta->customRenderer;
-            if (renderer.isEmpty() || renderer == "provider-card") {
-                continue;
-            }
-            ResponsiveHudContent::Model content;
-            QScopedValueRollback<ResponsiveHudContent::Model *> sink(m_contentSink, &content);
-            paintSettingsCustomSection(renderer, {0, 0, width, section.meta->customHeight}, 0);
-            m_responsive.setSettingsCustom(renderer, content.items);
-        }
-        return;
-    }
+    model.optionOffset = settingsOptionOffset;
     const auto layout = SettingsCard::layout(model);
     settingsContentBottom = SettingsViewportTop + layout.contentHeight;
     settingsScroll = HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
@@ -287,6 +246,7 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
     SettingsCard::Colors colors;
     colors.ink = ink();
     colors.muted = fade(colors.ink, 0.55);
+    colors.timingHint = dark ? QJsonArray{0.74, 0.70, 0.57, 1} : QJsonArray{0.41, 0.37, 0.26, 1};
     colors.faint = fade(colors.ink, 0.12);
     colors.line = fade(colors.ink, 0.25);
     colors.soft = dark ? QJsonArray{1, 1, 1, 0.05} : QJsonArray{0, 0, 0, 0.04};
@@ -322,6 +282,9 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
     };
 
     const auto firstHit = hits.size();
+    if (!model.desktop && !expandedPreference.isEmpty()) {
+        hit(viewport.x(), viewport.y(), viewport.width(), viewport.height(), "settings:dismiss-options", "收起选项");
+    }
     save();
     clip(viewport.x(), viewport.y(), viewport.width(), viewport.height());
     SettingsCard::paint(model, layout, colors, canvas);
@@ -347,10 +310,58 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
 
 bool NativeHud::desktopSettingsOpen() const {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-    return modal == "settings";
+    return modal == "settings" && !m_responsive.compact();
 #else
     return false;
 #endif
+}
+
+bool NativeHud::compactSettingsOpen() const {
+    return modal == "settings" && m_responsive.compact();
+}
+
+bool NativeHud::stopSettingsFlick() {
+    return std::exchange(m_settingsFlick, std::nullopt).has_value();
+}
+
+void NativeHud::dragSettings(double stageDistance) {
+    if (!compactSettingsOpen() || closing || !std::isfinite(stageDistance) || stageDistance == 0.) {
+        return;
+    }
+    stopSettingsFlick();
+    if (m_settingsFocus == "settings:search") {
+        m_settingsFocus.clear();
+    }
+    const double unit = m_settingsStageWidth / 393.;
+    settingsScroll = std::clamp(settingsScroll + stageDistance / unit, 0., settingsScrollMaximum());
+}
+
+bool NativeHud::flickSettings(double stageVelocity) {
+    if (!compactSettingsOpen() || closing || reduced) {
+        return false;
+    }
+    const double unit = m_settingsStageWidth / 393.;
+    m_settingsFlick = HudScroll::Flick::begin(settingsScroll, settingsScrollMaximum(),
+                                            stageVelocity / unit, lastTime);
+    return m_settingsFlick.has_value();
+}
+
+void NativeHud::advanceSettingsFlick(double time) {
+    if (!m_settingsFlick || reduced || closing) {
+        stopSettingsFlick();
+        return;
+    }
+    const auto &flick = *m_settingsFlick;
+    const double next = flick.sample(time);
+    const double maximum = settingsScrollMaximum();
+    settingsScroll = std::clamp(next, 0., maximum);
+    if (flick.finished(time, next, maximum)) {
+        stopSettingsFlick();
+    }
+}
+
+bool NativeHud::categorizedSettingsOpen() const {
+    return compactSettingsOpen() || desktopSettingsOpen();
 }
 
 double NativeHud::lyricsFontScale() const {
@@ -396,10 +407,12 @@ void NativeHud::paintNarrowSettingsCustomSection(const QString &renderer, const 
     }
 }
 
-SettingsCard::Model NativeHud::desktopSettingsModel() {
-    auto model = buildSettingsModel(settingsContext(), desktopSettingsViewport(), settingsScroll,
-                                    expandedPreference, textScale());
-    model.desktop = true;
+SettingsCard::Model NativeHud::categorizedSettingsModel() {
+    const bool desktop = desktopSettingsOpen();
+    const auto viewport = desktop ? desktopSettingsViewport() : m_responsive.settingsViewport();
+    auto model = buildSettingsModel(settingsContext(), viewport, settingsScroll, expandedPreference, textScale());
+    model.desktop = desktop;
+    model.optionOffset = settingsOptionOffset;
     // 输出状态与插件入口直接复用后端快照和既有动作。
     static const SettingsSchema::SettingsSection output{
         SettingsSchema::SectionId::Audio, 0, 0, QString(), QStringLiteral("音频设备"), "output-status", 82};
@@ -409,7 +422,7 @@ SettingsCard::Model NativeHud::desktopSettingsModel() {
     model.sections.append(SettingsCard::SectionModel{&plugins});
     const bool searching = !m_settingsSearch.trimmed().isEmpty();
     for (auto &section : model.sections) {
-        if (!searching && !section.meta->customRenderer.isEmpty() && model.viewport.width() < 678.) {
+        if (desktop && !searching && !section.meta->customRenderer.isEmpty() && model.viewport.width() < 678.) {
             section.customHeight =
                 settingsCustomContent(section.meta->customRenderer, model.viewport.width() - 28.).size() *
                 SettingsCompactItemHeight;
@@ -431,30 +444,48 @@ SettingsCard::Model NativeHud::desktopSettingsModel() {
     return model;
 }
 
+QHash<QString, double> &NativeHud::settingsOffsets() {
+    return compactSettingsOpen() ? m_compactSettingsOffsets : m_settingsOffsets;
+}
+
 void NativeHud::rememberSettingsPage() {
-    if (desktopSettingsOpen() && m_settingsSearch.trimmed().isEmpty() &&
+    if (categorizedSettingsOpen() && m_settingsSearch.trimmed().isEmpty() &&
         (desktopSettingsWide() || !m_settingsShowCategories)) {
-        m_settingsOffsets[m_settingsCategory] = settingsScroll;
+        settingsOffsets()[m_settingsCategory] = settingsScroll;
         if (m_settingsFocus != "settings:search") {
             m_settingsFocusByCategory[m_settingsCategory] = m_settingsFocus;
         }
     }
 }
 
-void NativeHud::setSettingsSearch(const QString &text) {
-    if (!desktopSettingsOpen() || closing || m_settingsSearch == text) {
+void NativeHud::setExpandedPreference(const QString &id) {
+    if (expandedPreference == id) {
         return;
     }
+    expandedPreference = id;
+    settingsOptionOffset = 0;
+    if (m_uiSounds) {
+        m_uiSounds->playSurface(!id.isEmpty());
+    }
+}
+
+void NativeHud::setSettingsSearch(const QString &text) {
+    if (!categorizedSettingsOpen() || closing || m_settingsSearch == text) {
+        return;
+    }
+    stopSettingsFlick();
     rememberSettingsPage();
     m_settingsSearch = text;
     m_settingsMatches.clear();
     m_settingsFocus = "settings:search";
-    settingsScroll = text.trimmed().isEmpty() ? m_settingsOffsets.value(m_settingsCategory) : 0.;
-    expandedPreference.clear();
+    settingsScroll = text.trimmed().isEmpty() && (desktopSettingsWide() || !m_settingsShowCategories)
+                         ? settingsOffsets().value(m_settingsCategory)
+                         : 0.;
+    setExpandedPreference({});
     m_host->invalidate();
 }
 
-bool NativeHud::desktopSettingsAction(const QString &value) {
+bool NativeHud::categorizedSettingsAction(const QString &value) {
     if (value == "settings:search") {
         rememberSettingsPage();
         m_settingsFocus = value;
@@ -464,9 +495,26 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
         setSettingsSearch({});
         return true;
     }
+    if (value == "settings:search-submit") {
+        return categorizedSettingsAction("settings:found:0");
+    }
+    const auto togglePrefix = QStringLiteral("settings:toggle:");
+    if (compactSettingsOpen() && value.startsWith(togglePrefix)) {
+        const auto id = value.sliced(togglePrefix.size());
+        const auto *descriptor = SettingsSchema::find(id);
+        const auto context = settingsContext();
+        if (descriptor && descriptor->storage == SettingsSchema::StorageType::OnOff &&
+            SettingsSchema::visible(*descriptor, context) && SettingsSchema::enabled(*descriptor, context)) {
+            m_settingsFocus = value;
+            applySettingValue(id, SettingsSchema::switchTarget(*descriptor, context));
+        }
+        return true;
+    }
     if (value == "settings:index") {
         rememberSettingsPage();
         m_settingsShowCategories = true;
+        m_settingsSearch.clear();
+        m_settingsMatches.clear();
         m_settingsFocus = "settings:category:" + m_settingsCategory;
         settingsScroll = 0.;
         expandedPreference.clear();
@@ -474,14 +522,21 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
     }
     if (value.startsWith("settings:category:")) {
         const auto id = value.mid(18);
+        if (compactSettingsOpen() && id == "lyrics" && !lyricsSettingsAvailable(settingsContext())) {
+            return true;
+        }
         if (findCategory(id)) {
+            if (compactSettingsOpen() && id == "sources") {
+                openModal("provider");
+                return true;
+            }
             rememberSettingsPage();
             m_settingsCategory = id;
             m_settingsShowCategories = false;
             m_settingsSearch.clear();
             m_settingsMatches.clear();
             m_settingsFocus = m_settingsFocusByCategory.value(id, value);
-            settingsScroll = m_settingsOffsets.value(id);
+            settingsScroll = settingsOffsets().value(id);
             expandedPreference.clear();
             refreshSettingsLayout();
         }
@@ -492,10 +547,13 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
         const int index = value.mid(15).toInt(&valid);
         if (valid && index >= 0 && index < m_settingsMatches.size()) {
             const auto match = m_settingsMatches.at(index);
-            desktopSettingsAction("settings:category:" + match.category);
-            m_settingsTarget = match.settingId;
-            m_settingsTargetRenderer = match.renderer;
-            m_settingsFocus = match.action;
+            categorizedSettingsAction("settings:category:" + match.category);
+            if (modal == "settings") {
+                m_settingsTarget = match.settingId;
+                m_settingsTargetRenderer = match.renderer;
+                m_settingsTargetAction = match.action;
+                m_settingsFocus = match.action;
+            }
         }
         return true;
     }
@@ -503,24 +561,26 @@ bool NativeHud::desktopSettingsAction(const QString &value) {
         return hit.toObject().value("action").toString() == value;
     });
     if (found != hits.cend() && !value.startsWith("settings:scroll-") && value != "close-modal") {
-        m_settingsFocus = value;
+        m_settingsFocus = settingsControlAction(value, true);
     }
     return false;
 }
 
-bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
+bool NativeHud::categorizedSettingsKey(const QString &value, bool command) {
     if (command) {
         return false;
     }
     if (value == "Tab" || value == "Backtab") {
-        if (!editingSettingId.isEmpty()) {
-            cancelSettingEdit();
-        }
         QStringList actions{QStringLiteral("settings:search")};
-        const auto bounds = modalBounds(m_settingsStageWidth);
+        const auto bounds = compactSettingsOpen()
+                                ? QRectF(0., 0., m_settingsStageWidth, m_responsive.settingsViewport().bottom())
+                                : modalBounds(m_settingsStageWidth);
         for (const auto &entry : hits) {
             const auto hit = entry.toObject();
-            const auto route = hit.value("action").toString();
+            const auto route = settingsControlAction(hit.value("action").toString());
+            if (route == "settings:dismiss-options") {
+                continue;
+            }
             if (bounds.contains(hit.value("x").toDouble(), hit.value("y").toDouble()) && !route.isEmpty() &&
                 !actions.contains(route)) {
                 actions.append(route);
@@ -550,6 +610,13 @@ bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
     }
     if (value == "Escape" && !m_settingsSearch.isEmpty()) {
         setSettingsSearch({});
+        if (compactSettingsOpen()) {
+            m_settingsFocus.clear();
+        }
+        return true;
+    }
+    if (value == "Escape" && compactSettingsOpen() && m_settingsFocus == "settings:search") {
+        m_settingsFocus.clear();
         return true;
     }
     if (value == "Escape" && !desktopSettingsWide() && !m_settingsShowCategories) {
@@ -557,6 +624,100 @@ bool NativeHud::desktopSettingsKey(const QString &value, bool command) {
         return true;
     }
     return false;
+}
+
+void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QString &search) {
+    m_settingsMatches.clear();
+    if (search.isEmpty()) {
+        return;
+    }
+    for (const auto &section : model.sections) {
+        for (const auto &row : section.rows) {
+            const auto &descriptor = *row.descriptor;
+            if (settingsMatch(descriptor.titleZh + ' ' + descriptor.titleEn + ' ' +
+                                  descriptor.description + ' ' + descriptor.help,
+                              search)) {
+                m_settingsMatches.append({settingsCategory(descriptor.section, descriptor.id),
+                                          descriptor.titleZh,
+                                          descriptor.description,
+                                          descriptor.id,
+                                          {},
+                                          settingFocusAction(row, compactSettingsOpen())});
+            }
+        }
+        if (section.meta->customRenderer.isEmpty()) {
+            continue;
+        }
+        const auto items = settingsCustomContent(section.meta->customRenderer, model.viewport.width());
+        const auto matchCount = m_settingsMatches.size();
+        for (const auto &item : items) {
+            if (!item.action.isEmpty() &&
+                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title,
+                              search)) {
+                m_settingsMatches.append({settingsCategory(section.meta->id),
+                                          item.title,
+                                          {},
+                                          {},
+                                          section.meta->customRenderer,
+                                          item.action});
+            }
+        }
+        const bool compactProvider = compactSettingsOpen() && section.meta->customRenderer == "provider-card";
+        auto resultTitle = section.meta->titleZh;
+        auto title = section.meta->titleZh + ' ' + section.meta->titleEn;
+        if (compactProvider) {
+            resultTitle = findCategory("sources")->name;
+            title += ' ' + resultTitle;
+        }
+        if (m_settingsMatches.size() == matchCount && settingsMatch(title, search)) {
+            m_settingsMatches.append({settingsCategory(section.meta->id),
+                                      resultTitle,
+                                      {},
+                                      {},
+                                      section.meta->customRenderer,
+                                      {}});
+        }
+    }
+}
+
+void NativeHud::prepareCompactSettings() {
+    ResponsiveHudLayout::SettingsPage page;
+    const auto search = m_settingsSearch.simplified();
+    page.searching = !search.isEmpty();
+    page.showCategories = m_settingsShowCategories && !page.searching;
+    page.focus = m_settingsFocus;
+    if (!page.showCategories) {
+        page.model = categorizedSettingsModel();
+    } else {
+        page.model.scroll = settingsScroll;
+    }
+    if (page.searching) {
+        findSettingsMatches(page.model, search);
+        page.matches = m_settingsMatches;
+    } else if (!page.showCategories) {
+        const auto *category = findCategory(m_settingsCategory);
+        page.title = category ? category->name : QString();
+        page.target = std::exchange(m_settingsTarget, {});
+        page.targetRenderer = std::exchange(m_settingsTargetRenderer, {});
+        page.targetAction = std::exchange(m_settingsTargetAction, {});
+        for (const auto &section : page.model.sections) {
+            const auto &renderer = section.meta->customRenderer;
+            if (!renderer.isEmpty()) {
+                page.custom.insert(renderer, settingsCustomContent(renderer, page.model.viewport.width()));
+            }
+        }
+    }
+    if (page.searching || page.showCategories) {
+        const bool showLyrics = lyricsSettingsAvailable(settingsContext());
+        for (const auto &category : SettingsCategories) {
+            if (!showLyrics && QLatin1String(category.id) == "lyrics") {
+                continue;
+            }
+            page.categories.append({QString::fromLatin1(category.id), category.name,
+                                    QString::fromLatin1(category.icon)});
+        }
+    }
+    m_responsive.setSettings(std::move(page));
 }
 
 void NativeHud::desktopSettingsPanel() {
@@ -572,6 +733,9 @@ void NativeHud::desktopSettingsPanel() {
          dark ? QJsonArray{.12, .14, .13, 1} : QJsonArray{.96, .95, .92, 1});
     fill(bounds.left(), bounds.top(), bounds.width(), 2, accent);
     QScopedValueRollback<bool> controls(m_modalControls, true);
+    if (!expandedPreference.isEmpty()) {
+        hit(0, 0, m_settingsStageWidth, 984, "settings:dismiss-options", "收起选项");
+    }
     const auto wide = desktopSettingsWide();
     if (wide) {
         m_settingsShowCategories = false;
@@ -608,50 +772,9 @@ void NativeHud::desktopSettingsPanel() {
         }
     }
 
-    auto model = desktopSettingsModel();
-    m_settingsMatches.clear();
+    auto model = categorizedSettingsModel();
+    findSettingsMatches(model, search);
     if (!search.isEmpty()) {
-        for (const auto &section : model.sections) {
-            for (const auto &row : section.rows) {
-                const auto &descriptor = *row.descriptor;
-                if (settingsMatch(descriptor.titleZh + ' ' + descriptor.titleEn + ' ' +
-                                      descriptor.description + ' ' + descriptor.help,
-                                  search)) {
-                    m_settingsMatches.append({settingsCategory(descriptor.section, descriptor.id),
-                                              descriptor.titleZh,
-                                              descriptor.description,
-                                              descriptor.id,
-                                              {},
-                                              settingFocusAction(row)});
-                }
-            }
-            if (section.meta->customRenderer.isEmpty()) {
-                continue;
-            }
-            const auto items = settingsCustomContent(section.meta->customRenderer, viewport.width());
-            const auto matchCount = m_settingsMatches.size();
-            for (const auto &item : items) {
-                if (!item.action.isEmpty() &&
-                    settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title,
-                                  search)) {
-                    m_settingsMatches.append({settingsCategory(section.meta->id),
-                                              item.title,
-                                              {},
-                                              {},
-                                              section.meta->customRenderer,
-                                              item.action});
-                }
-            }
-            if (m_settingsMatches.size() == matchCount &&
-                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn, search)) {
-                m_settingsMatches.append({settingsCategory(section.meta->id),
-                                          section.meta->titleZh,
-                                          {},
-                                          {},
-                                          section.meta->customRenderer,
-                                          {}});
-            }
-        }
         const double height = m_settingsMatches.size() * SettingsResultHeight;
         settingsContentBottom = SettingsViewportTop + height;
         settingsScroll = HudScroll::clampOffset(settingsScroll, height, viewport.height());
@@ -698,6 +821,7 @@ void NativeHud::desktopSettingsPanel() {
             }
             m_settingsTarget.clear();
             m_settingsTargetRenderer.clear();
+            m_settingsTargetAction.clear();
         }
         model.scroll = settingsScroll =
             HudScroll::clampOffset(settingsScroll, layout.contentHeight, viewport.height());
@@ -735,6 +859,7 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
     const auto soft = dark ? QJsonArray{1, 1, 1, 0.05} : QJsonArray{0, 0, 0, 0.04};
     const auto gold = QJsonArray{0.835, 0.639, 0.282, 1};
     const auto panel = dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1};
+    const bool compactContent = m_contentSink && compactSettingsOpen();
 
     auto stroke = [this](const QRectF &rect, QJsonArray color) {
         fill(rect.left(), rect.top(), rect.width(), 1, color);
@@ -742,11 +867,12 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         fill(rect.left(), rect.top(), 1, rect.height(), color);
         fill(rect.right() - 1, rect.top(), 1, rect.height(), color);
     };
-    auto actionBlock = [this, &stroke, &soft, &line, &baseInk, &muted,
+    auto actionBlock = [this, &stroke, &soft, &line, &baseInk, &muted, compactContent,
                         &vertical](const QRectF &rect, const QString &label, const QString &action,
                                    const QString &hitLabel, bool centeredLabel = false, bool enabled = true) {
         if (m_contentSink) {
-            m_contentSink->action(hitLabel + " / " + label, enabled ? action : QString());
+            const auto title = compactContent && label.startsWith(hitLabel) ? label : hitLabel + " / " + label;
+            m_contentSink->action(title, enabled ? action : QString());
             return;
         }
         fill(rect.left(), rect.top(), rect.width(), rect.height(), soft);
@@ -816,12 +942,16 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         op({"fill-path", QString::fromUtf8(AppleMusicIcon), baseInk});
         op({"fill-path", QString::fromUtf8(AppleMusicNote), panel});
         restore();
-        text("CURRENT PROVIDER / 当前平台", card.left() + 74, card.top() + vertical(10), 10, "regular", 0.08,
-             muted);
+        if (!compactContent) {
+            text("CURRENT PROVIDER / 当前平台", card.left() + 74, card.top() + vertical(10), 10, "regular", 0.08,
+                 muted);
+        }
         text(m_music->providerName(), card.left() + 74, card.top() + vertical(24), 20, "demibold", -0.02,
              baseInk);
-        text(m_music->provider.toUpper(), card.left() + 74, card.top() + vertical(52), 10, "regular", 0.07,
-             muted);
+        if (!compactContent) {
+            text(m_music->provider.toUpper(), card.left() + 74, card.top() + vertical(52), 10, "regular", 0.07,
+                 muted);
+        }
         const auto switchRect = QRectF(card.right() - 126, card.top() + vertical(23), 110, vertical(34));
         actionBlock(switchRect, QStringLiteral("切换平台 ▾"), "provider", QStringLiteral("切换平台"), true);
 
@@ -863,14 +993,16 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         return;
     }
 
-    const auto sectionRow = [this, &body, &muted, &baseInk, &line, &actionBlock,
+    const auto sectionRow = [this, &body, &muted, &baseInk, &line, &actionBlock, compactContent,
                              &vertical](double top, const QString &en, const QString &zh,
                                         const QString &label, const QString &action, const QString &hitLabel,
                                         const QString &note, bool enabled = true) {
         const auto control = QRectF(body.right() - 300, body.top() + vertical(top + 8), 300, vertical(48));
-        text(en, body.left(), body.top() + vertical(top + 10), 11, "regular", 0.08, muted);
-        text(zh, body.left(), body.top() + vertical(top + 25), SettingTitleSize, "demibold", -0.01,
-             enabled ? baseInk : muted);
+        if (!compactContent) {
+            text(en, body.left(), body.top() + vertical(top + 10), 11, "regular", 0.08, muted);
+            text(zh, body.left(), body.top() + vertical(top + 25), SettingTitleSize, "demibold", -0.01,
+                 enabled ? baseInk : muted);
+        }
         actionBlock(control, label, action, hitLabel, false, enabled);
         if (!note.isEmpty()) {
             text(note, body.left(), body.top() + vertical(top + 78), SettingNoteSize, "regular", 0, muted);
@@ -964,9 +1096,11 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
 
     if (renderer == "storage") {
         const auto localControl = QRectF(body.right() - 300, body.top() + vertical(8), 300, vertical(48));
-        text("LOCAL AUDIO CACHE", body.left(), body.top() + vertical(10), 11, "regular", 0.08, muted);
-        text(QStringLiteral("本地缓存"), body.left(), body.top() + vertical(25), SettingTitleSize, "demibold",
-             -0.01, baseInk);
+        if (!compactContent) {
+            text("LOCAL AUDIO CACHE", body.left(), body.top() + vertical(10), 11, "regular", 0.08, muted);
+            text(QStringLiteral("本地缓存"), body.left(), body.top() + vertical(25), SettingTitleSize, "demibold",
+                 -0.01, baseInk);
+        }
         actionBlock(localControl, QStringLiteral("管理本地缓存 ↗"), "audio-cache:open",
                     QStringLiteral("本地缓存"));
         text(audioCacheUsage.isEmpty() ? QStringLiteral("远程音频边下边播自动缓存到本地") : audioCacheUsage,
@@ -974,9 +1108,11 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
         fill(body.left(), body.top() + vertical(100), body.width(), 1, line);
 
         const auto control = QRectF(body.right() - 300, body.top() + vertical(110), 300, vertical(48));
-        text("STORAGE", body.left(), body.top() + vertical(112), 11, "regular", 0.08, muted);
-        text(QStringLiteral("结构化与图片缓存"), body.left(), body.top() + vertical(127), SettingTitleSize,
-             "demibold", -0.01, baseInk);
+        if (!compactContent) {
+            text("STORAGE", body.left(), body.top() + vertical(112), 11, "regular", 0.08, muted);
+            text(QStringLiteral("结构化与图片缓存"), body.left(), body.top() + vertical(127), SettingTitleSize,
+                 "demibold", -0.01, baseInk);
+        }
         actionBlock(control, QStringLiteral("清除缓存"), "cache:clear", QStringLiteral("清除缓存"));
         text(cacheMessage.isEmpty() ? storageUsage : cacheMessage, body.left(), body.top() + vertical(174),
              SettingNoteSize, "regular", 0, muted);
@@ -1002,7 +1138,8 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
                     m_host->preference("auto-update") == "off" ? QStringLiteral("启动检查 / 关闭")
                                                                : QStringLiteral("启动检查 / 开启"),
                     "update:auto", QStringLiteral("启动检查"));
-        text(fit(m_host->updater.status(), SettingNoteSize, body.width() - 340, "regular"), body.left(),
+        const auto status = m_host->updater.status();
+        text(compactContent ? status : fit(status, SettingNoteSize, body.width() - 340, "regular"), body.left(),
              body.top() + vertical(68), SettingNoteSize, "regular", 0, muted);
         const auto check = QRectF(body.left(), body.top() + vertical(112), 170, vertical(46));
         actionBlock(check, m_host->updater.busy() ? QStringLiteral("取消") : QStringLiteral("检查更新"),
@@ -1049,12 +1186,32 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
 
     // 主题需要同时更新缓存、磁盘与场景波形，不能只写偏好。
     if (id == "theme") {
+        if (!SettingsSchema::enabled(*descriptor, context)) {
+            return;
+        }
         themeMode = target;
         dark = target == "dark" || (target == "system" && m_host->systemDark());
         m_host->setPreference("theme", target);
         if (m_scene.theme) {
             m_scene.theme(dark);
         }
+        m_host->invalidate();
+        return;
+    }
+    if (id == "case-appearance") {
+        if (target == "glass") {
+            // 透明主题仅支持深色界面，先切到深色再切换场景外壳，避免出现浅色过渡帧。
+            themeMode = QStringLiteral("dark");
+            dark = true;
+            if (expandedPreference == QLatin1String("theme")) {
+                expandedPreference.clear();
+            }
+            m_host->setPreference("theme", themeMode);
+            if (m_scene.theme) {
+                m_scene.theme(true);
+            }
+        }
+        m_host->setPreference(descriptor->binding.preferenceKey, target);
         m_host->invalidate();
         return;
     }
@@ -1155,6 +1312,10 @@ void NativeHud::applySettingValue(const QString &id, const QString &value) {
 
 void NativeHud::restoreSettingsDefaults() {
     expandedPreference.clear();
+    // 透明主题会锁死界面配色，恢复默认前先切回莱茵主题以解锁界面配色恢复。
+    if (m_host->preference("case-appearance") == "glass") {
+        applySettingValue(QStringLiteral("case-appearance"), QStringLiteral("classic"));
+    }
     const auto context = settingsContext();
     for (const auto &descriptor : SettingsSchema::descriptors()) {
         if (descriptor.kind == SettingsSchema::SettingKind::Action ||

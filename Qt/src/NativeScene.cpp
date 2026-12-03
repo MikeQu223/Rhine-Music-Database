@@ -127,7 +127,11 @@ void NativeScene::selectCell(Cell cell) {
     const bool changed = cell != m_actor.cell;
     if (m_looping && changed && m_actor.lift.value > 0.0001) {
         auto old = m_actor;
+        if (!m_archiveEnabled && !showsArchiveSpineTitles()) {
+            old.spineItem = m_archiveSlotSpines.value(fileAt(old.cell));
+        }
         old.id = m_nextActor++;
+        old.returningFromDetail = archiveLayout() && old.lift.value > 0.70 && !old.musicKey.isEmpty();
         old.returnY = old.rotation.y != 0 ? std::optional<double>(old.position.y) : std::nullopt;
         old.quality = SceneMotion::smooth(old.lift.value / 0.4);
         old.clarity = m_reduced ? m_targetDetail : m_decryption.clarity;
@@ -159,9 +163,10 @@ void NativeScene::selectCell(Cell cell) {
         m_returning.erase(returning);
     } else if (archiveLayout()) {
         // 俯瞰确认切到已抬升的预览唱片时接管其弹簧状态，避免先归零再弹起。
-        const auto key = archiveStableCell(cell).key();
-        if (m_archivePreviewLifts.contains(key)) {
-            m_actor.lift = m_archivePreviewLifts.take(key);
+        const auto lift = m_archivePreviewLifts.find(archiveStableCell(cell));
+        if (lift != m_archivePreviewLifts.end()) {
+            m_actor.lift = lift.value();
+            m_archivePreviewLifts.erase(lift);
         }
     }
     pulse(cell);
@@ -183,6 +188,7 @@ void NativeScene::navigate(QString axis, int direction) {
 void NativeScene::setMode(QString mode) {
     m_changed = true;
     m_sceneFreeze.reset();
+    const bool fromBoot = m_mode == "boot";
     m_mode = mode;
     resetPointer();
     if (mode != "archive") {
@@ -191,6 +197,14 @@ void NativeScene::setMode(QString mode) {
         m_archiveIndexHits.clear();
     }
     if (archiveLayout() && (m_mode != "detail" || m_actor.cell != m_archiveCell)) {
+        if (fromBoot && mode == "detail") {
+            // Rebase the rails to the real rack without moving the extracted disc on screen.
+            const auto shift = cellPosition(m_archiveCell) - cellPosition(m_actor.cell);
+            m_columnCamera.value += shift.x;
+            m_rail.value -= shift.z;
+            m_laneFocus.value += m_archiveCell.lane - m_actor.cell.lane;
+            m_shoulder.value += m_archiveCell.row - m_actor.cell.row;
+        }
         m_actor.cell = m_archiveCell;
         m_actor.musicKey = archiveSong(m_archiveCell, true)["key"].toString();
     }
@@ -230,9 +244,32 @@ void NativeScene::setMode(QString mode) {
         m_actor.returnY.reset();
     }
 }
+void NativeScene::setGlassCase(bool requested) {
+    m_glassCaseRequested = requested;
+    const bool enabled = requested && m_theme.target == 1;
+    if (enabled == m_glassCase || !ready()) {
+        return;
+    }
+    const QString modelRoot = enabled ? m_root + "/glass" : m_root;
+    SceneAppearance appearance(read(modelRoot + "/archive-cassette.json"));
+    if (appearance.actorTemplate.isEmpty()) {
+        qWarning() << "Missing record case at" << modelRoot;
+        return;
+    }
+    m_appearance = std::move(appearance);
+    m_picking.setRoot(modelRoot);
+    m_viewer->setRoot(modelRoot, enabled);
+    m_glassCase = enabled;
+    if (enabled) {
+        // 切换网格时直接落在深色端，避免新盒体出现在主题过渡的浅色帧里。
+        m_theme.set(true, m_clock, archiveStableCell(m_actor.cell), true);
+    }
+    m_changed = true;
+}
 void NativeScene::theme(bool dark) {
     m_changed = true;
     m_theme.set(dark, m_clock, archiveStableCell(m_actor.cell));
+    setGlassCase(m_glassCaseRequested);
 }
 void NativeScene::reduced(bool value) {
     m_changed = true;
@@ -272,6 +309,13 @@ void NativeScene::musicClear() {
     m_actor.musicKey.clear();
     for (auto &actor : m_returning) {
         actor.musicKey.clear();
+        actor.spineItem = {};
+    }
+}
+void NativeScene::setArchiveSlotSpines(QHash<int, QJsonObject> spines) {
+    if (m_archiveSlotSpines != spines) {
+        m_archiveSlotSpines = std::move(spines);
+        m_changed = true;
     }
 }
 void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track) {
@@ -282,7 +326,6 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     // 歌单编号按从上到下递增排列（001 在上方 +X，后续编号沿 -X 向下延伸）。
     const int active = 2 - position;
     const int oldCanonical = canonicalArchiveLane(m_archiveCell.lane);
-    const auto previous = m_archiveColumns.constFind(oldCanonical);
     const auto offset = m_archiveCommitOffset.value_or(QPointF{});
     const bool committedGesture = m_archiveCommitOffset.has_value();
     m_archiveCommitOffset.reset();
@@ -300,34 +343,62 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
             std::clamp(metadata.take("selected").toInt(), 0, std::max(0, int(songs.size()) - 1));
         next.insert(column, {std::move(metadata), std::move(songs), selected, oldRow - selected});
     }
-    // Reserved space between the regular collection and the two imported racks is part of the pitch.
+    // 常驻收藏与临时架之间的留白计入循环周期。
     const int period = lastLane - firstLane + 1;
     const auto activeColumn = next.constFind(active);
-    const bool remote = activeColumn != next.cend() && (activeColumn->metadata["key"] == "archive:discover" ||
-                                                        activeColumn->metadata["key"] == "archive:search");
+    const bool remote = activeColumn != next.cend() &&
+                        (activeColumn->metadata["key"] == "archive:discover" ||
+                         activeColumn->metadata["key"] == "archive:search" ||
+                         activeColumn->metadata["key"] == "archive:album");
     const auto formerRemote = m_archiveColumns.constFind(active);
     const bool newRemote = remote && (formerRemote == m_archiveColumns.cend() ||
                                       formerRemote->metadata["title"] != activeColumn->metadata["title"] ||
                                       formerRemote->songs != activeColumn->songs);
     const auto oldRepeat = (m_archiveCell.lane + m_origin.lane - oldCanonical) / m_archiveLanePeriod;
-    const bool jump = !committedGesture && newRemote && active != oldCanonical;
+    const bool jump = m_mode != "detail" && !committedGesture && newRemote && active != oldCanonical;
+    int previousLane = m_archiveCell.lane;
+    if (m_archiveInitialized && m_mode == "detail" && period != m_archiveLanePeriod) {
+        // 新增临时架会改变循环周期。先把旧唱片对齐到原收藏的有效副本，再定位新架。
+        const auto mapLane = [&](int lane) {
+            const int canonical = canonicalArchiveLane(lane);
+            const auto before = m_archiveColumns.constFind(canonical);
+            const auto after = next.constFind(canonical);
+            if (before != m_archiveColumns.cend() && after != next.cend() &&
+                before->metadata["key"] == after->metadata["key"]) {
+                return nearestCopy(canonical - m_origin.lane, lane, period);
+            }
+            return lane;
+        };
+        previousLane = mapLane(previousLane);
+        const int mappedActorLane = mapLane(m_actor.cell.lane);
+        const int shift = mappedActorLane - m_actor.cell.lane;
+        m_actor.cell.lane = mappedActorLane;
+        m_columnCamera.value += shift * 5.2;
+        m_laneFocus.value += shift;
+        for (auto &actor : m_returning) {
+            actor.cell.lane = mapLane(actor.cell.lane);
+        }
+    }
     int lane = active - m_origin.lane;
     if (m_archiveInitialized) {
-        lane = jump ? lane + oldRepeat * period : nearestCopy(lane, m_archiveCell.lane + offset.x(), period);
+        lane = jump ? lane + oldRepeat * period : nearestCopy(lane, previousLane + offset.x(), period);
     }
     const auto current = next.find(active);
     int row = oldRow;
     if (current != next.end()) {
         track = std::clamp(track, 0, std::max(0, int(current->songs.size()) - 1));
-        const bool sameColumn = m_archiveInitialized && previous != m_archiveColumns.cend() &&
-                                previous->metadata["key"] == current->metadata["key"];
+        const auto former = m_archiveColumns.constFind(active);
+        const bool sameColumn = m_archiveInitialized && former != m_archiveColumns.cend() &&
+                                former->metadata["key"] == current->metadata["key"];
         current->selected = track;
         const int size = int(current->songs.size());
-        if (sameColumn && size && !previous->songs.isEmpty()) {
-            const int oldSize = int(previous->songs.size());
+        if (sameColumn && size && !former->songs.isEmpty() && (active == oldCanonical || m_mode == "detail")) {
+            const int oldSize = int(former->songs.size());
             // Extending a page changes the period. Keep the old focused copy in place.
-            current->firstRow = oldSize == size ? previous->firstRow
-                                               : oldRow - wrap(oldRow - previous->firstRow, oldSize);
+            current->firstRow = former->firstRow;
+            if (active == oldCanonical && oldSize != size) {
+                current->firstRow = oldRow - wrap(oldRow - former->firstRow, oldSize);
+            }
             row = nearestCopy(current->firstRow + track, oldRow + offset.y(), size);
         } else {
             current->firstRow = oldRow - track;
@@ -337,6 +408,12 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
     for (auto it = next.begin(); it != next.end(); ++it) {
         if (it.key() != active) {
             it->firstRow = row - it->selected;
+            const auto former = m_archiveColumns.constFind(it.key());
+            if (m_mode == "detail" && former != m_archiveColumns.cend() &&
+                former->metadata["key"] == it->metadata["key"] && former->songs == it->songs) {
+                // 镜头切去另一列时保留已抽出唱片在原列的落位。
+                it->firstRow = former->firstRow;
+            }
         }
     }
     if (m_archiveEnabled && m_archiveCell == Cell{lane, row} && m_archiveColumns == next) {
@@ -615,6 +692,7 @@ void NativeScene::freeze(std::optional<double> time) {
 void NativeScene::trimMemory() {
     m_fieldCache.squeeze();
     m_hoverLifts.squeeze();
+    m_glassInstanceOrder.squeeze();
     m_archivePreviewLifts.squeeze();
     m_returning.squeeze();
     m_viewer->trimMemory();
@@ -640,6 +718,9 @@ bool NativeScene::review(QString mode) {
     m_aoProjection = Matrix::perspective(34, m_width / m_height, 5, 300);
     m_decryption = {};
     m_theme = {};
+    if (m_glassCase) {
+        m_theme.set(true, m_clock, archiveStableCell(m_actor.cell), true);
+    }
     m_scanTime = 29.1;
     m_scanBlend = 0;
     m_looping = false;

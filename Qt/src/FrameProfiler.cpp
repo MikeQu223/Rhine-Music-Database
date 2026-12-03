@@ -572,6 +572,7 @@ void FrameProfiler::sample() {
     const auto hud = m_engine->state();
     m_metrics.insert("compactLayout", hud.value("compactLayout").toBool());
     m_metrics.insert("sceneMode", hud.value("mode"));
+    m_metrics.insert("archiveOverview", m_engine->frame().value("archiveOverview").toDouble());
     m_metrics.insert("hudModal", hud.value("modal"));
     m_metrics.insert("lyricsMode", hud.value("lyricsMode"));
     m_metrics.insert("commentsMode", hud.value("commentsMode"));

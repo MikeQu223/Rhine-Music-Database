@@ -18,3 +18,19 @@ qt_add_shaders(
     FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/../enhancement/opticalGeometry.vert"
     "${CMAKE_CURRENT_SOURCE_DIR}/../enhancement/opticalSurfaceNoMrt.frag")
+qt_add_shaders(
+    RhineMusicDatabase
+    "rhine_glass_compact_shaders"
+    PREFIX
+    "/glassCompact"
+    BASE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../enhancement"
+    GLSL
+    "130,150,300es"
+    HLSL
+    50
+    MSL
+    12
+    FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../enhancement/glassGeometry.vert"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../enhancement/glassSurfaceNoMrt.frag")

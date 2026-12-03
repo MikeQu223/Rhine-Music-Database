@@ -28,6 +28,8 @@ class ResponsiveHudCanvas {
     void fill(QRectF rect, QJsonArray color);
     void ellipseOutline(QRectF rect, QJsonArray color, double width = 1.);
     void border(QRectF rect, QJsonArray color);
+    static void checkedCorner(QJsonArray &commands, double right, double top,
+                              const QJsonArray &fill, const QJsonArray &check);
     void save();
     void restore();
     void alpha(double opacity);
@@ -47,7 +49,7 @@ class ResponsiveHudCanvas {
     void icon(QString name, double x, double y, double size = 20, QJsonArray color = {});
     void image(QString key, QRectF rect);
     void roundedImage(QString key, QRectF rect, double radius);
-    void hit(QRectF rect, QString action, QString label);
+    void hit(QRectF rect, QString action, QString label, QJsonObject details = {});
     void field(QString name, QRectF rect);
     void button(QRectF rect, QString title, QString action, bool primary = false, bool selected = false);
     void actionButton(QRectF rect, QString iconName, QString title, QString action, bool primary = false,
@@ -60,6 +62,8 @@ class ResponsiveHudCanvas {
     void indexRow(double y, QString title, QString subtitle, QString action, QString iconName);
     void beginContent(double top = 158);
     void endContent();
+    void terminalHeader(const QString &title, const QString &code, const QString &identifier, double titleLeft = 20.);
+    void terminalSearchField(QRectF bounds, bool focused = false, bool canSubmit = true);
     void header(QString title, bool back, bool libraryBack = false, bool showSettings = true);
     void finish();
 

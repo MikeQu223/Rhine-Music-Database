@@ -71,6 +71,13 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
     if (themeMode.isEmpty()) {
         themeMode = "system";
     }
+    // 透明主题强制锁定深色界面，启动时同步修正残留的浅色或跟随系统偏好。
+    if (host->preference("case-appearance") == "glass") {
+        themeMode = "dark";
+        if (host->preference("theme") != "dark") {
+            host->setPreference("theme", "dark");
+        }
+    }
     dark = themeMode == "dark" || (themeMode == "system" && host->systemDark());
     // Host 已在系统配色变化时唤醒引擎；在下一帧前更新 HUD 和场景，避免复用旧主题的冻结帧。
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
@@ -103,6 +110,32 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         PlatformFeatures::textScaleAvailable()
             ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
             : 1.;
+    if constexpr (PlatformFeatures::DesktopWindowControls) {
+        const auto bindTrackAction = [this, host](const QString &key, MusicLibrary::TrackAction &target) {
+            const auto *setting = SettingsSchema::find(key);
+            const auto apply = [this, setting, &target](const QString &value) {
+                const auto mode = SettingsSchema::normalize(*setting, settingsContext(), value);
+                target = mode == "details" ? MusicLibrary::TrackAction::Details
+                       : mode == "play"    ? MusicLibrary::TrackAction::Play
+                                           : MusicLibrary::TrackAction::Preview;
+            };
+            apply(host->preference(key));
+            connect(host, &Host::preferenceChanged, this, [key, apply](const QString &changed, const QString &value) {
+                if (changed == key) {
+                    apply(value);
+                }
+            });
+        };
+        bindTrackAction("archive-disc-action", m_discClickAction);
+        bindTrackAction("archive-track-key-action", m_trackKeyAction);
+        bindTrackAction("archive-wheel-action", m_wheelAction);
+        m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
+        connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
+            if (key == "archive-column-key-action") {
+                m_columnKeyPlays = value == "play";
+            }
+        });
+    }
     connect(host, &Host::preferenceChanged, this,
             [this, textScaleSetting](const QString &key, const QString &value) {
                 if (key == "play-button-style") {
@@ -117,6 +150,9 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
+    if (PlatformFeatures::DesktopWindowControls && host->preference("archive-track-key-action").isEmpty()) {
+        host->setPreference("archive-track-key-action", skipDetailOnSwitch ? "play" : "preview");
+    }
     bool hasMaskStrength = false;
     const auto savedMaskStrength = host->preference("archive-mask-strength").toInt(&hasMaskStrength);
     if (hasMaskStrength) {
@@ -184,9 +220,6 @@ void NativeHud::playStartupSound() {
 }
 
 void NativeHud::openModal(QString kind, bool returning) {
-    if (m_music->desktopArchiveEnabled() && (kind == "player" || kind == "queue")) {
-        return;
-    }
     if (modal == "plugin-install" && kind != modal && !pluginInstall.isEmpty()) {
         pluginInstall = {};
         m_host->cancelPluginInstall();
@@ -216,7 +249,12 @@ void NativeHud::openModal(QString kind, bool returning) {
         m_scene.pointer("pointerleave", 0, 0, 0);
     }
     rememberSettingsPage();
+    stopSettingsFlick();
+    stopCompactFlick();
     const bool opening = modal != kind || closing;
+    if (kind == "provider" && opening) {
+        m_providerFromCompactSettings = compactSettingsOpen();
+    }
     modal = kind;
     if (lyricsMode) {
         suspendLyricsControls();
@@ -226,9 +264,6 @@ void NativeHud::openModal(QString kind, bool returning) {
         queueOffset = std::max(0, m_music->player.queue.indexOf(m_music->player.current));
     }
     closing = false;
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
     lyricsSourceNotice.clear();
     // 换页时收起所有下拉块，避免展开状态跨页面残留。
     expandedPreference.clear();
@@ -236,7 +271,7 @@ void NativeHud::openModal(QString kind, bool returning) {
     if (!sentryDiagnosticBusy) {
         sentryDiagnosticMessage.clear();
     }
-    motion.set(true, lastTime, reduced || desktopSettingsOpen());
+    motion.set(true, lastTime, reduced);
     if (opening) {
         playSurfaceSound(!returning);
     }
@@ -282,10 +317,10 @@ void NativeHud::openModal(QString kind, bool returning) {
         query = m_music->keyword;
     }
     if (kind == "settings") {
-        if (desktopSettingsOpen()) {
+        if (categorizedSettingsOpen()) {
             m_settingsSearch.clear();
             m_settingsMatches.clear();
-            settingsScroll = m_settingsOffsets.value(m_settingsCategory);
+            settingsScroll = settingsOffsets().value(m_settingsCategory);
             m_settingsFocus = m_settingsFocusByCategory.value(m_settingsCategory);
         }
         // 首次绘制前也先测量内容高度，会话恢复才能按真实上限钳制滚动位置。
@@ -301,7 +336,14 @@ void NativeHud::openModal(QString kind, bool returning) {
 }
 
 void NativeHud::closeModal() {
+    if (modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
+        openModal("settings", true);
+        categorizedSettingsAction("settings:index");
+        return;
+    }
     rememberSettingsPage();
+    stopSettingsFlick();
+    stopCompactFlick();
     if (modal == "plugin-install") {
         m_host->cancelPluginInstall();
         return;
@@ -318,17 +360,14 @@ void NativeHud::closeModal() {
     if (modal == "saved") {
         m_music->cancelPersonalRefresh();
     }
-    editingSettingId.clear();
-    editingSettingText.clear();
-    editingSettingRect = QRectF();
     lyricsSourceNotice.clear();
     closing = true;
     if (lyricsMode && m_responsive.compact()) {
         revealLyricsControls();
     }
     const bool directNavigation =
-        desktopSettingsOpen() ||
-        (m_responsive.compact() && QStringList{"search", "discover", "settings", "saved"}.contains(modal));
+        m_responsive.compact() && !desktopSettingsOpen() &&
+        QStringList{"search", "discover", "settings", "saved"}.contains(modal);
     motion.set(false, lastTime, reduced || directNavigation);
     if (wasOpen) {
         playSurfaceSound(false);
@@ -336,6 +375,7 @@ void NativeHud::closeModal() {
 }
 
 void NativeHud::setQuery(QString value, bool submit) {
+    stopCompactFlick();
     if (isPlaylistSearchScoped()) {
         m_playlistSearchQuery = value;
         listOffset = 0;
@@ -875,6 +915,43 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    stopSettingsFlick();
+    stopCompactFlick();
+    if (value == "settings" && modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
+        closeModal();
+        return;
+    }
+    if (value == "settings" && compactSettingsOpen() && !closing &&
+        (!m_settingsShowCategories || !m_settingsSearch.isEmpty())) {
+        value = "settings:index";
+    }
+    if (modal == "settings" && !closing) {
+        if (value.startsWith("expand:")) {
+            const auto id = value.mid(7);
+            m_settingsFocus = value;
+            const bool expanding = expandedPreference != id;
+            setExpandedPreference(expanding ? id : QString());
+            if (compactSettingsOpen() && expanding) {
+                m_settingsTarget = id;
+            }
+            return;
+        }
+        if (value.startsWith("settings:options-from:")) {
+            settingsOptionOffset = std::max(0, value.sliced(QStringLiteral("settings:options-from:").size()).toInt());
+            return;
+        }
+        const bool inlineOption = compactSettingsOpen() && !expandedPreference.isEmpty() &&
+            std::any_of(hits.cbegin(), hits.cend(), [&value](const auto &entry) {
+                const auto hit = entry.toObject();
+                return hit["radio"].toBool() && hit["action"].toString() == value;
+            });
+        if (!inlineOption) {
+            setExpandedPreference({});
+        }
+        if (value == "settings:dismiss-options") {
+            return;
+        }
+    }
 #if RHINE_SENTRY
     if (value == "sentry:diagnose") {
         RhineSentry::action(value);
@@ -910,12 +987,14 @@ void NativeHud::action(QString value) {
         return;
     }
     if (m_responsive.compact() && value == "mobile:playlist-sort") {
+        const QStringList fields{"none", "title", "artist", "album", "reverse"};
         if (m_music->directory && m_music->directory->item["kind"] == "playlist") {
-            const QStringList fields{"none", "title", "artist", "album"};
-            const auto current = fields.indexOf(m_music->directory->sortField);
-            action("music:sort:detail:" + fields.value((current + 1) % fields.size()));
+            const auto &folder = *m_music->directory;
+            const auto field = folder.sortField == "none" && folder.sortDescending
+                                   ? QStringLiteral("reverse") : folder.sortField;
+            const auto current = fields.indexOf(field);
+            action("music:sort:detail:" + fields.value((current + 1) % fields.size()) + ":forward");
         } else if (isLikedArchive()) {
-            const QStringList fields{"none", "title", "artist", "album"};
             const auto current = fields.indexOf(m_likedArchiveSort);
             m_likedArchiveSort = fields.value((current + 1) % fields.size());
             m_likedArchiveCacheDirty = true;
@@ -1045,13 +1124,6 @@ void NativeHud::action(QString value) {
         setQuery(query, true);
         return;
     }
-    if (!editingSettingId.isEmpty() && !value.startsWith("setting-edit:")) {
-        cancelSettingEdit();
-    }
-    if (value.startsWith("setting-edit:")) {
-        beginSettingEdit(value.mid(13));
-        return;
-    }
     if (value == "menu") {
         if (closing) {
             return;
@@ -1092,7 +1164,7 @@ void NativeHud::action(QString value) {
         (!PlatformFeatures::ApplicationVolume && value.startsWith("player:volume"))) {
         return;
     }
-    if (desktopSettingsOpen() && !closing && desktopSettingsAction(value)) {
+    if (categorizedSettingsOpen() && !closing && categorizedSettingsAction(value)) {
         return;
     }
     if (modal == "settings" && !closing &&
@@ -1108,7 +1180,9 @@ void NativeHud::action(QString value) {
         return;
     }
     if (value.startsWith("desktop-lyrics:")) {
-        applyDesktopLyricsAction(value);
+        if constexpr (PlatformFeatures::DesktopLyrics) {
+            applyDesktopLyricsAction(value);
+        }
         return;
     }
 #ifdef Q_OS_MACOS
@@ -1230,7 +1304,7 @@ void NativeHud::action(QString value) {
         bool ok = false;
         const auto index = value.mid(14).toInt(&ok);
         if (ok) {
-            m_music->archiveSelectTrack(index, true);
+            clickArchiveDisc(index);
         }
         return;
     }
@@ -1679,6 +1753,10 @@ void NativeHud::action(QString value) {
     } else if (value == "disc-rotation:cancel") {
         openModal("settings", true);
     } else if (value == "theme") {
+        const auto *themeSetting = SettingsSchema::find("theme");
+        if (themeSetting && !SettingsSchema::enabled(*themeSetting, settingsContext())) {
+            return;
+        }
         themeMode = cycle({"light", "dark", "system"}, themeMode);
         dark = themeMode == "dark" || (themeMode == "system" && m_host->systemDark());
         m_scene.theme(dark);
@@ -1746,13 +1824,6 @@ void NativeHud::action(QString value) {
         }
         expandedPreference.clear();
 #endif
-    } else if (value.startsWith("expand:")) {
-        // 设置页下拉块：点标题行展开/收起对应选项列表（抗锯齿与 FSR 档位共用）。
-        // 列表高度参与内容总高度，所以展开后立即重新夹紧滚动位置，避免停在超出末尾的位置。
-        const auto key = value.mid(7);
-        expandedPreference = expandedPreference == key ? QString() : key;
-        // 展开/收起会改变测量高度，立即重算上限再钳制滚动位置。
-        refreshSettingsLayout();
     } else if (value.startsWith("fsr-quality:")) {
         // FSR 超分档位：渲染器每帧读取，下一帧生效（内部尺寸变化会触发渲染目标重建）。
         if (RhineRender::currentRenderMode(qEnvironmentVariable("RHINE_AA_MODE"), false).supersampling) {
@@ -1946,7 +2017,20 @@ void NativeHud::runSentryDiagnostic() {
 #endif
 
 void NativeHud::key(QString value, bool command) {
-    if (desktopSettingsOpen() && !closing && desktopSettingsKey(value, command)) {
+    stopSettingsFlick();
+    stopCompactFlick();
+    const bool settingsScrollKey = value == "ArrowDown" || value == "ArrowUp";
+    if (modal == "settings" && !expandedPreference.isEmpty() && !command &&
+        (value == "Escape" || (!compactSettingsOpen() && settingsScrollKey))) {
+        if (compactSettingsOpen()) {
+            m_settingsFocus = "expand:" + expandedPreference;
+        }
+        setExpandedPreference({});
+        if (value == "Escape") {
+            return;
+        }
+    }
+    if (categorizedSettingsOpen() && !closing && categorizedSettingsKey(value, command)) {
         return;
     }
     if (!command && value == "Enter" && frame["mode"] == "boot") {
@@ -1972,9 +2056,7 @@ void NativeHud::key(QString value, bool command) {
     }
     if (modal == "settings" && !closing && (value == "ArrowDown" || value == "ArrowUp")) {
         const auto movement = value == "ArrowDown" ? 66. : -66.;
-        settingsScroll =
-            HudScroll::clampOffset(settingsScroll + movement, settingsContentBottom - SettingsViewportTop,
-                                   SettingsViewportBottom - SettingsViewportTop);
+        settingsScroll = std::clamp(settingsScroll + movement, 0., settingsScrollMaximum());
         return;
     }
     if (modal == "desktop-lyrics" && !closing && (value == "ArrowDown" || value == "ArrowUp")) {
@@ -2010,7 +2092,9 @@ void NativeHud::key(QString value, bool command) {
             action("menu-bar-lyrics:back");
 #endif
         } else if (modal.isEmpty()) {
-            action("back");
+            const bool returnToPlaying = frame["mode"] == "archive" && !lyricsMode && !commentsMode &&
+                                         m_music->archiveCanReturnToPlaybackSource();
+            action(returnToPlaying ? "archive:return-playing" : "back");
         } else {
             action("close-modal");
         }
@@ -2019,21 +2103,35 @@ void NativeHud::key(QString value, bool command) {
     if (!modal.isEmpty()) {
         return;
     }
-    if (!command && frame["mode"] == "detail" && m_music->desktopArchiveEnabled()) {
+    const bool detail = frame["mode"] == "detail";
+    if (!command && m_music->desktopArchiveEnabled() &&
+        (detail || (frame["mode"] == "archive" && m_music->desktopArchiveViewing()))) {
         if (value == "ArrowUp" || value == "ArrowDown") {
-            if (m_music->archiveMoveDetailTrack(value == "ArrowUp" ? -1 : 1)) {
+            const auto action = m_trackKeyAction;
+            const int step = value == "ArrowUp" ? -1 : 1;
+            if (action != MusicLibrary::TrackAction::Play) {
+                lyricsMode = false;
+                m_music->followPlaybackForLyrics = false;
+                suspendLyricsControls();
+                commentsMode = false;
+            }
+            if (detail) {
+                m_music->archiveMoveDetailTrack(step, action);
                 m_lyricsBrowse.reset();
                 commentsMode = false;
+            } else {
+                m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
             }
             return;
         }
         if (value == "ArrowLeft" || value == "ArrowRight") {
             lyricsMode = false;
+            m_music->followPlaybackForLyrics = false;
             suspendLyricsControls();
             commentsMode = false;
             playlistSearchActive = false;
             detailQuery.clear();
-            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, true);
+            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, detail, m_columnKeyPlays);
             return;
         }
     }
@@ -2071,6 +2169,18 @@ bool NativeHud::supportsTrackList() const {
            m_music->current.value("kind") == "song";
 }
 
+void NativeHud::clickArchiveDisc(int index) {
+    m_music->selectArchiveTrack(index, m_discClickAction, false);
+}
+
+void NativeHud::scrollArchiveTracks(int step) {
+    if (step != 0) {
+        const auto action = !PlatformFeatures::DesktopWindowControls && trackListMode
+                                ? MusicLibrary::TrackAction::Preview : m_wheelAction;
+        m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
+    }
+}
+
 bool NativeHud::enterPlaysSelection() const {
     return skipDetailOnSwitch && frame["mode"] == "archive" && m_music->current.value("kind") == "song";
 }
@@ -2078,6 +2188,9 @@ bool NativeHud::enterPlaysSelection() const {
 bool NativeHud::animating(double time) const {
     if (reduced) {
         return !motion.finished() || closing;
+    }
+    if (m_settingsFlick) {
+        return true;
     }
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {
         return true;
@@ -2089,7 +2202,8 @@ bool NativeHud::animating(double time) const {
     const bool adaptiveColors = m_lyricsColorStart >= 0 && time - m_lyricsColorStart < .34;
     // 播放键变形期间保持出帧，否则引擎休眠会让图标停在半变形状态。
     const bool playMorphing = m_playMorphStart >= 0 && time - m_playMorphStart < PlayMorphDuration;
-    if (marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
+    const bool revealingId = m_detailIdDrawn && time < m_detailIdStart + DetailIdStep * m_detailIdCharacters.size();
+    if (revealingId || marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
         !m_lyricsControlsMotion.finished() || lyrics || adaptiveColors || trackList || playMorphing ||
         closing || time - m_resultStart < 0.5) {
         return true;
@@ -2102,7 +2216,7 @@ bool NativeHud::animating(double time) const {
 void NativeHud::beginSort() {
     m_sortRequest.reset();
     m_sortNotice.clear();
-    if (detailSort == "none") {
+    if (detailSort == "none" && !detailSortDescending) {
         return;
     }
     const auto &music = *m_music;

@@ -1082,9 +1082,12 @@ int main(int argc, char **argv) {
                                     hasNativeWindowSystem;
 #endif
     QSize startupWindowSize(1280, 720);
+    std::optional<QPoint> startupPosition;
 #ifdef Q_OS_WIN
     if (rememberWindowSize) {
-        startupWindowSize = WindowsWindowSize::restore(startupWindowSize);
+        const auto placement = WindowsWindowSize::restore(startupWindowSize);
+        startupWindowSize = placement.size;
+        startupPosition = placement.position;
     }
 #endif
     // 排障：接管与否只看这一行。之前出现过"设了 RHINE_FG_LAYER=on 才接管"的怪现象，
@@ -1104,7 +1107,7 @@ int main(int argc, char **argv) {
         // 退出时 SIGABRT/SIGSEGV（实测两条都复现过）。Win32 的 HWND、X11 的 Window
         // 是同一类问题，所以这条顺序修在公共路径，不进平台分支。
         QObject::connect(&engine, &QQmlEngine::quit, shell.get(), &PresentationShell::requestQuit);
-        if (shell->start(startupWindowSize) && shell->run() == 0) {
+        if (shell->start(startupWindowSize, startupPosition) && shell->run() == 0) {
 #ifdef Q_OS_IOS
             configureIOSWindow(shell->window(), backend.get());
             // 自检在 UIKit 完成启动后运行；排队回退，确保退出呈现回调后才释放 GPU 资源。
@@ -1212,6 +1215,9 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     taskbar.bindWindow(window);
     if (rememberWindowSize) {
+        if (startupPosition) {
+            window->setPosition(*startupPosition);
+        }
         window->resize(startupWindowSize);
     }
     window->show();

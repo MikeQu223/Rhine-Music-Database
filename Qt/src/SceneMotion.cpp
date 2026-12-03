@@ -120,9 +120,6 @@ void Spring::damp(double target, double rate, double seconds) {
     value = target + (delta + impulse * seconds) * decay;
     velocity = (velocity - rate * impulse * seconds) * decay;
 }
-QString Cell::key() const {
-    return QString::number(lane) + ":" + QString::number(row);
-}
 double ArchiveField::sample(double row, double lane, double overview) const {
     const auto globalRow = row + origin.row;
     const auto globalLane = lane + origin.lane;
@@ -156,7 +153,7 @@ void ThemeWave::set(bool dark, double time, Cell origin, bool immediate) {
         return;
     }
     m_backgroundFrom = immediate ? next : background(time);
-    m_from = immediate ? QHash<QString, double>() : m_latest;
+    m_from = immediate ? QHash<Cell, double>() : m_latest;
     target = next;
     m_start = immediate ? time - 10 : time;
     m_origin = origin;
@@ -177,9 +174,9 @@ double ThemeWave::sample(Cell cell, double time) {
     const auto delay = std::min(MAX_THEME_CELL_DELAY_SECONDS,
                                 std::abs(cell.row - m_origin.row) * 0.034 +
                                     std::abs(cell.lane - m_origin.lane) * 0.11);
-    const auto from = m_from.value(cell.key(), m_backgroundFrom);
+    const auto from = m_from.value(cell, m_backgroundFrom);
     const auto value = from + (target - from) * ease((time - m_start - delay) / THEME_CELL_BLEND_SECONDS);
-    m_latest.insert(cell.key(), value);
+    m_latest.insert(cell, value);
     return value;
 }
 

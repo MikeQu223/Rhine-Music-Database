@@ -78,7 +78,7 @@ std::optional<NativeScene::Cell> NativeScene::pick(double x, double y) {
         const QVariantList originValues{origin.x, origin.y, origin.z};
         const QVariantList directionValues{localDirection.x, localDirection.y, localDirection.z};
         for (const auto mesh : m_appearance.pickingMeshes) {
-            if (!allMeshes && mesh != 0) {
+            if (!allMeshes && !m_glassCase && mesh != m_appearance.pickingMeshes.first()) {
                 continue;
             }
             const auto hit = m_picking.raycast(mesh, originValues, directionValues, 2);

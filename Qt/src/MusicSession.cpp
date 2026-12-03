@@ -15,6 +15,7 @@ QJsonObject directoryState(const MusicDirectory &folder) {
     return {{"item", folder.item},
             {"songs", folder.songs},
             {"sortField", folder.sortField},
+            {"sortDescending", folder.sortDescending},
             {"ids", folder.ids},
             {"albums", folder.albums},
             {"cursor", folder.cursor},
@@ -178,9 +179,10 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         folder->item = value["item"].toObject();
         folder->songs = value["songs"].toArray();
         const auto sortField = value["sortField"].toString("none");
-        if (QStringList{"none", "title", "album", "artist"}.contains(sortField)) {
+        if (MusicData::trackSortFields().contains(sortField)) {
             folder->sortField = sortField;
         }
+        folder->sortDescending = sortField == "reverse" || value["sortDescending"].toBool();
         folder->ids = value["ids"].toArray();
         folder->albums = value["albums"].toArray();
         folder->cursor = std::clamp(value["cursor"].toInt(), 0, int(folder->ids.size()));

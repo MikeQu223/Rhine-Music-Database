@@ -8,35 +8,45 @@
 
 /** 详情与唱片资料库共享同一显示顺序，原始曲目和分页 ID 保持来源原序。 */
 QJsonArray MusicDirectory::orderedSongs() const {
-    if (cachedSongs != songs || cachedSortField != sortField) {
+    if (cachedSongs != songs || cachedSortField != sortField || cachedSortDescending != sortDescending) {
         cachedSongs = songs;
         cachedSortField = sortField;
+        cachedSortDescending = sortDescending;
         sortedSongs = {};
-        for (const auto position : MusicData::sortOrder(songs, sortField)) {
+        for (const auto position : MusicData::sortOrder(songs, sortField, sortDescending)) {
             sortedSongs.append(songs.at(position));
         }
     }
     return sortedSongs;
 }
 
+int MusicDirectory::movementToSlot(int lane, int row) const {
+    const int cell = (index + anchor) % 40;
+    if (lane == cell / 8) {
+        return (row - cell % 8 + 12) % 8 - 4;
+    }
+    return (lane * 8 + row - cell + 60) % 40 - 20;
+}
+
 /** 变更排序或补页时保留选中歌曲及物理槽位，避免索引变化选中另一首歌。 */
-void MusicDirectory::updateSongs(QJsonArray values, QString field) {
+void MusicDirectory::updateSongs(QJsonArray values, QString field, std::optional<bool> descending) {
     const auto selected = orderedSongs().at(index).toObject()["id"].toString();
     const auto cell = (index + anchor) % 40;
     songs = values;
     sortField = field;
+    sortDescending = descending.value_or(sortDescending);
     const auto position = MusicData::indexOfId(orderedSongs(), selected);
     index = position >= 0 ? position : std::clamp(index, 0, std::max(0, int(songs.size()) - 1));
     page = index / 40 * 40;
     anchor = (cell - index % 40 + 40) % 40;
 }
 
-void MusicLibrary::setDirectorySort(QString field) {
-    if (!directory || directory->item["kind"] != "playlist" ||
-        !QStringList{"none", "title", "album", "artist"}.contains(field)) {
+void MusicLibrary::setDirectorySort(QString field, bool descending) {
+    if (!directory || (directory->item["kind"] != "playlist" && directory->item["kind"] != "album") ||
+        !MusicData::trackSortFields().contains(field)) {
         return;
     }
-    directory->updateSongs(directory->songs, field);
+    directory->updateSongs(directory->songs, field, descending);
     if (directoryInfo) {
         tracks = directory->orderedSongs();
     }
@@ -373,9 +383,7 @@ void MusicLibrary::observeDirectory(int physical) {
         return;
     }
     // 拖动跨越槽位边界时继续逻辑索引，并复用分页入口。
-    const auto previousCell = (folder->index + folder->anchor) % 40;
-    const auto movement = lane == previousCell / 8 ? (row - previousCell % 8 + 12) % 8 - 4
-                                                   : (lane * 8 + row - previousCell + 60) % 40 - 20;
+    const int movement = folder->movementToSlot(lane, row);
     if (movement != 0) {
         const auto target = folder->index + movement;
         const auto count = int(folder->songs.size());
@@ -645,34 +653,40 @@ void MusicLibrary::leaveDirectory(bool restore) {
 
 /** 切歌沿用原物理选中与取出顺序，队列外曲目建立可返回的播放队列目录。 */
 void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
-    if (current.value("key") == value["key"] && current.value("id") == value["id"]) {
+    if (!(desktopArchiveEnabled() && showDetails) &&
+        current.value("key") == value["key"] && current.value("id") == value["id"]) {
         return;
     }
     if (desktopArchiveEnabled()) {
-        const bool detail = showDetails || frame["mode"] == "detail";
-        if (directory && isArchivePlaybackFolder(directory)) {
+        const bool playingFolder = isArchivePlaybackFolder(directory);
+        if (!showDetails && (directoryInfo || (frame["mode"] == "detail" && current["kind"] != "song"))) {
+            return;
+        }
+        if (showDetails) {
+            directoryInfo = false;
+        }
+        const bool detail = !archiveOverviewActive && value["kind"] == "song" &&
+                            (showDetails || (frame["mode"] == "detail" && (!skipDetailOnSwitch || playingFolder)));
+        if (detail) {
+            if (selectArchiveSongForDetail(value)) {
+                if (frame["mode"] != "detail") {
+                    frame["mode"] = "detail";
+                    emit modeRequested("detail");
+                }
+                if (!wantsSongDetails) {
+                    loadSongWiki();
+                }
+            }
+            return;
+        }
+        if (directory && desktopArchiveViewing() && (playingFolder || !archiveOverviewActive)) {
             const auto songs = directory->orderedSongs();
             const auto target = PlaybackQueue::identity(value);
             const auto track = std::find_if(songs.cbegin(), songs.cend(), [&target](const auto &entry) {
                 return PlaybackQueue::identity(entry.toObject()) == target;
             });
             if (track != songs.cend()) {
-                if (desktopArchiveViewing()) {
-                    archiveSelectTrack(int(track - songs.cbegin()), false);
-                } else if (detail) {
-                    selectDirectory(int(track - songs.cbegin()), "detail");
-                }
-            }
-        }
-        if (detail) {
-            if (showDetails && frame["mode"] != "detail") {
-                frame["mode"] = "detail";
-                emit modeRequested("detail");
-            }
-            if (PlaybackQueue::identity(current) != PlaybackQueue::identity(value)) {
-                choose(std::move(value), false, true);
-            } else if (!wantsSongDetails) {
-                loadSongWiki();
+                archiveSelectTrack(int(track - songs.cbegin()), false);
             }
         }
         return;

@@ -16,6 +16,8 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QPoint>
+#include <optional>
 #include <QSize>
 #include <QString>
 #include <array>
@@ -76,7 +78,7 @@ class PresentationShell : public QObject {
     void shutdown();
     void requestQuit();
 
-    bool start(QSize initialSize);
+    bool start(QSize initialSize, std::optional<QPoint> position = {});
 
     /// 启动后的收尾：返回给 main() 的退出码。渲染由事件循环里的定时器驱动。
     int run();
@@ -114,7 +116,7 @@ class PresentationShell : public QObject {
     qreal m_dpr = 1.0;
     /// 真实窗口上次的 devicePixelRatio，用来发现屏幕/缩放变化。
     qreal m_windowDpr = 1.0;
-    bool initializeBackend();
+    bool initializeBackend(std::optional<QPoint> position);
     bool initializeLayers();
     bool ensureSwapchainResources();
     void releaseSwapchainResources();

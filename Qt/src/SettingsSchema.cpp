@@ -40,6 +40,11 @@ QVector<SettingChoice> trayQuitChoices() {
     return {{"quit", QStringLiteral("退出播放器")}, {"tray", QStringLiteral("最小化到托盘")}};
 }
 
+QVector<SettingChoice> archiveTrackChoices() {
+    return {{"play", QStringLiteral("直接播放")}, {"preview", QStringLiteral("查看下首歌名")},
+            {"details", QStringLiteral("展示详情")}};
+}
+
 QVector<SettingChoice> appendReplaceChoices() {
     return {{"replace", QStringLiteral("替换为所在列表")}, {"append", QStringLiteral("仅添加当前单曲")}};
 }
@@ -312,6 +317,10 @@ QVector<SettingChoice> aaChoices(const SettingsContext &) {
 #endif
 }
 
+bool colorThemeEnabled(const SettingsContext &context) {
+    return !context.host || context.host->preference("case-appearance") != "glass";
+}
+
 QString themeLabel(const SettingsContext &, const SettingsValue &value) {
     for (const auto &choice : themeChoices()) {
         if (choice.value == value.canonical) {
@@ -493,7 +502,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "界面配色",
              .defaultValue = "system",
              .choices = themeChoices(),
+             .enabled = colorThemeEnabled,
              .label = themeLabel});
+        add({.id = "case-appearance",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "case-appearance",
+                         .actionPrefix = "setting:case-appearance:"},
+             .storage = StorageType::Enum,
+             .order = 103,
+             .titleEn = "THEME",
+             .titleZh = "主题",
+             .defaultValue = "classic",
+             .choices = {{"classic", "莱茵"}, {"glass", "透明"}}});
         add({.id = "text-scale",
              .section = SectionId::Preferences,
              .kind = SettingKind::Choice,
@@ -696,7 +718,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 140,
              .titleEn = "KEEP LIST ON SWITCH",
              .titleZh = "切歌不打开详情",
-             .description = "上一首、下一首与自动切歌保持在当前列表；资料库按 ENTER 直接播放，不进入详情。",
+             .description = "播放器切歌时保持在当前列表；资料库按 ENTER 直接播放。",
              .defaultValue = Off,
              .choices = onOffChoices()});
         add({.id = "single-play-mode",
@@ -713,6 +735,54 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = "replace",
              .choices = appendReplaceChoices()});
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+        add({.id = "archive-disc-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-disc-action",
+                         .actionPrefix = "setting:archive-disc-action:"},
+             .storage = StorageType::Enum,
+             .order = 121,
+             .titleEn = "DISC CLICK",
+             .titleZh = "点唱片的操作",
+             .defaultValue = "play",
+             .choices = archiveTrackChoices()});
+        add({.id = "archive-track-key-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-track-key-action",
+                         .actionPrefix = "setting:archive-track-key-action:"},
+             .storage = StorageType::Enum,
+             .order = 122,
+             .titleEn = "TRACK ARROW KEYS",
+             .titleZh = "上下方向键操作",
+             .defaultValue = "preview",
+             .choices = archiveTrackChoices()});
+        add({.id = "archive-column-key-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-column-key-action",
+                         .actionPrefix = "setting:archive-column-key-action:"},
+             .storage = StorageType::Enum,
+             .order = 123,
+             .titleEn = "ALBUM ARROW KEYS",
+             .titleZh = "左右方向键操作",
+             .defaultValue = "preview",
+             .choices = {{"preview", QStringLiteral("预览专辑")}, {"play", QStringLiteral("直接切换播放")}}});
+        add({.id = "archive-wheel-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-wheel-action",
+                         .actionPrefix = "setting:archive-wheel-action:"},
+             .storage = StorageType::Enum,
+             .order = 124,
+             .titleEn = "MOUSE WHEEL",
+             .titleZh = "鼠标滚轮操作",
+             .defaultValue = "play",
+             .choices = archiveTrackChoices()});
         add({.id = "lyrics-font-scale",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,

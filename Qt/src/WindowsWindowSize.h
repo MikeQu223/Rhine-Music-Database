@@ -1,10 +1,16 @@
 #pragma once
 
 #include <QSize>
+#include <QPoint>
+#include <optional>
 
 class QWindow;
 
 namespace WindowsWindowSize {
-QSize restore(QSize defaultSize);
+struct Placement {
+    QSize size;
+    std::optional<QPoint> position;
+};
+Placement restore(QSize defaultSize);
 void track(QWindow *window);
 }

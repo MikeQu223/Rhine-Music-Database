@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QSize>
+#include <QPoint>
+#include <optional>
 #include <QString>
 #include <memory>
 #include <rhi/qrhi.h>
@@ -22,7 +24,7 @@ class PresentationBackend {
     };
 
     virtual ~PresentationBackend() = default;
-    virtual bool initialize(QSize logicalSize, bool vsync) = 0;
+    virtual bool initialize(QSize logicalSize, bool vsync, std::optional<QPoint> position = {}) = 0;
     virtual QWindow *window() const = 0;
     virtual QRhi *rhi() const = 0;
     virtual QVulkanInstance *vulkanInstance() const {

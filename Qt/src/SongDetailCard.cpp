@@ -22,28 +22,36 @@ void actions(const Model &model, const Canvas &canvas, const QVector<Action> &it
     const auto width = (model.width - gap * 2) / 3;
     const auto foreground = ink(model.dark);
     const auto inverse = model.dark ? QJsonArray{0.12, 0.15, 0.13, 1} : QJsonArray{0.973, 0.969, 0.933, 1};
+    const bool split = items.size() == 4 && !items.at(2).route.isEmpty() && !items.at(3).route.isEmpty();
+    constexpr double splitGap = 8;
     for (int index = 0; index < items.size(); ++index) {
         const auto &item = items.at(index);
         if (item.route.isEmpty()) {
             continue;
         }
-        const auto x = model.x + index * (width + gap);
+        const bool splitSlot = split && index >= 2;
+        const auto buttonWidth = splitSlot ? (width - splitGap) / 2 : width;
+        const auto x = model.x + std::min(index, 2) * (width + gap) +
+                       (splitSlot && index == 3 ? buttonWidth + splitGap : 0);
         const bool primary = primaryRow && index == 0;
         if (primary) {
-            canvas.fill(x, y, width, height, foreground);
+            canvas.fill(x, y, buttonWidth, height, foreground);
         } else {
             auto border = foreground;
             border[3] = 0.2;
-            canvas.fill(x, y, width, 1, border);
-            canvas.fill(x, y + height - 1, width, 1, border);
+            canvas.fill(x, y, buttonWidth, 1, border);
+            canvas.fill(x, y + height - 1, buttonWidth, 1, border);
             canvas.fill(x, y, 1, height, border);
-            canvas.fill(x + width - 1, y, 1, height, border);
+            canvas.fill(x + buttonWidth - 1, y, 1, height, border);
         }
-        canvas.hit(x, y, width, height, item.route, item.label);
+        canvas.hit(x, y, buttonWidth, height, item.route, item.label);
         const auto color = primary ? inverse : foreground;
-        // 文字也裁剪到按钮内，长平台名称不会覆盖相邻操作。
-        canvas.text(item.label, x + 12, y + 12 - 7 * (model.textScale - 1), 14,
-                    primary ? "demibold" : "regular", color);
+        const auto inset = splitSlot ? 8. : 12.;
+        const auto labelWidth = buttonWidth - inset * 2;
+        const auto size = splitSlot ? std::min(14., labelWidth / (4 * model.textScale)) : 14.;
+        const auto weight = primary ? QStringLiteral("demibold") : QStringLiteral("regular");
+        const auto label = canvas.fit(item.label, size, labelWidth, weight);
+        canvas.text(label, x + inset, y + 19 - size * model.textScale / 2, size, weight, color);
     }
 }
 }
@@ -58,7 +66,12 @@ void paint(const Model &model, const Canvas &canvas) {
     const auto inverse = model.dark ? QJsonArray{0.12, 0.15, 0.13, 1} : QJsonArray{0.973, 0.969, 0.933, 1};
     canvas.text("01", model.x + 4, 282, 10, "regular", inverse);
     canvas.text("TRACK RECORD / 歌曲档案", model.x + 36, 282, 11, "regular", muted);
-    canvas.limited("ID · " + model.id, model.x + model.width * 0.65, 282, 10, model.width * 0.35, "regular");
+    constexpr double closeSize = 44;
+    const double closeX = model.x + model.width - closeSize;
+    canvas.limited("ID · " + model.id, model.x + model.width * 0.65, 282, 10,
+                   model.width * 0.35 - closeSize - 8, "regular");
+    canvas.text("×", closeX + 12, 273, std::min(24., 30. / model.textScale), "demibold", foreground);
+    canvas.hit(closeX, 265, closeSize, closeSize, "back", "关闭歌曲详情");
     rule(model, canvas, 314, 0.18);
     canvas.limited(model.album.isEmpty() ? "AUDIO ARCHIVE / 音频档案" : model.album, model.x, 332, 15,
                    model.width, "regular");

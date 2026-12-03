@@ -40,12 +40,17 @@ class SceneTransformHistory {
         return m_viewProjection;
     }
 
+    const SceneDrawData *previousDraw(int drawId) const {
+        const auto draw = m_buffers.constFind(drawId);
+        return draw == m_buffers.constEnd() ? nullptr : &draw.value();
+    }
+
     const char *previousMatrix(int drawId, int index, const QVector<quint32> &currentIds) const {
         if (!m_valid || index < 0) {
             return nullptr;
         }
-        const auto draw = m_buffers.constFind(drawId);
-        if (draw == m_buffers.constEnd()) {
+        const auto *draw = previousDraw(drawId);
+        if (!draw) {
             return nullptr;
         }
         int previousIndex = -1;

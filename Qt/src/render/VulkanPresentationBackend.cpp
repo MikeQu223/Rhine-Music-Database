@@ -45,7 +45,7 @@ class VulkanPresentationBackend final : public PresentationBackend {
         m_window.reset();
         m_instance.reset();
     }
-    bool initialize(QSize logicalSize, bool vsync) override {
+    bool initialize(QSize logicalSize, bool vsync, std::optional<QPoint> position) override {
         m_instance = std::make_unique<QVulkanInstance>();
         // 交换链与 present 只要 1.1 就够；调高只会让旧驱动在设备创建时更容易失败。
         m_instance->setApiVersion(QVersionNumber(1, 1));
@@ -70,6 +70,9 @@ class VulkanPresentationBackend final : public PresentationBackend {
 #else
         m_window->setTitle(QStringLiteral("Rhine Music Database"));
 #endif
+        if (position) {
+            m_window->setPosition(*position);
+        }
         m_window->resize(logicalSize);
         m_window->create();
         if (!m_window->handle()) {

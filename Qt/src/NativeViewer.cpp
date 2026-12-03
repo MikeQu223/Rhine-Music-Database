@@ -52,6 +52,23 @@ void NativeViewer::open(double time) {
     m_surface = "clear";
     m_last = 0;
     reset(false);
+    loadMeshes();
+    update(0, m_theme);
+    m_time = time;
+}
+void NativeViewer::setRoot(QString root, bool sealed) {
+    m_sealed = sealed;
+    if (sealed) {
+        m_spread = {};
+        m_targetSpread = 0;
+    }
+    m_root = std::move(root);
+    m_meshes = {};
+    if (m_open) {
+        loadMeshes();
+    }
+}
+void NativeViewer::loadMeshes() {
     if (m_meshes.isEmpty()) {
         QFile source(m_root + "/archive-assembly.json");
         if (source.open(QIODevice::ReadOnly)) {
@@ -59,8 +76,6 @@ void NativeViewer::open(double time) {
         }
     }
     m_ready = !m_meshes.isEmpty();
-    update(0, m_theme);
-    m_time = time;
 }
 void NativeViewer::resize(double width, double height) {
     m_width = width;
@@ -123,7 +138,7 @@ void NativeViewer::action(QString action, double time) {
         m_targetClarity = action == "clear" ? 1 : 0;
         m_surface = action;
     } else if (action == "explode" || action == "assemble") {
-        m_targetSpread = action == "explode" ? 1 : 0;
+        m_targetSpread = !m_sealed && action == "explode" ? 1 : 0;
     } else if (action == "reset") {
         reset(true);
     }
@@ -322,6 +337,10 @@ QJsonObject NativeViewer::frame(QJsonObject base, const SceneAppearance &appeara
         }
     }
     base["draws"] = QJsonArray{};
+    // 分解距离每帧都可能改变局部矩阵，不能复用主场景的静态模板代号。
+    if (base["glassCase"].toBool()) {
+        base.remove("appearanceRevision");
+    }
     base["actorTemplate"] = templateParts;
     base["actors"] = QJsonArray{QJsonObject{
         {"id", 100000}, {"musicKey", QJsonValue::Null}, {"selected", true}, {"shadowOnly", false}}};
@@ -330,9 +349,20 @@ QJsonObject NativeViewer::frame(QJsonObject base, const SceneAppearance &appeara
     std::copy(root.values.begin(), root.values.end(), state.begin());
     state[16] = 1;
     state[17] = m_clarity.value;
-    state[18] = m_theme;
+    state[18] = m_sealed ? 1.0 : m_theme;
     state[19] = 0;
     m_cards.expand(base, QByteArray(reinterpret_cast<const char *>(state.data()), sizeof(state)), buffers);
+    if (m_sealed) {
+        auto draws = base["draws"].toArray();
+        draws.append(archiveSpineDraw(1, true));
+        base["draws"] = draws;
+        base["archiveSpines"] = QJsonArray{QJsonValue::Null};
+        base["archiveSpineFocus"] = 0;
+        base["archiveSpineReducedMotion"] = m_reduced;
+        const float glow = 1.f;
+        QByteArray glowBytes(reinterpret_cast<const char *>(&glow), sizeof(glow));
+        buffers.insert(ArchiveSpineDrawId, {root.bytes(), std::move(glowBytes), {0}});
+    }
     QJsonObject stats{{"ready", m_ready},
                       {"clarity", m_clarity.value},
                       {"targetClarity", m_targetClarity},

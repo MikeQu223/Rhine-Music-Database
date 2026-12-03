@@ -23,9 +23,9 @@ void main() {
     mat4 previousModel = mat4(previousModel0, previousModel1, previousModel2, previousModel3);
 
     vec4 world = currentModel * vec4(position, 1.0);
-    vec4 clip = g.projection * g.view * world;
+    vec4 eye = g.view * world;
     vec4 previousClip = g.shadow * previousModel * vec4(position, 1.0);
-    gl_Position = correction * clip;
+    gl_Position = correction * g.projection * eye;
 
     // 专用全局块以 shadow 保存上一帧 VP、inverseProjection 保存当前未抖动 VP。
     // 光栅位置带采样抖动，速度只表达真实模型与相机运动，屏幕 UV 的 y 方向向下。

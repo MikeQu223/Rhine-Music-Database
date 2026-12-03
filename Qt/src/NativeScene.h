@@ -24,7 +24,10 @@ class NativeScene {
     explicit NativeScene(QString root);
     ~NativeScene();
     bool ready() const;
-    QJsonObject sample(double time, bool advance = true);
+    QJsonObject sample(double time, bool advance = true, bool songDetail = false);
+    bool bootFinishedAt(double time) const {
+        return m_mode == "boot" && m_freeze.value_or(time - m_bootStart) >= 35.;
+    }
     void setMode(QString mode);
     void select(int index, QJsonObject navigation = {});
     void navigate(QString axis, int direction);
@@ -43,11 +46,22 @@ class NativeScene {
     }
     void resize(double width, double height);
     void theme(bool dark);
+    void setGlassCase(bool requested);
+    bool glassCaseRequested() const {
+        return m_glassCaseRequested;
+    }
+    bool glassCase() const {
+        return m_glassCase;
+    }
+    bool showsArchiveSpineTitles() const {
+        return !m_glassCase || m_width >= m_height;
+    }
     void reduced(bool value);
     void energyIdle(bool value);
     void musicIdentity(QString key);
     void musicClear();
     void setArchiveColumns(QJsonArray columns, int position, int track);
+    void setArchiveSlotSpines(QHash<int, QJsonObject> spines);
     void clearArchiveColumns();
     void setArchiveOverviewPositions(std::optional<QSet<int>> positions, int anchorIndex = 0);
     void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0,
@@ -118,6 +132,8 @@ class NativeScene {
         double clarity = 0;
         double theme = 0;
         QString musicKey;
+        QJsonObject spineItem;
+        bool returningFromDetail = false;
         /// E04：归位已存在多久（秒）。用来丢弃"最老的一份"，也用来观察积压年龄。
         double age = 0;
     };
@@ -128,6 +144,8 @@ class NativeScene {
     };
     using Pulse = SceneMotion::FieldPulse;
     QString m_root;
+    bool m_glassCaseRequested = false;
+    bool m_glassCase = false;
     SceneAppearance m_appearance;
     SceneMotion::BootTimeline m_boot;
     NativeCards m_cards;
@@ -141,6 +159,7 @@ class NativeScene {
         bool operator==(const ArchiveColumn &other) const = default;
     };
     QHash<int, ArchiveColumn> m_archiveColumns;
+    QHash<int, QJsonObject> m_archiveSlotSpines;
     QVector<int> m_archiveLaneOrder;
     std::optional<QSet<int>> m_archiveOverviewPositions;
     int m_archiveFilterAnchor = 0;
@@ -152,7 +171,7 @@ class NativeScene {
     double m_archiveNextRackDrop = 0;
     bool m_archiveRacksDropping = false;
     QHash<int, double> m_archiveLift;
-    QHash<QString, SceneMotion::Spring> m_archivePreviewLifts;
+    QHash<Cell, SceneMotion::Spring> m_archivePreviewLifts;
     SceneMotion::Spring m_overviewLightLane{2, 0};
     SceneMotion::Spring m_overviewLightY{0, 0};
     Vector m_overviewLightPosition;
@@ -203,13 +222,15 @@ class NativeScene {
     void rebaseArchive();
     QJsonObject archiveSong(Cell cell, bool sourceLane = false) const;
     void selectCell(Cell cell);
-    void emitArchiveMetadata(const QVector<int> &overviewLanes, const QList<const Actor *> &visibleActors);
+    void emitArchiveMetadata(const QVector<int> &overviewLanes, const QList<const Actor *> &visibleActors,
+                             bool drawRackSpines);
     std::array<QVector<int>, 5> m_columns;
     std::array<int, 5> m_memories{};
     Actor m_actor;
     QVector<Actor> m_returning;
     QVector<Cell> m_cells;
     QVector<Cell> m_drawnCells;
+    QList<qsizetype> m_glassInstanceOrder;
     QVector<Matrix> m_drawnMatrices;
     SceneMotion::ThemeWave m_theme;
     SceneMotion::Decryption m_decryption;
@@ -265,7 +286,7 @@ class NativeScene {
     std::optional<double> m_freeze;
     std::optional<double> m_sceneFreeze;
     std::optional<Cell> m_hover;
-    QHash<QString, double> m_hoverLifts;
+    QHash<Cell, double> m_hoverLifts;
     std::optional<QPointF> m_pendingHover;
     QPointF m_pointer;
     QPointF m_down;
@@ -281,9 +302,10 @@ class NativeScene {
     SceneMotion::DragPosition m_startTrack;
     std::optional<SceneMotion::ArchivePlaneMomentum> m_momentum;
     double m_momentumTime = 0;
-    void update(double time, std::optional<Cinema> cinema);
-    void updateCamera(double seconds, std::optional<Cinema> cinema);
-    void emitFrame(double time);
+    bool activeActorVisible(bool songDetail) const;
+    void update(double time, std::optional<Cinema> cinema, bool songDetail = false);
+    void updateCamera(double seconds, std::optional<Cinema> cinema, const Actor &focusActor);
+    void emitFrame(double time, bool songDetail);
     void rebase();
     void resetPointer(bool stopMomentum = true);
     void moveArchive(double x, double y);

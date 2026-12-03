@@ -195,6 +195,7 @@ set(RHINE_APP_SOURCES
     Qt/src/LyricPronunciation.h
     Qt/src/ResponsiveComments.cpp
     Qt/src/ResponsiveHudPages.cpp
+    Qt/src/ResponsiveSettings.cpp
     Qt/src/ResponsiveHudContent.cpp
     Qt/src/ResponsiveHudContent.h
     Qt/src/ResponsiveHudLayout.cpp
@@ -477,6 +478,8 @@ qt_add_resources(
     "Assets/animation"
     FILES
     Assets/animation/boot-tracks.json)
+qt_add_resources(RhineMusicDatabase "rhine_case" PREFIX "/models" BASE "Assets/models"
+                 FILES Assets/models/glass-surface.png)
 qt_add_resources(
     RhineMusicDatabase
     "rhine_icons"
@@ -559,6 +562,26 @@ qt_add_shaders(
     Qt/shaders/enhancement/opticalWarpLate.frag
     Qt/shaders/enhancement/opticalWarpDebug.frag
     Qt/shaders/enhancement/opticalSurfaceNoMrt.frag)
+qt_add_shaders(
+    RhineMusicDatabase
+    "rhine_glass_shaders"
+    PREFIX
+    "/glass"
+    BASE
+    "Qt/shaders/enhancement"
+    DEFINES
+    ${RHINE_OPTICAL_SHADER_DEFINES}
+    GLSL
+    "130,150,300es"
+    HLSL
+    50
+    MSL
+    12
+    FILES
+    Qt/shaders/enhancement/glassGeometry.vert
+    Qt/shaders/enhancement/glassSurface.frag
+    Qt/shaders/enhancement/glassSurfaceNoMrt.frag
+    Qt/shaders/enhancement/glassFinalFragment.frag)
 if(APPLE)
     qt_add_shaders(
         RhineMusicDatabase
@@ -896,13 +919,16 @@ if(MSVC)
 endif()
 add_test(NAME qt_render_policy_regression COMMAND RhineRenderPolicyRegression)
 
-if(APPLE)
-    # 渲染帧历史不依赖窗口，覆盖稳定 ID 重排、集合增删、矩阵截断与重置。
-    qt_add_executable(RhineSceneTransformHistoryRegression Qt/tests/SceneTransformHistoryChecks.cpp)
-    target_include_directories(RhineSceneTransformHistoryRegression PRIVATE Qt/src)
-    target_link_libraries(RhineSceneTransformHistoryRegression PRIVATE Qt6::Core Qt6::Gui)
-    add_test(NAME qt_scene_transform_history_regression COMMAND RhineSceneTransformHistoryRegression)
+# 渲染帧历史不依赖窗口，覆盖稳定 ID 重排、集合增删、矩阵截断与重置。
+qt_add_executable(RhineSceneTransformHistoryRegression Qt/tests/SceneTransformHistoryChecks.cpp)
+target_include_directories(RhineSceneTransformHistoryRegression PRIVATE Qt/src)
+target_link_libraries(RhineSceneTransformHistoryRegression PRIVATE Qt6::Core Qt6::Gui)
+if(MSVC)
+    target_compile_options(RhineSceneTransformHistoryRegression PRIVATE /utf-8)
+endif()
+add_test(NAME qt_scene_transform_history_regression COMMAND RhineSceneTransformHistoryRegression)
 
+if(APPLE)
     qt_add_executable(RhineMacMenuBarRegression Qt/tests/MacMenuBarChecks.cpp Qt/src/MacMenuBar.cpp)
     target_include_directories(RhineMacMenuBarRegression PRIVATE Qt/src)
     target_link_libraries(RhineMacMenuBarRegression PRIVATE Qt6::Core)

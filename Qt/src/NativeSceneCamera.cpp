@@ -10,13 +10,13 @@ double lerp(double from, double to, double amount) {
 }
 
 /** 镜头保持原长焦、抽取锚点与响应式构图；所有计算使用双精度，再写入 GPU 矩阵。 */
-void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
+void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema, const Actor &focusActor) {
     const auto aspect = m_width / m_height;
     const bool portrait = aspect < 1.05;
     const bool mobile = aspect < 1;
     // 竖屏播放页沿唱片正面法线观察，抽取过程仍沿用原有的详情过渡权重。
     const Vector detailDirection = mobile
-                                       ? Vector{std::sin(m_actor.rotation.y), 0, std::cos(m_actor.rotation.y)}
+                                       ? Vector{std::sin(focusActor.rotation.y), 0, std::cos(focusActor.rotation.y)}
                                        : Vector{-0.277, 0.238, 0.931};
     const auto shot = cinema ? cinema->time : 29.1;
     const auto orbit = SceneMotion::smooth((shot - 22.6) / 1.6);
@@ -87,7 +87,7 @@ void NativeScene::updateCamera(double seconds, std::optional<Cinema> cinema) {
             cameraAim = Vector{0, -4.6 + baseline + 0.4 + 1.85, -2.17} +
                         up * (((mobile ? 0.26 : 0.36) - 0.5) * m_height / pixelScale);
         }
-        auto detailAim = m_actor.position + Vector{0, 1.85, 0};
+        auto detailAim = focusActor.position + Vector{0, 1.85, 0};
         detailAim = detailAim + right * ((0.5 - anchorX) * m_width / pixelScale);
         detailAim = detailAim + up * ((anchorY - 0.5) * m_height / pixelScale);
         cameraAim = cameraAim.lerp(detailAim, cinema ? detailHandoff : m_detail);

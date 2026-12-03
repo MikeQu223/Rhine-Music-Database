@@ -3,6 +3,11 @@
 
 namespace CollectionDetailCard {
 namespace {
+constexpr double ReverseSortOffset = 390;
+constexpr double ReverseSortWidth = 104;
+constexpr double ToolbarTop = 339;
+constexpr double ToolbarHeight = 44;
+
 QJsonArray withAlpha(QJsonArray color, double alpha) {
     color[3] = alpha;
     return color;
@@ -92,12 +97,16 @@ class Painter {
         if (choice.action.isEmpty()) {
             return;
         }
-        const auto border = withAlpha(line, 0.9);
+        if (choice.selected) {
+            canvas.fill(x, y, width, height, soft);
+        }
+        const auto border = choice.selected ? ink : withAlpha(line, 0.9);
         canvas.fill(x, y, width, 1, border);
         canvas.fill(x, y + height - 1, width, 1, border);
         canvas.fill(x, y, 1, height, border);
         canvas.fill(x + width - 1, y, 1, height, border);
-        canvas.hit(x, y, width, height, choice.action, choice.label);
+        canvas.hit(x, y, width, height, choice.action,
+                   choice.selected ? choice.label + "，已开启" : choice.label);
         canvas.text(canvas.fit(choice.label, size, width - 24, "regular"), x + 12,
                     y + (height - size) / 2 - 4, size, "regular", 0, ink);
     }
@@ -141,12 +150,14 @@ class Painter {
     }
 
     void toolbar() {
-        primaryButton(model.playAll, model.x, 339, 180, 44);
-        if (!model.sort.action.isEmpty()) {
-            outlinedButton(model.sort, model.x + 195, 339, 180, 44, 16);
-        }
-        if (!model.search.action.isEmpty()) {
-            searchField(model.x + 390, 339, 270, 44);
+        primaryButton(model.playAll, model.x, ToolbarTop, 180, ToolbarHeight);
+        outlinedButton(model.sort, model.x + 195, ToolbarTop, 180, ToolbarHeight, 16);
+        outlinedButton(model.reverseSort, model.x + ReverseSortOffset, ToolbarTop, ReverseSortWidth,
+                       ToolbarHeight, 15);
+        const auto search = searchBounds(model.x, model.width);
+        const bool showSearch = !model.search.action.isEmpty() && search.width() > 40;
+        if (showSearch) {
+            searchField(search.x(), search.y(), search.width(), search.height());
         }
         for (int index = 0; index < model.tabs.size(); ++index) {
             const auto &tab = model.tabs.at(index);
@@ -157,7 +168,11 @@ class Painter {
                 canvas.fill(left, 377, 42, 3, amber);
             }
         }
-        rightLabel("TRACK INDEX / 曲目目录", right - 22, 354, 11, muted, "regular", 0.5);
+        const auto indexLabel = QStringLiteral("TRACK INDEX / 曲目目录");
+        const auto labelWidth = canvas.measure(indexLabel, 11, "regular");
+        if (!showSearch || search.right() + labelWidth + 15 <= right - 22) {
+            rightLabel(indexLabel, right - 22, 354, 11, muted, "regular", 0.5);
+        }
     }
 
     void searchField(double x, double y, double width, double height) {
@@ -285,6 +300,11 @@ class Painter {
         rightTextButton(model.source, moreVisible ? contentRight - 170 : contentRight, 931, 11, ink);
     }
 };
+}
+
+QRectF searchBounds(double trackLeft, double trackWidth) {
+    constexpr double offset = ReverseSortOffset + ReverseSortWidth + 15;
+    return {trackLeft + offset, ToolbarTop, std::clamp(trackWidth - offset - 22, 0., 270.), ToolbarHeight};
 }
 
 /** 只绘制详情卡内部；外框、滚动和动作路由仍由宿主控制器决定。 */

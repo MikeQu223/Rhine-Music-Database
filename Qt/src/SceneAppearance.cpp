@@ -58,11 +58,18 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
     revision = nextRevision.fetch_add(1);
     const auto meshes = asset["meshes"].toArray();
     int partIndex = 0;
+    int shelfMesh = -1;
+    int shelfGlassMesh = -1;
+    int glassSpineMesh = -1;
     SceneMath::Vector minimum{1e100, 1e100, 1e100};
     SceneMath::Vector maximum{-1e100, -1e100, -1e100};
     for (int mesh = 0; mesh < meshes.size(); ++mesh) {
         const auto entry = meshes.at(mesh).toObject();
         const auto name = entry["name"].toString();
+        if (name == "Glass_Spine") {
+            glassSpineMesh = mesh;
+            continue;
+        }
         if (name == "Carbon_Ink") {
             continue;
         }
@@ -76,7 +83,14 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
                        std::max(maximum.y, highBounds.at(1).toDouble()),
                        std::max(maximum.z, highBounds.at(2).toDouble())};
         }
+        const bool shelfModel = name == "Glass_Rack";
+        const bool shelfGlass = name == "Glass_RackGlass";
         pickingMeshes.append(mesh);
+        if (shelfModel) {
+            shelfMesh = mesh;
+        } else if (shelfGlass) {
+            shelfGlassMesh = mesh;
+        }
         const auto index = partIndex++;
         if (hidden.contains(name)) {
             continue;
@@ -102,7 +116,7 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
             high["roughness"] = 0.7;
         }
         QJsonObject low;
-        if (arrays.contains(name)) {
+        if (shelfModel || shelfGlass || arrays.contains(name)) {
             low = high;
             if (name == "Frosted_Polymer") {
                 low["transmission"] = 0.78;
@@ -135,7 +149,7 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
             {"side", entry["closed"].toBool(false) && high["transmission"].toDouble() <= 0.0
                          ? 0
                          : (source["doubleSided"].toBool() ? 2 : 0)},
-            {"castShadow", name == "Optical_Diffuser"},
+            {"castShadow", name == "Optical_Diffuser" || name == "Glass_Tray"},
             {"localMatrix", SceneMath::Matrix().json()},
             {"base", high},
             {"high", high},
@@ -145,14 +159,14 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
         actorTemplate.append(definition);
         if (!low.isEmpty()) {
             auto draw = low;
-            draw["id"] = mesh + 10;
+            draw["id"] = shelfModel ? 10 : mesh + 10;
             draw["mesh"] = mesh;
             draw["asset"] = "cassette";
             draw["instanced"] = true;
             draw["label"] = false;
             draw["floor"] = false;
-            draw["transparent"] = false;
-            draw["depthWrite"] = true;
+            draw["transparent"] = shelfGlass;
+            draw["depthWrite"] = !shelfGlass;
             draw["order"] = 0;
             draw["side"] = definition["side"];
             draw["name"] = name;
@@ -171,6 +185,15 @@ SceneAppearance::SceneAppearance(const QJsonObject &asset) {
         boundsCenter = (minimum + maximum) * 0.5;
         boundsTopCenter = {boundsCenter.x, maximum.y, boundsCenter.z};
         boundsRadius = (maximum - minimum).length() * 0.5;
+    }
+    // 透明（玻璃）主题的曲名在独立盒脊图集上，选中封面印在盘片上。
+    if (shelfMesh >= 0) {
+        // 架上与抽出时的外盖几何相同。盒脊独立绘制，也要参与命中。
+        pickingMeshes = {shelfGlassMesh >= 0 ? shelfGlassMesh : shelfMesh};
+        if (glassSpineMesh >= 0) {
+            pickingMeshes.append(glassSpineMesh);
+        }
+        return;
     }
     QJsonObject label{{"color", QJsonArray{1, 1, 1}},
                       {"roughness", 1},

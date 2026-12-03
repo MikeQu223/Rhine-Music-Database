@@ -2,6 +2,7 @@
 
 #include "../fg/FgFrameTap.h"
 #include "SceneResources.h"
+#include "SceneTransformHistory.h"
 #include <QJsonObject>
 #include <QElapsedTimer>
 #include <QMatrix4x4>
@@ -16,14 +17,15 @@ struct MotionDraw {
     int verticesCount = 0;
     int instancesCount = 0;
     bool doubleSided = false;
+    QVector<quint32> ids;
 };
 
-/** 共用深度和速度输出；历史按实例稳定位置匹配，并包含上一帧相机变换。 */
+/** 共用深度和速度输出；按实例身份匹配历史，并包含上一帧相机变换。 */
 class MotionPass : public SceneResources {
   public:
-    explicit MotionPass(QRhi *rhi) : SceneResources(rhi) {
+    MotionPass(QRhi *rhi, QRhiTexture *sceneDepth) : SceneResources(rhi), m_sceneDepth(sceneDepth) {
     }
-    void render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame,
+    void render(QRhiCommandBuffer *commands, QSize dimensions, const QJsonObject &frame, QPointF jitter,
                 const QList<MotionDraw> &draws, RhineFg::FrameInputs *output, QSize display);
     QRhiTexture *depth() const {
         return m_depth;
@@ -36,6 +38,7 @@ class MotionPass : public SceneResources {
     void resize(QSize dimensions);
     QRhiGraphicsPipeline *pipeline(bool doubleSided);
     QSize m_size;
+    QRhiTexture *const m_sceneDepth;
     QRhiTexture *m_depth = nullptr;
     QRhiTexture *m_vectors = nullptr;
     QRhiTextureRenderTarget *m_target = nullptr;
@@ -43,9 +46,7 @@ class MotionPass : public SceneResources {
     QRhiShaderResourceBindings *m_bindings = nullptr;
     QRhiGraphicsPipeline *m_pipelines[2] = {};
     QHash<int, BufferState> m_instances;
-    QHash<int, QByteArray> m_previousModels;
-    QMatrix4x4 m_previousViewProjection;
-    bool m_historyValid = false;
+    SceneTransformHistory m_history;
     QElapsedTimer m_clock;
 };
 

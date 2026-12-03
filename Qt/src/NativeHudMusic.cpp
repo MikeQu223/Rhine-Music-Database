@@ -70,6 +70,15 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
     auto &music = *m_music;
     const auto name = parts.value(1);
     const auto last = parts.constLast().toInt();
+    if (name == "login" && parts.size() > 2) {
+        const auto target = parts.value(2);
+        if (!m_host->pluginSupportsLogin(target)) {
+            return;
+        }
+        if (target != music.provider) {
+            music.switchProvider(target);
+        }
+    }
     // 塞壬唱片本地操作
     if (music.isSiren() && QStringList{"login", "logout", "qr", "login-method", "variant", "subscribe",
                                        "refresh-personal", "activate"}
@@ -102,18 +111,28 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
         trackOffset = 0;
         m_host->invalidate();
     } else if (name == "sort-menu") {
-        if (music.current["kind"] == "playlist" && frame["mode"] == "detail") {
+        if ((music.current["kind"] == "playlist" || music.current["kind"] == "album") && frame["mode"] == "detail") {
             openModal("detail-sort");
         }
     } else if (name == "sort") {
-        const auto field = parts.value(3);
-        if (!QStringList{"none", "title", "album", "artist"}.contains(field)) {
+        auto field = parts.value(3);
+        bool descending = music.directory ? music.directory->sortDescending : detailSortDescending;
+        if (field == "toggle-reverse") {
+            field = music.directory ? music.directory->sortField : detailSort;
+            descending = !descending;
+        } else if (field == "reverse") {
+            field = "none";
+            descending = true;
+        } else if (parts.value(4) == "forward") {
+            descending = false;
+        }
+        if (!MusicData::trackSortFields().contains(field)) {
             return;
         }
-        const bool playlistDirectory = music.directory && music.directory->item["kind"] == "playlist";
-        const bool playlistPage = music.current["kind"] == "playlist" || playlistDirectory;
+        const auto kind = music.directory ? music.directory->item["kind"] : music.current["kind"];
+        const bool sortable = kind == "playlist" || kind == "album";
         if (parts.value(2) == "detail" && (frame["mode"] == "detail" || frame["mode"] == "archive") &&
-            playlistPage) {
+            sortable) {
             // 先收起菜单再补页，排序请求才能绑定仍然打开的歌单详情。
             if (modal == "detail-sort") {
                 playSurfaceSound(false);
@@ -122,8 +141,9 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
                 ++m_searchGeneration;
             }
             detailSort = field;
+            detailSortDescending = descending;
             trackOffset = 0;
-            music.setDirectorySort(field);
+            music.setDirectorySort(field, descending);
             beginSort();
         }
     } else if (name == "slot") {
@@ -281,6 +301,13 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
         activeGroup.clear();
         listOffset = 0;
         resetResultViews();
+    } else if (name == "open-album") {
+        playlistSearchActive = false;
+        detailQuery.clear();
+        tab = "overview";
+        trackOffset = 0;
+        bodyOffset = 0;
+        music.openSongAlbum();
     } else if (name == "artist") {
         playlistSearchActive = false;
         detailQuery.clear();

@@ -1,3 +1,4 @@
+#include "MusicData.h"
 #include <QScopedValueRollback>
 #include <QtGlobal>
 #include "NativeHud.h"
@@ -70,6 +71,12 @@ void NativeHud::modalDraw(double width) {
     auto &music = *m_music;
     save();
     alpha(motion.opacity);
+    if (desktopSettingsOpen()) {
+        hits = {};
+        desktopSettingsPanel();
+        restore();
+        return;
+    }
     if (modal == "lyrics-offset") {
         const auto bounds = modalBounds(width);
         const auto x = bounds.x() + 16;
@@ -116,7 +123,7 @@ void NativeHud::modalDraw(double width) {
         hit(0, -motion.offset, width, 1080, "close-modal", "关闭排序菜单");
         fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
              dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1});
-        const QStringList fields{"none", "title", "album", "artist"};
+        const auto &fields = MusicData::trackSortFields();
         const QStringList labels{"默认排序", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
         for (int index = 0; index < fields.size(); ++index) {
             const auto label = (detailSort == fields[index] ? QString("✓ ") : QString()) + labels[index];
@@ -572,8 +579,13 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
             } else if (canUpdate) {
                 label = QStringLiteral("更新");
             }
-            pluginButton(label, marketViewport.right() - actionWidth, row + 8, actionWidth, 44,
+            const bool canLogin = value["canLogin"].toBool();
+            pluginButton(label, marketViewport.right() - actionWidth, row + (canLogin ? 0 : 8), actionWidth, canLogin ? 32 : 44,
                          "plugin:market:" + id, 14, true);
+            if (canLogin) {
+                pluginButton("账号登录", marketViewport.right() - actionWidth, row + 37, actionWidth, 32,
+                             "music:login:" + id, 14);
+            }
             rule(left, row + 74, marketViewport.width(), 0.14);
         }
         restore();
@@ -769,6 +781,9 @@ void NativeHud::pluginDetailPanel(double x, double y, double width) {
     if (installed) {
         pluginButton(enabled ? "禁用插件" : "启用插件", left, y + 566, 190, 48, "plugin:toggle:" + id, 15);
         pluginButton("回滚上一版本", left + 206, y + 566, 190, 48, "plugin:rollback:" + id, 15);
+        if (detail["canLogin"].toBool()) {
+            pluginButton("账号登录", left + 206, y + 630, 190, 44, "music:login:" + id, 14);
+        }
         if (userInstalled) {
             pluginButton("卸载插件", left, y + 630, 190, 44, "plugin:uninstall:" + id, 14, false,
                          dark ? QJsonArray{0.82, 0.47, 0.32, 1} : QJsonArray{0.6, 0.263, 0.125, 1});

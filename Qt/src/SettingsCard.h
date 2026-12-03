@@ -31,7 +31,7 @@ struct Model {
     QRectF viewport;
     double scroll = 0;
     double textScale = 1;
-    QString expandedId;
+    int optionOffset = 0;
     QVector<SectionModel> sections;
     bool desktop = false;
 };
@@ -41,8 +41,6 @@ struct RowLayout {
     double textScale = 1;
     QRectF bounds;
     QRectF control;
-    QRectF options;
-    double optionsHeight = 0;
     bool desktop = false;
 };
 
@@ -66,6 +64,7 @@ struct Layout {
 struct Colors {
     QJsonArray ink;
     QJsonArray muted;
+    QJsonArray timingHint;
     QJsonArray faint;
     QJsonArray line;
     QJsonArray soft;
@@ -83,6 +82,14 @@ struct Canvas {
     std::function<void(QString, const QRectF &, double)> custom;
 };
 
+struct OptionCell {
+    QRectF bounds;
+    QString label;
+    QString action;
+    bool selected;
+};
+QVector<OptionCell> choiceMenu(const RowModel &row, const QRectF &control, const QRectF &viewport,
+                               double rowHeight, int offset);
 Layout layout(const Model &model);
 void paint(const Model &model, const Layout &layout, const Colors &colors, const Canvas &canvas);
 }

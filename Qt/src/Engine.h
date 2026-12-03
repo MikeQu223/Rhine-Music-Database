@@ -135,10 +135,13 @@ class Engine : public QObject {
     int frameIntervalMs() const;
     Q_INVOKABLE void query(QString query);
     Q_INVOKABLE void key(QString key, bool command);
-    Q_INVOKABLE void settingEditText(QString text);
     Q_INVOKABLE void settingsSearch(QString text);
-    Q_INVOKABLE void settingEditAccepted();
-    Q_INVOKABLE void settingEditCancel();
+    Q_INVOKABLE bool stopSettingsFlick();
+    Q_INVOKABLE void dragSettings(double stageDistance);
+    Q_INVOKABLE void flickSettings(double stageVelocity);
+    Q_INVOKABLE bool stopCompactFlick();
+    Q_INVOKABLE void dragCompactScroll(double stageDistance, QString discoverRail);
+    Q_INVOKABLE void flickCompactScroll(double stageVelocity, QString discoverRail);
     Q_INVOKABLE void pointer(QString type, double x, double y);
     Q_INVOKABLE void wheel(double x, double y, double delta, bool pixels = false);
     Q_INVOKABLE void snapshot(QString path);
@@ -298,7 +301,7 @@ class Engine : public QObject {
   private:
     QQueue<QUrl> m_pluginImports;
     void startNextPluginImport();
-    bool archiveInputAvailable() const;
+    bool archiveInputAvailable(bool allowCompact = false) const;
     bool archiveInputHit(QPointF point) const;
     bool routeArchivePointer(const QString &type, QPointF point);
     bool routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase);

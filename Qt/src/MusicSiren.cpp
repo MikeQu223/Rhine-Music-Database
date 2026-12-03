@@ -11,6 +11,7 @@ void MusicLibrary::reloadSirenCollections() {
     const auto ids = collections->likedIDs();
     replaceLikedIDs(QJsonArray::fromStringList(ids));
     likedCursor = 0;
+    m_archiveRequestedLanes.remove(1);
     lists[1] = {};
     totals[1] = int(ids.size());
     hasMore[1] = !ids.isEmpty();

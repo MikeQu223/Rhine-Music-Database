@@ -132,9 +132,15 @@ MusicLibrary::MusicLibrary(Host *host, const QJsonObject &content, QObject *pare
         emit playbackInvalidated();
     });
     connect(&player, &MusicPlayer::trackSelected, this, [this](QJsonObject track) {
+        if (desktopArchiveEnabled() && frame["mode"] == "detail" &&
+            (directoryInfo || current["kind"] != "song") && !followPlaybackForLyrics) {
+            return;
+        }
+        // 资料库主动播放已选中的唱片时，沿用点击或导航动作指定的页面。
+        const bool selectedArchiveDisc = desktopArchiveViewing() && frame["mode"] == "archive" &&
+                                         PlaybackQueue::identity(current) == PlaybackQueue::identity(track);
         const bool openDetails = !archiveOverviewActive &&
-            (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch &&
-                                         !(desktopArchiveViewing() && frame["mode"] == "archive")));
+            (followPlaybackForLyrics || (followPlaybackDetails && !skipDetailOnSwitch && !selectedArchiveDisc));
         followPlayback(track, openDetails);
     });
     connect(this, &MusicLibrary::invalidated, this, [this] {
@@ -504,6 +510,41 @@ QJsonArray MusicLibrary::libraryItems() const {
     return desktopArchiveViewing() ? QJsonArray{} : sourceItems(selectedLane);
 }
 
+/** 按移动端导航的物理槽位映射封面，保持排序、分页及详情归位时的唱片身份一致。 */
+QHash<int, QJsonObject> MusicLibrary::archiveSlotSpines() const {
+    QHash<int, QJsonObject> spines;
+    const auto directorySongs = directory ? directory->orderedSongs() : QJsonArray();
+    const bool hasNextPage = directory &&
+                             (directory->artistSongsMore || directory->cursor < directory->ids.size());
+    for (int lane = 0; lane < int(physicalSlots.size()); ++lane) {
+        const auto songs = directory ? directorySongs : sourceItems(lane);
+        if (songs.isEmpty() || (!directory && !laneVisible(lane))) {
+            continue;
+        }
+        const auto &files = physicalSlots[lane];
+        for (int row = 0; row < files.size(); ++row) {
+            const int index = directory ? directory->index + directory->movementToSlot(lane, row)
+                                        : offsets[lane] + row;
+            if (directory && hasNextPage && index >= songs.size()) {
+                continue;
+            }
+            const auto track = songs.at(wrap(index, int(songs.size()))).toObject();
+            const auto key = track["key"].toString();
+            auto cover = track["cover"].toString();
+            if (cover.isEmpty() && !key.isEmpty()) {
+                cover = details.value(key)["cover"].toString();
+                if (cover.isEmpty() && current["key"] == key) {
+                    cover = current["cover"].toString();
+                }
+            }
+            if (!cover.isEmpty()) {
+                spines.insert(files[row], QJsonObject{{"key", key}, {"cover", cover}});
+            }
+        }
+    }
+    return spines;
+}
+
 int MusicLibrary::libraryTotal() const {
     if (directory) {
         return std::max({int(directory->ids.size()), directory->item["trackCount"].toInt(),
@@ -741,7 +782,7 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                 const auto id = resolved["id"].toString();
                 if (!id.isEmpty() && QStringList{"song", "album", "playlist", "artist"}.contains(type)) {
                     const auto value = MusicData::item(type, id, "正在读取…", "", provider);
-                    ++m_generation;
+                    const auto detailToken = ++m_generation;
                     searchLoading = false;
                     keyword = text;
                     searchKind = type;
@@ -756,6 +797,25 @@ void MusicLibrary::search(QString text, QString kind, bool more) {
                         showSource(0);
                         wantsSongDetails = type == "song";
                         emit modeRequested(type == "song" ? "detail" : "archive");
+                    } else {
+                        // 桌面检索独立于唱片架，直接补全结果，不借用当前选曲的详情请求。
+                        lists[0] = {};
+                        totals[0] = 0;
+                        searchLoading = true;
+                        setSearchStatus(QStringLiteral("正在读取链接…"));
+                        api.call("detail", {value}, [this](MusicReply reply) {
+                            searchLoading = false;
+                            const auto item = reply.value.toArray().at(0).toObject();
+                            if (reply.ok() && !item["id"].toString().isEmpty()) {
+                                lists[0] = {item};
+                                totals[0] = 1;
+                                setSearchStatus(QStringLiteral("找到 1 条结果"));
+                            } else {
+                                setSearchStatus(QStringLiteral("读取链接失败：") +
+                                    (reply.ok() ? QStringLiteral("元数据格式无效") : reply.error));
+                            }
+                            changed();
+                        }, valid(detailToken, &m_generation));
                     }
                     changed();
                     return;
@@ -1574,17 +1634,21 @@ void MusicLibrary::sameAlbum() {
         return;
     }
     albumLoaded = true;
+    trackLoad = true;
     api.call(
         "detail",
         {MusicData::item("album", song["albumID"].toString(), song["album"].toString(),
                          song["artist"].toString(), provider)},
         [this](MusicReply result) {
+            trackLoad = false;
             if (result.ok()) {
                 const auto values = result.value.toArray();
                 const auto album = values.at(0).toObject();
                 current["description"] = album["description"];
                 current["date"] = album["date"];
                 tracks = values.at(1).toArray();
+                trackIDs = values.at(2).toArray();
+                trackCursor = MusicData::cursor(tracks, trackIDs);
             } else {
                 albumLoaded = false;
                 status = result.error;
@@ -1763,7 +1827,13 @@ MusicLibrary::QueueSource MusicLibrary::directorySource() const {
     if (directory) {
         source.items = directory->orderedSongs();
         if (directory->sortField == "none") {
-            source.ids = directory->ids;
+            if (directory->sortDescending) {
+                for (auto index = directory->ids.size(); index > 0; --index) {
+                    source.ids.append(directory->ids.at(index - 1));
+                }
+            } else {
+                source.ids = directory->ids;
+            }
             return source;
         }
         QSet<QString> loaded;

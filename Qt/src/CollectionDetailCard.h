@@ -51,6 +51,7 @@ struct Model {
     Choice playAll;
     Choice returnToPlayback;
     Choice sort;
+    Choice reverseSort;
     Choice search;
     Choice clearSearch;
     Choice rename;
@@ -79,5 +80,6 @@ struct Canvas {
     std::function<void(double, double, double, double, QString, QString)> hit;
     std::function<void(QString, double, double, double, double)> image;
 };
+QRectF searchBounds(double trackLeft, double trackWidth);
 void paint(const Model &model, const Canvas &canvas);
 }
