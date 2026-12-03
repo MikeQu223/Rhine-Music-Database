@@ -182,6 +182,11 @@ int MusicLibrary::archiveTrackIndex() const {
     return entry != m_archiveEntries.cend() && entry->folder ? entry->folder->index : 0;
 }
 
+int MusicLibrary::archiveSourceLane() const {
+    const auto entry = m_archiveEntries.constFind(m_archiveKey);
+    return entry == m_archiveEntries.cend() ? selectedLane : entry->sourceLane;
+}
+
 QString MusicLibrary::archiveKeyAtPosition(int position) const {
     if (position >= 0 && position < m_archiveOrder.size()) {
         return m_archiveOrder.at(position);
@@ -336,6 +341,7 @@ void MusicLibrary::refreshDesktopArchive() {
                               {"title", columns.value(lane)},
                               {"trackCount", std::max(totals[lane], int(items.size()))}};
                 entry.lane = lane;
+                entry.sourceLane = lane;
                 entry.folder->item = entry.item;
                 entry.folder->updateSongs(items, entry.folder->sortField);
                 entry.folder->ids = lane == 1 && likedIDs ? *likedIDs : songIds(items);
@@ -353,6 +359,7 @@ void MusicLibrary::refreshDesktopArchive() {
                 const auto key = archiveItemKey(item);
                 if (!key.isEmpty() && !keep.contains(key)) {
                     auto &entry = m_archiveEntries[key];
+                    entry.sourceLane = lane;
                     if (entry.folder) {
                         entry.folder->item["title"] = item["title"];
                         if (entry.item["trackCount"] != item["trackCount"]) {

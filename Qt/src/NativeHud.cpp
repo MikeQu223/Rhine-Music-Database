@@ -901,8 +901,12 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["detailBody"] = body();
     // 目录中的物理唱片会跨列排列，栏目始终使用最外层目录的来源。
     int sourceLane = m_music->selectedLane;
-    for (auto directory = m_music->directory; directory; directory = directory->parent) {
-        sourceLane = directory->parentLane;
+    if (m_music->desktopArchiveViewing()) {
+        sourceLane = m_music->archiveSourceLane();
+    } else {
+        for (auto directory = m_music->directory; directory; directory = directory->parent) {
+            sourceLane = directory->parentLane;
+        }
     }
     const int columnIndex = m_music->sourceOrder().indexOf(sourceLane) + 1;
     QJsonArray archiveSources;

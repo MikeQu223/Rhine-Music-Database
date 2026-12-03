@@ -72,6 +72,7 @@ class MusicLibrary : public QObject {
     enum class TrackAction { Preview, Play, Details };
     bool archiveMoveDetailTrack(int step, TrackAction action);
     int archiveTrackIndex() const;
+    int archiveSourceLane() const;
     void prefetchArchiveOverview(std::optional<int> position);
     bool archiveMoveColumn(int step, bool fromDetail = false, bool play = false);
     bool archiveSelectColumnAtPosition(int position);
@@ -318,6 +319,7 @@ class MusicLibrary : public QObject {
         qint64 fetchedMs = 0;
         quint64 cacheGeneration = 0;
         bool needsDetails = false;
+        int sourceLane = 0;
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;

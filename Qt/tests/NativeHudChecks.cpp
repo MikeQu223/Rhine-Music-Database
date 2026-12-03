@@ -4337,8 +4337,8 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         return predicate();
     };
     music.setDesktopArchiveEnabled(true);
-    if (!music.openArchiveCollection(playlist, false) ||
-        !waitFor([&] { return music.current["id"] == "5"; })) {
+    if (music.archiveSourceLane() != 1 || !music.openArchiveCollection(playlist, false) ||
+        !waitFor([&] { return music.current["id"] == "5"; }) || music.archiveSourceLane() != 2) {
         return false;
     }
     if (!music.openArchiveCollection(album, false, true) || !music.directoryLoading) {
