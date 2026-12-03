@@ -25,6 +25,7 @@
 #include "DiscoverMusicCard.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QThread>
 #include <QDebug>
 #include <QDir>
@@ -1586,6 +1587,28 @@ SceneMath::Matrix matrixFromJson(const QJsonArray &values) {
 }
 
 bool checkGlassArchiveScene(const QString &root) {
+    QFile model(root + "/glass/archive-cassette.json");
+    if (!model.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const auto meshes = QJsonDocument::fromJson(model.readAll()).object()["meshes"].toArray();
+    const auto topOf = [&meshes](const QString &name) {
+        for (const auto &mesh : meshes) {
+            const auto part = mesh.toObject();
+            if (part["name"] == name) {
+                return part["maximum"].toArray().at(1).toDouble();
+            }
+        }
+        return 0.;
+    };
+    // 俯瞰长焦下，两层只有 0.0002 的间距时会出现深度冲突。为封条保留模型空间余量。
+    const double spineTop = topOf("Glass_Spine");
+    const double shellTop = topOf("Glass_Glass");
+    const double rackTop = topOf("Glass_RackGlass");
+    if (shellTop <= 0. || rackTop <= 0. || spineTop - std::max(shellTop, rackTop) < 0.004) {
+        qCritical() << "透明盒顶部封条必须高于玻璃顶面" << spineTop << shellTop << rackTop;
+        return false;
+    }
     NativeScene scene(root);
     constexpr int width = 1280;
     constexpr int height = 720;
