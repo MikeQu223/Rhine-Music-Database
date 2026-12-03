@@ -378,6 +378,7 @@ MusicLibrary *createTestMusicLibrary(Host *host, const QString &provider, const 
  */
 namespace {
 bool checkReverseCollectionSort(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    constexpr auto reverse = "music:sort:detail:toggle-reverse";
     MusicLibrary music(&host, content);
     NativeHud hud(&host, &glyphs, &music, {});
     hud.reduced = true;
@@ -392,9 +393,7 @@ bool checkReverseCollectionSort(Host &host, Glyphs &glyphs, const QJsonObject &c
         music.directory->ids = {"1", "missing", "2", "3"};
         music.directory->cursor = 4;
         hud.draw(frame, 1920, 1.);
-        hud.action(getHit(hud.hits, "music:sort-menu")["action"].toString());
-        hud.draw(frame, 1920, 2.);
-        const auto option = getHit(hud.hits, "music:sort:detail:reverse");
+        const auto option = getHit(hud.hits, reverse);
         if (option.isEmpty()) {
             return false;
         }
@@ -405,7 +404,18 @@ bool checkReverseCollectionSort(Host &host, Glyphs &glyphs, const QJsonObject &c
             !music.restoreSessionState(music.sessionState()) || music.directory->orderedSongs() != reversed) {
             return false;
         }
-        hud.action("music:sort:detail:none");
+        auto legacy = music.sessionState();
+        auto folders = legacy["directories"].toArray();
+        auto folder = folders.last().toObject();
+        folder["sortField"] = "reverse";
+        folder.remove("sortDescending");
+        folders.replace(folders.size() - 1, folder);
+        legacy["directories"] = folders;
+        if (!music.restoreSessionState(legacy) || music.directory->sortField != "none" ||
+            music.directory->orderedSongs() != reversed) {
+            return false;
+        }
+        hud.action(reverse);
         if (music.directory->orderedSongs() != original || music.directory->index != 0) {
             return false;
         }
@@ -415,6 +425,7 @@ bool checkReverseCollectionSort(Host &host, Glyphs &glyphs, const QJsonObject &c
 
 /** 固定分页输入验证全量排序、恢复原序与点击映射，不访问真实音乐服务。 */
 bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    constexpr auto reverse = "music:sort:detail:toggle-reverse";
     Host host(root, true);
     MusicLibrary music(&host, content);
     music.provider = hudTestProvider();
@@ -483,16 +494,31 @@ bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &conten
     hud.draw(frame, 1920, 50);
     const auto playButton = getHit(hud.hits, "music:play-loaded");
     const auto sortButton = getHit(hud.hits, "music:sort-menu");
+    const auto reverseButton = getHit(hud.hits, reverse);
+    const auto search = getHit(hud.hits, "music:playlist-search");
     if (sortButton.isEmpty() || sortButton["y"] != playButton["y"] ||
         sortButton["height"] != playButton["height"] ||
         sortButton["x"].toDouble() <= playButton["x"].toDouble() + playButton["width"].toDouble() ||
+        reverseButton["y"] != sortButton["y"] || reverseButton["height"] != sortButton["height"] ||
+        reverseButton["x"].toDouble() <= sortButton["x"].toDouble() + sortButton["width"].toDouble() ||
+        search["x"].toDouble() <= reverseButton["x"].toDouble() + reverseButton["width"].toDouble() ||
         hasAction(hud.hits, "music:sort:detail:album")) {
         qCritical() << "Playlist sorting button is not collapsed or aligned with play-all";
         return false;
     }
+    hud.action("music:playlist-search");
+    if (hud.state()["inputX"] != search["x"] || hud.state()["inputWidth"] != search["width"]) {
+        qCritical() << "Playlist search input no longer aligns with the relocated field";
+        return false;
+    }
+    hud.action("music:playlist-search-close");
     hud.action("music:sort-menu");
     hud.draw(frame, 1920, 51);
-    for (const auto &field : {"none", "reverse", "title", "album", "artist"}) {
+    if (hasAction(hud.hits, reverse) || hasAction(hud.hits, "music:sort:detail:reverse")) {
+        qCritical() << "Reverse order is still offered as a sorting method";
+        return false;
+    }
+    for (const auto &field : {"none", "title", "album", "artist"}) {
         if (!hasAction(hud.hits, "music:sort:detail:" + QString(field))) {
             qCritical() << "Sorting menu is missing an option" << field;
             return false;
@@ -522,6 +548,33 @@ bool checkSorting(const QString &root, Glyphs &glyphs, const QJsonObject &conten
         qCritical() << "Session restore lost playlist sorting";
         return false;
     }
+    const auto playingQueue = music.player.queue.items();
+    hud.action(reverse);
+    const QJsonArray reversed{original.at(3), original.at(0), original.at(2), original.at(1)};
+    const auto reversedQueue = music.directorySource();
+    if (music.directory->sortField != "album" || !music.directory->sortDescending ||
+        music.libraryItems() != reversed || reversedQueue.items != reversed ||
+        reversedQueue.ids != QJsonArray{"4", "1", "3", "2", "missing"} || music.directory->index != 1 ||
+        music.player.queue.items() != playingQueue || !music.restoreSessionState(music.sessionState()) ||
+        music.libraryItems() != reversed) {
+        qCritical() << "Reversing album sort lost its field, selected song, playback order or saved direction";
+        return false;
+    }
+    hud.draw(frame, 1920, 51.1);
+    if (getHit(hud.hits, "music:track:0")["label"] != "A2" ||
+        getHit(hud.hits, "music:track:1")["label"] != "Z") {
+        qCritical() << "Reversed display rows are out of sync with their song hits";
+        return false;
+    }
+    hud.action("music:sort:detail:title");
+    const QJsonArray reversedTitle{original.at(0), original.at(1), original.at(3), original.at(2)};
+    if (!music.directory->sortDescending || music.libraryItems() != reversedTitle) {
+        qCritical() << "Changing the sorting method reset the reverse switch";
+        return false;
+    }
+    hud.action("music:sort:detail:album");
+    hud.action(reverse);
+    hud.draw(frame, 1920, 51.2);
     const auto first = getHit(hud.hits, "music:track:0");
     const auto last = getHit(hud.hits, "music:track:3");
     if (first.isEmpty() || last.isEmpty() || first["y"].toDouble() >= last["y"].toDouble()) {

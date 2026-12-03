@@ -8,11 +8,12 @@
 
 /** 详情与唱片资料库共享同一显示顺序，原始曲目和分页 ID 保持来源原序。 */
 QJsonArray MusicDirectory::orderedSongs() const {
-    if (cachedSongs != songs || cachedSortField != sortField) {
+    if (cachedSongs != songs || cachedSortField != sortField || cachedSortDescending != sortDescending) {
         cachedSongs = songs;
         cachedSortField = sortField;
+        cachedSortDescending = sortDescending;
         sortedSongs = {};
-        for (const auto position : MusicData::sortOrder(songs, sortField)) {
+        for (const auto position : MusicData::sortOrder(songs, sortField, sortDescending)) {
             sortedSongs.append(songs.at(position));
         }
     }
@@ -28,23 +29,24 @@ int MusicDirectory::movementToSlot(int lane, int row) const {
 }
 
 /** 变更排序或补页时保留选中歌曲及物理槽位，避免索引变化选中另一首歌。 */
-void MusicDirectory::updateSongs(QJsonArray values, QString field) {
+void MusicDirectory::updateSongs(QJsonArray values, QString field, std::optional<bool> descending) {
     const auto selected = orderedSongs().at(index).toObject()["id"].toString();
     const auto cell = (index + anchor) % 40;
     songs = values;
     sortField = field;
+    sortDescending = descending.value_or(sortDescending);
     const auto position = MusicData::indexOfId(orderedSongs(), selected);
     index = position >= 0 ? position : std::clamp(index, 0, std::max(0, int(songs.size()) - 1));
     page = index / 40 * 40;
     anchor = (cell - index % 40 + 40) % 40;
 }
 
-void MusicLibrary::setDirectorySort(QString field) {
+void MusicLibrary::setDirectorySort(QString field, bool descending) {
     if (!directory || (directory->item["kind"] != "playlist" && directory->item["kind"] != "album") ||
         !MusicData::trackSortFields().contains(field)) {
         return;
     }
-    directory->updateSongs(directory->songs, field);
+    directory->updateSongs(directory->songs, field, descending);
     if (directoryInfo) {
         tracks = directory->orderedSongs();
     }

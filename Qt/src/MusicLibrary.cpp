@@ -1827,12 +1827,12 @@ MusicLibrary::QueueSource MusicLibrary::directorySource() const {
     if (directory) {
         source.items = directory->orderedSongs();
         if (directory->sortField == "none") {
-            source.ids = directory->ids;
-            return source;
-        }
-        if (directory->sortField == "reverse" && !directory->ids.isEmpty()) {
-            for (auto index = directory->ids.size(); index > 0; --index) {
-                source.ids.append(directory->ids.at(index - 1));
+            if (directory->sortDescending) {
+                for (auto index = directory->ids.size(); index > 0; --index) {
+                    source.ids.append(directory->ids.at(index - 1));
+                }
+            } else {
+                source.ids = directory->ids;
             }
             return source;
         }

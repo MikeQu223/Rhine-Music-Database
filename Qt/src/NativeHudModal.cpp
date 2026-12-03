@@ -124,7 +124,7 @@ void NativeHud::modalDraw(double width) {
         fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
              dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1});
         const auto &fields = MusicData::trackSortFields();
-        const QStringList labels{"默认排序", "倒序排列", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
+        const QStringList labels{"默认排序", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
         for (int index = 0; index < fields.size(); ++index) {
             const auto label = (detailSort == fields[index] ? QString("✓ ") : QString()) + labels[index];
             button(label, bounds.x() + 8, bounds.y() + 8 + index * 42, bounds.width() - 16, 42,

@@ -531,6 +531,7 @@ void NativeHud::container(double width, double opacity) {
     if (containerKey != m_sortContainerKey) {
         m_sortContainerKey = containerKey;
         detailSort = "none";
+        detailSortDescending = false;
         detailQuery.clear();
         playlistSearchActive = false;
         m_detailSearchCursor = -1;
@@ -538,6 +539,7 @@ void NativeHud::container(double width, double opacity) {
     }
     if (music.directory) {
         detailSort = music.directory->sortField;
+        detailSortDescending = music.directory->sortDescending;
     }
     if (!m_detailArtwork) {
         m_detailArtwork = new DiscoverArtwork(m_host, this, CoverThumbnailDimension);
@@ -547,12 +549,18 @@ void NativeHud::container(double width, double opacity) {
                           {});
     const bool sortable = item["kind"] == "playlist" || item["kind"] == "album";
     const auto sortField = !music.directory && sortable ? detailSort : QString("none");
+    const bool descending = !music.directory && sortable && detailSortDescending;
     const auto filter = item["kind"] == "playlist" ? detailQuery.trimmed() : QString();
-    if (songs != m_sortTracks || sortField != m_sortField || filter != m_trackFilter) {
+    if (songs != m_sortTracks || sortField != m_sortField || descending != m_sortDescending ||
+        filter != m_trackFilter) {
         m_sortTracks = songs;
         m_sortField = sortField;
+        m_sortDescending = descending;
         m_trackFilter = filter;
         m_trackOrder = MusicData::searchOrder(songs, filter, sortField, true);
+        if (descending) {
+            std::reverse(m_trackOrder.begin(), m_trackOrder.end());
+        }
     }
     const bool searching = item["kind"] == "playlist" && !filter.isEmpty();
     const int resultCount = m_trackOrder.size();
@@ -640,6 +648,7 @@ void NativeHud::container(double width, double opacity) {
     }
     if (sortable && !m_responsive.compact()) {
         card.sort = {"排序方式 ▾", "music:sort-menu"};
+        card.reverseSort = {"倒序排列", "music:sort:detail:toggle-reverse", detailSortDescending};
     }
     if (item["kind"] == "playlist" && !m_responsive.compact()) {
         card.search = {detailQuery.isEmpty() ? QStringLiteral("搜索歌单曲目") : detailQuery,

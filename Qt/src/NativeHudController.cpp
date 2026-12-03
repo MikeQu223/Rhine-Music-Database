@@ -989,8 +989,11 @@ void NativeHud::action(QString value) {
     if (m_responsive.compact() && value == "mobile:playlist-sort") {
         const QStringList fields{"none", "title", "artist", "album", "reverse"};
         if (m_music->directory && m_music->directory->item["kind"] == "playlist") {
-            const auto current = fields.indexOf(m_music->directory->sortField);
-            action("music:sort:detail:" + fields.value((current + 1) % fields.size()));
+            const auto &folder = *m_music->directory;
+            const auto field = folder.sortField == "none" && folder.sortDescending
+                                   ? QStringLiteral("reverse") : folder.sortField;
+            const auto current = fields.indexOf(field);
+            action("music:sort:detail:" + fields.value((current + 1) % fields.size()) + ":forward");
         } else if (isLikedArchive()) {
             const auto current = fields.indexOf(m_likedArchiveSort);
             m_likedArchiveSort = fields.value((current + 1) % fields.size());
@@ -2213,7 +2216,7 @@ bool NativeHud::animating(double time) const {
 void NativeHud::beginSort() {
     m_sortRequest.reset();
     m_sortNotice.clear();
-    if (detailSort == "none") {
+    if (detailSort == "none" && !detailSortDescending) {
         return;
     }
     const auto &music = *m_music;

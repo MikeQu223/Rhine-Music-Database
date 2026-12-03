@@ -18,12 +18,14 @@ struct MusicDirectory {
     QJsonObject item;
     QJsonArray songs;
     QString sortField = "none";
+    bool sortDescending = false;
     QJsonArray orderedSongs() const;
     int movementToSlot(int lane, int row) const;
-    void updateSongs(QJsonArray values, QString field);
+    void updateSongs(QJsonArray values, QString field, std::optional<bool> descending = std::nullopt);
     mutable QJsonArray cachedSongs;
     mutable QJsonArray sortedSongs;
     mutable QString cachedSortField;
+    mutable bool cachedSortDescending = false;
     QJsonArray ids;
     QJsonArray albums;
     int cursor = 0;
@@ -192,7 +194,7 @@ class MusicLibrary : public QObject {
     void selectDirectory(int index, QString mode = "archive", QString axis = "row", int direction = 1);
     void navigateDirectory(int step, QString axis = {});
     void loadDirectoryPage(std::optional<int> selectAfter = std::nullopt);
-    void setDirectorySort(QString field);
+    void setDirectorySort(QString field, bool descending);
     void showDirectoryInfo();
     void returnToDirectory();
     void leaveDirectory(bool restore = true);

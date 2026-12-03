@@ -2,6 +2,7 @@
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
 #endif
+#include "CollectionDetailCard.h"
 #include "MusicData.h"
 #include "PlayerBar.h"
 #include "ProviderRegistry.h"
@@ -443,10 +444,11 @@ QJsonObject NativeHud::sourceState() const {
     auto inputHeight = 54.0;
     if (playlistSearchActive && frame["mode"] == "detail" && m_music->current["kind"] == "playlist") {
         const auto layout = containerLayout(width);
-        inputX = layout.x + 390;
-        inputY = 339;
-        inputWidth = 230;
-        inputHeight = 44;
+        const auto search = CollectionDetailCard::searchBounds(layout.x, layout.width);
+        inputX = search.x();
+        inputY = search.y();
+        inputWidth = std::max(0., search.width() - 40);
+        inputHeight = search.height();
     }
     const auto &player = m_music->player;
     const bool playbackActive = !player.current.isEmpty() && player.state["playing"].toBool() &&
@@ -459,6 +461,9 @@ QJsonObject NativeHud::sourceState() const {
         archiveKind = m_music->directory->item["kind"].toString();
         archiveKey = m_music->directory->item["key"].toString(m_music->directory->item["id"].toString());
         archiveSort = m_music->directory->sortField;
+        if (archiveSort == "none" && m_music->directory->sortDescending) {
+            archiveSort = "reverse";
+        }
     } else if (likedArchive) {
         archiveKind = QStringLiteral("playlist");
         archiveSort = m_likedArchiveSort;
@@ -913,6 +918,9 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
                                                QString::number(m_music->accountGeneration())
                                          : mobile["archiveKey"].toString()) +
                            ":" + mobile["archiveSort"].toString() + ":" + QString::number(columnIndex);
+    if (m_music->directory && m_music->directory->sortDescending) {
+        mobile["archiveKey"] = mobile["archiveKey"].toString() + ":descending";
+    }
     if (modal == "search" && isPlaylistSearchScoped()) {
         QJsonArray entries;
         const auto directory = m_playlistSearchScope->directory;

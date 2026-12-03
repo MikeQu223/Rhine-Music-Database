@@ -115,7 +115,17 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
             openModal("detail-sort");
         }
     } else if (name == "sort") {
-        const auto field = parts.value(3);
+        auto field = parts.value(3);
+        bool descending = music.directory ? music.directory->sortDescending : detailSortDescending;
+        if (field == "toggle-reverse") {
+            field = music.directory ? music.directory->sortField : detailSort;
+            descending = !descending;
+        } else if (field == "reverse") {
+            field = "none";
+            descending = true;
+        } else if (parts.value(4) == "forward") {
+            descending = false;
+        }
         if (!MusicData::trackSortFields().contains(field)) {
             return;
         }
@@ -131,8 +141,9 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
                 ++m_searchGeneration;
             }
             detailSort = field;
+            detailSortDescending = descending;
             trackOffset = 0;
-            music.setDirectorySort(field);
+            music.setDirectorySort(field, descending);
             beginSort();
         }
     } else if (name == "slot") {

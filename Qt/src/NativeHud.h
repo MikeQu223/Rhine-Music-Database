@@ -138,6 +138,7 @@ class NativeHud : public QObject {
     QString confirmMessage;
     QString confirmLabel;
     QString detailSort = "none";
+    bool detailSortDescending = false;
     QString detailQuery;
     QString groupBy = "none";
     QString activeGroup;
@@ -359,6 +360,7 @@ class NativeHud : public QObject {
     QString m_sortContainerKey;
     QJsonArray m_sortTracks;
     QString m_sortField;
+    bool m_sortDescending = false;
     QString m_trackFilter;
     int m_detailSearchCursor = -1;
     QVector<int> m_trackOrder;

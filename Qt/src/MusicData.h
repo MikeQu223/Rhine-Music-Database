@@ -11,7 +11,7 @@ QJsonArray unique(const QJsonArray &existing, const QJsonArray &values);
 QJsonArray ordered(const QJsonArray &ids, const QJsonArray &songs);
 QJsonArray slice(const QJsonArray &values, qsizetype start, qsizetype count);
 const QStringList &trackSortFields();
-QVector<int> sortOrder(const QJsonArray &values, const QString &field);
+QVector<int> sortOrder(const QJsonArray &values, const QString &field, bool descending = false);
 QVector<int> searchOrder(const QJsonArray &values, const QString &query, const QString &field = {},
                          bool includeId = false);
 int cursor(const QJsonArray &songs, const QJsonArray &ids);
