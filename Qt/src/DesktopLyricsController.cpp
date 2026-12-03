@@ -185,7 +185,7 @@ void DesktopLyricsController::presentEmpty(const QRect &available) {
 std::optional<DesktopLyrics::Content> DesktopLyricsController::currentContent() const {
     const auto &lyrics = m_engine->player().lyrics;
     auto &display = m_engine->lyricDisplay();
-    display.sync(lyrics.document());
+    display.sync(lyrics.document(), m_engine->player().current);
     return DesktopLyrics::contentAt(lyrics.document(), lyrics.index, display.annotations().at(lyrics.index),
                                     display.showTranslation());
 }

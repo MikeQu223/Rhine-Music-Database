@@ -436,6 +436,8 @@ export interface LyricTimeline {
 }
 
 export interface LyricRomanization {
+    /** 来源使用的拼法，例如 jyutping。未知时省略。 */
+    scheme?: string;
     line?: LyricTimeline;
     word?: LyricTimeline;
 }
@@ -443,6 +445,8 @@ export interface LyricRomanization {
 export interface LyricsDocument extends LyricTimeline {
     version: 1;
     source: string;
+    /** 原词语言标签，例如 yue-HK。 */
+    language?: string;
     timing: 'none' | 'line' | 'word';
     plainText?: string;
     /** 当前曲目的罗马音时间轴。插件只返回实际取得的时间轴。 */

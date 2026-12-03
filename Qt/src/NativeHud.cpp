@@ -428,8 +428,12 @@ QRectF NativeHud::modalBounds(double width) const {
         return {width * 0.56 + 156, 674, 232, 232};
     }
     if (modal == "lyrics-offset") {
-        // 偏移设置
-        return {width * 0.56, 690, 320, 216};
+        if (m_music->player.lyrics.document()["lines"].toArray().isEmpty() &&
+            m_lyricDisplay.canSetCantonese()) {
+            return {width * 0.56, 794, 320, 112};
+        }
+        const double extra = m_lyricDisplay.canSetCantonese() ? 52. : 0.;
+        return {width * 0.56, 690 - extra, 320, 216 + extra};
     }
     double modalWidth = std::min(1260.0, width - 100);
     if (modal == "search") {
@@ -505,6 +509,8 @@ QJsonObject NativeHud::sourceState() const {
         {"playerModeProgress", m_playerModeMotion.opacity},
         {"lyricsColors", m_lyricsColors},
         {"lyricsControlsVisible", lyricsControlsVisible},
+        {"canSetCantonese", m_lyricDisplay.canSetCantonese()},
+        {"cantoneseOverride", m_lyricDisplay.cantoneseOverride()},
         {"lyricsControlsOpacity", m_lyricsControlsMotion.opacity},
         {"lyricsBlur", !lyricsMode || m_host->preference("lyrics-blur") != "off"},
         {"lyricsFontScale", lyricsMode ? lyricsFontScale() : 1.},
@@ -549,10 +555,11 @@ QJsonObject NativeHud::sourceState() const {
         {"interfaceScale", m_interfaceScale},
         {"textScale", textScale()},
         {"reduced", reduced},
-        {"settingsSearchRect", desktopSettingsOpen() ? rect(desktopSettingsSearchRect())
-                                                     : QJsonValue(QJsonValue::Null)},
+        {"settingsSearchRect",
+         desktopSettingsOpen() ? rect(desktopSettingsSearchRect()) : QJsonValue(QJsonValue::Null)},
         {"settingsSearchText", m_settingsSearch},
-        {"settingsSearchFocus", categorizedSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
+        {"settingsSearchFocus",
+         categorizedSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
         {"archiveMaskStrength", archiveMaskStrength},
         {"trackListMode", trackListMode},
         {"detailSort", detailSort},
@@ -705,7 +712,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     updateLyricsColors(time);
     m_responsive.setMotion(time, reduced);
     if (lyricsMode) {
-        m_lyricDisplay.sync(m_music->player.lyrics.document());
+        m_lyricDisplay.sync(m_music->player.lyrics.document(), m_music->player.current);
     }
     // 真实墙钟记录进入详情的时刻。frame["detail"] 来自 m_detail，而 m_detail 挂在
     // m_animationTime 这个「每帧最多 +50ms、引擎休眠即停」的伪时钟上；一旦引擎在
@@ -878,6 +885,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["selectedSongLiked"] = selectedLiked ? QJsonValue(*selectedLiked) : QJsonValue(QJsonValue::Null);
     mobile["lyricDocument"] = m_music->player.lyrics.document();
     if (lyricsMode) {
+        mobile["cantonesePlainLines"] = m_lyricDisplay.cantonesePlainLines();
         mobile["lyricAnnotations"] = m_lyricDisplay.annotations();
         mobile["lyricControls"] = m_lyricDisplay.controls();
         mobile["lyricTranslationVisible"] = m_lyricDisplay.showTranslation();

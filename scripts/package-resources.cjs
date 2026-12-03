@@ -50,7 +50,7 @@ fs.copyFileSync(
 const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
 fs.copyFileSync(path.join(bridge, nodeName), path.join(target, nodeName));
 fs.chmodSync(path.join(target, nodeName), 0o755);
-for (const name of ['plugins', 'local-plugins', 'kuromoji-dict', 'kuromoji-licenses']) {
+for (const name of ['plugins', 'local-plugins', 'kuromoji-dict', 'kuromoji-licenses', 'cantonese-data']) {
     const source = path.join(bundle, 'MusicBridge', name);
     if (fs.existsSync(source)) {
         fs.cpSync(source, path.join(target, name), { recursive: true });

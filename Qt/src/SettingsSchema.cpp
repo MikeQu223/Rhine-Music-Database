@@ -810,6 +810,21 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = On,
              .choices = onOffChoices()});
 #endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        add({.id = "cantonese-spelling",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "cantoneseSpelling",
+                         .actionPrefix = "setting:cantonese-spelling:"},
+             .storage = StorageType::Enum,
+             .order = 95,
+             .titleEn = "CANTONESE ROMANIZATION",
+             .titleZh = "粤语注音拼法",
+             .description = "用于主歌词和桌面歌词，例如「你好」可显示为 néih hóu 或 nei⁵ hou²。",
+             .defaultValue = "yale",
+             .choices = {{"yale", "耶鲁拼音"}, {"jyutping", "粤拼"}}});
+#endif
         add({.id = "desktop-lyrics",
              .section = SectionId::Playback,
              .kind = SettingKind::Action,
