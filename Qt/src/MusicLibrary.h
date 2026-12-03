@@ -77,6 +77,7 @@ class MusicLibrary : public QObject {
     bool archiveSelectColumnAtPosition(int position);
     bool archiveMoveTrack(int step, bool play);
     bool archiveCommitTrackTarget(qint64 index, bool play);
+    bool archivePlayPendingTrack();
     bool archiveTrackHasMore() const;
     bool archiveSelectTrack(int index, bool play);
     bool selectArchiveTrack(qint64 index, TrackAction action, bool cyclic);
@@ -339,7 +340,7 @@ class MusicLibrary : public QObject {
     QString m_archiveLastRegularKey;
     struct ArchiveTrackRequest {
         QString key;
-        qint64 index = 0;
+        qint64 index = 0; // 循环导航时保存相对于当前曲目的步数。
         TrackAction action = TrackAction::Preview;
         int attemptedCursor = -1;
         bool playAll = false;

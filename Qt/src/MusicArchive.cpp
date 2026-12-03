@@ -815,6 +815,14 @@ bool MusicLibrary::archiveCommitTrackTarget(qint64 index, bool play) {
     return selectArchiveTrack(index, play ? TrackAction::Play : TrackAction::Preview, true);
 }
 
+bool MusicLibrary::archivePlayPendingTrack() {
+    if (!m_archivePendingTrack || m_archivePendingTrack->key != m_archiveKey) {
+        return false;
+    }
+    m_archivePendingTrack->action = TrackAction::Play;
+    return true;
+}
+
 bool MusicLibrary::archiveTrackHasMore() const {
     const auto entry = m_archiveEntries.constFind(m_archiveKey);
     return desktopArchiveViewing() && directory && entry != m_archiveEntries.cend() &&
@@ -838,7 +846,8 @@ bool MusicLibrary::selectArchiveTrack(qint64 index, TrackAction action, bool cyc
     const auto count = int(songs.size());
     m_archivePendingTrack.reset();
     if (index >= count && archiveTrackHasMore()) {
-        m_archivePendingTrack = ArchiveTrackRequest{m_archiveKey, index, action, -1, false, cyclic};
+        const auto pendingIndex = cyclic ? index - directory->index : index;
+        m_archivePendingTrack = ArchiveTrackRequest{m_archiveKey, pendingIndex, action, -1, false, cyclic};
         if (!it->loaded && !it->loading) {
             loadArchiveColumn(m_archiveKey);
         }
@@ -891,8 +900,9 @@ void MusicLibrary::advanceArchiveTrackPage() {
     auto &pending = *m_archivePendingTrack;
     const auto count = int(directory->songs.size());
     const bool more = lane > 0 ? hasMore[lane] : directory->cursor < directory->ids.size();
-    if (pending.index < count || !more) {
-        const auto index = pending.index;
+    // 排序补页可能把新曲目插入当前项之前。用当前项的新位置重新计算目标。
+    const auto index = pending.cyclic ? directory->index + pending.index : pending.index;
+    if (index < count || !more) {
         const auto action = pending.action;
         const bool playAll = pending.playAll;
         const bool cyclic = pending.cyclic;

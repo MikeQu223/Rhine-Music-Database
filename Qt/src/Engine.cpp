@@ -1577,9 +1577,8 @@ void Engine::queueArchiveSwipePlayback(int origin, qint64 target) {
     if (!waitForPage) {
         target = (target % count + count) % count;
     }
-    const auto previousOrigin = m_archiveSwipePlayback && m_archiveSwipePlayback->folder.lock() == music.directory
-                                    ? m_archiveSwipePlayback->origin
-                                    : origin;
+    const bool sameFolder = m_archiveSwipePlayback && m_archiveSwipePlayback->folder.lock() == music.directory;
+    const auto previousOrigin = sameFolder ? m_archiveSwipePlayback->origin : origin;
     if (!music.archiveCommitTrackTarget(target, false)) {
         return;
     }
@@ -1587,8 +1586,11 @@ void Engine::queueArchiveSwipePlayback(int origin, qint64 target) {
         cancelArchiveSwipePlayback();
         return;
     }
-    m_archiveSwipePlayback = ArchiveSwipePlayback{music.directory, previousOrigin, target,
-                                                  waitForPage ? QString{} : PlaybackQueue::identity(songs.at(target).toObject())};
+    const auto originSong = sameFolder ? m_archiveSwipePlayback->originSong
+                                : PlaybackQueue::identity(songs.at(origin).toObject());
+    m_archiveSwipePlayback = ArchiveSwipePlayback{
+        music.directory, previousOrigin, originSong,
+        waitForPage ? QString{} : PlaybackQueue::identity(songs.at(target).toObject())};
     m_archiveSwipeTimer.start();
 }
 
@@ -1611,11 +1613,10 @@ void Engine::submitArchiveSwipePlayback() {
         if (track != songs.cend()) {
             music.archiveSelectTrack(int(track - songs.cbegin()), true);
         }
-    } else if (pending->target >= songs.size() && music.archiveTrackHasMore()) {
-        music.archiveCommitTrackTarget(pending->target, true);
-    } else {
-        const auto track = int(pending->target % songs.size());
-        if (track != pending->origin) {
+    } else if (!music.archivePlayPendingTrack()) {
+        const int track = music.archiveTrackIndex();
+        const auto selected = PlaybackQueue::identity(songs.at(track).toObject());
+        if (!selected.isEmpty() && selected != pending->originSong) {
             music.archiveSelectTrack(track, true);
         }
     }

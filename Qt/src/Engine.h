@@ -361,7 +361,7 @@ class Engine : public QObject {
     struct ArchiveSwipePlayback {
         std::weak_ptr<MusicDirectory> folder;
         int origin;
-        qint64 target;
+        QString originSong;
         QString song;
     };
     std::optional<ArchiveSwipePlayback> m_archiveSwipePlayback;

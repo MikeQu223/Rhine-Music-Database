@@ -4271,6 +4271,46 @@ bool checkSearchStatusIsolation(const QString &root, Glyphs &glyphs, const QJson
     return containsText(QStringLiteral("检索失败")) && !containsText(accountNotice);
 }
 
+bool checkArchiveSortedPagination(const QString &root, const QJsonObject &content) {
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.provider = music.api.provider = hudTestProvider();
+    music.hasMore.fill(false);
+    music.frame["mode"] = "archive";
+    const auto album = MusicData::item("album", "301", "倒序专辑", {}, music.provider);
+    const auto track = [&](int id) {
+        auto value = song(id);
+        value["provider"] = music.provider;
+        return value;
+    };
+    host.fixture = [&](const QString &route, const QJsonObject &parameters) {
+        QJsonArray items;
+        if (route.endsWith("/detail") && parameters["args"].toArray().first().toObject()["id"] == "301") {
+            items = {album, QJsonArray{track(1), track(2)}, QJsonArray{"1", "2", "3", "4"}};
+        } else if (route.endsWith("/songs")) {
+            items = {track(3), track(4)};
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", items}}}};
+    };
+    const auto waitFor = [](const auto &predicate) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!predicate() && timer.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return predicate();
+    };
+    music.setDesktopArchiveEnabled(true);
+    if (!music.openArchiveCollection(album, false, true) ||
+        !waitFor([&] { return music.libraryItems().size() == 2; })) {
+        return false;
+    }
+    music.setDirectorySort("none", true);
+    return music.archiveSelectTrack(1, false) && music.current["id"] == "1" &&
+           music.archiveMoveTrack(1, false) && waitFor([&] { return music.current["id"] == "4"; });
+}
+
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     Host host(root, true);
     MusicLibrary music(&host, content);
@@ -5531,6 +5571,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
+    ok &= record("descending archive pagination", checkArchiveSortedPagination(root, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
