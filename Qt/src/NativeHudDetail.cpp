@@ -116,11 +116,20 @@ void NativeHud::detail(double width, double opacity) {
     const auto usable = width - x - 59;
     constexpr double gap = 12;
     const auto buttonWidth = (usable - gap * 2) / 3;
+    const auto bounds = detailBounds(width);
+    const bool glass = m_useGlass && !m_responsive.compact() && !lyricsMode && modal.isEmpty() &&
+                       !bounds.isEmpty();
+    QJsonArray underlay;
+    const auto finishCard = [&] {
+        restore();
+        if (glass) {
+            movePageToGlass(bounds, std::move(underlay));
+        }
+    };
     if (!m_responsive.compact()) {
         save();
         alpha(opacity);
-        if (!lyricsMode) {
-            const auto bounds = detailBounds(width);
+        if (!lyricsMode && (!m_useGlass || bounds.isEmpty())) {
             fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
                  dark ? QJsonArray{0.08, 0.095, 0.09, 0.96} : QJsonArray{0.973, 0.969, 0.933, 0.96});
         }
@@ -136,9 +145,15 @@ void NativeHud::detail(double width, double opacity) {
             restore();
             return;
         }
+        if (glass) {
+            restore();
+            underlay.swap(commands);
+            save();
+            alpha(opacity);
+        }
         if (commentsMode) {
             commentsPanel(x, usable);
-            restore();
+            finishCard();
             return;
         }
     }
@@ -287,7 +302,7 @@ void NativeHud::detail(double width, double opacity) {
         button(fit(label, 13, buttonWidth - 12), x + (buttonWidth + gap) * 2, 910, buttonWidth, 44,
                "music:remove-track", 13);
     }
-    restore();
+    finishCard();
 }
 
 void NativeHud::albumTrackList(double x, double width) {
@@ -588,6 +603,7 @@ void NativeHud::container(double width, double opacity) {
     // 控制器只整理真实数据与可用动作，独立卡片组件负责内部排版与绘制。
     CollectionDetailCard::Model card;
     card.bounds = detailBounds(width);
+    card.searchFill = glassInsetFill();
     card.left = layout.left;
     card.sidebar = layout.sidebar;
     card.x = layout.x;
@@ -795,8 +811,20 @@ void NativeHud::container(double width, double opacity) {
     if (!card.returnToPlayback.action.isEmpty()) {
         button(card.returnToPlayback.label, layout.x, 211, 252, 54, card.returnToPlayback.action, 16);
     }
+    card.drawBackground = !m_useGlass || card.bounds.isEmpty();
+    const bool glass = !card.drawBackground && modal.isEmpty();
+    QJsonArray underlay;
+    if (glass) {
+        restore();
+        underlay.swap(commands);
+        save();
+        alpha(opacity);
+    }
     CollectionDetailCard::paint(card, canvas);
     restore();
+    if (glass) {
+        movePageToGlass(card.bounds, std::move(underlay));
+    }
 }
 
 void NativeHud::viewer(double width) {

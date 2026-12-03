@@ -30,7 +30,9 @@ class Painter {
     }
 
     void paint() {
-        canvas.fill(model.bounds.x(), model.bounds.y(), model.bounds.width(), model.bounds.height(), paper);
+        if (model.drawBackground) {
+            canvas.fill(model.bounds.x(), model.bounds.y(), model.bounds.width(), model.bounds.height(), paper);
+        }
         sheet();
         header();
         toolbar();
@@ -122,7 +124,9 @@ class Painter {
     }
 
     void sheet() {
-        canvas.fill(model.x - 18, model.bounds.y(), model.width + 18, model.bounds.height(), panel);
+        if (model.drawBackground) {
+            canvas.fill(model.x - 18, model.bounds.y(), model.width + 18, model.bounds.height(), panel);
+        }
         // 顶线需要延伸到左边缘，与纵向分隔线在左上角接合成完整外框。
         canvas.fill(model.x - 18, model.bounds.y(), model.width + 18, 3, ink);
         canvas.fill(model.x - 18, model.bounds.y() + 3, 1, model.bounds.height() - 29, withAlpha(line, 0.85));
@@ -177,7 +181,7 @@ class Painter {
 
     void searchField(double x, double y, double width, double height) {
         const auto border = withAlpha(line, 0.9);
-        canvas.fill(x, y, width, height, soft);
+        canvas.fill(x, y, width, height, model.searchFill.isEmpty() ? soft : model.searchFill);
         canvas.fill(x, y, width, 1, border);
         canvas.fill(x, y + height - 1, width, 1, border);
         canvas.fill(x, y, 1, height, border);

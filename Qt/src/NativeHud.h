@@ -61,6 +61,7 @@ class NativeHud : public QObject {
     bool setGlassSeekExpanded(bool expanded);
     bool nativeGlassAvailable = false;
     HudGlassSurface glassPlayerSurface;
+    HudGlassSurface glassPageSurface;
     QJsonObject state() const;
     bool compactLayout() const {
         return m_responsive.compact();
@@ -498,6 +499,9 @@ class NativeHud : public QObject {
     void archiveTrackRuler(double x, double centerY, const QVector<TrackRulerRow> &rows);
     void actionButton(QString label, double x, double y, double width, QString action, bool primary = false);
     void detail(double width, double opacity);
+    void movePageToGlass(const QRectF &bounds, QJsonArray underlay);
+    QColor glassInsetColor() const;
+    QJsonArray glassInsetFill() const;
     void albumTrackList(double x, double width);
     void lyricsPanel(double x, double width);
     void commentsPanel(double x, double width);
@@ -506,6 +510,8 @@ class NativeHud : public QObject {
     void viewer(double width);
     std::array<double, 2> rowMotion(const QString &signature, int index);
     void modalDraw(double width);
+    void paintModalScrim(double width);
+    void paintModal(double width, bool glass);
     void loginPanel(double x, double y, double width);
     void libraryPanel(double x, double y, double width);
     void savedPanel(double x, double y, double width);
@@ -529,7 +535,7 @@ class NativeHud : public QObject {
     double searchScrollMaximum() const;
     void resetResultViews();
     void ensureSearchFilled();
-    void discoverPanel(double x, double y, double width);
+    void discoverPanel(double x, double y, double width, bool glass = false);
     void localPanel(double x, double y, double width);
     void playerBar(double x, double y, double width);
     void playerPanel(double x, double y, double width);
@@ -556,7 +562,7 @@ class NativeHud : public QObject {
     bool desktopSettingsWide() const;
     QRectF desktopSettingsViewport() const;
     QRectF desktopSettingsSearchRect() const;
-    void desktopSettingsPanel();
+    void desktopSettingsPanel(bool glass);
     SettingsCard::Model categorizedSettingsModel();
     void prepareCompactSettings();
     void advanceSettingsFlick(double time);

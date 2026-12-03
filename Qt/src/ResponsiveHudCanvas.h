@@ -14,12 +14,14 @@ class ResponsiveHudCanvas {
     QJsonObject fields;
     double height;
     double unit;
+    bool glassPage = false;
     double contentBottom = 693;
     QJsonArray ink;
     QJsonArray muted;
     QJsonArray line;
     QJsonArray paper;
     QJsonArray surface;
+    QJsonArray searchFill;
     QJsonArray raised;
     QJsonArray amber;
     QJsonArray terminal;

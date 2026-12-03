@@ -687,9 +687,11 @@ Item {
         y: searchInput.y
         width: searchInput.width
         height: searchInput.height
-        color: rhine.state.dark ? "#ffffff" : "#141613"
-        // 检索条背景由原生面板绘制；其他弹窗仍使用原来的轻遮罩。
-        opacity: (rhine.state.modal === "search" || rhine.state.modal === "saved") ? 0 : (rhine.state.modalOpacity || 0) * 0.045
+        color: rhine.state.glassPage === true && rhine.state.glassInsetColor
+            ? rhine.state.glassInsetColor : (rhine.state.dark ? "#ffffff" : "#141613")
+        // 玻璃遮罩下由 Qt 补齐输入区域的底色，保留文字、光标及输入法绘制。
+        opacity: rhine.state.glassPage === true ? (searchInput.playlistSearch ? 1 : (rhine.state.modalOpacity || 0))
+            : searchInput.modalSearch ? 0 : (rhine.state.modalOpacity || 0) * 0.045
     }
     TextInput {
         id: searchInput
@@ -811,13 +813,14 @@ Item {
         y: region ? region.y * overlay.stageScale : 0
         width: region ? region.width * overlay.stageScale : 0
         height: region ? region.height * overlay.stageScale : 0
-        color: overlay.compactLayout ? "transparent" : (rhine.state.dark ? "#222924" : "#f0efe5")
+        color: overlay.compactLayout && rhine.state.glassPage !== true ? "transparent"
+            : (rhine.state.glassInsetColor || (rhine.state.dark ? "#222924" : "#f0efe5"))
         border.width: overlay.compactLayout ? 0 : Math.max(1, overlay.stageScale)
         border.color: settingsSearchInput.activeFocus ? "#d5a348" : rhine.state.dark ? "#596052" : "#a4aa9a"
         Text {
             anchors.fill: settingsSearchInput
             verticalAlignment: Text.AlignVCenter
-            visible: !overlay.compactLayout && settingsSearchInput.text.length === 0
+            visible: (!overlay.compactLayout || rhine.state.glassPage === true) && settingsSearchInput.text.length === 0
             font: settingsSearchInput.font
             color: rhine.state.dark ? "#aeb6a5" : "#60685a"
             text: "搜索设置"

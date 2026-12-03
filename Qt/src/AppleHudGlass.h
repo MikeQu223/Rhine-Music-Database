@@ -4,6 +4,7 @@
 
 class Glyphs;
 class Host;
+class QJsonObject;
 class QWindow;
 struct HudGlassSurface;
 
@@ -15,7 +16,8 @@ class AppleHudGlass {
 
     bool prepare(QWindow *window);
     void clear();
-    void update(const HudGlassSurface &surface, bool dark, Glyphs &glyphs, Host &host);
+    void update(const HudGlassSurface &page, const HudGlassSurface &player, const QJsonObject &state,
+                Glyphs &glyphs, Host &host);
 
   private:
     struct State;

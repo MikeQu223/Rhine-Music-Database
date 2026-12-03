@@ -97,7 +97,7 @@ class ResponsiveHudLayout {
     }
     void prepare(const QString &scope, bool home);
     void arrange(QJsonArray &commands, QJsonArray &hits, const QJsonObject &source, const QString &scope,
-                 Glyphs &glyphs);
+                 Glyphs &glyphs, QRectF *glassBounds = nullptr);
     QJsonObject state(QJsonObject source) const;
     bool scroll(double distance, const QString &discoverRail = {});
     bool stopFlick();

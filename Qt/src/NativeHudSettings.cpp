@@ -720,17 +720,19 @@ void NativeHud::prepareCompactSettings() {
     m_responsive.setSettings(std::move(page));
 }
 
-void NativeHud::desktopSettingsPanel() {
+void NativeHud::desktopSettingsPanel(bool glass) {
     const auto bounds = modalBounds(m_settingsStageWidth);
     const auto viewport = desktopSettingsViewport();
     const auto accent = QJsonArray{0.835, 0.639, 0.282, 1};
     const auto color = ink();
     const auto soft = fade(color, .065);
     const auto line = fade(color, .23);
-    fill(0, 0, m_settingsStageWidth, 1080,
-         dark ? QJsonArray{.07, .09, .09, 1} : QJsonArray{.89, .88, .85, 1});
-    fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
-         dark ? QJsonArray{.12, .14, .13, 1} : QJsonArray{.96, .95, .92, 1});
+    if (!glass) {
+        fill(0, 0, m_settingsStageWidth, 1080,
+             dark ? QJsonArray{.07, .09, .09, 1} : QJsonArray{.89, .88, .85, 1});
+        fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+             dark ? QJsonArray{.12, .14, .13, 1} : QJsonArray{.96, .95, .92, 1});
+    }
     fill(bounds.left(), bounds.top(), bounds.width(), 2, accent);
     QScopedValueRollback<bool> controls(m_modalControls, true);
     if (!expandedPreference.isEmpty()) {

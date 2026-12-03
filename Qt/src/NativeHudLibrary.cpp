@@ -100,7 +100,8 @@ void NativeHud::libraryToolbar(double x, double y, double width) {
     const auto gold = accent();
     const auto barWidth = usable - libraryToolbarActionWidth();
 
-    fill(left, y + LibraryBarTop, barWidth, LibraryBarHeight, libraryBarFill(dark));
+    const auto inset = glassInsetFill();
+    fill(left, y + LibraryBarTop, barWidth, LibraryBarHeight, inset.isEmpty() ? libraryBarFill(dark) : inset);
     fill(left, y + LibraryBarTop, 3, LibraryBarHeight, gold);
     text("QUERY / 检索词", left + 18, y + LibraryBarTop + 10, 9, "regular", 0.08, muted);
 

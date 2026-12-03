@@ -780,6 +780,7 @@ void Engine::trimMemory() {
     };
     retainHudImages(m_commands);
 #ifdef Q_OS_DARWIN
+    retainHudImages(app->hud.glassPageSurface.commands);
     retainHudImages(app->hud.glassPlayerSurface.commands);
 #endif
     host.trimMemory(retainedImages);
@@ -2173,7 +2174,8 @@ void Engine::step(double time) {
     }
 #ifdef Q_OS_DARWIN
     if (app->hud.nativeGlassAvailable) {
-        m_appleHudGlass->update(app->hud.glassPlayerSurface, app->hud.dark, m_glyphs, host);
+        m_appleHudGlass->update(app->hud.glassPageSurface, app->hud.glassPlayerSurface,
+                               object["state"].toObject(), m_glyphs, host);
     }
 #endif
     const auto previousDiscAngle = m_frame.value("discAngle").toDouble();

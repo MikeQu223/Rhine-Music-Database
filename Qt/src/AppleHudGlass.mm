@@ -3,6 +3,7 @@
 #include "Host.h"
 #include "HudGlassSurface.h"
 #include <QGuiApplication>
+#include <QJsonObject>
 #include <QPainter>
 #include <QWindow>
 #include <QtMath>
@@ -45,6 +46,7 @@ struct Panel {
     CALayer *foreground = nil;
     QJsonArray commands;
     QList<qint64> images;
+    QList<QRectF> inputRegions;
     QRectF bounds;
     double radius = 0;
     double pixelScale = 0;
@@ -112,8 +114,93 @@ void layoutPanel(Panel &panel, const QRectF &bounds, double radius, bool dark, N
     panel.foreground.cornerRadius = radius;
 }
 
+// QML 保留文本输入、系统输入法和焦点。遮罩只为这些前景控件让出显示区域。
+QList<QRectF> pageInputRegions(const QJsonObject &state, const QRectF &bounds) {
+    QList<QRectF> regions;
+    const auto add = [&](QRectF area) {
+        area = area.intersected(bounds);
+        if (!area.isEmpty()) {
+            regions.append(area.translated(-bounds.topLeft()));
+        }
+    };
+    const auto modal = state["modal"].toString();
+    const bool compact = state["compactLayout"].toBool();
+    const auto settings = state["settingsSearchRect"].toObject();
+    const double settingsIconWidth = compact ? 38. * state["compactUnit"].toDouble(1.) : 0.;
+    add({settings["x"].toDouble() + settingsIconWidth, settings["y"].toDouble(),
+         settings["width"].toDouble() - settingsIconWidth, settings["height"].toDouble()});
+    const bool playlistSearch = state["playlistSearchActive"].toBool();
+    const double x = state["inputX"].toDouble();
+    const double width = state["inputWidth"].toDouble();
+    const double offset = state["modalOffset"].toDouble();
+    if ((modal == "search" || modal == "saved" || playlistSearch) &&
+        (!compact || state["compactInputVisible"].toBool())) {
+        // 横屏搜索条左侧刻度和顶部说明仍由面板绘制。
+        const double left = !compact && !playlistSearch ? 3. : 0.;
+        const double top = !compact && !playlistSearch ? 12. : 0.;
+        add({x + left, state["inputY"].toDouble(302.) + (playlistSearch ? 0. : offset) + top,
+             width - left, state["inputHeight"].toDouble(54.) - top});
+    }
+    const bool phoneLogin = modal == "login" && state["loginMethod"] == "phone";
+    if (phoneLogin || modal == "playlist-form") {
+        const auto form = [&](const char *key, double top, double left, double fieldWidth, double height) {
+            const auto field = state[QLatin1String(key)].toObject();
+            if (!compact || !field.isEmpty()) {
+                add({left, (compact ? field["y"].toDouble() : top) + offset, fieldWidth, height});
+            }
+        };
+        form("compactaccount", 430., x, width, 55.);
+        if (phoneLogin) {
+            form("compactcaptcha", 541., x, width, 55.);
+        }
+        form("compactsubmit", phoneLogin ? 611. : 530., x + width - 170., 170., 36.);
+    }
+    return regions;
+}
+
+void layoutInputMask(Panel &panel, const QSizeF &size, double scale, const QList<QRectF> &regions) {
+#ifdef Q_OS_MACOS
+    if (regions.isEmpty()) {
+        panel.container.layer.mask = nil;
+        return;
+    }
+    panel.container.wantsLayer = YES;
+    const CGRect frame = CGRectMake(0, 0, size.width(), size.height());
+    const auto path = CGPathCreateMutable();
+    CGPathAddRect(path, nullptr, frame);
+    for (const auto &r : regions) {
+        const double y = panel.container.isFlipped ? r.y() * scale : size.height() - r.bottom() * scale;
+        CGPathAddRect(path, nullptr, CGRectMake(r.x() * scale, y, r.width() * scale, r.height() * scale));
+    }
+    auto *mask = [CAShapeLayer layer];
+    mask.frame = frame;
+    mask.fillRule = kCAFillRuleEvenOdd;
+    mask.path = path;
+    CGPathRelease(path);
+    panel.container.layer.mask = mask;
+#else
+    if (regions.isEmpty()) {
+        panel.glass.maskView = nil;
+        return;
+    }
+    const CGRect frame = CGRectMake(0, 0, size.width(), size.height());
+    auto *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.;
+    auto *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:frame format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [UIColor.whiteColor setFill];
+        [context fillRect:frame];
+        for (const auto &r : regions) {
+            CGContextClearRect(context.CGContext,
+                               CGRectMake(r.x() * scale, r.y() * scale, r.width() * scale, r.height() * scale));
+        }
+    }];
+    panel.glass.maskView = [[UIImageView alloc] initWithImage:image];
+#endif
+}
+
 void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, NativeView *target, double scale,
-                 double dpr, Glyphs &glyphs, Host &host) {
+                 double dpr, Glyphs &glyphs, Host &host, const QList<QRectF> &inputRegions = {}) {
     if (!target || surface.bounds.isEmpty() || surface.commands.isEmpty()) {
         [panel.container removeFromSuperview];
         panel = {};
@@ -138,6 +225,11 @@ void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, Native
     const bool appearanceChanged = dark != panel.dark;
     if (geometryChanged || appearanceChanged) {
         layoutPanel(panel, bounds, radius, dark, target);
+    }
+    if (bounds.size() != panel.bounds.size() || pixelScale != panel.pixelScale ||
+        inputRegions != panel.inputRegions) {
+        layoutInputMask(panel, bounds.size(), scale, inputRegions);
+        panel.inputRegions = inputRegions;
     }
     if (geometryChanged || appearanceChanged || pixelScale != panel.pixelScale ||
         surface.commands != panel.commands || images != panel.images) {
@@ -169,6 +261,7 @@ void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, Native
 struct AppleHudGlass::State {
 #if RHINE_NATIVE_GLASS
     __weak NativeView *target = nil;
+    Panel page;
     Panel player;
     double dpr = 1;
 #endif
@@ -216,23 +309,30 @@ bool AppleHudGlass::prepare(QWindow *window) {
 
 void AppleHudGlass::clear() {
 #if RHINE_NATIVE_GLASS
+    [m_state->page.container removeFromSuperview];
     [m_state->player.container removeFromSuperview];
+    m_state->page = {};
     m_state->player = {};
     m_state->target = nil;
 #endif
 }
 
-void AppleHudGlass::update(const HudGlassSurface &surface, bool dark, Glyphs &glyphs, Host &host) {
+void AppleHudGlass::update(const HudGlassSurface &page, const HudGlassSurface &player,
+                           const QJsonObject &state, Glyphs &glyphs, Host &host) {
 #if RHINE_NATIVE_GLASS
     NativeView *target = m_state->target;
     const double scale = CGRectGetHeight(target.bounds) / 1080.;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    updatePanel(m_state->player, surface, dark, target, scale, m_state->dpr, glyphs, host);
+    const bool dark = state["dark"].toBool();
+    updatePanel(m_state->page, page, dark, target, scale, m_state->dpr, glyphs, host,
+                page.bounds.isEmpty() ? QList<QRectF>{} : pageInputRegions(state, page.bounds));
+    updatePanel(m_state->player, player, dark, target, scale, m_state->dpr, glyphs, host);
     [CATransaction commit];
 #else
-    Q_UNUSED(surface);
-    Q_UNUSED(dark);
+    Q_UNUSED(page);
+    Q_UNUSED(player);
+    Q_UNUSED(state);
     Q_UNUSED(glyphs);
     Q_UNUSED(host);
 #endif

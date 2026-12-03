@@ -28,6 +28,7 @@ struct Row {
     bool current = false;
 };
 struct Model {
+    bool drawBackground = true;
     // 外框与版式沿用宿主原有布局，卡片只在其内部重新排版。
     QRectF bounds;
     double left = 40;
@@ -53,6 +54,7 @@ struct Model {
     Choice sort;
     Choice reverseSort;
     Choice search;
+    QJsonArray searchFill;
     Choice clearSearch;
     Choice rename;
     Choice remove;

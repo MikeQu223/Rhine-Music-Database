@@ -153,10 +153,38 @@ QJsonArray NativeHud::ink() const {
     }
     return {0.08, 0.085, 0.075, 1, "calibratedRGB"};
 }
+
+QColor NativeHud::glassInsetColor() const {
+    if (!frame["glassCase"].toBool()) {
+        return {};
+    }
+    const auto background = frame["background"].toArray();
+    const auto srgb = [](double linear) {
+        linear = std::clamp(linear, 0., 1.);
+        return linear <= .0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1. / 2.4) - .055;
+    };
+    // 3D 场景使用线性色，HUD 和 QML 使用 sRGB。以场景底色衍生同一套内嵌控件底色。
+    const QColor base = background.size() >= 3
+                            ? QColor::fromRgbF(srgb(background[0].toDouble()), srgb(background[1].toDouble()),
+                                              srgb(background[2].toDouble()))
+                            : QColor(dark ? Qt::black : Qt::white);
+    const auto peak = std::max({base.redF(), base.greenF(), base.blueF()});
+    const auto stable = dark && peak > .19 ? blendColor(Qt::black, base, .19 / peak) : base;
+    return blendColor(stable, QColor(dark ? Qt::white : Qt::black), .12);
+}
+
+QJsonArray NativeHud::glassInsetFill() const {
+    const auto color = glassInsetColor();
+    return color.isValid() ? colorArray(color) : QJsonArray{};
+}
 void NativeHud::op(QJsonArray command) {
     if (!m_contentSink) {
         commands.append(command);
     }
+}
+void NativeHud::movePageToGlass(const QRectF &bounds, QJsonArray underlay) {
+    glassPageSurface = {bounds, 0, std::move(commands)};
+    commands.swap(underlay);
 }
 void NativeHud::save() {
     op({"save"});
@@ -471,6 +499,7 @@ QJsonObject NativeHud::sourceState() const {
         archiveSort = detailSort;
     }
     const auto visibleQuery = isPlaylistSearchScoped() ? m_playlistSearchQuery : query;
+    const auto inset = glassInsetColor();
     return {
         {"lyricsMode", lyricsMode},
         {"playerModeProgress", m_playerModeMotion.opacity},
@@ -501,6 +530,8 @@ QJsonObject NativeHud::sourceState() const {
         {"searchListHeight", ResultListBottom - ResultListTop},
         {"playerBounds", rect(playerBounds)},
         {"glassPlayer", m_glassPlayerActive},
+        {"glassPage", !glassPageSurface.bounds.isEmpty()},
+        {"glassInsetColor", inset.isValid() ? inset.name() : QString()},
         {"seek", rect(playerSeekRect)},
         {"volume", rect(playerVolumeRect)},
         {"loginMethod", m_music->loginMethod},
@@ -656,6 +687,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     stageWidth = m_responsive.sourceWidth(stageWidth);
     frame = next;
     glassPlayerSurface = {};
+    glassPageSurface = {};
     m_useGlass = nativeGlassAvailable && frame["glassCase"].toBool();
     m_glassPlayerActive = false;
     if (!frame["glassCase"].toBool() || compactLayout || frame["mode"] == "boot") {
@@ -715,7 +747,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         stopCompactFlick();
     }
     // During desktop transitions draw the archive beneath the fading settings page.
-    if (desktopSettingsOpen() && motion.finished()) {
+    if (!m_useGlass && desktopSettingsOpen() && motion.finished()) {
         width = actualStageWidth;
         modalDraw(width);
         if (frame["mode"] != "boot") {
@@ -1012,7 +1044,8 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["pluginInstall"] = pluginInstall;
         mobile["pluginInstallLines"] = QJsonArray::fromStringList(pluginInstallLines());
     }
-    m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs);
+    QRectF glassBounds;
+    m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs, m_useGlass ? &glassBounds : nullptr);
     if (const auto scroll = m_responsive.settingsScroll()) {
         settingsScroll = *scroll;
     }
@@ -1039,11 +1072,19 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         scenePage = ScenePage::Archive;
     }
     QJsonArray pageBackground;
-    if (m_mobileTransition.needsBackground(pageKey)) {
+    if (glassBounds.isEmpty() && m_mobileTransition.needsBackground(pageKey)) {
         pageBackground = {"fill", ResponsiveHudCanvas::paperColor(dark), 0, 0, stageWidth, 1080};
     }
     m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, scenePage,
                              frame["detail"].toDouble(), pageBackground);
+    if (!glassBounds.isEmpty()) {
+        // 分类 Tab 与迷你播放栏继续在 Qt 层绘制，玻璃只替代上方原有的纸色背景。
+        QJsonArray navigation = commands;
+        navigation.prepend(QJsonArray{"clip", 0, glassBounds.bottom(), stageWidth, 1080. - glassBounds.bottom()});
+        navigation.prepend(QJsonArray{"save"});
+        navigation.append(QJsonArray{"restore"});
+        movePageToGlass(glassBounds, std::move(navigation));
+    }
 
     // 列表滚动把固定槽位上的歌曲交给原有选择流程；下一帧再绘制新的选中状态。
     if (const int selection = m_responsive.takeArchiveSelection(); selection >= 0) {

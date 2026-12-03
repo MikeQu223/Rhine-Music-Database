@@ -601,8 +601,14 @@ double ResponsiveHudLayout::collection(ResponsiveHudCanvas &c) {
 double ResponsiveHudLayout::discover(ResponsiveHudCanvas &c) {
     const auto &m = *m_discover;
     // 发现页使用规范中的精确语义色；其它移动页继续沿用各自原有主题值。
-    const QJsonArray panel = m.dark ? c.surface : QJsonArray{248. / 255., 247. / 255., 238. / 255., 1.};
-    const QJsonArray secondary = m.dark ? c.raised : QJsonArray{229. / 255., 231. / 255., 218. / 255., 1.};
+    QJsonArray panel = m.dark ? c.surface : QJsonArray{248. / 255., 247. / 255., 238. / 255., 1.};
+    QJsonArray secondary = m.dark ? c.raised : QJsonArray{229. / 255., 231. / 255., 218. / 255., 1.};
+    if (!m.inset.isEmpty()) {
+        panel = m.inset;
+        panel[3] = .64;
+        secondary = m.inset;
+        secondary[3] = .80;
+    }
     const QJsonArray ink = m.dark ? c.ink : QJsonArray{34. / 255., 42. / 255., 37. / 255., 1.};
     const QJsonArray muted = m.dark ? c.muted : QJsonArray{98. / 255., 107. / 255., 96. / 255., 1.};
     const QJsonArray line = m.dark ? c.line : QJsonArray{204. / 255., 206. / 255., 192. / 255., 1.};

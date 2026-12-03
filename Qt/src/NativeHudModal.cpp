@@ -68,12 +68,40 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
 
 /** 弹窗共用一次绘制栈与命中表，关闭曲线结束后才释放当前面板。 */
 void NativeHud::modalDraw(double width) {
+    const auto bounds = modalBounds(width).translated(0, modalOffset());
+    const bool glass = m_useGlass && !m_responsive.compact() && !bounds.isEmpty();
+    if (!glass) {
+        paintModal(width, false);
+        return;
+    }
+    const bool floatingMenu = modal == "lyrics-offset" || modal == "detail-sort" || modal == "lyrics-source";
+    if (!floatingMenu) {
+        // 遮罩与面板共用原有入场曲线。原生玻璃从首帧就使用同一材质。
+        save();
+        alpha(motion.opacity);
+        paintModalScrim(width);
+        restore();
+    }
+    QJsonArray underlay;
+    underlay.swap(commands);
+    paintModal(width, true);
+    movePageToGlass(bounds, std::move(underlay));
+}
+
+void NativeHud::paintModalScrim(double width) {
+    const bool search = modal == "search";
+    fill(0, 0, width, 1080,
+         dark ? QJsonArray{17.0 / 255, 24.0 / 255, 27.0 / 255, search ? 0.15 : 0.6}
+              : QJsonArray{227.0 / 255, 224.0 / 255, 215.0 / 255, search ? 0.12 : 0.45});
+}
+
+void NativeHud::paintModal(double width, bool glass) {
     auto &music = *m_music;
     save();
     alpha(motion.opacity);
     if (desktopSettingsOpen()) {
         hits = {};
-        desktopSettingsPanel();
+        desktopSettingsPanel(glass);
         restore();
         return;
     }
@@ -83,8 +111,10 @@ void NativeHud::modalDraw(double width) {
         const auto y = bounds.y();
         const auto &lyrics = music.player.lyrics;
         translate(0, motion.offset);
-        fill(bounds.x(), y, bounds.width(), bounds.height(),
-             dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+        if (!glass) {
+            fill(bounds.x(), y, bounds.width(), bounds.height(),
+                 dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+        }
         hits = {};
         m_modalControls = true;
         text("歌词偏移", x, y + 18, 17, "demibold");
@@ -121,8 +151,10 @@ void NativeHud::modalDraw(double width) {
         m_modalControls = true;
         // 菜单之外的点击只负责收起，避免穿透到下方曲目。
         hit(0, -motion.offset, width, 1080, "close-modal", "关闭排序菜单");
-        fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
-             dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1});
+        if (!glass) {
+            fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+                 dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1});
+        }
         const auto &fields = MusicData::trackSortFields();
         const QStringList labels{"默认排序", "按歌曲名排序", "按专辑名排序", "按歌手名排序"};
         for (int index = 0; index < fields.size(); ++index) {
@@ -137,8 +169,10 @@ void NativeHud::modalDraw(double width) {
     if (modal == "lyrics-source") {
         const auto bounds = modalBounds(width);
         translate(0, motion.offset);
-        fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
-             dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+        if (!glass) {
+            fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+                 dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+        }
         hits = {};
         m_modalControls = true;
         const bool isSirenTrack = music.player.current.value("provider") == "siren";
@@ -185,17 +219,18 @@ void NativeHud::modalDraw(double width) {
         restore();
         return;
     }
-    const bool search = modal == "search";
-    fill(0, 0, width, 1080,
-         dark ? QJsonArray{17.0 / 255, 24.0 / 255, 27.0 / 255, search ? 0.15 : 0.6}
-              : QJsonArray{227.0 / 255, 224.0 / 255, 215.0 / 255, search ? 0.12 : 0.45});
+    if (!glass) {
+        paintModalScrim(width);
+    }
     translate(0, motion.offset);
     const auto bounds = modalBounds(width);
     const auto x = bounds.x();
     const auto y = bounds.y();
     const auto usable = bounds.width();
-    fill(x, y, usable, 836,
-         dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+    if (!glass) {
+        fill(x, y, usable, 836,
+             dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"} : QJsonArray{0.929, 0.922, 0.894, 1});
+    }
     hits = {};
     m_modalControls = true;
     if (modal == "player") {
@@ -212,7 +247,7 @@ void NativeHud::modalDraw(double width) {
     }
     if (modal == "discover") {
         // 发现页独立绘制内部外观；弹层边界、遮罩、位移动画与关闭流程仍由宿主管理。
-        discoverPanel(x, y, usable);
+        discoverPanel(x, y, usable, glass);
         m_modalControls = false;
         restore();
         return;

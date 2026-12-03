@@ -33,6 +33,8 @@ struct Section {
     QVector<Entry> entries;
 };
 struct Model {
+    bool drawBackground = true;
+    QJsonArray inset;
     QRectF bounds;
     bool dark = false;
     QString tab;

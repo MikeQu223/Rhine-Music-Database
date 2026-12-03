@@ -56,7 +56,8 @@ void NativeHud::searchToolbar(double x, double y, double width) {
     const auto gold = accent();
 
     // 检索条背景
-    fill(left, y + SearchBarTop, usable, SearchBarHeight, searchBarFill(dark));
+    const auto inset = glassInsetFill();
+    fill(left, y + SearchBarTop, usable, SearchBarHeight, inset.isEmpty() ? searchBarFill(dark) : inset);
     fill(left, y + SearchBarTop, 3, SearchBarHeight, gold);
     text("QUERY / 检索词", left + 18, y + SearchBarTop + 10, 9, "regular", 0.08, muted);
 

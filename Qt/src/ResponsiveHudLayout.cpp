@@ -54,7 +54,7 @@ void ResponsiveHudLayout::prepare(const QString &scope, bool home) {
 }
 
 void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const QJsonObject &source,
-                                  const QString &scope, Glyphs &glyphs) {
+                                  const QString &scope, Glyphs &glyphs, QRectF *glassBounds) {
     if (!m_compact) {
         return;
     }
@@ -71,6 +71,10 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
     const bool newScope = m_scopeChanged;
     m_scopeChanged = false;
     ResponsiveHudCanvas c(glyphs, m_unit, m_height, source["dark"].toBool());
+    const QColor inset(source["glassInsetColor"].toString());
+    if (inset.isValid()) {
+        c.searchFill = {inset.redF(), inset.greenF(), inset.blueF(), 1.};
+    }
     if (lyricVisual) {
         c.setForeground(source["lyricsColors"].toObject().value("top").toObject());
     }
@@ -127,6 +131,10 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
         bottomInset = 172;
     }
     c.contentBottom = songPage ? m_height : m_height - BottomGestureInset - bottomInset;
+    c.glassPage = glassBounds && !home && !songPage && !lyricVisual;
+    if (c.glassPage) {
+        *glassBounds = {0, 0, 393 * m_unit, c.contentBottom * m_unit};
+    }
     const bool terminalPage = modal == "discover" || modal == "search";
 
     // 歌词页由独立的 LyricsBackdrop 提供纸色底和色彩流动，HUD 不再整页盖住它。
@@ -141,7 +149,9 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             c.line = {204. / 255., 206. / 255., 192. / 255., 1.};
             c.amber = {213. / 255., 163. / 255., 72. / 255., 1.};
         }
-        c.fill({0, 0, 393, m_height}, c.paper);
+        if (!c.glassPage) {
+            c.fill({0, 0, 393, m_height}, c.paper);
+        }
     }
     QString title = modal == "player"           ? "播放队列"
                     : modal == "audio-cache"    ? "本地缓存"
