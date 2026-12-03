@@ -124,6 +124,7 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
         if (key == "case-appearance") {
             scene.setGlassCase(value == "glass");
+            m_archiveDirty = true;
             ++m_geometryRevision;
             m_hiddenSceneDirty = true;
             resetTemporalState();
@@ -1045,6 +1046,7 @@ void Engine::resize(double width, double height) {
     m_width = width;
     m_height = height;
     m_sceneViewportDirty = true;
+    m_archiveDirty = true;
     scene.resize(width / (height / 1080), 1080);
     wake();
 }
@@ -1414,16 +1416,21 @@ bool Engine::archiveInputHit(QPointF point) const {
 }
 
 void Engine::syncArchiveScene() {
-    const bool active = app->music.desktopArchiveViewing();
+    const auto &music = app->music;
+    const bool active = music.desktopArchiveViewing();
     if (!active) {
         if (m_archiveScene) {
             cancelArchiveInput();
             scene.clearArchiveColumns();
+            m_archiveDirty = true;
         }
         m_archiveScene = false;
+        if (m_archiveDirty && !scene.showsArchiveSpineTitles()) {
+            scene.setArchiveSlotSpines(music.archiveSlotSpines());
+        }
+        m_archiveDirty = false;
         return;
     }
-    const auto &music = app->music;
     const QString playingKey = music.player.state["playing"].toBool() && !music.player.current.isEmpty()
                                    ? music.archivePlaybackKey()
                                    : QString{};
@@ -2125,9 +2132,15 @@ void Engine::step(double time) {
     if (focusedSpine >= 0 && (current["kind"] == "song" || m_frame.value("viewer").toBool())) {
         auto spines = m_frame.value("archiveSpines").toArray();
         const auto title = scene.showsArchiveSpineTitles() ? current["title"].toString() : QString();
+        const auto slot = spines.at(focusedSpine).toObject();
+        auto cover = current["cover"];
+        if (!m_archiveScene && !scene.showsArchiveSpineTitles() && slot["key"] == current["key"] &&
+            !slot["cover"].toString().isEmpty()) {
+            cover = slot["cover"];
+        }
         spines.replace(focusedSpine, QJsonObject{{"key", current["key"]},
                                                 {"title", title},
-                                                {"cover", current["cover"]},
+                                                {"cover", cover},
                                                 {"priority", true},
                                                 {"focused", true}});
         m_frame["archiveSpines"] = spines;
@@ -2535,8 +2548,112 @@ int Engine::selfTest() {
     // 其他离线回归会替换 TMPDIR，先为封条缓存回归保留独立目录。
     QTemporaryDir spineCacheStorage;
 #endif
+    const auto waitForSpineColor = [](const auto &ready) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!ready() && elapsed.elapsed() < 2000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return ready();
+    };
+    const auto portraitSpinesKeepArtwork = [&] {
+        QTemporaryDir covers;
+        Engine probe(root(), true);
+        probe.resize(393, 852);
+        probe.scene.setMode("archive");
+        probe.scene.theme(true);
+        probe.scene.setGlassCase(true);
+        auto &music = probe.app->music;
+        music.setDesktopArchiveEnabled(false);
+        const auto makeTrack = [&](const QString &id, QColor color) {
+            const auto path = covers.filePath(id + ".png");
+            QImage image(16, 16, QImage::Format_RGBA8888);
+            image.fill(color);
+            if (!covers.isValid() || !image.save(path)) {
+                return QJsonObject{};
+            }
+            auto track = MusicData::item("song", id, id, {}, music.provider);
+            track["cover"] = QUrl::fromLocalFile(path).toString();
+            return track;
+        };
+        const auto first = makeTrack("portrait-spine-first", Qt::red);
+        const auto second = makeTrack("portrait-spine-second", Qt::blue);
+        music.discover->items = {first, second};
+        if (first.isEmpty() || second.isEmpty() || !music.openDaily()) {
+            qCritical() << "Cannot prepare the portrait spine cover fixtures";
+            return false;
+        }
+        int tick = 0;
+        const auto advance = [&](int end) {
+            while (tick < end) {
+                ++tick;
+                probe.step(2.0 + tick / 60.0);
+            }
+        };
+        const auto hasSpine = [&](const QJsonObject &track, bool focused) {
+            const auto spines = probe.m_frame.value("archiveSpines").toArray();
+            return std::any_of(spines.begin(), spines.end(), [&](const auto &entry) {
+                const auto spine = entry.toObject();
+                return spine["key"] == track["key"] && spine["cover"] == track["cover"] &&
+                       spine["title"].toString().isEmpty() && spine["focused"].toBool() == focused;
+            });
+        };
+        const auto firstCover = first["cover"].toString();
+        const auto secondCover = second["cover"].toString();
+        const auto captureRoot = qEnvironmentVariable("RHINE_HUD_CAPTURE_DIR");
+        const auto capture = [&](const QString &phase) {
+            if (captureRoot.isEmpty()) {
+                return true;
+            }
+            QDir().mkpath(captureRoot);
+            const auto image = renderReference(root(), probe.frame(), probe.current(), probe.cover(), {393, 852},
+                                               probe.drawBuffers(), nullptr, nullptr, probe.archiveSpineColors());
+            return image.save(captureRoot + "/portrait-spine-" + phase + ".png");
+        };
+        advance(100);
+        if (!hasSpine(first, true) || !hasSpine(second, false) || !waitForSpineColor([&] {
+                return probe.archiveSpineColors().value(firstCover).isValid() &&
+                       probe.archiveSpineColors().value(secondCover).isValid();
+            })) {
+            qCritical() << "Portrait shelf: selected and neighbouring tracks must get colors before opening";
+            return false;
+        }
+        if (!capture("archive")) {
+            return false;
+        }
+        const auto color = probe.archiveSpineColors().value(firstCover);
+        probe.action("open");
+        advance(230);
+        if (probe.scene.mode() != "detail" || !hasSpine(first, true) ||
+            probe.archiveSpineColors().value(firstCover) != color) {
+            qCritical() << "Portrait extraction: use the same artwork as the shelf";
+            return false;
+        }
+        if (!capture("detail")) {
+            return false;
+        }
+        probe.action("back");
+        advance(250);
+        if (probe.scene.mode() != "archive" || !hasSpine(first, true)) {
+            qCritical() << "Portrait return: keep artwork as the disc lowers";
+            return false;
+        }
+        advance(430);
+        if (!hasSpine(first, true) || !hasSpine(second, false) ||
+            probe.archiveSpineColors().value(firstCover) != color) {
+            qCritical() << "Portrait shelf: the disc lost its color after settling";
+            return false;
+        }
+        return capture("returned");
+    };
+    const bool portraitSpines = portraitSpinesKeepArtwork();
+    qInfo() << "Portrait glass spine artwork before, during and after extraction:"
+            << (portraitSpines ? "passed" : "FAILED");
+
     bool ok =
         ready() && DiscGeometry::validate() && runNativeHostChecks(root()) && runNativeMusicChecks(root());
+    ok &= portraitSpines;
     // 首帧尚未生成时，渲染通知不能通过非 const JSON 读取插入空字段。
     const auto savedFrame = m_frame;
     m_frame = {};
@@ -2680,15 +2797,6 @@ int Engine::selfTest() {
     }
     ok &= held;
 
-    const auto waitForSpineColor = [](const auto &ready) {
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (!ready() && elapsed.elapsed() < 2000) {
-            QCoreApplication::processEvents();
-            QThread::msleep(1);
-        }
-        return ready();
-    };
     const auto hotSpineCache = [&] {
         if (!spineCacheStorage.isValid() || !AppStorage::initializePortable(spineCacheStorage.path()).isEmpty()) {
             return false;

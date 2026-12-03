@@ -510,6 +510,41 @@ QJsonArray MusicLibrary::libraryItems() const {
     return desktopArchiveViewing() ? QJsonArray{} : sourceItems(selectedLane);
 }
 
+/** 按移动端导航的物理槽位映射封面，保持排序、分页及详情归位时的唱片身份一致。 */
+QHash<int, QJsonObject> MusicLibrary::archiveSlotSpines() const {
+    QHash<int, QJsonObject> spines;
+    const auto directorySongs = directory ? directory->orderedSongs() : QJsonArray();
+    const bool hasNextPage = directory &&
+                             (directory->artistSongsMore || directory->cursor < directory->ids.size());
+    for (int lane = 0; lane < int(physicalSlots.size()); ++lane) {
+        const auto songs = directory ? directorySongs : sourceItems(lane);
+        if (songs.isEmpty() || (!directory && !laneVisible(lane))) {
+            continue;
+        }
+        const auto &files = physicalSlots[lane];
+        for (int row = 0; row < files.size(); ++row) {
+            const int index = directory ? directory->index + directory->movementToSlot(lane, row)
+                                        : offsets[lane] + row;
+            if (directory && hasNextPage && index >= songs.size()) {
+                continue;
+            }
+            const auto track = songs.at(wrap(index, int(songs.size()))).toObject();
+            const auto key = track["key"].toString();
+            auto cover = track["cover"].toString();
+            if (cover.isEmpty() && !key.isEmpty()) {
+                cover = details.value(key)["cover"].toString();
+                if (cover.isEmpty() && current["key"] == key) {
+                    cover = current["cover"].toString();
+                }
+            }
+            if (!cover.isEmpty()) {
+                spines.insert(files[row], QJsonObject{{"key", key}, {"cover", cover}});
+            }
+        }
+    }
+    return spines;
+}
+
 int MusicLibrary::libraryTotal() const {
     if (directory) {
         return std::max({int(directory->ids.size()), directory->item["trackCount"].toInt(),

@@ -19,6 +19,7 @@ struct MusicDirectory {
     QJsonArray songs;
     QString sortField = "none";
     QJsonArray orderedSongs() const;
+    int movementToSlot(int lane, int row) const;
     void updateSongs(QJsonArray values, QString field);
     mutable QJsonArray cachedSongs;
     mutable QJsonArray sortedSongs;
@@ -60,6 +61,7 @@ class MusicLibrary : public QObject {
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }
     bool desktopArchiveViewing() const;
     QVector<ArchiveColumn> archiveColumns() const;
+    QHash<int, QJsonObject> archiveSlotSpines() const;
     int archiveColumnPosition() const;
     QString archivePlaybackKey() const;
     bool archiveSelectionIsPlaybackSource() const;

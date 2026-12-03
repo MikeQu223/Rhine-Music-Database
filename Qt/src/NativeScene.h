@@ -61,6 +61,7 @@ class NativeScene {
     void musicIdentity(QString key);
     void musicClear();
     void setArchiveColumns(QJsonArray columns, int position, int track);
+    void setArchiveSlotSpines(QHash<int, QJsonObject> spines);
     void clearArchiveColumns();
     void setArchiveOverviewPositions(std::optional<QSet<int>> positions, int anchorIndex = 0);
     void setArchiveGesture(bool overview, double laneOffset = 0, double rowOffset = 0,
@@ -131,6 +132,7 @@ class NativeScene {
         double clarity = 0;
         double theme = 0;
         QString musicKey;
+        QJsonObject spineItem;
         bool returningFromDetail = false;
         /// E04：归位已存在多久（秒）。用来丢弃"最老的一份"，也用来观察积压年龄。
         double age = 0;
@@ -157,6 +159,7 @@ class NativeScene {
         bool operator==(const ArchiveColumn &other) const = default;
     };
     QHash<int, ArchiveColumn> m_archiveColumns;
+    QHash<int, QJsonObject> m_archiveSlotSpines;
     QVector<int> m_archiveLaneOrder;
     std::optional<QSet<int>> m_archiveOverviewPositions;
     int m_archiveFilterAnchor = 0;

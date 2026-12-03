@@ -127,6 +127,9 @@ void NativeScene::selectCell(Cell cell) {
     const bool changed = cell != m_actor.cell;
     if (m_looping && changed && m_actor.lift.value > 0.0001) {
         auto old = m_actor;
+        if (!m_archiveEnabled && !showsArchiveSpineTitles()) {
+            old.spineItem = m_archiveSlotSpines.value(fileAt(old.cell));
+        }
         old.id = m_nextActor++;
         old.returningFromDetail = archiveLayout() && old.lift.value > 0.70 && !old.musicKey.isEmpty();
         old.returnY = old.rotation.y != 0 ? std::optional<double>(old.position.y) : std::nullopt;
@@ -306,6 +309,13 @@ void NativeScene::musicClear() {
     m_actor.musicKey.clear();
     for (auto &actor : m_returning) {
         actor.musicKey.clear();
+        actor.spineItem = {};
+    }
+}
+void NativeScene::setArchiveSlotSpines(QHash<int, QJsonObject> spines) {
+    if (m_archiveSlotSpines != spines) {
+        m_archiveSlotSpines = std::move(spines);
+        m_changed = true;
     }
 }
 void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track) {

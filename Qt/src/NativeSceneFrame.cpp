@@ -347,9 +347,13 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     QHash<int, Matrix> rackTransforms;
     const bool hasTracks = archiveLayout();
     const bool showTitles = showsArchiveSpineTitles();
+    const bool useSlotSpines = !m_archiveEnabled && !showTitles && m_mode != "boot";
     const double glassLiftScale = hasTracks ? 0.70 : 0.4;
-    const int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
-    const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine, float glow) {
+    int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
+    if (useSlotSpines) {
+        priorityLane = m_actor.cell.lane;
+    }
+    const auto append = [&](Cell cell, const Matrix &matrix, const Actor *actor, bool drawSpine, float glow) {
         // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
         if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
             rackTransforms.insert(cell.lane, matrix);
@@ -357,16 +361,26 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         if (!drawSpine) {
             return;
         }
-        const auto song = hasTracks ? archiveSong(cell) : QJsonObject();
-        const auto title = song["title"].toString();
-        const auto cover = song["cover"];
+        QJsonObject item;
+        if (hasTracks) {
+            item = archiveSong(cell);
+        } else if (useSlotSpines) {
+            item = actor && !actor->spineItem.isEmpty() ? actor->spineItem
+                                                       : m_archiveSlotSpines.value(fileAt(cell));
+        }
+        const auto title = item.value("title").toString();
+        const auto cover = item.value("cover");
         const bool hasContent = !title.isEmpty() || (!showTitles && !cover.toString().isEmpty());
         // 竖屏透明主题仍按封面取色。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
-        if (hasContent && (identity.isEmpty() || song["key"].toString() == identity)) {
-            spines.append(QJsonObject{{"key", song["key"]},
-                                      {"title", showTitles ? title : QString()},
-                                      {"cover", cover},
-                                      {"priority", std::abs(cell.lane - priorityLane) <= 1}});
+        if (hasContent && (!actor || actor->musicKey.isEmpty() || item.value("key").toString() == actor->musicKey)) {
+            QJsonObject spine{{"key", item.value("key")},
+                              {"title", showTitles ? title : QString()},
+                              {"cover", cover},
+                              {"priority", std::abs(cell.lane - priorityLane) <= 1}};
+            if (useSlotSpines && actor == &m_actor) {
+                spine["focused"] = true;
+            }
+            spines.append(spine);
         } else {
             spines.append(QJsonValue::Null);
         }
@@ -382,7 +396,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         const qsizetype i = m_glassCase ? m_glassInstanceOrder.at(slot) : slot;
         const float glow =
             m_glassCase ? float(SceneMotion::smooth(hoverLift(m_drawnCells[i]) / glassLiftScale)) : 0.f;
-        append(m_drawnCells[i], m_drawnMatrices[i], {}, true, glow);
+        append(m_drawnCells[i], m_drawnMatrices[i], nullptr, true, glow);
     }
     const auto appendActor = [&](const Actor &actor) {
         const bool focused = &actor == &m_actor && m_mode == "detail";
@@ -395,7 +409,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
                 // 详情页主体沿用该实例的几何，由 Engine 填入当前歌曲的标题和封面。
                 frame["archiveSpineFocus"] = int(spines.size());
             }
-            append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey, visible, glow);
+            append(actor.cell, Matrix::compose(actor.position, actor.rotation), &actor, visible, glow);
         }
     };
     for (const auto &actor : m_returning) {

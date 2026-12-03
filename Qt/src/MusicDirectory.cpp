@@ -19,6 +19,14 @@ QJsonArray MusicDirectory::orderedSongs() const {
     return sortedSongs;
 }
 
+int MusicDirectory::movementToSlot(int lane, int row) const {
+    const int cell = (index + anchor) % 40;
+    if (lane == cell / 8) {
+        return (row - cell % 8 + 12) % 8 - 4;
+    }
+    return (lane * 8 + row - cell + 60) % 40 - 20;
+}
+
 /** 变更排序或补页时保留选中歌曲及物理槽位，避免索引变化选中另一首歌。 */
 void MusicDirectory::updateSongs(QJsonArray values, QString field) {
     const auto selected = orderedSongs().at(index).toObject()["id"].toString();
@@ -373,9 +381,7 @@ void MusicLibrary::observeDirectory(int physical) {
         return;
     }
     // 拖动跨越槽位边界时继续逻辑索引，并复用分页入口。
-    const auto previousCell = (folder->index + folder->anchor) % 40;
-    const auto movement = lane == previousCell / 8 ? (row - previousCell % 8 + 12) % 8 - 4
-                                                   : (lane * 8 + row - previousCell + 60) % 40 - 20;
+    const int movement = folder->movementToSlot(lane, row);
     if (movement != 0) {
         const auto target = folder->index + movement;
         const auto count = int(folder->songs.size());
