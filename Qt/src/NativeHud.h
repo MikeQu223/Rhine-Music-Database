@@ -432,6 +432,7 @@ class NativeHud : public QObject {
     double lyricsFontScale() const;
     QVector<LyricPronunciation::Row> m_lyricsLayout;
     double m_lyricsScroll = 0;
+    double m_lyricsBrowseMaximum = 0;
     std::optional<double> m_lyricsBrowse;
     int m_lyricsLastIndex = -1;
     int m_lyricsLineUpdates = 0;

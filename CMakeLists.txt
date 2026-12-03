@@ -818,11 +818,14 @@ if(APPLE
         CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/Resources/*"
         "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/client/*"
+        "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/cantonese-data/*"
         "${CMAKE_CURRENT_SOURCE_DIR}/Assets/*"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*")
     list(APPEND RHINE_RESOURCE_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
          "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/worker.cjs"
          "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/lyrics-furigana.cjs"
+         "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/lyrics-cantonese.cjs"
+         "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/cantonese-dictionary.cjs"
          "${CMAKE_CURRENT_SOURCE_DIR}/MusicBridge/package-lock.json")
     set_property(
         TARGET RhineMusicDatabase

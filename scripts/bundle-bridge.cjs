@@ -55,6 +55,9 @@ async function main() {
     }
     if (desktopFurigana) {
         copyFuriganaResources();
+        fs.cpSync(path.join(source, 'cantonese-data'), path.join(bridgeOutput, 'cantonese-data'), {
+            recursive: true,
+        });
     }
     const result = await esbuild.build({
         entryPoints: [path.join(source, 'worker.cjs')],

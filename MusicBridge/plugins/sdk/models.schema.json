@@ -605,10 +605,18 @@
                     "type": "string",
                     "maxLength": 200000
                 },
+                "language": {
+                    "type": "string",
+                    "maxLength": 80
+                },
                 "romanization": {
                     "type": "object",
                     "additionalProperties": true,
                     "properties": {
+                        "scheme": {
+                            "type": "string",
+                            "maxLength": 40
+                        },
                         "line": {
                             "$ref": "#/$defs/lyricRomanizationTimeline"
                         },

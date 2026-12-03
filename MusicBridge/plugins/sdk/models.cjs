@@ -259,9 +259,11 @@ function checkLyrics(value, path) {
     check(TIMINGS.has(value.timing), path + '.timing', 'invalid timing');
     checkLyricTimeline(value, path);
     optionalString(value.plainText, path + '.plainText', { max: 200000 });
+    optionalString(value.language, path + '.language', { max: 80 });
     if (value.romanization !== undefined) {
         const romanizationPath = path + '.romanization';
         checkObject(value.romanization, romanizationPath);
+        optionalString(value.romanization.scheme, romanizationPath + '.scheme', { max: 40 });
         for (const kind of ROMANIZATION_TRACKS) {
             if (value.romanization[kind] !== undefined) {
                 checkLyricTimeline(
@@ -297,6 +299,13 @@ function normalizeLyricsRomanization(value) {
                     throw error;
                 }
             }
+        }
+        if (
+            Object.keys(tracks).length &&
+            typeof romanization.scheme === 'string' &&
+            romanization.scheme.length <= 40
+        ) {
+            tracks.scheme = romanization.scheme;
         }
     }
     return Object.keys(tracks).length ? { ...lyrics, romanization: tracks } : lyrics;

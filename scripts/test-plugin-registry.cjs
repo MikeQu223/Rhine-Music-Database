@@ -457,6 +457,8 @@ test('lyrics plugins can supply line or word romanization for each track', () =>
             lines: [{ startMs: 1000, text: '今日' }],
         };
         assert.equal(assertValid('lyrics', lyrics), lyrics);
+        const cantonese = { ...lyrics, language: 'yue-HK', romanization: { line, scheme: 'jyutping' } };
+        assert.deepEqual(assertValid('lyrics', normalizeLyricsRomanization(cantonese)), cantonese);
         for (const romanization of [{ line }, { word }, { line, word }]) {
             const withRomanization = { ...lyrics, romanization };
             assert.deepEqual(

@@ -1,8 +1,11 @@
 #include "LyricPronunciation.h"
 #include "Glyphs.h"
 #include "Host.h"
+#include "LyricsController.h"
 
+#include <QJsonDocument>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTextBoundaryFinder>
 #include <algorithm>
 #include <cmath>
@@ -76,6 +79,59 @@ struct Cell {
     bool breakAfter;
 };
 
+bool cantoneseLanguage(QString language) {
+    language = language.trimmed().toLower().replace('_', '-');
+    return language == "yue" || language.startsWith("yue-") || language == "zh-yue" ||
+           language.startsWith("zh-yue-") || language == "cantonese" || language == QStringLiteral("粤语") ||
+           language == QStringLiteral("粵語");
+}
+
+// 保留未定时歌词原本的行和字位，不为它编造时间轴。
+QJsonArray plainLyricLines(QString text) {
+    if (text.isEmpty() || text.size() > 250000) {
+        return {};
+    }
+    text.replace("\r\n", "\n").replace(u'\r', u'\n');
+    QJsonArray lines;
+    for (const auto line : QStringView(text).tokenize(u'\n')) {
+        if (lines.size() >= 5000 || line.size() > 2000) {
+            return {};
+        }
+        lines.append(QJsonObject{{"text", line.toString()}});
+    }
+    return lines;
+}
+
+// 裸汉字和普通话数字拼音都不够明确。只对有多个带调音节且有粤语特征的来源开启。
+bool looksLikeJyutping(const QJsonArray &readings, const QJsonArray &lines) {
+    static const QRegularExpression numbered(
+        QStringLiteral(
+            R"((?<![a-z0-9])((?:(?:gw|kw|ng|[bpmfdtnlgkhwzcsj])?[aeiouy]{1,3}(?:ng|[mnptk])?|ng|m))([1-6])(?![a-z0-9]))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression distinctive(
+        QStringLiteral(R"((?:[ptk]$|^ng|^gw|^kw|aa|oe|eo|^[zcsjh]yu))"),
+        QRegularExpression::CaseInsensitiveOption);
+    int syllables = 0;
+    bool evidence = false;
+    for (qsizetype i = 0; i < readings.size(); ++i) {
+        auto matches = numbered.globalMatch(readings.at(i).toString());
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            ++syllables;
+            // 「你 / nei5」与普通话拼音不同；单独一个数字 5 也可能是普通话的轻声。
+            if (match.capturedView().compare(u"nei5", Qt::CaseInsensitive) == 0) {
+                const auto text = lines.at(i).toObject()["text"].toString();
+                evidence |= text.contains(u'你') || text.contains(u'妳');
+            }
+            evidence |=
+                match.capturedView(2) == u"6" || distinctive.matchView(match.capturedView(1)).hasMatch();
+            if (evidence && syllables >= 2) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 }
 
 QVector<RubyRow> layoutRubyRows(const QString &base, const QJsonArray &annotations, double width,
@@ -190,16 +246,16 @@ Display::Mode Display::readMode(const QString &preference) {
     if (preference == "off") {
         return Mode::Off;
     }
-    return preference == "furigana" ? Mode::Furigana : Mode::Romaji;
+    return preference == "furigana" ? Mode::Ruby : Mode::Line;
 }
 
 QString Display::modePreference(Mode mode) {
     switch (mode) {
     case Mode::Off:
         return "off";
-    case Mode::Romaji:
+    case Mode::Line:
         return "romaji";
-    case Mode::Furigana:
+    case Mode::Ruby:
         return "furigana";
     }
     return {};
@@ -242,24 +298,86 @@ Display::Display(Host *host) : m_host(host) {
     if (Available) {
         m_mode = readMode(host->preference(PreferenceKey));
         m_showTranslation = host->preference(TranslationPreferenceKey) != "off";
+        m_spelling = host->preference("cantoneseSpelling") == "jyutping" ? "jyutping" : "yale";
+        m_cantoneseOverrides =
+            QJsonDocument::fromJson(host->preference("cantonese-track-overrides").toUtf8()).object();
+        connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
+            if (key == "cantoneseSpelling") {
+                const auto spelling =
+                    value == "jyutping" ? QStringLiteral("jyutping") : QStringLiteral("yale");
+                if (m_spelling != spelling) {
+                    m_spelling = spelling;
+                    if (cantonese()) {
+                        clearReadings();
+                        emit changed();
+                    }
+                }
+            }
+        });
     }
 }
 
-Display::Mode Display::visibleMode() const {
-    if (m_mode == Mode::Furigana && m_canFurigana) {
-        return Mode::Furigana;
+bool Display::cantoneseOverride() const {
+    return m_cantoneseOverrides.contains(m_trackKey);
+}
+
+bool Display::cantonese() const {
+    return m_hasHan && (m_autoCantonese || cantoneseOverride());
+}
+
+QJsonArray Display::cantonesePlainLines() const {
+    return cantonese() ? m_plainLines : QJsonArray{};
+}
+
+bool Display::canSetCantonese() const {
+    return !m_trackKey.isEmpty() && m_hasHan && (cantoneseOverride() || (!m_autoCantonese && !m_canFurigana));
+}
+
+void Display::clearReadings() {
+    m_ruby = {};
+    m_cantoneseLines = {};
+    m_readingState = ReadingState::Idle;
+    ++m_generation;
+}
+
+void Display::toggleCantoneseOverride() {
+    if (!canSetCantonese()) {
+        return;
     }
-    return m_mode != Mode::Off && !m_romaji.isEmpty() ? Mode::Romaji : Mode::Off;
+    if (cantoneseOverride()) {
+        m_cantoneseOverrides.remove(m_trackKey);
+    } else {
+        m_cantoneseOverrides.insert(m_trackKey, true);
+        if (m_mode == Mode::Off) {
+            m_mode = Mode::Line;
+            m_host->setPreference(PreferenceKey, modePreference(m_mode));
+        }
+    }
+    m_host->setPreference(
+        "cantonese-track-overrides",
+        QString::fromUtf8(QJsonDocument(m_cantoneseOverrides).toJson(QJsonDocument::Compact)));
+    clearReadings();
+    emit changed();
+}
+
+Display::Mode Display::visibleMode() const {
+    if (cantonese()) {
+        return m_mode;
+    }
+    if (m_mode == Mode::Ruby && m_canFurigana) {
+        return Mode::Ruby;
+    }
+    return m_mode != Mode::Off && !m_romaji.isEmpty() ? Mode::Line : Mode::Off;
 }
 
 QJsonArray Display::annotations() const {
     switch (visibleMode()) {
     case Mode::Off:
         return {};
-    case Mode::Romaji:
-        return m_romaji;
-    case Mode::Furigana:
-        return m_furigana;
+    case Mode::Line:
+        return cantonese() && !m_cantoneseLines.isEmpty() ? m_cantoneseLines : m_romaji;
+    case Mode::Ruby:
+        return m_ruby;
     }
     return {};
 }
@@ -267,12 +385,19 @@ QJsonArray Display::annotations() const {
 QJsonArray Display::controls() const {
     QJsonArray result;
     const auto mode = visibleMode();
-    if (m_canFurigana || !m_romaji.isEmpty()) {
-        const bool furigana = mode == Mode::Furigana;
+    if (cantonese() || m_canFurigana || !m_romaji.isEmpty()) {
+        const bool furigana = !cantonese() && mode == Mode::Ruby;
         QString label = furigana ? QStringLiteral("日语假名") : QStringLiteral("歌词注音");
-        if (furigana && m_furiganaState == FuriganaState::Loading) {
+        if (cantonese()) {
+            label = mode == Mode::Ruby ? QStringLiteral("字上粤语注音") : QStringLiteral("粤语注音");
+            if (mode != Mode::Off && m_readingState == ReadingState::Loading) {
+                label = QStringLiteral("正在生成粤语注音");
+            } else if (mode != Mode::Off && m_readingState == ReadingState::Failed) {
+                label = QStringLiteral("暂时无法生成粤语注音");
+            }
+        } else if (furigana && m_readingState == ReadingState::Loading) {
             label = QStringLiteral("正在生成假名");
-        } else if (furigana && m_furiganaState == FuriganaState::Failed) {
+        } else if (furigana && m_readingState == ReadingState::Failed) {
             label = QStringLiteral("暂时无法生成假名");
         }
         result.append(QJsonObject{{"glyph", furigana ? QStringLiteral("あ") : QStringLiteral("音")},
@@ -290,22 +415,22 @@ QJsonArray Display::controls() const {
 }
 
 void Display::cyclePronunciation() {
-    if (m_romaji.isEmpty() && !m_canFurigana) {
+    if (m_romaji.isEmpty() && !m_canFurigana && !cantonese()) {
         return;
     }
     switch (visibleMode()) {
     case Mode::Off:
-        m_mode = m_romaji.isEmpty() ? Mode::Furigana : Mode::Romaji;
+        m_mode = !cantonese() && m_romaji.isEmpty() ? Mode::Ruby : Mode::Line;
         break;
-    case Mode::Romaji:
-        m_mode = m_canFurigana ? Mode::Furigana : Mode::Off;
+    case Mode::Line:
+        m_mode = (m_canFurigana || cantonese()) ? Mode::Ruby : Mode::Off;
         break;
-    case Mode::Furigana:
+    case Mode::Ruby:
         m_mode = Mode::Off;
         break;
     }
-    if (m_furiganaState == FuriganaState::Failed) {
-        m_furiganaState = FuriganaState::Idle;
+    if (m_readingState == ReadingState::Failed) {
+        m_readingState = ReadingState::Idle;
     }
     m_host->setPreference(PreferenceKey, modePreference(m_mode));
     emit changed();
@@ -319,39 +444,51 @@ void Display::toggleTranslation() {
     }
 }
 
-void Display::sync(const QJsonObject &document) {
+void Display::sync(const QJsonObject &document, const QJsonObject &track) {
     if (!Available) {
         return;
     }
-    if (m_document != document) {
+    if (m_document != document || m_track != track) {
         m_document = document;
+        m_track = track;
+        m_trackKey = track["provider"].toString().isEmpty() || track["id"].toString().isEmpty()
+                         ? QString()
+                         : LyricsController::trackKey(track);
         m_romaji = alignRomaji(document);
-        m_furigana = {};
-        m_furiganaState = FuriganaState::Idle;
-        ++m_generation;
+        clearReadings();
 
         bool hasKana = false;
         bool hasHan = false;
         m_hasTranslation = false;
-        for (const auto &value : document["lines"].toArray()) {
+        const auto timed = document["lines"].toArray();
+        m_plainLines = timed.isEmpty() ? plainLyricLines(document["plainText"].toString()) : QJsonArray{};
+        for (const auto &value : (timed.isEmpty() ? m_plainLines : timed)) {
             const auto line = value.toObject();
             m_hasTranslation = m_hasTranslation || !line["translation"].toString().trimmed().isEmpty();
             if (!hasKana || !hasHan) {
                 const auto text = line["text"].toString();
-                for (const auto ch : text) {
-                    hasKana = hasKana || ch.script() == QChar::Script_Hiragana ||
-                              ch.script() == QChar::Script_Katakana;
-                    hasHan = hasHan || ch.script() == QChar::Script_Han;
+                for (const auto ch : text.toUcs4()) {
+                    const auto script = QChar::script(ch);
+                    hasKana = hasKana || script == QChar::Script_Hiragana || script == QChar::Script_Katakana;
+                    hasHan = hasHan || script == QChar::Script_Han;
                 }
             }
         }
-        m_canFurigana = hasKana && hasHan;
+        m_hasHan = hasHan;
+        m_canFurigana = !timed.isEmpty() && hasKana && hasHan;
+        const auto language = document["language"].toString(track["language"].toString());
+        const auto scheme = document["romanization"].toObject()["scheme"].toString().toLower();
+        m_autoCantonese = cantoneseLanguage(language) || scheme == "jyutping" ||
+                          (scheme.isEmpty() && !hasKana && hasHan &&
+                           (language.isEmpty() || language.startsWith("zh", Qt::CaseInsensitive)) &&
+                           looksLikeJyutping(m_romaji, timed));
     }
 
-    if (visibleMode() != Mode::Furigana || m_furiganaState != FuriganaState::Idle) {
+    const auto mode = visibleMode();
+    if (mode == Mode::Off || (mode != Mode::Ruby && !cantonese()) || m_readingState != ReadingState::Idle) {
         return;
     }
-    const auto lines = document["lines"].toArray();
+    const auto lines = m_plainLines.isEmpty() ? document["lines"].toArray() : m_plainLines;
     QJsonArray input;
     for (qsizetype index = 0; index < lines.size(); ++index) {
         QJsonObject row{{"text", lines.at(index).toObject()["text"].toString()}};
@@ -361,19 +498,27 @@ void Display::sync(const QJsonObject &document) {
         }
         input.append(row);
     }
-    m_furiganaState = FuriganaState::Loading;
+    m_readingState = ReadingState::Loading;
+    QJsonObject params{{"lines", input}};
+    const bool isCantonese = cantonese();
+    if (isCantonese) {
+        params["spelling"] = m_spelling;
+        params["sourceScheme"] = document["romanization"].toObject()["scheme"].toString().toLower();
+    }
     m_host->requestJson(
-        "/local/furigana", {{"lines", input}},
-        [owner = QPointer(this), generation = m_generation](QJsonObject reply, QString error) {
+        isCantonese ? "/local/cantonese" : "/local/furigana", params,
+        [owner = QPointer(this), generation = m_generation, isCantonese](QJsonObject reply, QString error) {
             if (!owner || generation != owner->m_generation) {
                 return;
             }
             const auto body = reply["body"].toObject();
-            if (error.isEmpty() && body["code"].toInt() == 200 && body["value"].isArray()) {
-                owner->m_furigana = body["value"].toArray();
-                owner->m_furiganaState = FuriganaState::Complete;
+            if (error.isEmpty() && body["code"].toInt() == 200 && body["value"].isArray() &&
+                (!isCantonese || body["lineReadings"].isArray())) {
+                owner->m_ruby = body["value"].toArray();
+                owner->m_cantoneseLines = body["lineReadings"].toArray();
+                owner->m_readingState = ReadingState::Complete;
             } else {
-                owner->m_furiganaState = FuriganaState::Failed;
+                owner->m_readingState = ReadingState::Failed;
             }
             emit owner->changed();
         });
@@ -388,6 +533,9 @@ Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotat
     Row row;
     row.gap = style.gap * scale;
     auto text = line["text"].toString();
+    if (!line.contains("startMs") && text.trimmed().isEmpty()) {
+        return row;
+    }
     if (text.isEmpty()) {
         text = QStringLiteral("•••");
     }
@@ -402,13 +550,13 @@ Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotat
             row.height += step * scale * fontScale;
         }
     };
-    const auto rubyRows = layoutRubyRows(
-        text, annotation.toArray(), width,
-        {style.baseSize * fontScale, style.baseStep * scale * fontScale, style.rubySize * fontScale,
-         style.rubyStep * scale * fontScale, "bold"},
-        [&glyphs](const QString &value, double size, const QString &weight) {
-            return glyphs.width(value, size, weight);
-        });
+    const auto rubyRows =
+        layoutRubyRows(text, annotation.toArray(), width,
+                       {style.baseSize * fontScale, style.baseStep * scale * fontScale,
+                        style.rubySize * fontScale, style.rubyStep * scale * fontScale, "bold"},
+                       [&glyphs](const QString &value, double size, const QString &weight) {
+                           return glyphs.width(value, size, weight);
+                       });
     if (rubyRows.isEmpty()) {
         append(text, style.baseSize, style.baseStep, Role::Original);
     } else {

@@ -117,28 +117,35 @@ void NativeHud::paintModal(double width, bool glass) {
         }
         hits = {};
         m_modalControls = true;
-        text("歌词偏移", x, y + 18, 17, "demibold");
+        text(m_lyricDisplay.canSetCantonese() ? "歌词选项" : "歌词偏移", x, y + 18, 17, "demibold");
         button("关闭", x + 232, y + 8, 56, 36, "close-modal", 13);
-        QString offsetLabel = "未校准";
-        if (lyrics.offsetMs != 0) {
-            const auto direction = lyrics.offsetMs > 0 ? "已提前 " : "已延后 ";
-            offsetLabel =
-                QString(direction) + QString::number(std::abs(lyrics.offsetMs) / 1000, 'f', 1) + "s";
+        const bool timed = !lyrics.document()["lines"].toArray().isEmpty();
+        if (timed) {
+            QString offsetLabel = "未校准";
+            if (lyrics.offsetMs != 0) {
+                const auto direction = lyrics.offsetMs > 0 ? "已提前 " : "已延后 ";
+                offsetLabel =
+                    QString(direction) + QString::number(std::abs(lyrics.offsetMs) / 1000, 'f', 1) + "s";
+            }
+            text(offsetLabel, x, y + 58, 15);
+            button("歌词提前 0.2s", x, y + 92, 138, 40, "player:lyrics-earlier", 13);
+            button("歌词延后 0.2s", x + 150, y + 92, 138, 40, "player:lyrics-later", 13);
+            auto muted = ink();
+            muted[3] = 0.45;
+            if (lyrics.offsetMs != 0) {
+                button("重置", x, y + 152, 138, 40, "player:lyrics-reset", 13);
+            } else {
+                text("重置", x, y + 161, 13, "regular", 0, muted);
+            }
+            if (lyrics.offsetMs != lyrics.globalOffsetMs()) {
+                button("全局应用", x + 150, y + 152, 138, 40, "player:lyrics-apply-global", 13);
+            } else {
+                text("全局应用", x + 150, y + 161, 13, "regular", 0, muted);
+            }
         }
-        text(offsetLabel, x, y + 58, 15);
-        button("歌词提前 0.2s", x, y + 92, 138, 40, "player:lyrics-earlier", 13);
-        button("歌词延后 0.2s", x + 150, y + 92, 138, 40, "player:lyrics-later", 13);
-        auto muted = ink();
-        muted[3] = 0.45;
-        if (lyrics.offsetMs != 0) {
-            button("重置", x, y + 152, 138, 40, "player:lyrics-reset", 13);
-        } else {
-            text("重置", x, y + 161, 13, "regular", 0, muted);
-        }
-        if (lyrics.offsetMs != lyrics.globalOffsetMs()) {
-            button("全局应用", x + 150, y + 152, 138, 40, "player:lyrics-apply-global", 13);
-        } else {
-            text("全局应用", x + 150, y + 161, 13, "regular", 0, muted);
+        if (m_lyricDisplay.canSetCantonese()) {
+            button(m_lyricDisplay.cantoneseOverride() ? "恢复本曲语言自动识别" : "本曲按粤语注音", x,
+                   y + (timed ? 208 : 56), 288, 40, "player:lyrics-cantonese", 13);
         }
         m_modalControls = false;
         restore();

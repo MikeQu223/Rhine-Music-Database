@@ -146,18 +146,21 @@ bool checkSettingsSchema() {
         {SettingsSchema::SectionId::Playback,
          {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-          "lyrics-font-scale", "lyrics-blur",
+             "lyrics-font-scale", "lyrics-blur",
 #endif
-          "desktop-lyrics",
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+             "cantonese-spelling",
+#endif
+             "desktop-lyrics",
 #ifdef Q_OS_MACOS
-          "menu-bar-lyrics",
+             "menu-bar-lyrics",
 #endif
-          "global-shortcuts-settings", "single-play-mode",
+             "global-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-          "archive-disc-action", "archive-track-key-action", "archive-column-key-action", "archive-wheel-action",
+             "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+             "archive-wheel-action",
 #endif
-          "detail-autoplay",
-          "skip-detail-on-switch"}},
+             "detail-autoplay", "skip-detail-on-switch"}},
         {SettingsSchema::SectionId::Preferences, preferences},
         {SettingsSchema::SectionId::Rendering,
          {"graphics-backend", "gpu-index", "vsync", "render-scale", "aa-mode", "aa-scale", "msaa",
@@ -2483,6 +2486,65 @@ bool checkLyricsBrowsing(Host &host, Glyphs &glyphs, const QJsonObject &content,
         hud.draw(frame, width, 50.2);
     }
     return !hasAction(hud.hits, "player:lyrics-follow") && drawsLyrics("blur-text");
+}
+
+bool checkUntimedCantoneseHud(const QString &root, Glyphs &glyphs, const QJsonObject &content, double width) {
+    if (!LyricPronunciation::Available) {
+        return true;
+    }
+    Host host(root, true);
+    host.fixture = [](QString route, QJsonObject params) -> QJsonObject {
+        if (route != "/local/cantonese") {
+            return {};
+        }
+        QJsonArray readings;
+        for (const auto &row : params["lines"].toArray()) {
+            readings.append(row.toObject()["text"].toString().isEmpty() ? QString{}
+                                                                        : QStringLiteral("néih hóu"));
+        }
+        return {{"body", QJsonObject{{"code", 200}, {"value", QJsonArray{}}, {"lineReadings", readings}}}};
+    };
+    MusicLibrary music(&host, content);
+    music.current = song(1);
+    music.current["provider"] = "local";
+    music.player.current = music.current;
+    music.player.state = QJsonObject{{"seekable", true}};
+    const QString plain =
+        QStringLiteral("第一句\n\n") + QStringLiteral("你好\n").repeated(24) + QStringLiteral("末句");
+    const QJsonObject document{{"language", "yue"}, {"plainText", plain}};
+    music.player.lyrics.applyPlaybackSnapshot({{"document", document}, {"status", "ready"}});
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    NativeHud hud(&host, &glyphs, &music, scene);
+    hud.reduced = true;
+    hud.action("player:lyrics");
+    const QJsonObject frame{{"mode", "detail"}, {"detail", 1}};
+    hud.draw(frame, width, 50);
+    QCoreApplication::processEvents();
+    hud.draw(frame, width, 50.1);
+    const auto visible = [&](const QString &text) {
+        return std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&](const QJsonValue &value) {
+            const auto op = value.toArray();
+            return op.at(0) == "text" && op.at(1) == text;
+        });
+    };
+    const auto hasTimelineHit = [&] {
+        return std::any_of(hud.hits.cbegin(), hud.hits.cend(),
+                           [](const QJsonValue &value) {
+                               return value.toObject()["action"].toString().startsWith("player:lyric-line:");
+                           }) ||
+               hasAction(hud.hits, "player:lyrics-follow");
+    };
+    if (!visible("第一句") || !visible("néih hóu") || visible("•••") || visible("末句") ||
+        !hasAction(hud.hits, "player:lyrics-pronunciation") || hasTimelineHit()) {
+        return false;
+    }
+    const bool compact = width < 1080;
+    hud.wheel(compact ? width / 2 : width * .7,
+              compact ? hud.state()["lyricsContentTop"].toDouble() + 40 : 560., -120, 1, 10000.);
+    hud.draw(frame, width, 51.);
+    return visible("末句") && !visible("第一句") && !hasTimelineHit() &&
+           music.player.lyrics.document() == document;
 }
 
 /** 留白输入不能触发详情返回、关闭弹窗或滚动后方队列。 */
@@ -5098,6 +5160,120 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
 }
 }
 
+bool checkCantonesePronunciation(const QString &root) {
+    if (!LyricPronunciation::Available) {
+        return true;
+    }
+    Host host(root, true);
+    LyricPronunciation::Display display(&host);
+    const QJsonObject track{{"id", "same-id"}, {"provider", "local"}};
+    const QJsonObject otherTrack{{"id", "same-id"}, {"provider", "another-provider"}};
+    const QJsonObject original{{"startMs", 0}, {"text", QStringLiteral("你好")}};
+    QJsonObject document{{"lines", QJsonArray{original}}, {"offsetMs", 0}};
+    int requests = 0;
+    host.fixture = [&](QString route, QJsonObject params) -> QJsonObject {
+        if (route != "/local/cantonese" || params["lines"].toArray().size() != 1 ||
+            params["lines"].toArray().first().toObject()["text"] != original["text"]) {
+            return {};
+        }
+        ++requests;
+        const bool yale = params["spelling"] == "yale";
+        const auto syllable = yale ? QStringLiteral("néih") : QStringLiteral("nei⁵");
+        QJsonArray rows;
+        rows.append(QJsonArray{QJsonObject{{"start", 0}, {"length", 1}, {"reading", syllable}}});
+        return {{"body", QJsonObject{{"code", 200},
+                                     {"value", rows},
+                                     {"lineReadings", QJsonArray{yale ? QStringLiteral("néih hóu")
+                                                                      : QStringLiteral("nei⁵ hou²")}}}}};
+    };
+    display.sync(document, track);
+    if (!display.canSetCantonese() || !display.controls().isEmpty()) {
+        qCritical() << "Untagged Han lyrics were automatically treated as Cantonese";
+        return false;
+    }
+    display.toggleCantoneseOverride();
+    display.sync(document, track);
+    QCoreApplication::processEvents();
+    if (!display.cantoneseOverride() || display.annotations().at(0) != QStringLiteral("néih hóu") ||
+        requests != 1) {
+        qCritical() << "Manual Cantonese selection did not generate a Yale line";
+        return false;
+    }
+    display.cyclePronunciation();
+    display.sync(document, track);
+    if (display.annotations().first().toArray().first().toObject()["reading"] != QStringLiteral("néih") ||
+        requests != 1) {
+        qCritical() << "Cantonese ruby did not reuse the line reading response";
+        return false;
+    }
+    host.preferenceChanged("cantoneseSpelling", "jyutping");
+    display.sync(document, track);
+    QCoreApplication::processEvents();
+    if (requests != 2 ||
+        display.annotations().at(0).toArray().at(0).toObject()["reading"] != QStringLiteral("nei⁵")) {
+        qCritical() << "Cantonese spelling preference did not refresh active ruby";
+        return false;
+    }
+    display.sync(document, otherTrack);
+    if (display.cantoneseOverride() || !display.controls().isEmpty()) {
+        qCritical() << "Manual Cantonese language override escaped its track";
+        return false;
+    }
+    display.sync(document, track);
+    display.toggleCantoneseOverride();
+    if (display.cantoneseOverride() || !display.controls().isEmpty()) {
+        return false;
+    }
+    document["language"] = "yue-Hant-HK";
+    display.sync(document, otherTrack);
+    QCoreApplication::processEvents();
+    if (display.canSetCantonese() || display.annotations().isEmpty()) {
+        return false;
+    }
+    document.remove("language");
+    const auto withSource = [&](const QString &source) {
+        const QJsonObject cue{{"startMs", 0}, {"text", source}};
+        document["romanization"] =
+            QJsonObject{{"line", QJsonObject{{"offsetMs", 0}, {"lines", QJsonArray{cue}}}}};
+        display.sync(document, otherTrack);
+        QCoreApplication::processEvents();
+    };
+    withSource("nei5 hou2");
+    if (display.canSetCantonese() ||
+        display.annotations().at(0).toArray().at(0).toObject()["reading"] != QStringLiteral("nei⁵")) {
+        qCritical() << "Untagged Jyutping for 你好 did not activate Cantonese spelling";
+        return false;
+    }
+    withSource("ni3 hao3 ma5");
+    if (!display.canSetCantonese() || display.annotations().at(0) != QStringLiteral("ni3 hao3 ma5")) {
+        return false;
+    }
+    const QJsonObject plain{{"plainText", QStringLiteral("𠵱\r\nHello")}};
+    const QJsonArray plainLines{QJsonObject{{"text", QStringLiteral("𠵱")}}, QJsonObject{{"text", "Hello"}}};
+    const QJsonArray expectedReadings{QStringLiteral("ji¹"), QString()};
+    host.fixture = [&](QString route, QJsonObject params) -> QJsonObject {
+        if (route != "/local/cantonese" || params["lines"].toArray() != plainLines) {
+            return {};
+        }
+        return {{"body",
+                 QJsonObject{{"code", 200}, {"value", QJsonArray{}}, {"lineReadings", expectedReadings}}}};
+    };
+    display.sync(plain, otherTrack);
+    if (!display.canSetCantonese() || !display.cantonesePlainLines().isEmpty()) {
+        return false;
+    }
+    display.toggleCantoneseOverride();
+    display.sync(plain, otherTrack);
+    QCoreApplication::processEvents();
+    display.cyclePronunciation(); // ruby -> off -> line
+    display.cyclePronunciation();
+    if (display.cantonesePlainLines() != plainLines || display.annotations() != expectedReadings) {
+        qCritical() << "Untimed Cantonese lost line breaks, supplementary Han, or source positions";
+        return false;
+    }
+    return true;
+}
+
 bool checkLyricPronunciation(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     using LyricPronunciation::Role;
     const auto cue = [](int start, const QString &text) {
@@ -5432,7 +5608,11 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("play button styles", checkPlayButtonStyles(glyphs));
     ok &= record("desktop lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 1920));
     ok &= record("compact lyrics browsing", checkLyricsBrowsing(host, glyphs, content, 393. * 1080 / 852));
+    ok &= record("desktop untimed Cantonese lyrics", checkUntimedCantoneseHud(root, glyphs, content, 1920));
+    ok &= record("compact untimed Cantonese lyrics",
+                 checkUntimedCantoneseHud(root, glyphs, content, 393. * 1080 / 852));
     ok &= record("lyric pronunciation alignment and controls", checkLyricPronunciation(root, glyphs, content));
+    ok &= record("Cantonese spelling and track language", checkCantonesePronunciation(root));
     ok &= record("plugin reload", checkPluginReload(root, content));
     ok &= record("siren lyrics source and comments", checkSirenLyricsSourceAndComments(root, glyphs, content));
     ok &= record("mobile playlist actions", checkMobilePlaylistActions(root, glyphs, content));
@@ -5756,6 +5936,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             if (desktopSettings) {
                 categories = {"playback", "lyrics", "interface", "sources", "graphics", "storage"};
                 reachableSettings.append({"expand:lyrics-font-scale", "expand:lyrics-blur", "plugins"});
+                if constexpr (LyricPronunciation::Available) {
+                    reachableSettings.append("expand:cantonese-spelling");
+                }
                 hud.setSettingsSearch(QStringLiteral("界面配色"));
                 hud.draw(archiveFrame, 1920, 50);
                 if (getHit(hud.hits, "settings:found:0").value("label") != "界面配色" ||
