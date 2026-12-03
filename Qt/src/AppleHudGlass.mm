@@ -60,7 +60,7 @@ void createPanel(Panel &panel, NativeView *target) {
         auto *foreground = [[NSView alloc] initWithFrame:NSZeroRect];
         foreground.layer = [CALayer layer];
         foreground.wantsLayer = YES;
-        glass.style = NSGlassEffectViewStyleClear;
+        glass.style = NSGlassEffectViewStyleRegular;
         glass.contentView = foreground;
         [container addSubview:glass];
         [target addSubview:container positioned:NSWindowAbove relativeTo:nil];
@@ -70,7 +70,7 @@ void createPanel(Panel &panel, NativeView *target) {
     }
 #else
     if (@available(iOS 26.0, *)) {
-        UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+        UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
         auto *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
         glass.userInteractionEnabled = NO;
         glass.accessibilityElementsHidden = YES;
