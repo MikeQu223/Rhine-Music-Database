@@ -267,8 +267,8 @@ Item {
     }
     Shortcut {
         sequence: "F10"
-        context: overlay.shortcutContext
-        enabled: overlay.hostShortcutsEnabled
+        context: Qt.WindowShortcut
+        enabled: !overlay.controlledHost
         onActivated: rhine.action("performance:toggle")
     }
     Item {

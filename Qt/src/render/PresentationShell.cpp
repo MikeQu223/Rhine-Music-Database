@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHoverEvent>
+#include <QKeyEvent>
 #include <QList>
 #include <QMatrix4x4>
 #include <QMouseEvent>
@@ -1185,6 +1186,23 @@ bool PresentationShell::eventFilter(QObject *watched, QEvent *event) {
                           << (event->type() == QEvent::KeyPress ? "KeyPress" : "ShortcutOverride")
                           << QKeySequence(key->keyCombination()).toString()
                           << "修饰键=" << int(key->modifiers());
+    }
+
+    // QML shortcuts belong to a hidden window under QQuickRenderControl.
+    // Handle F10 on the native host before forwarding input to the overlay.
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_F10 && key->modifiers() == Qt::NoModifier) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                m_backend->action(QStringLiteral("performance:toggle"));
+                if (m_host) {
+                    m_host->markOverlayDirty();
+                    scheduleNext();
+                }
+            }
+            return true;
+        }
     }
 
     // QQuickRenderControl 没有自己的事件来源：可见窗口收到的输入必须原样转发给
