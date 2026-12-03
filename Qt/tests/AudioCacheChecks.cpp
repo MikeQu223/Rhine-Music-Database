@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -226,6 +227,38 @@ void testStoreLruAndPin() {
            "no ghost SQLite entries remain after multi-key delete");
 }
 
+void testFailedReplacementPreservesOldAudio() {
+    QTemporaryDir temp;
+    const auto root = temp.path();
+    // 让测试通过 JSON 后备索引注入写入失败，无需依赖 SQLite 的文件权限。
+    expect(QDir(root).mkdir("index.sqlite"), "force JSON index for rollback test");
+    auto store = std::make_shared<AudioCacheStore>(root, 2);
+    expect(store->open(), "store opens for rollback test");
+    AudioCacheMeta meta;
+    meta.provider = "siren";
+    meta.trackId = "rollback";
+    meta.quality = "original";
+    const auto staging = store->allocateStagingPath("replace");
+    const auto write = [&](const QByteArray &payload) {
+        QFile file(staging);
+        return file.open(QIODevice::WriteOnly) && file.write(payload) == payload.size();
+    };
+    const auto oldPayload = makeFakeFlacPayload(64);
+    expect(write(oldPayload), "write original audio");
+    const auto old = store->commitStaging(staging, "flac", meta);
+    expect(old.has_value(), "commit original audio");
+    if (!old) {
+        return;
+    }
+    const auto index = root + "/index.json";
+    expect(QFile::rename(index, index + ".saved") && QDir().mkdir(index), "block index replacement");
+    expect(write(makeFakeFlacPayload(128)) && !store->commitStaging(staging, "flac", meta),
+           "failed index write rolls back replacement");
+    QFile previous(old->blobPath);
+    expect(previous.open(QIODevice::ReadOnly) && previous.readAll() == oldPayload &&
+               QFile::exists(staging), "failed replacement preserves both the old audio and the staging file");
+}
+
 void checkCacheBypass(MockRangeServer &server, bool playlist) {
     QTemporaryDir temp;
     auto store = std::make_shared<AudioCacheStore>(temp.path(), 2048);
@@ -375,6 +408,7 @@ void testLocalProxyRangeAndToken() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testStoreLruAndPin();
+    testFailedReplacementPreservesOldAudio();
     testCacheBypass();
     testSessionDeviceSeekAndGapFill();
     testLocalProxyRangeAndToken();

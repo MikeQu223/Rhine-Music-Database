@@ -36,15 +36,6 @@ bool looksLikeRejectedTextPayload(const QByteArray &header) {
            trimmed.startsWith("{\"") || trimmed.startsWith("[{\"");
 }
 
-bool moveFileAtomicOrReplace(const QString &sourcePath, const QString &targetPath) {
-    if (QFile::rename(sourcePath, targetPath)) {
-        return true;
-    }
-    if (QFile::exists(targetPath) && QFile::remove(targetPath) && QFile::rename(sourcePath, targetPath)) {
-        return true;
-    }
-    return false;
-}
 }
 
 QJsonObject AudioCacheEntry::toJson() const {
@@ -628,18 +619,19 @@ std::optional<AudioCacheEntry> AudioCacheStore::commitStaging(const QString &sta
     QString targetPath = blobsDirectory() + QLatin1Char('/') + blobName;
     const auto now = QDateTime::currentMSecsSinceEpoch();
 
-    // 若同名旧文件正被播放器句柄占用（Windows 不能覆盖），换用带时间戳的新文件名并将旧文件延后删除。
+    // 提交新索引前保留同名旧文件，索引失败时仍能读取旧条目。
     std::optional<AudioCacheEntry> previousEntry;
     QString replacedOldPath;
     if (auto existing = m_entries.find(key); existing != m_entries.end()) {
         previousEntry = *existing;
         replacedOldPath = existing->blobPath;
     }
-    if (m_pinnedPaths.value(targetPath, 0) > 0) {
-        blobName = key + QLatin1Char('-') + QString::number(now) + QLatin1Char('.') + safeExt;
+    if (QFile::exists(targetPath) || m_pinnedPaths.value(targetPath, 0) > 0) {
+        blobName = key + QLatin1Char('-') + QUuid::createUuid().toString(QUuid::Id128) +
+                   QLatin1Char('.') + safeExt;
         targetPath = blobsDirectory() + QLatin1Char('/') + blobName;
     }
-    if (!moveFileAtomicOrReplace(stagingPath, targetPath)) {
+    if (!QFile::rename(stagingPath, targetPath)) {
         return std::nullopt;
     }
 
@@ -664,7 +656,7 @@ std::optional<AudioCacheEntry> AudioCacheStore::commitStaging(const QString &sta
             m_entries.remove(key);
         }
         // 索引写入失败时将文件移回暂存路径，确保正在进行的会话播放不会因文件消失而中断。
-        moveFileAtomicOrReplace(targetPath, stagingPath);
+        QFile::rename(targetPath, stagingPath);
         return std::nullopt;
     }
     if (!replacedOldPath.isEmpty() && replacedOldPath != targetPath) {
