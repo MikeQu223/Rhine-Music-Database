@@ -1253,15 +1253,30 @@ bool checkGlassPlayerBar(Host &host, Glyphs &glyphs, const QJsonObject &content)
         pixels.fill(Qt::transparent);
         QPainter painter(&pixels);
         painter.translate(-panel.bounds.topLeft());
-        glyphs.commands(painter, panel.commands, [](QString) {
+        const auto image = [](QString) {
             QImage cover(64, 64, QImage::Format_ARGB32_Premultiplied);
             cover.fill(QColor(24, 180, 210));
             return cover;
-        });
+        };
+        glyphs.commands(painter, panel.commands, image);
+        painter.save();
+        painter.setClipRect(panel.progressBounds);
+        glyphs.commands(painter, panel.progressCommands, image);
+        painter.restore();
         painter.end();
         return pixels;
     };
     const auto thin = raster();
+    const auto staticCommands = panel.commands;
+    const auto progressCommands = panel.progressCommands;
+    music.player.state["position"] = 20000;
+    hud.draw(glass, 1920, 21.01);
+    if (panel.commands != staticCommands || panel.progressCommands == progressCommands ||
+        panel.progressBounds.width() >= panel.bounds.width() / 2.) {
+        return false;
+    }
+    music.player.state["position"] = 15000;
+    hud.draw(glass, 1920, 21.02);
     const auto originalHits = hud.hits;
     if (!hud.setGlassSeekExpanded(true)) {
         return false;
@@ -1282,11 +1297,11 @@ bool checkGlassPlayerBar(Host &host, Glyphs &glyphs, const QJsonObject &content)
         return false;
     }
     for (const auto &label : {QStringLiteral("0:15"), QStringLiteral("−2:45")}) {
-        const auto time = std::find_if(panel.commands.cbegin(), panel.commands.cend(), [&](const auto &value) {
+        const auto time = std::find_if(panel.progressCommands.cbegin(), panel.progressCommands.cend(), [&](const auto &value) {
             const auto command = value.toArray();
             return command.at(0) == "text" && command.at(1) == label;
         });
-        if (time == panel.commands.cend()) {
+        if (time == panel.progressCommands.cend()) {
             return false;
         }
         const auto command = (*time).toArray();

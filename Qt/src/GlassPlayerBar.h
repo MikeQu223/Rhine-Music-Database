@@ -1,5 +1,6 @@
 #pragma once
 
+#include "HudGlassSurface.h"
 #include "PlayerBar.h"
 
 namespace GlassPlayerBar {
@@ -8,5 +9,5 @@ constexpr double RowHeight = 82.;
 constexpr double CornerRadius = 33. * RowHeight / PlayerBar::RowHeight;
 
 PlayerBar::Drawing render(const PlayerBar::State &state, const QRectF &row, bool dark, Glyphs &glyphs,
-                          bool nativeMaterial, double focus);
+                          HudGlassSurface *nativeSurface, double focus);
 }

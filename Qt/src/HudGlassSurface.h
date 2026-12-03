@@ -7,4 +7,6 @@ struct HudGlassSurface {
     QRectF bounds;
     double cornerRadius = 0;
     QJsonArray commands;
+    QRectF progressBounds;
+    QJsonArray progressCommands;
 };

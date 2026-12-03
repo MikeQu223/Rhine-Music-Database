@@ -43,6 +43,9 @@ struct Panel {
     NativeView *container = nil;
     NativeView *glass = nil;
     CALayer *foreground = nil;
+    CALayer *progress = nil;
+    QRectF progressBounds;
+    QJsonArray progressCommands;
     QJsonArray commands;
     QList<qint64> images;
     QList<QRectF> inputRegions;
@@ -194,6 +197,23 @@ void layoutInputMask(Panel &panel, const QSizeF &size, double scale, const QList
 #endif
 }
 
+void paintContent(CALayer *layer, const QRectF &bounds, const QJsonArray &commands, double pixelScale,
+                  double dpr, Glyphs &glyphs, Host &host) {
+    const QSize size(qCeil(bounds.width() * pixelScale), qCeil(bounds.height() * pixelScale));
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.scale(pixelScale, pixelScale);
+    painter.translate(-bounds.topLeft());
+    glyphs.commands(painter, commands, [&host](QString key) { return host.image(key); }, true);
+    painter.end();
+    if (CGImageRef pixels = image.toCGImage()) {
+        layer.contentsScale = dpr;
+        layer.contents = (__bridge id)pixels;
+        CGImageRelease(pixels);
+    }
+}
+
 void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, NativeView *target, double scale,
                  double dpr, Glyphs &glyphs, Host &host, const QList<QRectF> &inputRegions = {}) {
     if (!target || surface.bounds.isEmpty() || surface.commands.isEmpty()) {
@@ -229,21 +249,25 @@ void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, Native
     }
     if (geometryChanged || appearanceChanged || pixelScale != panel.pixelScale ||
         surface.commands != panel.commands || images != panel.images) {
-        const QSize size(qCeil(surface.bounds.width() * pixelScale),
-                         qCeil(surface.bounds.height() * pixelScale));
-        QImage image(size, QImage::Format_ARGB32_Premultiplied);
-        image.fill(Qt::transparent);
-        QPainter painter(&image);
-        painter.scale(pixelScale, pixelScale);
-        painter.translate(-surface.bounds.topLeft());
-        glyphs.commands(painter, surface.commands, [&host](QString key) { return host.image(key); }, true);
-        painter.end();
-        if (CGImageRef pixels = image.toCGImage()) {
-            panel.foreground.contentsScale = dpr;
-            panel.foreground.contents = (__bridge id)pixels;
-            CGImageRelease(pixels);
-        }
+        paintContent(panel.foreground, surface.bounds, surface.commands, pixelScale, dpr, glyphs, host);
     }
+    if (surface.progressBounds.isEmpty()) {
+        [panel.progress removeFromSuperlayer];
+        panel.progress = nil;
+    } else if (!panel.progress || geometryChanged || pixelScale != panel.pixelScale ||
+               surface.progressBounds != panel.progressBounds || surface.progressCommands != panel.progressCommands) {
+        if (!panel.progress) {
+            panel.progress = [CALayer layer];
+            [panel.foreground addSublayer:panel.progress];
+        }
+        // 进度子层与主前景等高，macOS 和 iOS 使用同一个原点。
+        const auto &area = surface.progressBounds;
+        panel.progress.frame = CGRectMake((area.left() - surface.bounds.left()) * scale, 0.,
+                                          area.width() * scale, area.height() * scale);
+        paintContent(panel.progress, area, surface.progressCommands, pixelScale, dpr, glyphs, host);
+    }
+    panel.progressBounds = surface.progressBounds;
+    panel.progressCommands = surface.progressCommands;
     panel.bounds = bounds;
     panel.radius = radius;
     panel.dark = dark;

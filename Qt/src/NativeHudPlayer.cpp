@@ -66,13 +66,12 @@ void NativeHud::playerBar(double x, double y, double width) {
     }
     m_glassSeekMotion.sample(lastTime);
     const auto drawing = m_glassPlayerActive
-                             ? GlassPlayerBar::render(state, bounds, dark, *m_glyphs, m_useGlass,
+                             ? GlassPlayerBar::render(state, bounds, dark, *m_glyphs,
+                                                      m_useGlass ? &glassPlayerSurface : nullptr,
                                                       m_glassSeekMotion.opacity)
                              : PlayerBar::render(state, bounds, dark, *m_glyphs);
     m_playerAlbumMarqueeActive = drawing.albumScrolling;
-    if (m_useGlass) {
-        glassPlayerSurface = {bounds, GlassPlayerBar::CornerRadius, drawing.commands};
-    } else {
+    if (!m_useGlass) {
         for (const auto &command : drawing.commands) {
             commands.append(command);
         }

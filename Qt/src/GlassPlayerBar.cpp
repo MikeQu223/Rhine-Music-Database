@@ -25,13 +25,13 @@ QString roundedRect(const QRectF &rect, double radius) {
 
 /** 玻璃播放栏共用已定位的控件，进度条的外观和命中区独立于经典播放栏。 */
 PlayerBar::Drawing GlassPlayerBar::render(const PlayerBar::State &state, const QRectF &row, bool dark,
-                                          Glyphs &glyphs, bool nativeMaterial, double focus) {
+                                          Glyphs &glyphs, HudGlassSurface *nativeSurface, double focus) {
     const auto muted = dark ? QJsonArray{.83, .86, .80, 1} : QJsonArray{.23, .26, .24, 1};
     const auto line = dark ? QJsonArray{.60, .63, .57, 1} : QJsonArray{.31, .35, .31, 1};
-    auto drawing = nativeMaterial
+    auto drawing = nativeSurface
                        ? PlayerBar::renderControls(state, row, dark, glyphs, CornerRadius, muted, line)
                        : PlayerBar::renderControls(state, row, dark, glyphs, CornerRadius);
-    if (!nativeMaterial) {
+    if (!nativeSurface) {
         const auto paper = dark ? QJsonArray{.133, .161, .137, 1} : QJsonArray{.933, .937, .894, 1};
         drawing.commands.prepend(QJsonArray{"fill-path", roundedRect(row, CornerRadius), paper});
     }
@@ -48,7 +48,8 @@ PlayerBar::Drawing GlassPlayerBar::render(const PlayerBar::State &state, const Q
     const auto path = roundedRect(track, thickness / 2.);
     const auto rail = dark ? QJsonArray{.42, .45, .38, 1} : QJsonArray{.62, .64, .55, 1};
     const QJsonArray played{1., 1., 1., 1.};
-    auto &commands = drawing.commands;
+    QJsonArray progress;
+    auto &commands = nativeSurface ? progress : drawing.commands;
     commands.append(QJsonArray{"fill-path", path, rail});
     const double fraction =
         state.durationMs > 0 ? std::clamp(state.positionMs / state.durationMs, 0., 1.) : 0.;
@@ -90,6 +91,14 @@ PlayerBar::Drawing GlassPlayerBar::render(const PlayerBar::State &state, const Q
         ink[3] = expansion;
         commands.append(QJsonArray{"text", elapsed, left, top, size, weight, 0, ink});
         commands.append(QJsonArray{"text", remaining, right, top, size, weight, 0, ink});
+    }
+    if (nativeSurface) {
+        // 进度条和时间文字单独栅格化，音量、封面和播放控件仍使用原前景层。
+        nativeSurface->bounds = row;
+        nativeSurface->cornerRadius = CornerRadius;
+        nativeSurface->commands = drawing.commands;
+        nativeSurface->progressBounds = QRectF(track.left() - 2., row.top(), track.width() + 4., row.height());
+        nativeSurface->progressCommands = std::move(progress);
     }
     return drawing;
 }
