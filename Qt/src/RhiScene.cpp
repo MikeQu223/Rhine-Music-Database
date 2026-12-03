@@ -1714,6 +1714,12 @@ class Renderer {
             vkWindow.dynamicBufferBytes += quint64(sizeof(Surface));
         }
     }
+    QRhiShaderResourceBinding labelBinding(QRhiTexture *label) const {
+        // 唱片脊图集只上传第 0 层，OpenGL 的 mipmap 过滤要求纹理拥有完整的 mip 链。
+        const auto sampler = label->flags().testFlag(QRhiTexture::MipMapped) ? mipSampler : linear;
+        return QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage, label,
+                                                         sampler);
+    }
     /// 按纹理组合复用 SRB：动态偏移让同一个 SRB 服务任意槽位。
     QRhiShaderResourceBindings *materialBindingsFor(QRhiTexture *label, QRhiTexture *cover) {
         auto &byCover = materialBindings[label];
@@ -1735,8 +1741,7 @@ class Renderer {
                                                        surfaceAtlas, mipSampler),
              QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage,
                                                        lightAtlas, volume),
-             QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage, label,
-                                                       mipSampler),
+             labelBinding(label),
              QRhiShaderResourceBinding::sampledTexture(5, QRhiShaderResourceBinding::FragmentStage, cover,
                                                        mipSampler),
              QRhiShaderResourceBinding::sampledTexture(6, QRhiShaderResourceBinding::FragmentStage,
@@ -2942,8 +2947,7 @@ class Renderer {
                     2, QRhiShaderResourceBinding::FragmentStage, surfaceAtlas, mipSampler));
                 values.push_back(QRhiShaderResourceBinding::sampledTexture(
                     3, QRhiShaderResourceBinding::FragmentStage, lightAtlas, volume));
-                values.push_back(QRhiShaderResourceBinding::sampledTexture(
-                    4, QRhiShaderResourceBinding::FragmentStage, white, linear));
+                values.push_back(labelBinding(white));
                 values.push_back(QRhiShaderResourceBinding::sampledTexture(
                     5, QRhiShaderResourceBinding::FragmentStage, white, linear));
                 values.push_back(QRhiShaderResourceBinding::sampledTexture(
@@ -3396,8 +3400,7 @@ class Renderer {
                                                                    surfaceAtlas, mipSampler),
                          QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage,
                                                                    lightAtlas, volume),
-                         QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage,
-                                                                   label, mipSampler),
+                         labelBinding(label),
                          QRhiShaderResourceBinding::sampledTexture(5, QRhiShaderResourceBinding::FragmentStage,
                                                                    cover, mipSampler),
                          QRhiShaderResourceBinding::sampledTexture(6, QRhiShaderResourceBinding::FragmentStage,
