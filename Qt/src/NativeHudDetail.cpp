@@ -128,7 +128,7 @@ void NativeHud::detail(double width, double opacity) {
     if (!m_responsive.compact()) {
         save();
         alpha(opacity);
-        if (!lyricsMode && (!m_useGlass || bounds.isEmpty())) {
+        if (!lyricsMode && !glass) {
             fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
                  dark ? QJsonArray{0.08, 0.095, 0.09, 0.96} : QJsonArray{0.973, 0.969, 0.933, 0.96});
         }
@@ -810,8 +810,8 @@ void NativeHud::container(double width, double opacity) {
     if (!card.returnToPlayback.action.isEmpty()) {
         button(card.returnToPlayback.label, layout.x, 211, 252, 54, card.returnToPlayback.action, 16);
     }
-    card.drawBackground = !m_useGlass || card.bounds.isEmpty();
-    const bool glass = !card.drawBackground && modal.isEmpty();
+    const bool glass = m_useGlass && !card.bounds.isEmpty() && modal.isEmpty();
+    card.drawBackground = !glass;
     QJsonArray underlay;
     if (glass) {
         restore();

@@ -1384,6 +1384,17 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
         return false;
     }
     hud.lyricsMode = false;
+    music.current = MusicData::item("playlist", "glass-background", "玻璃歌单");
+    hud.openModal("detail-sort");
+    hud.draw(detail, 1920, 16.4);
+    const auto detailBounds = hud.detailBounds(1920);
+    if (!std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&](const auto &value) {
+            const auto cmd = value.toArray();
+            return cmd.at(0) == "fill" && cmd.at(2) == detailBounds.x() && cmd.at(3) == detailBounds.y() &&
+                   cmd.at(4) == detailBounds.width() && cmd.at(5) == detailBounds.height();
+        })) {
+        return false;
+    }
     hud.reduced = true;
     hud.openModal("search");
     hud.draw(archive, 1920, 17.);
