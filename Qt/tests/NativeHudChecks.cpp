@@ -4375,29 +4375,40 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     scene.theme = [](bool) {};
     NativeHud hud(&host, &glyphs, &music, scene);
     const QJsonObject archive{{"mode", "archive"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
+    const QJsonObject lyricsFrame{{"mode", "detail"}, {"selected", 0}, {"detail", 1}, {"viewer", false}};
     music.keyword = "第二次检索";
     music.lists[0] = result;
+    hud.action("player:lyrics");
     hud.openModal("search");
-    hud.draw(archive, 1920, 52.0);
+    hud.draw(lyricsFrame, 1920, 52.0);
+    hud.action("music:result:0:-1");
+    if (!hud.lyricsMode || !music.followPlaybackForLyrics || hud.closing) {
+        qCritical() << "An unavailable search result exited the lyrics page";
+        return false;
+    }
     if (!hasAction(hud.hits, "music:search-play:0:0")) {
         qCritical() << "Desktop search row has no direct playback action";
         return false;
     }
     hud.action("music:search-play:0:0");
-    if (music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
+    if (hud.lyricsMode || music.followPlaybackForLyrics || !hud.closing ||
+        music.archiveColumns().size() != 4 || music.archiveColumnPosition() != 5 ||
         music.current["id"] != "3" || playRequests != 2) {
-        qCritical() << "Direct search playback did not replace the active search snapshot";
+        qCritical() << "Direct search playback did not exit lyrics and replace the search snapshot";
         return false;
     }
     hud.modal.clear();
     hud.closing = false;
+    hud.action("player:lyrics");
     hud.openModal("search");
-    hud.draw(archive, 1920, 53.0);
+    hud.draw(lyricsFrame, 1920, 53.0);
     hud.action("music:result:0:2");
-    if (!music.desktopArchiveViewing() || music.archiveColumnPosition() != 5 ||
+    music.player.changed();
+    if (hud.lyricsMode || music.followPlaybackForLyrics || !hud.closing ||
+        !music.desktopArchiveViewing() || music.archiveColumnPosition() != 5 ||
         music.libraryItems() != result || music.archiveTrackIndex() != 2 || music.current["id"] != "2" ||
         music.directory->item["title"] != QStringLiteral("检索 · 第二次检索") || playRequests != 2) {
-        qCritical() << "Selecting a search result did not focus the matching temporary playlist and track";
+        qCritical() << "Selecting a search result did not exit lyrics and keep the selected archive track";
         return false;
     }
     hud.modal.clear();

@@ -179,26 +179,38 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
             music.selectResult(raw, music.selectedLane, false);
         }
     } else if (name == "result" || name == "search-play") {
-        const auto lane = parts.value(2).toInt();
-        const auto index = parts.value(3).toInt();
-        if (music.desktopArchiveEnabled() && lane == 0 && index >= 0 && index < music.lists[0].size()) {
-            const auto selected = music.lists[0].at(index).toObject();
-            if (selected["kind"] == "song") {
-                QJsonArray songs;
-                for (const auto &row : rows(0)) {
-                    if (row.value["kind"] == "song") {
-                        songs.append(row.value);
-                    }
-                }
-                const auto title = music.keyword.isEmpty() ? QStringLiteral("检索")
-                                                           : QStringLiteral("检索 · %1").arg(music.keyword);
-                if (music.openArchiveSnapshot(title, songs, selected, name == "search-play")) {
-                    closeModal();
-                }
-                return;
-            }
+        bool validLane = false;
+        bool validIndex = false;
+        const auto lane = parts.value(2).toInt(&validLane);
+        const auto index = parts.value(3).toInt(&validIndex);
+        if (!validLane || !validIndex || lane < 0 || lane >= int(music.lists.size()) ||
+            index < 0 || index >= music.lists[lane].size()) {
+            return;
         }
-        if (name == "search-play") {
+        const auto selected = music.lists[lane].at(index).toObject();
+        const bool archiveSong = music.desktopArchiveEnabled() && lane == 0 && selected["kind"] == "song";
+        if (name == "search-play" && !archiveSong) {
+            return;
+        }
+        if (modal == "search" && lane == 0 && lyricsMode) {
+            // Stop following the playing song before notifications can replace the search selection.
+            lyricsMode = false;
+            music.followPlaybackForLyrics = false;
+            suspendLyricsControls();
+            m_lyricsBrowse.reset();
+        }
+        if (archiveSong) {
+            QJsonArray songs;
+            for (const auto &row : rows(0)) {
+                if (row.value["kind"] == "song") {
+                    songs.append(row.value);
+                }
+            }
+            const auto title = music.keyword.isEmpty() ? QStringLiteral("检索")
+                                                       : QStringLiteral("检索 · %1").arg(music.keyword);
+            if (music.openArchiveSnapshot(title, songs, selected, name == "search-play")) {
+                closeModal();
+            }
             return;
         }
         music.selectResult(index, lane);
