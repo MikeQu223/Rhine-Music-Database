@@ -1104,7 +1104,14 @@ void NativeHud::brand() {
     } else {
         roll("music-brand", name, 59, top, 44, available, "bold");
     }
-    aligned("RHINE LAB / MUSIC DATABASE", 59, 173, 14, "demibold", 1);
+    constexpr double subtitleTop = 173;
+    aligned("RHINE LAB / MUSIC DATABASE", 59, subtitleTop, 14, "demibold", 1);
+    if (frame["mode"] == "archive" && modal.isEmpty() && !lyricsMode && !commentsMode &&
+        m_music->desktopArchiveEnabled() && m_music->directory && measured > 0) {
+        const bool album = m_music->directory->item["kind"] == "album";
+        hit(59, top, std::min(available, measured), subtitleTop - top, "music:directory-info",
+            album ? "查看专辑详情" : "查看歌单详情");
+    }
     if (reduced && modal.isEmpty() && measured > available && m_archiveHover &&
         QRectF(59, top, available, 55).contains(*m_archiveHover)) {
         const auto fullWidth = std::min(width - 118., m_glyphs->width(name, 16, "bold") + 24.);
@@ -1245,9 +1252,23 @@ void NativeHud::archive(double width) {
     if (hasItem) {
         const auto x = navigationLeft(width);
         archiveChrome(108, 10, [&] {
-            const bool showTrackList = trackListMode && item["kind"] == "song";
+            const bool song = item["kind"] == "song";
+            const bool showTrackList = trackListMode && song;
+            const bool hasCollection = desktop && song && music.directory;
+            const bool album = hasCollection && music.directory->item["kind"] == "album";
             if (!showTrackList) {
-                roll("music-source", "MUSIC DATABASE / " + music.libraryName(), x, 471, 12, width - x - 59);
+                const auto source = "MUSIC DATABASE / " + music.libraryName();
+                const auto sourceWidth = width - x - 59;
+                if (hasCollection) {
+                    constexpr double size = 12;
+                    const auto arrow = QStringLiteral("  ↗");
+                    const auto caption = fit(source, size, sourceWidth - m_glyphs->width(arrow, size)) + arrow;
+                    rollingText("music-source", caption, x - m_glyphs->inset(caption, size), 471, size);
+                    hit(x - 10, 453, m_glyphs->width(caption, size) + 20, 54, "music:directory-info",
+                        album ? "查看专辑详情" : "查看歌单详情");
+                } else {
+                    roll("music-source", source, x, 471, 12, sourceWidth);
+                }
             }
             if (showTrackList) {
                 archiveTrackList(x, width);
@@ -1270,13 +1291,9 @@ void NativeHud::archive(double width) {
                     label = "浏览歌手作品 →";
                 }
                 control(label, x, 703, 190, "open", true);
-                if (desktop && kind == "song" && music.directory) {
-                    const bool playing = music.archiveSelectionIsPlaybackSource();
-                    const bool album = music.directory->item["kind"] == "album";
-                    const QString collection = album ? QStringLiteral("专辑") : QStringLiteral("歌单");
-                    const auto caption = playing ? "查看" + collection + "详情" : "播放该" + collection;
-                    pluginButton(caption, x + 212, 703, 210, 54,
-                                 playing ? "music:directory-info" : "music:play-loaded", 20, true);
+                if (hasCollection && !music.archiveSelectionIsPlaybackSource()) {
+                    pluginButton(album ? "播放该专辑" : "播放该歌单", x + 212, 703, 210, 54,
+                                 "music:play-loaded", 20, true);
                 }
             }
         });

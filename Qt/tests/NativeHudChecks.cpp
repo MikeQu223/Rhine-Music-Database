@@ -2344,6 +2344,7 @@ bool checkArchiveOutline(Host &host, Glyphs &glyphs, const QJsonObject &content)
 bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonObject &content) {
     constexpr auto playAll = "music:play-loaded";
     constexpr auto returnToPlaying = "archive:return-playing";
+    constexpr auto directoryInfo = "music:directory-info";
     MusicLibrary music(&host, content);
     music.setDesktopArchiveEnabled(true);
     auto playing = song(51);
@@ -2360,7 +2361,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     hud.reduced = true;
     const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
     hud.draw(frame, 1920, 10.);
-    if (getHit(hud.hits, "music:directory-info")["label"] != "查看歌单详情" ||
+    if (getHit(hud.hits, directoryInfo)["label"] != "查看歌单详情" ||
         hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
         !hasAction(hud.hits, "player:open")) {
         qCritical() << "Unexpected archive actions or missing queue button in the player bar";
@@ -2382,13 +2383,22 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
         const auto play = width >= 1080. ? playAll : "mobile:play-archive";
         if (width >= 1080.) {
             const auto button = getHit(hud.hits, play);
+            const auto header = getHit(hud.hits, directoryInfo);
+            const auto title = getHit(hud.hits, "open");
+            const auto breadcrumb = std::any_of(hud.hits.cbegin(), hud.hits.cend(), [&](const auto &value) {
+                const auto hit = value.toObject();
+                return hit["action"] == directoryInfo && hit["label"] == header["label"] &&
+                       hit["x"].toDouble() == title["x"].toDouble() - 10 &&
+                       hit["y"].toDouble() + hit["height"].toDouble() <= title["y"].toDouble();
+            });
             const auto rightOfDetail = std::any_of(hud.hits.cbegin(), hud.hits.cend(), [&](const auto &value) {
                 const auto other = value.toObject();
                 return other["action"] == "open" && other["y"] == button["y"] &&
                        other["x"].toDouble() + other["width"].toDouble() < button["x"].toDouble();
             });
-            if (!rightOfDetail || button["label"] != "播放该歌单" || hasAction(hud.hits, "music:directory-info")) {
-                qCritical() << "Collection play action should sit beside song details";
+            if (header["x"] != 59 || header["label"] != "查看歌单详情" || !breadcrumb ||
+                !rightOfDetail || button["label"] != "播放该歌单") {
+                qCritical() << "Archive lost the collection title link, breadcrumb or Play All";
                 return false;
             }
         }
@@ -2482,11 +2492,20 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
         return false;
     }
     hud.draw(frame, 1920, 14.8);
+    const auto browsingInfo = getHit(hud.hits, directoryInfo);
+    hud.action(browsingInfo["action"].toString());
+    if (!music.directoryInfo || music.current["title"] != "Other collection" ||
+        music.player.current["id"] != playing["id"] || playbackStarts != 0 || mode != "detail") {
+        qCritical() << "Opening a browsed playlist changed playback or failed to show its details";
+        return false;
+    }
+    music.returnToDirectory();
+    hud.draw(frame, 1920, 14.9);
     hud.action(getHit(hud.hits, playAll)["action"].toString());
     hud.draw(frame, 1920, 15.);
-    const auto info = getHit(hud.hits, "music:directory-info");
+    const auto info = getHit(hud.hits, directoryInfo);
     if (!music.archiveSelectionIsPlaybackSource() || music.player.current["id"] != browsing["id"] ||
-        info["label"] != "查看歌单详情" || hasAction(hud.hits, returnToPlaying)) {
+        info != browsingInfo || hasAction(hud.hits, returnToPlaying)) {
         return false;
     }
     hud.action(info["action"].toString());
@@ -4287,9 +4306,24 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         albumColumn.position != music.archiveColumnPosition() || music.frame["mode"] != "archive" ||
         !waitFor([&] { return !music.directoryLoading && music.libraryItems() == tracks; }) ||
         music.directory->item["id"] != "42" || music.player.queue.items() != queue ||
-        playRequests != beforeAlbum + 1 || music.archiveColumns().at(discoveryPosition).songs != discovery.songs ||
-        !music.archiveBack() || music.archiveColumnPosition() != originColumn || music.current["id"] != "3") {
+        playRequests != beforeAlbum + 1 || music.archiveColumns().at(discoveryPosition).songs != discovery.songs) {
         qCritical() << "Opening a song album did not use a separate archive column with a return path";
+        return false;
+    }
+    hud.draw(archive, 1920, 59.1);
+    const auto albumInfo = getHit(hud.hits, "music:directory-info");
+    if (albumInfo["x"] != 59 || albumInfo["label"] != "查看专辑详情" ||
+        getHit(hud.hits, "music:play-loaded")["label"] != "播放该专辑") {
+        return false;
+    }
+    hud.action(albumInfo["action"].toString());
+    if (!music.directoryInfo || music.current["kind"] != "album" || music.current["id"] != "42" ||
+        playRequests != beforeAlbum + 1 || music.player.queue.items() != queue) {
+        qCritical() << "The archive album link should open its details without starting playback";
+        return false;
+    }
+    music.returnToDirectory();
+    if (!music.archiveBack() || music.archiveColumnPosition() != originColumn || music.current["id"] != "3") {
         return false;
     }
     return true;

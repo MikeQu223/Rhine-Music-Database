@@ -282,6 +282,7 @@ Item {
                 id: hitItem
                 required property var modelData
                 readonly property bool backdrop: modelData.action === "archive:overview:panel" || modelData.action === "settings:dismiss-options"
+                readonly property bool collectionDetails: modelData.action === "music:directory-info"
                 readonly property bool radioOption: modelData.radio === true
                 property rect area: overlay.hitArea(modelData)
                 x: area.x
@@ -340,6 +341,18 @@ Item {
                     hoverEnabled: true
                     cursorShape: backdrop ? Qt.ArrowCursor : Qt.PointingHandCursor
                     onEntered: rhine.pointer("pointerleave", 0, 0)
+                    onPositionChanged: function (mouse) {
+                        // 集合标题可点击时，继续将悬停坐标交给 HUD 显示截断的全名。
+                        if (hitItem.collectionDetails) {
+                            const p = mapToItem(controls, mouse.x, mouse.y);
+                            rhine.pointer("pointermove", p.x, p.y);
+                        }
+                    }
+                    onExited: {
+                        if (hitItem.collectionDetails) {
+                            rhine.pointer("pointerleave", 0, 0);
+                        }
+                    }
                     onPressed: {
                         inputLayer.forceActiveFocus();
                         if (!overlay.ios) {
