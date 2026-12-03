@@ -1321,7 +1321,7 @@ void Engine::key(QString value, bool command) {
             } else if (value == "ArrowUp" || value == "ArrowDown" || value == "ArrowLeft" ||
                        value == "ArrowRight") {
                 releaseArchiveGesture();
-                const int direction = value == "ArrowUp" || value == "ArrowLeft" ? -1 : 1;
+                const int direction = value == "ArrowUp" || value == "ArrowRight" ? -1 : 1;
                 previewArchiveOverview(m_archiveOverview->selected + direction);
             }
         }
@@ -1350,7 +1350,8 @@ void Engine::key(QString value, bool command) {
             if (columns.size() > 1 && found != columns.cend()) {
                 const int count = int(columns.size());
                 const int pitch = columns.back().position - columns.front().position + 1;
-                const int target = int(found - columns.cbegin()) + (value == "ArrowLeft" ? -1 : 1);
+                // 3D 架位沿 -X 向左递增，左键切向左侧一排（编号递增），右键切向右侧一排（编号递减）。
+                const int target = int(found - columns.cbegin()) + (value == "ArrowLeft" ? 1 : -1);
                 const int wrapped = (target + count) % count;
                 const int offset = -(columns.at(wrapped).position - current + (target - wrapped) / count * pitch);
                 scene.setArchiveCommitOffset(offset, 0);

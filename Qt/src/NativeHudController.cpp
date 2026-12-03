@@ -2131,7 +2131,7 @@ void NativeHud::key(QString value, bool command) {
             commentsMode = false;
             playlistSearchActive = false;
             detailQuery.clear();
-            m_music->archiveMoveColumn(value == "ArrowLeft" ? -1 : 1, detail, m_columnKeyPlays);
+            m_music->archiveMoveColumn(value == "ArrowLeft" ? 1 : -1, detail, m_columnKeyPlays);
             return;
         }
     }

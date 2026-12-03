@@ -4418,10 +4418,16 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
 
     music.frame = detail;
     hud.draw(detail, 1920, 56.2);
-    hud.key("ArrowRight", false);
+    hud.key("ArrowLeft", false);
     if (hud.lyricsMode || music.frame["mode"] != "archive" ||
         music.archiveColumnPosition() != detailColumn + 1 || playRequests != detailPlayRequests + 2) {
-        qCritical() << "Right from lyrics did not return to the next collection without changing playback";
+        qCritical() << "Left from lyrics did not return to the left collection without changing playback";
+        return false;
+    }
+    hud.draw(archive, 1920, 56.3);
+    hud.key("ArrowRight", false);
+    if (music.archiveColumnPosition() != detailColumn || playRequests != detailPlayRequests + 2) {
+        qCritical() << "Right in archive did not move back to the right collection without changing playback";
         return false;
     }
     music.frame = detail;
@@ -4443,7 +4449,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.draw(archive, 1920, 57.);
     host.preferenceChanged("archive-column-key-action", "play");
     const int beforeAlbum = playRequests;
-    hud.key("ArrowRight", false);
+    hud.key("ArrowLeft", false);
     if (!waitFor([&] { return playRequests == beforeAlbum + 1; }) ||
         music.archiveColumnPosition() != 5 || !music.archiveSelectionIsPlaybackSource() ||
         music.archiveTrackIndex() != 0 || music.player.current["id"] != "1") {
