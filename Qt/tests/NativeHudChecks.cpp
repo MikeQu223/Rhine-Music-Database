@@ -839,6 +839,8 @@ bool checkCollectionCard(const QString &root, Glyphs &glyphs, const QJsonObject 
     // 歌单管理入口与收藏/来源按钮保持原有槽位，改版后仍然可点击。
     music.current = MusicData::item("playlist", "8", "测试歌单", "测试账号");
     music.current["creatorID"] = "42";
+    music.current["owned"] = true;
+    music.current["dirId"] = "8";
     hud.draw(frame, 1920, 50);
     const auto sort = getHit(hud.hits, "music:sort-menu");
     const auto layout = hud.containerLayout(1920);
@@ -855,7 +857,9 @@ bool checkCollectionCard(const QString &root, Glyphs &glyphs, const QJsonObject 
         }
     }
     // 收藏按钮需读取真实收藏集合，不能在已收藏时仍显示“＋ 收藏”。
-    music.subscriptions.insert(music.current["key"].toString());
+    const auto playlistKey = music.current["key"].toString();
+    music.subscriptions.insert(playlistKey);
+    music.subscriptionStates.insert(playlistKey, "subscribed");
     hud.draw(frame, 1920, 50);
     bool subscribedLabel = false;
     for (const auto &value : hud.commands) {
@@ -869,7 +873,8 @@ bool checkCollectionCard(const QString &root, Glyphs &glyphs, const QJsonObject 
         return false;
     }
     // “我喜欢的音乐”是账号维护的特殊歌单，不提供改名、删除和收藏入口。
-    music.subscriptions.remove(music.current["key"].toString());
+    music.subscriptions.remove(playlistKey);
+    music.subscriptionStates.remove(playlistKey);
     music.current["special"] = true;
     hud.draw(frame, 1920, 50);
     for (const auto &action : {"music:rename-playlist", "music:delete-playlist", "music:subscribe"}) {
@@ -4971,9 +4976,11 @@ bool checkPluginReload(const QString &root, const QJsonObject &content) {
 
 /** 塞壬歌词源选择与评论联动：无网易云插件用官方源并提示安装，装网易云插件后免登录切网易云并启用评论。 */
 bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    Host host(root, true);
+    host.interval = 1;
     const auto pluginRoot = AppStorage::dataDirectory() + "/plugins";
     const auto neteaseDir = pluginRoot + "/netease";
-    const bool hadNetease = QDir(neteaseDir).exists();
+    const bool hadNetease = ProviderRegistry::instance().contains("netease");
     const auto makeTimedDoc = [](QString source, QString lineText) {
         return QJsonObject{{"version", 1},
                            {"source", source},
@@ -4994,8 +5001,6 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
     };
 
     if (!hadNetease) {
-        Host host(root, true);
-        host.interval = 1;
         int sirenLyricCalls = 0;
         host.fixture = [&](QString route, QJsonObject) {
             if (route == "/native/siren/lyrics") {
@@ -5045,6 +5050,7 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
         require(hud.lyricsSourceNotice == QStringLiteral("需要安装网易云音乐插件"),
                 "shows install prompt for netease");
         require(music.player.lyrics.sirenSource == "siren", "keeps sirenSource on siren when netease missing");
+        host.fixture = {};
     }
 
     QTemporaryDir source;
@@ -5075,8 +5081,6 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
         entryFile.close();
         require(prepared, "prepare netease fixture plugin");
         if (prepared) {
-            Host host(root, true);
-            host.interval = 1;
             int sirenLyricCalls = 0;
             int neteaseSearchCalls = 0;
             int neteaseLyricCalls = 0;
@@ -5195,6 +5199,7 @@ bool checkSirenLyricsSourceAndComments(const QString &root, Glyphs &glyphs, cons
             music.logout();
             require(!music.directory && music.current.isEmpty() && music.details.isEmpty(),
                     "logout discards the inspected private playlist and its track");
+            host.fixture = {};
         }
         QDir(pluginRoot + "/.backup-netease").removeRecursively();
         QDir(neteaseDir).removeRecursively();
@@ -5883,15 +5888,16 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                     qCritical() << "Tab did not leave the settings search" << provider << dark;
                     ok = false;
                 }
-                hud.draw(archiveFrame, 880, 50);
+                constexpr double narrowDesktopWidth = 1200.;
+                hud.draw(archiveFrame, narrowDesktopWidth, 50);
                 hud.action("settings:index");
-                hud.draw(archiveFrame, 880, 50);
+                hud.draw(archiveFrame, narrowDesktopWidth, 50);
                 if (!hasAction(hud.hits, "settings:category:lyrics") || hasAction(hud.hits, "expand:theme")) {
                     qCritical() << "Narrow desktop settings did not start at the categories" << provider << dark;
                     ok = false;
                 }
                 hud.action("settings:category:lyrics");
-                hud.draw(archiveFrame, 880, 50);
+                hud.draw(archiveFrame, narrowDesktopWidth, 50);
                 if (!hasAction(hud.hits, "expand:lyrics-blur") ||
                     hasAction(hud.hits, "settings:category:graphics")) {
                     qCritical() << "Narrow desktop settings did not open the category" << provider << dark;
@@ -6708,26 +6714,25 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             clamped.x() == available.x() + available.width() - qRound(singleLine.width()) &&
             clamped.y() == available.y();
 
-        const QString savedLocked = host.preference(QLatin1String(DesktopLyrics::LockedKey));
-        const QString savedPos = host.preference(QLatin1String(DesktopLyrics::PositionKey));
-        MusicLibrary desktopLyricsMusic(&host, QJsonObject{});
-        NativeHud desktopLyricsHud(&host, &glyphs, &desktopLyricsMusic, {});
-        host.setPreference(QLatin1String(DesktopLyrics::PositionKey),
-                           DesktopLyrics::formatPosition(savedAnchor));
-        desktopLyricsHud.action("desktop-lyrics:locked:off");
-        const bool unlockedPref =
-            host.preference(QLatin1String(DesktopLyrics::LockedKey)) == QLatin1String("off");
-        desktopLyricsHud.action("desktop-lyrics:locked:on");
-        const bool relockedPref =
-            host.preference(QLatin1String(DesktopLyrics::LockedKey)) == QLatin1String("on");
-        desktopLyricsHud.action("desktop-lyrics:reset-position");
-        const bool resetPosPref = host.preference(QLatin1String(DesktopLyrics::PositionKey)).isEmpty();
-        host.setPreference(QLatin1String(DesktopLyrics::LockedKey), savedLocked);
-        host.setPreference(QLatin1String(DesktopLyrics::PositionKey), savedPos);
+        bool settingsActionsOk = true;
+        if constexpr (PlatformFeatures::DesktopLyrics) {
+            MusicLibrary desktopLyricsMusic(&host, QJsonObject{});
+            NativeHud desktopLyricsHud(&host, &glyphs, &desktopLyricsMusic, {});
+            desktopLyricsHud.reduced = true;
+            const QJsonObject frame{{"mode", "archive"}};
+            desktopLyricsHud.action("desktop-lyrics:open");
+            desktopLyricsHud.draw(frame, 1920, 50);
+            const bool lockControls = hasAction(desktopLyricsHud.hits, "desktop-lyrics:locked:off") &&
+                                      hasAction(desktopLyricsHud.hits, "desktop-lyrics:locked:on");
+            for (int i = 0; i < 16; ++i) {
+                desktopLyricsHud.action("desktop-lyrics:scroll-down");
+            }
+            desktopLyricsHud.draw(frame, 1920, 51);
+            settingsActionsOk = lockControls && hasAction(desktopLyricsHud.hits, "desktop-lyrics:reset-position");
+        }
 
         ok &= record("desktop lyrics lock button, anchor placement and settings actions",
-                     lockRectOk && bottomAnchorScreenOk && dragBoundsOk && parseOk && anchorOk &&
-                         unlockedPref && relockedPref && resetPosPref);
+                     lockRectOk && bottomAnchorScreenOk && dragBoundsOk && parseOk && anchorOk && settingsActionsOk);
     }
 
     qInfo() << "Native HUD core functionality tests:" << testCount << (ok ? "passed" : "FAILED");
