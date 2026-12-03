@@ -21,6 +21,20 @@ async function main() {
     cases.push(['bad-base64', { contentBase64: '!!!!' }]);
     cases.push(['utf8-fallback', { content: '[00:01.00]内嵌歌词', contentBase64: '//4AAAE=' }]);
     const desktopFurigana = ['darwin', 'win32'].includes(process.platform);
+    // 词尾长音采用词典拼写；中间音拍或整词读音不同时保留来源。
+    const longVowelCases = [
+        ['今日', 'kyo', 0, 2, 'きょう'],
+        ['今日', 'kyou', 0, 2, 'きょう'],
+        ['今日', 'kyō', 0, 2, 'きょう'],
+        ['今日', 'kyô', 0, 2, 'きょう'],
+        ['今日', 'kyoo', 0, 2, 'きょう'],
+        ['今日', 'きょー', 0, 2, 'きょう'],
+        ['春', 'haruu', 0, 1, 'はる'],
+        ['東京', 'tokyou', 0, 2, 'ときょう'],
+        ['東京', 'tokyo', 0, 2, 'ときょ'],
+        ['今日', 'konnichi', 0, 2, 'こんにち'],
+        ['また今日から', 'matakyokara', 2, 2, 'きょう'],
+    ];
     if (desktopFurigana) {
         cases.push(
             [
@@ -50,6 +64,11 @@ async function main() {
                         { text: '世界', romaji: 'sekai sekai' },
                     ],
                 },
+                '/local/furigana',
+            ],
+            [
+                'furigana-long-vowels',
+                { lines: longVowelCases.map(([text, romaji]) => ({ text, romaji })) },
                 '/local/furigana',
             ],
             ['furigana-chinese', { lines: [{ text: '今天的歌' }] }, '/local/furigana'],
@@ -174,6 +193,12 @@ async function main() {
                 [],
             ],
         });
+        const longVowels = responses.get('furigana-long-vowels');
+        assert.equal(longVowels.code, 200);
+        assert.equal(longVowels.value.length, longVowelCases.length);
+        for (const [index, [text, romaji, start, length, reading]] of longVowelCases.entries()) {
+            assert.deepEqual(longVowels.value[index], [{ start, length, reading }], `${text} / ${romaji}`);
+        }
         assert.deepEqual(responses.get('furigana-chinese'), { code: 200, value: [] });
         assert.equal(responses.get('furigana-invalid').code, 400);
     }

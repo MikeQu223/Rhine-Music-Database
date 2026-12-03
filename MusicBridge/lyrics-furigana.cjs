@@ -51,7 +51,33 @@ function hiragana(value, toHiragana) {
     return toHiragana(value.normalize('NFKC'), { convertLongVowelMark: false });
 }
 
-// 对齐时把不同的长音转写视为等价，沿用转换后的来源读音来显示。
+function moraVowel(char, toRomaji) {
+    if (!moraVowels.has(char)) {
+        const end = hiraganaReading.test(char) ? toRomaji(char).at(-1) : '';
+        moraVowels.set(char, end && 'aeiou'.includes(end) ? end : '');
+    }
+    return moraVowels.get(char);
+}
+
+function extendsVowel(vowel, char) {
+    const next = vowels[char];
+    return (
+        vowel &&
+        (char === 'ー' ||
+            next === vowel ||
+            (vowel === 'o' && next === 'u') ||
+            (vowel === 'e' && next === 'i'))
+    );
+}
+
+// 词尾最多去掉一个延长音拍，词中假名保留用于精确比较。
+function withoutFinalLongVowel(reading, toRomaji) {
+    return reading.length >= 2 && extendsVowel(moraVowel(reading.at(-2), toRomaji), reading.at(-1))
+        ? reading.slice(0, -1)
+        : reading;
+}
+
+// 对齐时也容许词中长音的转写差异。
 function foldedReading(value, toRomaji) {
     let key = '';
     let vowel = '';
@@ -59,14 +85,7 @@ function foldedReading(value, toRomaji) {
     const offsets = [0];
     for (const char of value) {
         offset += char.length;
-        const next = vowels[char];
-        if (
-            vowel &&
-            (char === 'ー' ||
-                next === vowel ||
-                (vowel === 'o' && next === 'u') ||
-                (vowel === 'e' && next === 'i'))
-        ) {
+        if (extendsVowel(vowel, char)) {
             offsets[key.length] = offset;
             vowel = '';
             continue;
@@ -75,12 +94,7 @@ function foldedReading(value, toRomaji) {
         while (offsets.length <= key.length) {
             offsets.push(offset);
         }
-        vowel = moraVowels.get(char);
-        if (vowel === undefined) {
-            const end = hiraganaReading.test(char) ? toRomaji(char).at(-1) : '';
-            vowel = end && 'aeiou'.includes(end) ? end : '';
-            moraVowels.set(char, vowel);
-        }
+        vowel = moraVowel(char, toRomaji);
     }
     return { key, offsets };
 }
@@ -324,7 +338,18 @@ function annotateLine(tokenizer, { text, romaji }, conversion) {
         }
         const token = tokens[anchor.index];
         if (token && han.test(token.surface)) {
-            spans.push(...rubySpans(token.surface, read(anchor.start, anchor.end), token.start, conversion));
+            let reading = read(anchor.start, anchor.end);
+            if (token.reading) {
+                const dictionary = hiragana(token.reading, conversion.toHiragana);
+                if (
+                    reading !== dictionary &&
+                    withoutFinalLongVowel(reading, conversion.toRomaji) ===
+                        withoutFinalLongVowel(dictionary, conversion.toRomaji)
+                ) {
+                    reading = dictionary;
+                }
+            }
+            spans.push(...rubySpans(token.surface, reading, token.start, conversion));
         }
         originalStart = anchor.index + 1;
         referenceStart = anchor.end;
