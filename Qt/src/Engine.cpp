@@ -2124,8 +2124,9 @@ void Engine::step(double time) {
     const int focusedSpine = m_frame.value("archiveSpineFocus").toInt(-1);
     if (focusedSpine >= 0 && (current["kind"] == "song" || m_frame.value("viewer").toBool())) {
         auto spines = m_frame.value("archiveSpines").toArray();
+        const auto title = scene.showsArchiveSpineTitles() ? current["title"].toString() : QString();
         spines.replace(focusedSpine, QJsonObject{{"key", current["key"]},
-                                                {"title", current["title"]},
+                                                {"title", title},
                                                 {"cover", current["cover"]},
                                                 {"priority", true},
                                                 {"focused", true}});
@@ -2775,7 +2776,10 @@ int Engine::selfTest() {
                 return false;
             }
             const auto spine = spines.at(focus).toObject();
-            if (!spine["focused"].toBool() || spine["key"] != track["key"] || spine["title"] != track["title"] ||
+            const bool hideTitle = probe.m_frame["glassCase"].toBool() && probe.m_frame["mobileHud"].toBool();
+            const auto expectedTitle = hideTitle ? QString() : track["title"].toString();
+            if (!spine["focused"].toBool() || spine["key"] != track["key"] ||
+                spine["title"].toString() != expectedTitle ||
                 spine["cover"] != track["cover"] ||
                 spines.size() != probe.scene.drawBuffers.value(ArchiveSpineDrawId).ids.size()) {
                 qCritical() << "Incorrect focused spine for" << track["id"] << spine["key"] << spine["title"];
@@ -2880,6 +2884,11 @@ int Engine::selfTest() {
         probe.scene.openViewer();
         if (!checkSpine(searchSong, true) || !probe.m_frame.value("viewer").toBool()) {
             qCritical() << "Transparent cover viewer did not draw the focused spine";
+            return false;
+        }
+        probe.resize(393, 852);
+        if (!checkSpine(searchSong, true) || !probe.m_frame["mobileHud"].toBool()) {
+            qCritical() << "Portrait transparent spine must keep cover color without its title";
             return false;
         }
 

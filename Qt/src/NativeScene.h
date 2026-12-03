@@ -53,6 +53,9 @@ class NativeScene {
     bool glassCase() const {
         return m_glassCase;
     }
+    bool showsArchiveSpineTitles() const {
+        return !m_glassCase || m_width >= m_height;
+    }
     void reduced(bool value);
     void energyIdle(bool value);
     void musicIdentity(QString key);

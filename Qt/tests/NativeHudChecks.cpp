@@ -2720,16 +2720,17 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     const double shortPlayerTop = hud.state()["playerBounds"].toObject()["y"].toDouble();
     const auto shortTab = getHit(hud.hits, "home");
     double shortMaskBottom = 0;
+    int shortMaskCount = 0;
     for (const auto &value : hud.commands) {
         const auto command = value.toArray();
-        if (command.size() == 6 && command[0] == "fill" && command[2] == 0 && command[4] == 393 &&
-            command[5] == 8) {
-            shortMaskBottom = std::max(shortMaskBottom, command[3].toDouble() + 8);
+        if (command[0] == "vertical-mask" && command[2] == 0 && command[4] == 393) {
+            ++shortMaskCount;
+            shortMaskBottom = command[3].toDouble() + command[5].toDouble();
         }
     }
     if (std::abs(shortListTop + 4 * 48 * shortUnit - shortPlayerTop) > .01 ||
         std::abs(shortPlayerTop - (1080 - 144 * shortUnit)) > .01 ||
-        shortMaskBottom * shortUnit + .01 < shortListTop + 4 * 48 * shortUnit ||
+        shortMaskCount != 1 || std::abs(shortMaskBottom * shortUnit - shortPlayerTop) > .01 ||
         std::abs(shortTab["height"].toDouble() - 43 * shortUnit) > .01) {
         qCritical() << "Short portrait archive compressed the player or bottom navigation";
         return false;

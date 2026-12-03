@@ -805,6 +805,19 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
             c.setPen(QPen(color(a[7]), n(6), Qt::SolidLine, Qt::RoundCap));
             c.setBrush(Qt::NoBrush);
             c.drawPath(p);
+        } else if (op == "vertical-mask") {
+            const QRectF rect(n(2), n(3), n(4), n(5));
+            if (outside(rect)) {
+                ++culled;
+                continue;
+            }
+            const auto baseColor = color(a[1]);
+            auto transparentColor = baseColor;
+            transparentColor.setAlpha(0);
+            QLinearGradient gradient(rect.topLeft(), rect.topLeft() + QPointF(0, n(6)));
+            gradient.setColorAt(0., transparentColor);
+            gradient.setColorAt(1., baseColor);
+            c.fillRect(rect, gradient);
         } else if (op == "right-mask") {
             if (outside(QRectF(n(2), 0, n(4) - n(2), n(5)))) {
                 ++culled;

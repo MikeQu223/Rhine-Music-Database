@@ -55,12 +55,12 @@ double ResponsiveHudLayout::archive(ResponsiveHudCanvas &c, const QJsonObject &s
     const int selected = rows.isEmpty() ? -1 : std::clamp(index, 0, int(rows.size()) - 1);
     // 歌单工具栏需要更早进入纸色遮罩，避免复杂背景穿透按钮文字。
     const double maskStart = listTop - (playlistDirectory ? 112. : 32.);
-    const double maskDistance = playlistDirectory ? 118. : 100.;
-    for (double y = maskStart; y < m_height - BottomGestureInset - 110; y += 8) {
+    const double maskEnd = m_height - BottomGestureInset - 110.;
+    if (maskEnd > maskStart) {
         auto paper = c.paper;
-        paper[3] = playlistDirectory ? std::clamp((y - maskStart) / maskDistance, 0., 1.) * .88
-                                     : std::clamp((y - listTop + 32.) / 100., 0., .88);
-        c.fill({0, y, 393, 8}, paper);
+        paper[3] = .88;
+        const double fadeHeight = playlistDirectory ? 118. : 88.;
+        c.commands.append(QJsonArray{"vertical-mask", paper, 0, maskStart, 393, maskEnd - maskStart, fadeHeight});
     }
     c.text("RHINE LAB", 23, 22, 17, 235, "bold");
     c.text("MUSIC ARCHIVE / 音乐资料库", 23, 43, 7, 270, "regular", c.muted);

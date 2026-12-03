@@ -168,6 +168,16 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     const double detail = archiveLayout() && songDetail && m_mode == "detail" && !m_reduced
                               ? std::min(m_detail, SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4))
                               : m_detail;
+    const auto lightBackground = SceneAppearance::color("#eae5e1");
+    const auto fogColor = SceneAppearance::blend(
+        lightBackground, SceneAppearance::color(m_glassCase ? "#182132" : "#263136"), theme);
+    // 竖屏取出唱片后，正视镜头上方会从远景地板变为清屏区域，两者沿用同一底色。
+    const bool portraitArchive = m_width < m_height && m_mode != "boot" && !m_viewer->isOpen();
+    const auto background = portraitArchive
+                                ? fogColor
+                                : SceneAppearance::blend(
+                                      lightBackground,
+                                      SceneAppearance::color(m_glassCase ? "#0e1420" : "#11181b"), theme);
     frame = {{"pendingAnimations", m_viewer->pending()},
              {"pointerCursor", m_cursor},
              {"aoProjection", m_aoProjection.json()},
@@ -191,10 +201,8 @@ void NativeScene::emitFrame(double time, bool songDetail) {
              {"view", m_view.json()},
              {"projection", m_projection.json()},
              {"eye", m_eye.json()},
-             {"background", SceneAppearance::blend(SceneAppearance::color("#eae5e1"),
-                                                   SceneAppearance::color(m_glassCase ? "#0e1420" : "#11181b"), theme)},
-             {"fogColor", SceneAppearance::blend(SceneAppearance::color("#eae5e1"),
-                                                 SceneAppearance::color(m_glassCase ? "#182132" : "#263136"), theme)},
+             {"background", background},
+             {"fogColor", fogColor},
              {"fogNear", m_fogNear},
              {"fogFar", m_fogFar},
              {"detail", SceneMotion::smooth((detail - 0.25) / 0.55)},
@@ -328,7 +336,7 @@ void NativeScene::emitFrame(double time, bool songDetail) {
 }
 void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
                                       const QList<const Actor *> &visibleActors, bool drawRackSpines) {
-    QJsonArray titles;
+    QJsonArray spines;
     SceneDrawData spineBuffer;
     const auto count = (drawRackSpines ? m_drawnCells.size() : 0) + visibleActors.size();
     spineBuffer.matrices.reserve(count * 64);
@@ -338,6 +346,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     spineBuffer.ids.reserve(count);
     QHash<int, Matrix> rackTransforms;
     const bool hasTracks = archiveLayout();
+    const bool showTitles = showsArchiveSpineTitles();
     const double glassLiftScale = hasTracks ? 0.70 : 0.4;
     const int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
     const auto append = [&](Cell cell, const Matrix &matrix, const QString &identity, bool drawSpine, float glow) {
@@ -350,14 +359,16 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         }
         const auto song = hasTracks ? archiveSong(cell) : QJsonObject();
         const auto title = song["title"].toString();
-        // 歌曲元数据只决定是否有文字。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
-        if (!title.isEmpty() && (identity.isEmpty() || song["key"].toString() == identity)) {
-            titles.append(QJsonObject{{"key", song["key"]},
-                                      {"title", title},
-                                      {"cover", song["cover"]},
+        const auto cover = song["cover"];
+        const bool hasContent = !title.isEmpty() || (!showTitles && !cover.toString().isEmpty());
+        // 竖屏透明主题仍按封面取色。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
+        if (hasContent && (identity.isEmpty() || song["key"].toString() == identity)) {
+            spines.append(QJsonObject{{"key", song["key"]},
+                                      {"title", showTitles ? title : QString()},
+                                      {"cover", cover},
                                       {"priority", std::abs(cell.lane - priorityLane) <= 1}});
         } else {
-            titles.append(QJsonValue::Null);
+            spines.append(QJsonValue::Null);
         }
         spineBuffer.matrices.append(matrix.bytes());
         if (m_glassCase) {
@@ -382,7 +393,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
             const bool visible = visibleActors.contains(&actor);
             if (visible && focused) {
                 // 详情页主体沿用该实例的几何，由 Engine 填入当前歌曲的标题和封面。
-                frame["archiveSpineFocus"] = int(titles.size());
+                frame["archiveSpineFocus"] = int(spines.size());
             }
             append(actor.cell, Matrix::compose(actor.position, actor.rotation), actor.musicKey, visible, glow);
         }
@@ -391,11 +402,11 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         appendActor(actor);
     }
     appendActor(m_actor);
-    if (!titles.isEmpty()) {
+    if (!spines.isEmpty()) {
         auto draws = frame["draws"].toArray();
-        draws.append(archiveSpineDraw(int(titles.size()), m_glassCase));
+        draws.append(archiveSpineDraw(int(spines.size()), m_glassCase));
         frame["draws"] = draws;
-        frame["archiveSpines"] = titles;
+        frame["archiveSpines"] = spines;
         if (!drawRackSpines) {
             frame["archiveSpineFocusedOnly"] = true;
         }
