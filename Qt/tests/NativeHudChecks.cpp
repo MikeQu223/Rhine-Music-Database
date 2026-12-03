@@ -4271,7 +4271,7 @@ bool checkSearchStatusIsolation(const QString &root, Glyphs &glyphs, const QJson
     return containsText(QStringLiteral("检索失败")) && !containsText(accountNotice);
 }
 
-bool checkArchiveSortedPagination(const QString &root, const QJsonObject &content) {
+bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObject &content) {
     Host host(root, true);
     MusicLibrary music(&host, content);
     music.provider = music.api.provider = hudTestProvider();
@@ -4302,10 +4302,15 @@ bool checkArchiveSortedPagination(const QString &root, const QJsonObject &conten
         return predicate();
     };
     music.setDesktopArchiveEnabled(true);
-    if (!music.openArchiveCollection(album, false, true) ||
-        !waitFor([&] { return music.libraryItems().size() == 2; })) {
+    if (!music.openArchiveCollection(album, false, true) || !music.directoryLoading) {
         return false;
     }
+    music.showDirectoryInfo();
+    if (!waitFor([&] { return !music.directoryLoading; }) || !music.directoryInfo ||
+        music.current["kind"] != "album" || music.tracks.size() != 2) {
+        return false;
+    }
+    music.returnToDirectory();
     music.setDirectorySort("none", true);
     return music.archiveSelectTrack(1, false) && music.current["id"] == "1" &&
            music.archiveMoveTrack(1, false) && waitFor([&] { return music.current["id"] == "4"; });
@@ -5571,7 +5576,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
-    ok &= record("descending archive pagination", checkArchiveSortedPagination(root, content));
+    ok &= record("archive details and descending pagination", checkArchiveDetailsAndSortedPagination(root, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));

@@ -678,6 +678,10 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     }
     if (currentColumn) {
         status = QStringLiteral("已打开：") + folder.item["title"].toString();
+        if (directoryInfo) {
+            showDirectoryInfo();
+            return;
+        }
         if (!folder.songs.isEmpty() && !m_archivePendingTrack) {
             archiveSelectTrack(folder.index, false);
         }

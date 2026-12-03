@@ -551,6 +551,7 @@ void MusicLibrary::showDirectoryInfo() {
     if (!directory) {
         return;
     }
+    m_archivePendingTrack.reset();
     ++m_selectionGeneration;
     directoryInfo = true;
     current = directory->item;
