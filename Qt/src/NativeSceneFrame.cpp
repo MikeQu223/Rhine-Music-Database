@@ -103,7 +103,40 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     drawBuffers[1] = {Matrix::compose({0, -4.63, 0}, {-3.14159265358979323846 / 2, 0, 0}).bytes(), {}};
     floor["matrices"] = QJsonArray{};
     draws.append(floor);
+    // Freeze the near-to-far source before assigning any per-material draw buffers.
     const auto instanceBytes = drawBuffers.value(10);
+    SceneDrawData glassInstances;
+    if (m_glassCase) {
+        // 镜头从 -X、+Z 一侧看向架子。玻璃和封条共用按架位由远到近的顺序。
+        if (m_glassInstanceOrder.size() != instanceBytes.ids.size()) {
+            m_glassInstanceOrder.resize(instanceBytes.ids.size());
+            std::iota(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), qsizetype{0});
+        }
+        const auto backToFront = [this](qsizetype left, qsizetype right) {
+            const auto first = m_drawnCells.at(left);
+            const auto second = m_drawnCells.at(right);
+            if (first.lane != second.lane) {
+                return first.lane > second.lane;
+            }
+            return first.row < second.row;
+        };
+        if (!std::is_sorted(m_glassInstanceOrder.cbegin(), m_glassInstanceOrder.cend(), backToFront)) {
+            std::sort(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), backToFront);
+        }
+        glassInstances.matrices.resizeForOverwrite(instanceBytes.matrices.size());
+        glassInstances.themes.resizeForOverwrite(instanceBytes.themes.size());
+        glassInstances.ids.resizeForOverwrite(instanceBytes.ids.size());
+        auto *matrices = glassInstances.matrices.data();
+        auto *themes = glassInstances.themes.data();
+        auto *ids = glassInstances.ids.data();
+        for (qsizetype i = 0; i < m_glassInstanceOrder.size(); ++i) {
+            const qsizetype source = m_glassInstanceOrder.at(i);
+            std::memcpy(matrices + i * 64, instanceBytes.matrices.constData() + source * 64, 64);
+            std::memcpy(themes + i * sizeof(float), instanceBytes.themes.constData() + source * sizeof(float),
+                        sizeof(float));
+            ids[i] = instanceBytes.ids.at(source);
+        }
+    }
     for (const auto &entry : m_appearance.instances) {
         auto draw = entry.toObject();
         const auto id = draw["id"].toInt();
@@ -114,47 +147,8 @@ void NativeScene::emitFrame(double time, bool songDetail) {
         draw["matrixBuffer"] = -1;
         draw["themeBuffer"] = -1;
         draw["theme"] = theme;
-        if (m_glassCase && draw["transparent"].toBool()) {
-            // 镜头从 -X、+Z 一侧看向架子。按架位由远到近混合，避免呼吸动画改变盒底距离后交换玻璃层。
-            m_glassInstanceOrder.resize(instanceBytes.ids.size());
-            std::iota(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), qsizetype{0});
-            const auto backToFront = [this](qsizetype left, qsizetype right) {
-                const auto first = m_drawnCells.at(left);
-                const auto second = m_drawnCells.at(right);
-                if (first.lane != second.lane) {
-                    return first.lane > second.lane;
-                }
-                return first.row < second.row;
-            };
-            std::sort(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), backToFront);
-            auto &glassInstances = drawBuffers[id];
-            const auto prepareBytes = [](QByteArray &bytes, qsizetype size) {
-                if (bytes.isDetached()) {
-                    bytes.resizeForOverwrite(size);
-                } else {
-                    bytes = QByteArray(size, Qt::Uninitialized);
-                }
-            };
-            prepareBytes(glassInstances.matrices, instanceBytes.matrices.size());
-            prepareBytes(glassInstances.themes, instanceBytes.themes.size());
-            if (!glassInstances.ids.isDetached()) {
-                glassInstances.ids = {};
-            }
-            glassInstances.ids.resizeForOverwrite(instanceBytes.ids.size());
-            auto *matrices = glassInstances.matrices.data();
-            auto *themes = glassInstances.themes.data();
-            auto *ids = glassInstances.ids.data();
-            // 渲染线程仍持有旧快照时只分配新内存，直接覆写，不复制将被替换的字节。
-            for (qsizetype i = 0; i < m_glassInstanceOrder.size(); ++i) {
-                const qsizetype source = m_glassInstanceOrder.at(i);
-                std::memcpy(matrices + i * 64, instanceBytes.matrices.constData() + source * 64, 64);
-                std::memcpy(themes + i * sizeof(float), instanceBytes.themes.constData() + source * sizeof(float),
-                            sizeof(float));
-                ids[i] = instanceBytes.ids.at(source);
-            }
-        } else {
-            drawBuffers[id] = instanceBytes;
-        }
+        // All transparent rack materials share the same sorted instance buffers.
+        drawBuffers[id] = m_glassCase && draw["transparent"].toBool() ? glassInstances : instanceBytes;
         draws.append(draw);
     }
     QJsonArray returningKeys;

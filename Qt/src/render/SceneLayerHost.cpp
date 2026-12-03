@@ -527,7 +527,10 @@ bool SceneLayerHost::renderFrame() {
         }
 #else
         m_scene.dirty = true;
+#ifndef Q_OS_WIN
         m_overlay.dirty = true;
+#endif
+        // Windows keeps the last overlay until Qt Quick or the HUD reports a change.
 #endif
     }
 #ifdef Q_OS_LINUX

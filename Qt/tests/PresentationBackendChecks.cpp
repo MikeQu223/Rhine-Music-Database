@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QQmlEngine>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QWindow>
@@ -24,7 +25,7 @@ QUrl writeQmlFixture(const QTemporaryDir &directory, const QString &name, const 
     return QUrl::fromLocalFile(file.fileName());
 }
 
-bool checkOverlayPixels(SceneLayerHost &layers, QRhi *rhi) {
+bool checkOverlayPixels(SceneLayerHost &layers, QRhi *rhi, QColor expectedForeground = Qt::blue) {
     if (!layers.isValid() || !layers.renderFrame()) {
         std::fprintf(stderr, "%s offscreen layer rendering failed\n", rhi->backendName());
         return false;
@@ -50,7 +51,7 @@ bool checkOverlayPixels(SceneLayerHost &layers, QRhi *rhi) {
     const auto foreground = image.pixelColor(size.width() / 2, size.height() / 2);
     const auto background = image.pixelColor(size.width() / 4, size.height() / 2);
     const auto corner = image.pixelColor(0, 0);
-    if (foreground != QColor(Qt::blue) || background != QColor(Qt::red) || corner.alpha() != 0) {
+    if (foreground != expectedForeground || background != QColor(Qt::red) || corner.alpha() != 0) {
         std::fprintf(stderr, "%s overlay %dx%d returned foreground %08x, background %08x, corner %08x\n",
                      rhi->backendName(), size.width(), size.height(), foreground.rgba(), background.rgba(),
                      corner.rgba());
@@ -68,6 +69,8 @@ bool checkOffscreenOverlay(QRhi *rhi, QWindow *window, QVulkanInstance *vulkanIn
     const auto overlay = writeQmlFixture(directory, QStringLiteral("Overlay.qml"), R"qml(
 import QtQuick
 Item {
+    id: root
+    property color foreground: "blue"
     Rectangle {
         anchors.centerIn: parent
         width: parent.width * 0.75
@@ -78,7 +81,7 @@ Item {
         anchors.centerIn: parent
         width: parent.width * 0.25
         height: parent.height * 0.25
-        color: "blue"
+        color: root.foreground
     }
 }
 )qml");
@@ -88,10 +91,21 @@ Item {
         return false;
     }
     layers.setPixelRatio(window->devicePixelRatio());
-    const bool beforeResize = checkOverlayPixels(layers, rhi);
+    if (!checkOverlayPixels(layers, rhi)) {
+        return false;
+    }
+    const auto renderedOverlay = layers.overlayRenderCount();
+    layers.markSceneDirty();
+    if (!checkOverlayPixels(layers, rhi) || layers.overlayRenderCount() != renderedOverlay) {
+        std::fprintf(stderr, "%s scene-only update repainted the overlay\n", rhi->backendName());
+        return false;
+    }
+    layers.overlayRootItem()->setProperty("foreground", QColor(Qt::green));
+    if (!checkOverlayPixels(layers, rhi, Qt::green)) {
+        return false;
+    }
     layers.resize(QSize(640, 360));
-    const bool afterResize = checkOverlayPixels(layers, rhi);
-    return beforeResize && afterResize;
+    return checkOverlayPixels(layers, rhi, Qt::green);
 }
 
 int checkVulkanOverlay() {
