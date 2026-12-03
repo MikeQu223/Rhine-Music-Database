@@ -583,20 +583,20 @@ void AudioPlayer::releaseAudioCacheSession() {
 }
 
 /** 在线音源使用可续传的字节流；允许缓存时改由 AudioCacheSession 边下边播落盘。 */
-void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOptions) {
+void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOptions, bool playlist) {
 #if RHINE_SENTRY
     RhineSentry::audioBackend(pcmEnabled ? RhineSentry::AudioBackend::QtFfmpeg
                                          : RhineSentry::AudioBackend::QtMultimedia);
 #endif
-    if (url.isLocalFile()) {
+    if (url.isLocalFile() || playlist || isHlsPlaylistUrl(url)) {
+        // 由播放器解析清单 URL，保留相对分片地址的来源。
         player->setSource(url);
         if (playbackRequested && recoveryPosition < 0) {
             player->play();
         }
         return;
     }
-    if (cacheOptions.allowCache && audioCacheStore && audioCacheStore->isEnabled() &&
-        !isHlsPlaylistUrl(url)) {
+    if (cacheOptions.allowCache && audioCacheStore && audioCacheStore->isEnabled()) {
         pendingSource = url;
         AudioCacheSession::Options options;
         options.sourceUrl = url;
@@ -639,7 +639,7 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
             }
         });
         QObject::connect(cacheSession.get(), &AudioCacheSession::cacheBypassRequested, player.get(),
-                         [this, url, sessionToken] {
+                         [this, url, sessionToken](bool playlist) {
                              if (sessionToken != sourceSerial) {
                                  return;
                              }
@@ -655,7 +655,7 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
                              releaseAudioCacheSession();
                              pendingFailure = false;
                              error.clear();
-                             startMediaSource(url, {});
+                             startMediaSource(url, {}, playlist);
                          });
         QObject::connect(cacheSession.get(), &AudioCacheSession::committed, player.get(),
                          [this, sessionToken](AudioCacheEntry entry) {

@@ -101,7 +101,7 @@ class AudioPlayer {
     };
     std::shared_ptr<PersistTaskGuard> persistGuard;
     void releaseAudioCacheSession();
-    void startMediaSource(const QUrl &url, const CacheOptions &cacheOptions = {});
+    void startMediaSource(const QUrl &url, const CacheOptions &cacheOptions = {}, bool playlist = false);
     void releasePlayer();
     bool diagnosticsEnabled = false;
     QMetaObject::Connection decoderConnection;

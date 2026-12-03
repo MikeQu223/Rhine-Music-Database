@@ -226,20 +226,29 @@ void testStoreLruAndPin() {
            "no ghost SQLite entries remain after multi-key delete");
 }
 
-void testOversizeBypassesCache() {
+void checkCacheBypass(MockRangeServer &server, bool playlist) {
     QTemporaryDir temp;
     auto store = std::make_shared<AudioCacheStore>(temp.path(), 2048);
     expect(store->open(), "store opens for bypass test");
-    MockRangeServer server(makeFakeFlacPayload(32), "audio/flac", AudioCacheStore::MaxSingleEntryBytes + 1);
-    expect(server.start(), "oversize source listens");
+    expect(server.start(), "bypass source listens");
     AudioCacheSession::Options options;
-    options.sourceUrl = server.url();
+    options.sourceUrl = server.url("/stream");
     options.store = store;
     AudioCacheSession session(std::move(options));
-    bool bypass = false;
-    QObject::connect(&session, &AudioCacheSession::cacheBypassRequested, [&] { bypass = true; });
-    expect(session.start() && waitUntil([&] { return bypass; }) && !session.isReady(),
-           "oversize source bypasses cache before handing bytes to the decoder");
+    std::optional<bool> detectedPlaylist;
+    QObject::connect(&session, &AudioCacheSession::cacheBypassRequested,
+                     [&](bool isPlaylist) { detectedPlaylist = isPlaylist; });
+    expect(session.start() && waitUntil([&] { return detectedPlaylist.has_value(); }) &&
+               detectedPlaylist == playlist && !session.isReady(),
+           "uncacheable source bypasses cache before handing bytes to the decoder");
+}
+
+void testCacheBypass() {
+    MockRangeServer oversized(makeFakeFlacPayload(32), "audio/flac",
+                              AudioCacheStore::MaxSingleEntryBytes + 1);
+    checkCacheBypass(oversized, false);
+    MockRangeServer playlist("#EXTM3U\n#EXTINF:5,\naudio.ts\n", "application/vnd.apple.mpegurl");
+    checkCacheBypass(playlist, true);
 }
 
 void testSessionDeviceSeekAndGapFill() {
@@ -366,7 +375,7 @@ void testLocalProxyRangeAndToken() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testStoreLruAndPin();
-    testOversizeBypassesCache();
+    testCacheBypass();
     testSessionDeviceSeekAndGapFill();
     testLocalProxyRangeAndToken();
     if (failures > 0) {

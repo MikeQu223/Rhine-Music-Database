@@ -124,7 +124,7 @@ class AudioCacheSession::Worker : public QObject {
 
     void begin() {
         if (!m_writer.open(QIODevice::ReadWrite | QIODevice::Unbuffered)) {
-            fail(true);
+            fail(Failure::BypassCache);
             return;
         }
         m_network = new QNetworkAccessManager(this);
@@ -226,7 +226,9 @@ class AudioCacheSession::Worker : public QObject {
 
     QByteArray m_validator;
 
-    void fail(bool bypassCache = false) {
+    enum class Failure { Stream, BypassCache, Playlist };
+
+    void fail(Failure failure = Failure::Stream) {
         {
             QMutexLocker lock(&m_shared.mutex);
             m_shared.broken = true;
@@ -234,12 +236,12 @@ class AudioCacheSession::Worker : public QObject {
             m_shared.arrived.wakeAll();
         }
         stop();
-        if (bypassCache) {
-            m_owner->notifyCacheBypass();
+        if (failure != Failure::Stream) {
+            m_owner->notifyCacheBypass(failure == Failure::Playlist);
         }
         m_owner->notifyData();
         m_owner->notifyTransport();
-        if (!bypassCache) {
+        if (failure == Failure::Stream) {
             m_owner->notifyFailed();
         }
     }
@@ -444,7 +446,7 @@ class AudioCacheSession::Worker : public QObject {
             return;
         }
         if (total > MaxStreamBytes) {
-            fail(true);
+            fail(Failure::BypassCache);
             return;
         }
         bool invalid = false;
@@ -475,7 +477,7 @@ class AudioCacheSession::Worker : public QObject {
             }
             const auto start = m_auxWriteOffset;
             if (start + bytes.size() > MaxStreamBytes) {
-                fail(true);
+                fail(Failure::BypassCache);
                 return;
             }
             if (m_auxResponseEnd >= 0 && start + bytes.size() > m_auxResponseEnd) {
@@ -484,7 +486,7 @@ class AudioCacheSession::Worker : public QObject {
             }
             if (!m_writer.seek(start) || m_writer.write(bytes) != bytes.size()) {
                 abortAux();
-                fail(true);
+                fail(Failure::BypassCache);
                 return;
             }
             m_auxWriteOffset += bytes.size();
@@ -551,6 +553,12 @@ class AudioCacheSession::Worker : public QObject {
         bool hasLength = false;
         const auto length = m_reply->header(QNetworkRequest::ContentLengthHeader).toLongLong(&hasLength);
         const auto contentType = m_reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+        const auto mime = contentType.section(QLatin1Char(';'), 0, 0).trimmed();
+        if (mime.contains(QLatin1String("mpegurl")) ||
+            m_reply->url().path().endsWith(QLatin1String(".m3u8"), Qt::CaseInsensitive)) {
+            fail(Failure::Playlist);
+            return;
+        }
         const auto etag = m_reply->rawHeader("ETag");
         if (contentType.startsWith(QLatin1String("text/")) || contentType.contains(QLatin1String("json")) ||
             (!m_validator.isEmpty() && !etag.isEmpty() && etag != m_validator)) {
@@ -574,7 +582,7 @@ class AudioCacheSession::Worker : public QObject {
             m_responseEnd = total;
         }
         if (total > MaxStreamBytes) {
-            fail(true);
+            fail(Failure::BypassCache);
             return;
         }
         bool invalid = false;
@@ -629,7 +637,7 @@ class AudioCacheSession::Worker : public QObject {
             }
             const auto start = m_writeOffset;
             if (start + bytes.size() > MaxStreamBytes) {
-                fail(true);
+                fail(Failure::BypassCache);
                 return;
             }
             if (m_responseEnd >= 0 && start + bytes.size() > m_responseEnd) {
@@ -637,7 +645,7 @@ class AudioCacheSession::Worker : public QObject {
                 return;
             }
             if (!m_writer.seek(start) || m_writer.write(bytes) != bytes.size()) {
-                fail(true);
+                fail(Failure::BypassCache);
                 return;
             }
             m_writeOffset += bytes.size();
@@ -1237,12 +1245,12 @@ void AudioCacheSession::notifyCancelled() {
         Qt::QueuedConnection);
 }
 
-void AudioCacheSession::notifyCacheBypass() {
+void AudioCacheSession::notifyCacheBypass(bool playlist) {
     QMetaObject::invokeMethod(
         this,
-        [guard = QPointer(this)] {
+        [guard = QPointer(this), playlist] {
             if (guard && !guard->isCancelled()) {
-                emit guard->cacheBypassRequested();
+                emit guard->cacheBypassRequested(playlist);
             }
         },
         Qt::QueuedConnection);
