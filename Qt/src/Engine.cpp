@@ -13,7 +13,7 @@
 #include "fg/FgStats.h"
 #include "render/MemoryProbe.h"
 #include "render/RenderModePolicy.h"
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
 #include "AppleHudGlass.h"
 #endif
 #if !RHINE_MOBILE
@@ -722,7 +722,7 @@ void Engine::setVisible(bool value) {
     m_visible = value;
     m_gamepad.setEnabled(value);
     if (!value) {
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
         if (m_appleHudGlass) {
             m_appleHudGlass->clear();
         }
@@ -779,7 +779,7 @@ void Engine::trimMemory() {
         }
     };
     retainHudImages(m_commands);
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
     retainHudImages(app->hud.glassPageSurface.commands);
     retainHudImages(app->hud.glassPlayerSurface.commands);
 #endif
@@ -1060,7 +1060,7 @@ void Engine::resize(double width, double height) {
     }
     m_width = width;
     m_height = height;
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
     // 先移除原生视图，避免竖屏首帧仍被上一布局的玻璃覆盖。
     if (width <= height && app->hud.nativeGlassAvailable && m_appleHudGlass) {
         m_appleHudGlass->clear();
@@ -1142,7 +1142,7 @@ void Engine::submitForm(QString account, QString captcha) {
     wake();
 }
 void Engine::setWindow(QWindow *window) {
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
     if (m_window != window || !m_appleHudGlass) {
         m_appleHudGlass = window ? std::make_unique<AppleHudGlass>() : nullptr;
     }
@@ -2164,10 +2164,13 @@ void Engine::step(double time) {
         m_sceneDark = app->hud.dark;
     }
     updateArchiveGestureHint(clock.elapsed());
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
     const bool hadGlass = app->hud.nativeGlassAvailable;
-    app->hud.nativeGlassAvailable = m_width > m_height && scene.glassCase() && m_appleHudGlass &&
-                                   m_appleHudGlass->prepare(m_window);
+    auto *quickWindow = qobject_cast<QQuickWindow *>(m_window.data());
+    app->hud.nativeGlassAvailable =
+        m_width > m_height && scene.glassCase() && m_appleHudGlass && quickWindow &&
+        quickWindow->rendererInterface()->graphicsApi() == QSGRendererInterface::Metal &&
+        m_appleHudGlass->prepare(quickWindow);
     if (hadGlass && !app->hud.nativeGlassAvailable && m_appleHudGlass) {
         m_appleHudGlass->clear();
     }
@@ -2179,7 +2182,7 @@ void Engine::step(double time) {
     if (object.isEmpty()) {
         return;
     }
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_DARWIN
     if (app->hud.nativeGlassAvailable) {
         m_appleHudGlass->update(app->hud.glassPageSurface, app->hud.glassPlayerSurface,
                                object["state"].toObject(), m_glyphs, host);

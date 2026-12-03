@@ -718,10 +718,8 @@ if(WIN32)
     target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE RhineWindowsTransition)
 endif()
 if(APPLE)
-    target_sources(RhineCore PRIVATE Qt/src/UiSoundOutputApple.mm Qt/src/UiSoundOutputApple.h)
-    if(NOT IOS)
-        target_sources(RhineCore PRIVATE Qt/src/AppleHudGlass.mm Qt/src/AppleHudGlass.h)
-    endif()
+    target_sources(RhineCore PRIVATE Qt/src/UiSoundOutputApple.mm Qt/src/UiSoundOutputApple.h
+                                     Qt/src/AppleHudGlass.mm Qt/src/AppleHudGlass.h)
     target_link_libraries(RhineCore PRIVATE "-framework AVFAudio" "-framework QuartzCore")
     target_compile_options(RhineCore PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     add_library(
