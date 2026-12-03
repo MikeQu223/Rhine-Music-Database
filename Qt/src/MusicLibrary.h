@@ -129,6 +129,7 @@ class MusicLibrary : public QObject {
     int personalRefreshDelayMs = 2000;
     void loadTrackPage(int start);
     void sameAlbum();
+    void openSongAlbum();
     void loadSongWiki();
     void play(bool byUser = true);
     void playDirectory(bool includeAllSongSources = false);
@@ -355,6 +356,7 @@ class MusicLibrary : public QObject {
     QStringList archiveColumnOrder() const;
     void loadArchiveOverview();
     void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
+    bool openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey);
     bool selectArchiveSongForDetail(const QJsonObject &song);
     void loadArchiveColumn(const QString &key);
     void finishArchiveLoad(const QString &key, quint64 request, MusicReply reply);

@@ -11,6 +11,8 @@ namespace {
 const QString DiscoverKey = QStringLiteral("archive:discover");
 const QString SearchKey = QStringLiteral("archive:search");
 const QString PlaybackQueueKey = QStringLiteral("playback:queue");
+const QString AlbumKey = QStringLiteral("archive:album");
+const QStringList TemporaryColumns{DiscoverKey, SearchKey, PlaybackQueueKey, AlbumKey};
 constexpr int TemporaryColumnGap = 2;
 constexpr int ArchiveOverviewDwellMs = 300;
 
@@ -105,8 +107,7 @@ bool MusicLibrary::archiveReturnToPlaybackSource() {
     if (!archiveCanReturnToPlaybackSource()) {
         return false;
     }
-    if (!m_archiveOrder.contains(m_archivePlaybackKey) && m_archivePlaybackKey != SearchKey &&
-        m_archivePlaybackKey != PlaybackQueueKey) {
+    if (!m_archiveOrder.contains(m_archivePlaybackKey) && !TemporaryColumns.contains(m_archivePlaybackKey)) {
         m_archivePlaybackKey = DiscoverKey;
     }
     const auto key = m_archivePlaybackKey;
@@ -135,7 +136,7 @@ bool MusicLibrary::desktopArchiveViewing() const {
 
 QVector<MusicLibrary::ArchiveColumn> MusicLibrary::archiveColumns() const {
     QVector<ArchiveColumn> result;
-    result.reserve(m_archiveOrder.size() + 2);
+    result.reserve(m_archiveOrder.size() + TemporaryColumns.size());
     const auto append = [&](const QString &key, int position) {
         const auto entry = m_archiveEntries.constFind(key);
         if (entry != m_archiveEntries.cend()) {
@@ -161,19 +162,17 @@ QVector<MusicLibrary::ArchiveColumn> MusicLibrary::archiveColumns() const {
     for (int i = 0; i < m_archiveOrder.size(); ++i) {
         append(m_archiveOrder[i], i);
     }
-    const int remoteStart = int(m_archiveOrder.size()) + TemporaryColumnGap;
-    append(DiscoverKey, remoteStart);
-    append(SearchKey, remoteStart + 1);
-    append(PlaybackQueueKey, remoteStart + 2);
+    const int temporaryStart = int(m_archiveOrder.size()) + TemporaryColumnGap;
+    for (int i = 0; i < TemporaryColumns.size(); ++i) {
+        append(TemporaryColumns.at(i), temporaryStart + i);
+    }
     return result;
 }
 
 int MusicLibrary::archiveColumnPosition() const {
-    if (m_archiveKey == PlaybackQueueKey) {
-        return int(m_archiveOrder.size()) + TemporaryColumnGap + 2;
-    }
-    if (m_archiveKey == DiscoverKey || m_archiveKey == SearchKey) {
-        return int(m_archiveOrder.size()) + TemporaryColumnGap + (m_archiveKey == SearchKey ? 1 : 0);
+    const auto temporaryIndex = TemporaryColumns.indexOf(m_archiveKey);
+    if (temporaryIndex >= 0) {
+        return int(m_archiveOrder.size() + TemporaryColumnGap + temporaryIndex);
     }
     return std::max(0, int(m_archiveOrder.indexOf(m_archiveKey)));
 }
@@ -187,19 +186,13 @@ QString MusicLibrary::archiveKeyAtPosition(int position) const {
     if (position >= 0 && position < m_archiveOrder.size()) {
         return m_archiveOrder.at(position);
     }
-    const int remoteStart = int(m_archiveOrder.size()) + TemporaryColumnGap;
-    if (position == remoteStart && m_archiveEntries.contains(DiscoverKey)) {
-        return DiscoverKey;
-    }
-    if (position == remoteStart + 1 && m_archiveEntries.contains(SearchKey)) {
-        return SearchKey;
-    }
-    return position == remoteStart + 2 && m_archiveEntries.contains(PlaybackQueueKey) ? PlaybackQueueKey : QString{};
+    const auto key = TemporaryColumns.value(position - m_archiveOrder.size() - TemporaryColumnGap);
+    return m_archiveEntries.contains(key) ? key : QString{};
 }
 
 QStringList MusicLibrary::archiveColumnOrder() const {
     QStringList order = m_archiveOrder;
-    for (const auto &key : {DiscoverKey, SearchKey, PlaybackQueueKey}) {
+    for (const auto &key : TemporaryColumns) {
         if (m_archiveEntries.contains(key)) {
             order.append(key);
         }
@@ -319,7 +312,7 @@ void MusicLibrary::refreshDesktopArchive() {
         const auto restoredCollections = std::exchange(m_restoredArchiveCollections, {});
         const auto now = QDateTime::currentMSecsSinceEpoch();
         QStringList order;
-        QSet<QString> keep{DiscoverKey, SearchKey, PlaybackQueueKey};
+        QSet<QString> keep(TemporaryColumns.cbegin(), TemporaryColumns.cend());
         auto lanes = sourceOrder();
         lanes.removeAll(1);
         lanes.prepend(1);
@@ -530,7 +523,7 @@ bool MusicLibrary::selectArchiveSongForDetail(const QJsonObject &song) {
     };
     if (m_archivePlaybackFolder) {
         auto key = m_archivePlaybackKey;
-        if (!m_archiveOrder.contains(key) && key != SearchKey && key != PlaybackQueueKey) {
+        if (!m_archiveOrder.contains(key) && !TemporaryColumns.contains(key)) {
             key = DiscoverKey;
         }
         const auto currentSource = m_archiveEntries.value(key).folder;
@@ -962,6 +955,10 @@ bool MusicLibrary::archiveHasReturn() const {
 }
 
 bool MusicLibrary::openArchiveCollection(QJsonObject item, bool play, bool fromDiscovery) {
+    return openArchiveCollectionColumn(std::move(item), play, fromDiscovery ? DiscoverKey : QString{});
+}
+
+bool MusicLibrary::openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey) {
     if (!m_desktopArchiveEnabled || !collectionItem(item)) {
         return false;
     }
@@ -969,30 +966,38 @@ bool MusicLibrary::openArchiveCollection(QJsonObject item, bool play, bool fromD
     if (key.isEmpty()) {
         return false;
     }
-    if (m_archiveOrder.contains(key)) {
-        if (fromDiscovery && m_archiveKey != key) {
-            m_archiveReturnDestination = key;
-            m_archiveReturnKey = m_archiveKey;
-            m_archiveReturnTrack = archiveTrackIndex();
-        }
-        activateArchiveColumn(key, play);
-        return true;
-    }
-    if (!fromDiscovery) {
+    const bool saved = m_archiveOrder.contains(key);
+    if (!saved && temporaryKey.isEmpty()) {
         return false;
     }
-    if (m_archiveKey != DiscoverKey) {
-        m_archiveReturnDestination = DiscoverKey;
+    const auto &destination = saved ? key : temporaryKey;
+    if (!temporaryKey.isEmpty() && m_archiveKey != destination) {
+        m_archiveReturnDestination = destination;
         m_archiveReturnKey = m_archiveKey;
         m_archiveReturnTrack = archiveTrackIndex();
     }
-    auto &entry = m_archiveEntries[DiscoverKey];
-    if (archiveItemKey(entry.item) != key) {
-        entry = ArchiveEntry{};
-        entry.item = std::move(item);
+    if (!saved) {
+        auto &entry = m_archiveEntries[destination];
+        if (archiveItemKey(entry.item) != key) {
+            entry = ArchiveEntry{};
+            entry.item = std::move(item);
+        }
     }
-    activateArchiveColumn(DiscoverKey, play);
+    activateArchiveColumn(destination, play);
     return true;
+}
+
+void MusicLibrary::openSongAlbum() {
+    const auto albumId = current["albumID"].toString();
+    if (current["kind"] != "song" || albumId.isEmpty()) {
+        return;
+    }
+    auto album = MusicData::item("album", albumId, current["album"].toString(), current["artist"].toString(),
+                                 provider);
+    album["cover"] = current["cover"].toString();
+    if (!openArchiveCollectionColumn(album, false, AlbumKey)) {
+        enterDirectory(std::move(album));
+    }
 }
 
 bool MusicLibrary::openArchiveSnapshot(QString title, QJsonArray songs, QJsonObject selected, bool play,

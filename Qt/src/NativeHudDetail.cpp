@@ -161,7 +161,7 @@ void NativeHud::detail(double width, double opacity) {
     card.album = item["album"].toString();
     card.duration = MusicData::time(item);
     card.tab = tab;
-    card.trackCount = music.tracks.size();
+    card.trackCount = std::max(music.tracks.size(), music.trackIDs.size());
     card.comments = item["kind"] == "song" && music.commentsAvailable();
     card.playback = "面板内播放";
     if (PlatformFeatures::OfficialPlayback) {
@@ -220,24 +220,20 @@ void NativeHud::detail(double width, double opacity) {
         card.primaryActions[2] = {addLabel, "music:add-to-playlist"};
     }
     const bool hasPlaybackFeedback = m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
-    card.secondaryActions = {{}, {}, {}};
+    card.secondaryActions = {{}, {}, {}, {}};
     const auto enqueueLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
                                                 : QStringLiteral("＋ 加入队列");
     card.secondaryActions[0] = {enqueueLabel, "music:enqueue"};
     const auto nextLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("play-next", "▷ 下一首播放")
                                                : QStringLiteral("▷ 下一首播放");
     card.secondaryActions[1] = {nextLabel, "music:play-next"};
-    if (!item["artists"].toArray().isEmpty()) {
-        card.secondaryActions[2] = {"↗ 歌手作品", "music:artist:0"};
+    const bool hasArtist = !item["artists"].toArray().isEmpty();
+    const bool hasAlbum = !item["albumID"].toString().isEmpty();
+    if (hasArtist) {
+        card.secondaryActions[2] = {hasAlbum ? "歌手作品" : "↗ 歌手作品", "music:artist:0"};
     }
-    if (!m_responsive.compact()) {
-        for (auto &action : card.primaryActions) {
-            const auto weight = action.route == "music:play" ? "demibold" : "regular";
-            action.label = fit(action.label, 14, buttonWidth - 24, weight);
-        }
-        for (auto &action : card.secondaryActions) {
-            action.label = fit(action.label, 14, buttonWidth - 24);
-        }
+    if (hasAlbum) {
+        card.secondaryActions[hasArtist ? 3 : 2] = {"打开专辑", "music:open-album"};
     }
     const SongDetailCard::Canvas canvas{
         [this](double x, double y, double width, double height, QJsonArray color) {
@@ -248,6 +244,9 @@ void NativeHud::detail(double width, double opacity) {
         },
         [this](QString value, double x, double y, double size, double width, QString weight) {
             limited(value, x, y, size, width, weight);
+        },
+        [this](QString value, double size, double width, QString weight) {
+            return fit(value, size, width, weight);
         },
         [this](double x, double y, double width, double height, QString action, QString label) {
             hit(x, y, width, height, action, label);
@@ -260,34 +259,8 @@ void NativeHud::detail(double width, double opacity) {
         return;
     }
     SongDetailCard::paint(card, canvas);
-    const bool albumTracks = tab == "history";
-    if (albumTracks) {
-        trackOffset = std::clamp(trackOffset, 0, std::max(0, int(music.tracks.size()) - AlbumTrackRowCount));
-        const auto songs = MusicData::slice(music.tracks, trackOffset, AlbumTrackRowCount);
-        for (int index = 0; index < songs.size(); ++index) {
-            const auto song = songs.at(index).toObject();
-            const auto yy = AlbumTrackTop + index * AlbumTrackRowHeight;
-            text(MusicData::pad(trackOffset + index + 1), x, yy, 11);
-            limited(song["title"].toString() + " / " + song["artist"].toString(), x + 35, yy, 16,
-                    usable - 115);
-            text(MusicData::time(song), x + usable - 65, yy, 12);
-            rule(x, yy + 36, usable, 0.2);
-            hit(x, yy - 4, usable, 42, "music:album-track:" + QString::number(trackOffset + index),
-                song["title"].toString());
-        }
-        if (music.tracks.size() > AlbumTrackRowCount) {
-            const auto height = AlbumTrackRowCount * AlbumTrackRowHeight - 12;
-            auto color = ink();
-            color[3] = 0.12;
-            fill(x + usable + 10, AlbumTrackTop - 4, 2, height, color);
-            const auto thumb = std::max(28.0, height * AlbumTrackRowCount / music.tracks.size());
-            const auto fraction = double(trackOffset) / (music.tracks.size() - AlbumTrackRowCount);
-            color[3] = 0.6;
-            fill(x + usable + 10, AlbumTrackTop - 4 + fraction * (height - thumb), 2, thumb, color);
-        }
-        if (music.tracks.isEmpty()) {
-            text(music.detailLoading ? "正在载入曲目…" : "暂无曲目信息", x, AlbumTrackTop, 17);
-        }
+    if (tab == "history") {
+        albumTrackList(x, usable);
     } else {
         const auto lines = m_glyphs->wrap(body(), usable, 16);
         bodyOffset = std::min(bodyOffset, std::max(0, int(lines.size()) - 3));
@@ -315,6 +288,73 @@ void NativeHud::detail(double width, double opacity) {
                "music:remove-track", 13);
     }
     restore();
+}
+
+void NativeHud::albumTrackList(double x, double width) {
+    constexpr double top = 632;
+    constexpr double rowHeight = 52;
+    const auto &music = *m_music;
+    if (music.tracks.isEmpty()) {
+        text(music.detailLoading || music.trackLoad ? "正在载入曲目…" : "暂无曲目信息", x, top + 10, 15);
+        return;
+    }
+
+    const int maxOffset = std::max(0, int(music.tracks.size()) - AlbumTrackRowCount);
+    trackOffset = std::clamp(trackOffset, 0, maxOffset);
+    const auto songs = MusicData::slice(music.tracks, trackOffset, AlbumTrackRowCount);
+    const auto current = PlaybackQueue::identity(music.current);
+    const auto scale = textScale();
+    const auto titleSize = std::min(15., 21. / scale);
+    const auto artistSize = std::min(11., 15. / scale);
+    const auto numberSize = std::min(12., 17. / scale);
+    const auto arrowSize = std::min(18., 22. / scale);
+    const auto foreground = ink();
+    const QJsonArray muted = dark ? QJsonArray{0.64, 0.67, 0.66, 1} : QJsonArray{0.32, 0.34, 0.33, 1};
+    const QJsonArray indexBg = dark ? QJsonArray{0.095, 0.108, 0.115, 1}
+                                   : QJsonArray{0.92, 0.91, 0.87, 1};
+    const QJsonArray selectedBg = dark ? QJsonArray{0.15, 0.162, 0.167, 1}
+                                      : QJsonArray{0.88, 0.875, 0.825, 1};
+    const QJsonArray accent = dark ? QJsonArray{0.949, 0.675, 0.161, 1}
+                                  : QJsonArray{0.769, 0.357, 0., 1};
+    const double titleX = x + 62;
+    const double durationRight = x + width - 43;
+    const double titleWidth = durationRight - titleX - 68;
+    fill(x, top, 46, songs.size() * rowHeight, indexBg);
+    for (int index = 0; index < songs.size(); ++index) {
+        const int position = trackOffset + index;
+        const auto song = songs.at(index).toObject();
+        const double y = top + index * rowHeight;
+        const bool selected = !current.isEmpty() && PlaybackQueue::identity(song) == current;
+        if (selected) {
+            fill(x, y, width, rowHeight, selectedBg);
+            fill(x, y + 10, 3, rowHeight - 20, accent);
+        }
+        const auto number = MusicData::pad(position + 1);
+        text(number, x + (46 - m_glyphs->width(number, numberSize)) / 2,
+             y + 25 - numberSize * scale / 2, numberSize, "regular", 0, selected ? foreground : muted);
+        const auto title = song["title"].toString(QStringLiteral("—"));
+        const auto artist = song["artist"].toString();
+        const auto duration = song["duration"].toDouble() > 0 ? MusicData::time(song) : QStringLiteral("—");
+        const auto titleY = artist.isEmpty() ? y + 24 - titleSize * scale / 2 : y + 16 - titleSize * scale / 2;
+        limited(title, titleX, titleY, titleSize, titleWidth, "demibold");
+        if (!artist.isEmpty()) {
+            text(fit(artist, artistSize, titleWidth), titleX, y + 35 - artistSize * scale / 2,
+                 artistSize, "regular", 0, muted);
+        }
+        text(duration, durationRight - m_glyphs->width(duration, numberSize),
+             y + 25 - numberSize * scale / 2, numberSize, "regular", 0, muted);
+        text("›", x + width - 23, y + 23 - arrowSize * scale / 2, arrowSize, "regular", 0, muted);
+        rule(titleX, y + rowHeight - 1, width - (titleX - x), 0.12);
+        hit(x, y, width, rowHeight, "music:album-track:" + QString::number(position), title);
+    }
+    if (maxOffset > 0) {
+        constexpr double height = AlbumTrackRowCount * rowHeight;
+        const auto thumb = std::max(24., height * AlbumTrackRowCount / music.tracks.size());
+        auto rail = foreground;
+        rail[3] = 0.14;
+        fill(x + width + 8, top, 2, height, rail);
+        fill(x + width + 8, top + double(trackOffset) / maxOffset * (height - thumb), 2, thumb, muted);
+    }
 }
 
 /** 歌词内容、注音或宽度变化时排版；播放进度只更新可见行和滚动。 */

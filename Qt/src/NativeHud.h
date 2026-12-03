@@ -167,10 +167,7 @@ class NativeHud : public QObject {
     static constexpr double PluginColumnGap = 34;
     double pluginMarketScroll = 0;
     double pluginInstalledScroll = 0;
-    // 六行同专辑
-    static constexpr int AlbumTrackRowCount = 6;
-    static constexpr double AlbumTrackTop = 630;
-    static constexpr double AlbumTrackRowHeight = 48;
+    static constexpr int AlbumTrackRowCount = 5;
     int trackOffset = 0;
     int bodyOffset = 0;
     int queueOffset = 0;
@@ -491,6 +488,7 @@ class NativeHud : public QObject {
     void archiveTrackRuler(double x, double centerY, const QVector<TrackRulerRow> &rows);
     void actionButton(QString label, double x, double y, double width, QString action, bool primary = false);
     void detail(double width, double opacity);
+    void albumTrackList(double x, double width);
     void lyricsPanel(double x, double width);
     void commentsPanel(double x, double width);
     QString body() const;

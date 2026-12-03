@@ -850,9 +850,13 @@ bool checkAlbumTrackSelection(const QString &root, Glyphs &glyphs, const QJsonOb
     music.directory->songs = directorySongs;
     music.current = song(5);
     QJsonArray albumTracks;
-    for (int index = 6; index <= 9; ++index) {
+    for (int index = 5; index <= 11; ++index) {
         albumTracks.append(song(index));
     }
+    auto second = albumTracks.at(1).toObject();
+    second["title"] = "海风经过的地方 Where the Sea Breeze Passes";
+    second["artist"] = "测试歌手 / 合唱团";
+    albumTracks.replace(1, second);
     music.tracks = albumTracks;
     HudSceneActions scene;
     scene.mode = [](QString) {};
@@ -860,13 +864,50 @@ bool checkAlbumTrackSelection(const QString &root, Glyphs &glyphs, const QJsonOb
     NativeHud hud(&host, &glyphs, &music, scene);
     hud.tab = "history";
     const QJsonObject frame{{"mode", "detail"}, {"detail", 1}};
+    hud.dark = true;
+    for (const double width : {1280., 1920., 2560.}) {
+        hud.draw(frame, width, 50);
+        const auto artistTarget = getHit(hud.hits, "music:artist:0");
+        const auto albumTarget = getHit(hud.hits, "music:open-album");
+        const auto queueTarget = getHit(hud.hits, "music:enqueue");
+        if (artistTarget.isEmpty() || albumTarget.isEmpty() || artistTarget["width"] != albumTarget["width"] ||
+            artistTarget["y"] != albumTarget["y"] ||
+            artistTarget["x"].toDouble() + artistTarget["width"].toDouble() >= albumTarget["x"].toDouble() ||
+            std::abs(artistTarget["width"].toDouble() * 2 + 8 - queueTarget["width"].toDouble()) > .01) {
+            qCritical() << "Artist and album buttons do not share the last action slot equally";
+            return false;
+        }
+    }
     hud.draw(frame, 1920, 50);
     if (!hasAction(hud.hits, "music:album-track:2") || hasAction(hud.hits, "music:track:2")) {
         qCritical() << "Album track rows do not use their own selection route";
         return false;
     }
+    const auto captureRoot = qEnvironmentVariable("RHINE_HUD_CAPTURE_DIR");
+    if (!captureRoot.isEmpty()) {
+        QDir().mkpath(captureRoot);
+        for (const bool dark : {true, false}) {
+            hud.dark = dark;
+            hud.draw(frame, 1920, 50);
+            const auto bounds = hud.detailBounds(1920).toAlignedRect();
+            QImage image(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(dark ? QColor("#0c1320") : QColor("#efede9"));
+            QPainter painter(&image);
+            painter.translate(-bounds.topLeft());
+            glyphs.commands(painter, hud.commands, [&host](QString key) { return host.image(key); });
+            painter.end();
+            image.save(captureRoot + (dark ? "/album-tracks-dark.png" : "/album-tracks-light.png"));
+        }
+    }
+    const auto row = getHit(hud.hits, "music:album-track:2");
+    const auto lastRow = getHit(hud.hits, "music:album-track:4");
+    if (row["height"].toDouble() < 44 || lastRow.isEmpty() ||
+        lastRow["y"].toDouble() + lastRow["height"].toDouble() > 898) {
+        qCritical() << "Album track row is too short or reaches the footer";
+        return false;
+    }
     hud.action("music:album-track:2");
-    if (music.current["id"] != "8") {
+    if (music.current["id"] != "7") {
         qCritical() << "Album track row selected the directory song at the same index";
         return false;
     }
@@ -4234,6 +4275,23 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
         qCritical() << "Track preview from details changed playback";
         return false;
     }
+    const int originColumn = music.archiveColumnPosition();
+    const auto discoveryPosition = int(music.archiveColumns().size()) - 3;
+    const auto discovery = music.archiveColumns().at(discoveryPosition);
+    const auto queue = music.player.queue.items();
+    music.frame = detail;
+    hud.draw(detail, 1920, 59.);
+    hud.action("music:open-album");
+    const auto albumColumn = music.archiveColumns().last();
+    if (albumColumn.key != "archive:album" || albumColumn.kind != "album" ||
+        albumColumn.position != music.archiveColumnPosition() || music.frame["mode"] != "archive" ||
+        !waitFor([&] { return !music.directoryLoading && music.libraryItems() == tracks; }) ||
+        music.directory->item["id"] != "42" || music.player.queue.items() != queue ||
+        playRequests != beforeAlbum + 1 || music.archiveColumns().at(discoveryPosition).songs != discovery.songs ||
+        !music.archiveBack() || music.archiveColumnPosition() != originColumn || music.current["id"] != "3") {
+        qCritical() << "Opening a song album did not use a separate archive column with a return path";
+        return false;
+    }
     return true;
 }
 
@@ -5093,6 +5151,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
+    ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));
     ok &= record("desktop archive scene", checkDesktopArchiveScene(root));
     ok &= record("glass archive picking and blend order", checkGlassArchiveScene(root));
@@ -5130,7 +5189,6 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("card material cache", checkCardMaterialCache());
 #endif
     ok &= record("collection card", checkCollectionCard(root, glyphs, content));
-    ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("player bar", checkPlayerBar(glyphs));
     ok &= record("player input", checkPlayerInput(root, glyphs, content));
     ok &= record("scene archive drag", checkSceneArchiveDrag(root));
@@ -5583,9 +5641,9 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 for (const auto &detailTab : {"overview", "notes", "history"}) {
                     hud.tab = detailTab;
                     hud.draw(detailFrame, stageWidth, 50);
-                    const QStringList cardActions{"music:play",     "music:enqueue", "music:play-next",
-                                                  "music:artist:0", "tab:overview",  "tab:notes",
-                                                  "tab:history"};
+                    const QStringList cardActions{"music:play", "music:enqueue", "music:play-next",
+                                                  "music:artist:0", "music:open-album", "tab:overview",
+                                                  "tab:notes", "tab:history"};
                     for (const auto &action : cardActions) {
                         const auto target = getHit(hud.hits, action);
                         const QRectF rectangle(target["x"].toDouble(), target["y"].toDouble(),

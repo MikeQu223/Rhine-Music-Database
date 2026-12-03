@@ -290,6 +290,13 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
         activeGroup.clear();
         listOffset = 0;
         resetResultViews();
+    } else if (name == "open-album") {
+        playlistSearchActive = false;
+        detailQuery.clear();
+        tab = "overview";
+        trackOffset = 0;
+        bodyOffset = 0;
+        music.openSongAlbum();
     } else if (name == "artist") {
         playlistSearchActive = false;
         detailQuery.clear();

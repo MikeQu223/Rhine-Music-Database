@@ -343,11 +343,13 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
             std::clamp(metadata.take("selected").toInt(), 0, std::max(0, int(songs.size()) - 1));
         next.insert(column, {std::move(metadata), std::move(songs), selected, oldRow - selected});
     }
-    // Reserved space between the regular collection and the two imported racks is part of the pitch.
+    // 常驻收藏与临时架之间的留白计入循环周期。
     const int period = lastLane - firstLane + 1;
     const auto activeColumn = next.constFind(active);
-    const bool remote = activeColumn != next.cend() && (activeColumn->metadata["key"] == "archive:discover" ||
-                                                        activeColumn->metadata["key"] == "archive:search");
+    const bool remote = activeColumn != next.cend() &&
+                        (activeColumn->metadata["key"] == "archive:discover" ||
+                         activeColumn->metadata["key"] == "archive:search" ||
+                         activeColumn->metadata["key"] == "archive:album");
     const auto formerRemote = m_archiveColumns.constFind(active);
     const bool newRemote = remote && (formerRemote == m_archiveColumns.cend() ||
                                       formerRemote->metadata["title"] != activeColumn->metadata["title"] ||

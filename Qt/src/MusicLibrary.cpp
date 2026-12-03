@@ -1634,17 +1634,21 @@ void MusicLibrary::sameAlbum() {
         return;
     }
     albumLoaded = true;
+    trackLoad = true;
     api.call(
         "detail",
         {MusicData::item("album", song["albumID"].toString(), song["album"].toString(),
                          song["artist"].toString(), provider)},
         [this](MusicReply result) {
+            trackLoad = false;
             if (result.ok()) {
                 const auto values = result.value.toArray();
                 const auto album = values.at(0).toObject();
                 current["description"] = album["description"];
                 current["date"] = album["date"];
                 tracks = values.at(1).toArray();
+                trackIDs = values.at(2).toArray();
+                trackCursor = MusicData::cursor(tracks, trackIDs);
             } else {
                 albumLoaded = false;
                 status = result.error;
