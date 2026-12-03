@@ -500,6 +500,7 @@ QJsonObject NativeHud::sourceState() const {
         {"searchListWidth", bounds.width() - 106},
         {"searchListHeight", ResultListBottom - ResultListTop},
         {"playerBounds", rect(playerBounds)},
+        {"glassPlayer", m_glassPlayerActive},
         {"seek", rect(playerSeekRect)},
         {"volume", rect(playerVolumeRect)},
         {"loginMethod", m_music->loginMethod},
@@ -654,6 +655,13 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     const double actualStageWidth = stageWidth;
     stageWidth = m_responsive.sourceWidth(stageWidth);
     frame = next;
+    glassPlayerSurface = {};
+    m_useGlass = nativeGlassAvailable && frame["glassCase"].toBool();
+    m_glassPlayerActive = false;
+    if (!frame["glassCase"].toBool() || compactLayout || frame["mode"] == "boot") {
+        m_glassSeekExpanded = false;
+        m_glassSeekMotion = {};
+    }
 #if RHINE_SENTRY
     if (RhineSentry::active()) {
         RhineSentry::page(frame.value("mode").toString(), modal, lyricsMode, commentsMode,

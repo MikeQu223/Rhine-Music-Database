@@ -50,6 +50,8 @@ constexpr double HeaderHeight = 44;
 constexpr double FooterHeight = 28;
 void appendPlayButton(QJsonArray &commands, const State &state, QPointF center, double size,
                       const QJsonArray &ink, const QJsonArray &paper);
+Drawing renderControls(const State &state, const QRectF &row, bool dark, Glyphs &glyphs, double cornerRadius,
+                       const QJsonArray &muted = {}, const QJsonArray &line = {});
 Drawing render(const State &state, const QRectF &bounds, bool dark, Glyphs &glyphs,
                Surface surface = Surface::Embedded);
 }

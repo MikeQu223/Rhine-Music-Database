@@ -2205,6 +2205,7 @@ bool NativeHud::animating(double time) const {
     const bool revealingId = m_detailIdDrawn && time < m_detailIdStart + DetailIdStep * m_detailIdCharacters.size();
     if (revealingId || marqueeActive() || !motion.finished() || !m_playerModeMotion.finished() ||
         !m_lyricsControlsMotion.finished() || lyrics || adaptiveColors || trackList || playMorphing ||
+        (m_glassPlayerActive && !m_glassSeekMotion.finished()) ||
         closing || time - m_resultStart < 0.5) {
         return true;
     }

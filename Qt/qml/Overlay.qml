@@ -655,14 +655,22 @@ Item {
         delegate: MouseArea {
             required property string modelData
             property var region: rhine.state[modelData]
+            readonly property bool glassSeek: modelData === "seek" && rhine.state.glassPlayer === true
+            readonly property bool showGlassSeekFocus: glassSeek && enabled && (containsMouse || pressed)
             visible: !!region
             enabled: visible && !rhine.state.closing
+            hoverEnabled: glassSeek
             x: region ? region.x * overlay.stageScale : 0
             // 播放栏固定在窗口下沿，不随弹窗入场偏移。
             y: region ? region.y * overlay.stageScale : 0
             width: region ? region.width * overlay.stageScale : 0
             height: region ? region.height * overlay.stageScale : 0
             cursorShape: Qt.PointingHandCursor
+            onShowGlassSeekFocusChanged: {
+                if (modelData === "seek") {
+                    rhine.setGlassSeekExpanded(showGlassSeekFocus);
+                }
+            }
             onPressed: function (mouse) {
                 rhine.adjustPlayer(modelData, mouse.x, width);
             }

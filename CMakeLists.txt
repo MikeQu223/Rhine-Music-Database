@@ -218,6 +218,7 @@ set(RHINE_APP_SOURCES
     Qt/src/AudioCacheCard.cpp
     Qt/src/NativeHudAudioCache.cpp
     Qt/src/PlayerBar.cpp
+    Qt/src/GlassPlayerBar.cpp
     Qt/src/NativeHudLibrary.cpp
     Qt/src/NativeHudSearch.cpp
     Qt/src/NativeHudDiscover.cpp
@@ -717,8 +718,9 @@ if(WIN32)
     target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE RhineWindowsTransition)
 endif()
 if(APPLE)
-    target_sources(RhineCore PRIVATE Qt/src/UiSoundOutputApple.mm Qt/src/UiSoundOutputApple.h)
-    target_link_libraries(RhineCore PRIVATE "-framework AVFAudio")
+    target_sources(RhineCore PRIVATE Qt/src/UiSoundOutputApple.mm Qt/src/UiSoundOutputApple.h
+                                     Qt/src/AppleHudGlass.mm Qt/src/AppleHudGlass.h)
+    target_link_libraries(RhineCore PRIVATE "-framework AVFAudio" "-framework QuartzCore")
     target_compile_options(RhineCore PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     add_library(
         RhineApplePlayback STATIC

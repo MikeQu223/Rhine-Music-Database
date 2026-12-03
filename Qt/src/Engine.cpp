@@ -13,6 +13,9 @@
 #include "fg/FgStats.h"
 #include "render/MemoryProbe.h"
 #include "render/RenderModePolicy.h"
+#ifdef Q_OS_DARWIN
+#include "AppleHudGlass.h"
+#endif
 #if !RHINE_MOBILE
 #include "../tests/TransitionTestTrack.h"
 #endif
@@ -719,6 +722,11 @@ void Engine::setVisible(bool value) {
     m_visible = value;
     m_gamepad.setEnabled(value);
     if (!value) {
+#ifdef Q_OS_DARWIN
+        if (m_appleHudGlass) {
+            m_appleHudGlass->clear();
+        }
+#endif
         m_pointerPending = false;
         cancelArchiveInput();
         app->pointer("pointercancel", 0, 0);
@@ -762,12 +770,18 @@ void Engine::trimMemory() {
         return;
     }
     QStringList retainedImages{m_cover};
-    for (const auto &value : m_commands) {
-        const auto command = value.toArray();
-        if (command[0].toString() == "image") {
-            retainedImages << command[1].toString();
+    const auto retainHudImages = [&](const QJsonArray &commands) {
+        for (const auto &value : commands) {
+            const auto command = value.toArray();
+            if (command[0].toString() == "image" || command[0].toString() == "rounded-image") {
+                retainedImages << command[1].toString();
+            }
         }
-    }
+    };
+    retainHudImages(m_commands);
+#ifdef Q_OS_DARWIN
+    retainHudImages(app->hud.glassPlayerSurface.commands);
+#endif
     host.trimMemory(retainedImages);
     scene.trimMemory();
     m_glyphs.clearBlurCache();
@@ -1120,6 +1134,11 @@ void Engine::submitForm(QString account, QString captcha) {
     wake();
 }
 void Engine::setWindow(QWindow *window) {
+#ifdef Q_OS_DARWIN
+    if (m_window != window || !m_appleHudGlass) {
+        m_appleHudGlass = window ? std::make_unique<AppleHudGlass>() : nullptr;
+    }
+#endif
     m_window = window;
 }
 int Engine::frameIntervalMs() const {
@@ -1282,6 +1301,11 @@ void Engine::adjustPlayer(QString control, double x, double width) {
         return;
     }
     action("player:" + control + "-fraction:" + QString::number(std::clamp(x / width, 0., 1.), 'g', 16));
+}
+void Engine::setGlassSeekExpanded(bool expanded) {
+    if (app->hud.setGlassSeekExpanded(expanded)) {
+        wake(false);
+    }
 }
 void Engine::query(QString value) {
     app->hud.setQuery(value);
@@ -2131,6 +2155,14 @@ void Engine::step(double time) {
         m_sceneDark = app->hud.dark;
     }
     updateArchiveGestureHint(clock.elapsed());
+#ifdef Q_OS_DARWIN
+    const bool hadGlass = app->hud.nativeGlassAvailable;
+    app->hud.nativeGlassAvailable =
+        scene.glassCase() && m_appleHudGlass && m_appleHudGlass->prepare(m_window);
+    if (hadGlass && !app->hud.nativeGlassAvailable && m_appleHudGlass) {
+        m_appleHudGlass->clear();
+    }
+#endif
     const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged, m_width);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double stepAppMs = stepProbe ? double(stepAppTimer.nsecsElapsed()) / 1e6 : 0.0;
@@ -2138,6 +2170,11 @@ void Engine::step(double time) {
     if (object.isEmpty()) {
         return;
     }
+#ifdef Q_OS_DARWIN
+    if (app->hud.nativeGlassAvailable) {
+        m_appleHudGlass->update(app->hud.glassPlayerSurface, app->hud.dark, m_glyphs, host);
+    }
+#endif
     const auto previousDiscAngle = m_frame.value("discAngle").toDouble();
 #ifdef Q_OS_DARWIN
     const auto previousOrigin = m_frame.value("stats").toObject().value("coordinateOrigin");

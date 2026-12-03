@@ -1,5 +1,6 @@
 #include "NativeHud.h"
 #include "DiscoverArtwork.h"
+#include "GlassPlayerBar.h"
 #include "MusicData.h"
 #include "PlayerBar.h"
 #include "PlaybackQueueCard.h"
@@ -55,10 +56,26 @@ void NativeHud::playerBar(double x, double y, double width) {
     if (m_music->desktopArchiveEnabled() && !reduced && modal.isEmpty()) {
         state.albumScrollTime = std::max(0., lastTime - m_playerAlbumChanged);
     }
-    const auto drawing = PlayerBar::render(state, {x, y, width, PlayerBar::RowHeight}, dark, *m_glyphs);
+    QRectF bounds(x, y, width, PlayerBar::RowHeight);
+    m_glassPlayerActive = frame["glassCase"].toBool();
+    if (m_glassPlayerActive) {
+        constexpr double inset = GlassPlayerBar::EdgeInset;
+        bounds.setTop(bounds.bottom() - GlassPlayerBar::RowHeight);
+        bounds.translate(0, -inset);
+        bounds.adjust(inset, 0, -inset, 0);
+    }
+    m_glassSeekMotion.sample(lastTime);
+    const auto drawing = m_glassPlayerActive
+                             ? GlassPlayerBar::render(state, bounds, dark, *m_glyphs, m_useGlass,
+                                                      m_glassSeekMotion.opacity)
+                             : PlayerBar::render(state, bounds, dark, *m_glyphs);
     m_playerAlbumMarqueeActive = drawing.albumScrolling;
-    for (const auto &command : drawing.commands) {
-        commands.append(command);
+    if (m_useGlass) {
+        glassPlayerSurface = {bounds, GlassPlayerBar::CornerRadius, drawing.commands};
+    } else {
+        for (const auto &command : drawing.commands) {
+            commands.append(command);
+        }
     }
     for (const auto &target : drawing.hits) {
         hits.append(target);
@@ -66,6 +83,16 @@ void NativeHud::playerBar(double x, double y, double width) {
     playerBounds = drawing.inputBounds;
     playerSeekRect = drawing.seek;
     playerVolumeRect = drawing.volume;
+}
+
+bool NativeHud::setGlassSeekExpanded(bool expanded) {
+    expanded = expanded && m_glassPlayerActive && playerSeekRect.has_value();
+    if (m_glassSeekExpanded == expanded) {
+        return false;
+    }
+    m_glassSeekExpanded = expanded;
+    m_glassSeekMotion.set(expanded, lastTime, reduced, .13, .16);
+    return true;
 }
 
 /** 播放键形态 0..1，smoothstep 缓动；静止时直接返回目标端点。 */

@@ -134,16 +134,31 @@ class Painter {
     }
 };
 
-void song(Painter &paint, const State &state, double x, double y, double width) {
+void song(Painter &paint, const State &state, double x, const QRectF &row, double width, double cornerRadius) {
+    const auto heightScale = row.height() / RowHeight;
+    const auto yAt = [top = row.top(), heightScale](double offset) { return top + offset * heightScale; };
+    constexpr double coverSize = 54.;
+    const double coverTop = row.center().y() - coverSize / 2.;
     if (!state.cover.isEmpty()) {
-        paint.drawing.commands.append(QJsonArray{"image", state.cover, x, y + 21, 54, 54});
+        if (cornerRadius > 0.) {
+            const auto coverRadius = cornerRadius * coverSize / row.height();
+            paint.drawing.commands.append(
+                QJsonArray{"rounded-image", state.cover, x, coverTop, coverSize, coverSize, coverRadius});
+        } else {
+            paint.drawing.commands.append(QJsonArray{"image", state.cover, x, coverTop, coverSize, coverSize});
+        }
     } else {
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.line, x, y + 21, 54, 54});
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.paper, x + 2, y + 23, 50, 50});
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.line, x + 10, y + 31, 34, 34});
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.paper, x + 11, y + 32, 32, 32});
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.ink, x + 23, y + 44, 8, 8});
-        paint.drawing.commands.append(QJsonArray{"ellipse", paint.amber, x + 37, y + 27, 5, 5});
+        const auto disc = [&](double dx, double dy, double diameter, const QJsonArray &color) {
+            const auto size = diameter * heightScale;
+            paint.drawing.commands.append(QJsonArray{"ellipse", color, x + dx * heightScale, yAt(dy),
+                                                     size, size});
+        };
+        disc(0, 21, 54, paint.line);
+        disc(2, 23, 50, paint.paper);
+        disc(10, 31, 34, paint.line);
+        disc(11, 32, 32, paint.paper);
+        disc(23, 44, 8, paint.ink);
+        disc(37, 27, 5, paint.amber);
     }
     const auto infoX = x + 74;
     const auto infoWidth = width - 74;
@@ -155,9 +170,9 @@ void song(Painter &paint, const State &state, double x, double y, double width) 
     }
     const auto scale = paint.glyphs.textScale();
     const auto extra = scale - 1;
-    paint.label(caption, infoX, y + 13 - 12 * extra, 11, infoWidth, "regular", true);
+    paint.label(caption, infoX, yAt(13) - 12 * extra, 11, infoWidth, "regular", true);
     const auto titleSize = std::min(23., 33. / scale);
-    paint.label(state.title.isEmpty() ? "尚未播放" : state.title, infoX, y + 32 - 5 * extra, titleSize,
+    paint.label(state.title.isEmpty() ? "尚未播放" : state.title, infoX, yAt(32) - 5 * extra, titleSize,
                 infoWidth, "demibold");
     auto detail = state.artist;
     if (!state.album.isEmpty()) {
@@ -174,16 +189,16 @@ void song(Painter &paint, const State &state, double x, double y, double width) 
         const double offset = std::clamp(elapsed - 1., 0., duration) * albumScrollSpeed;
         auto &commands = paint.drawing.commands;
         commands.append(QJsonArray{"save"});
-        commands.append(QJsonArray{"clip", infoX, y + 62, infoWidth, 33});
+        commands.append(QJsonArray{"clip", infoX, yAt(62), infoWidth, 33 * heightScale});
         commands.append(
-            QJsonArray{"text", detail, infoX - offset, y + 65, 13 * scale, "regular", 0, paint.muted});
+            QJsonArray{"text", detail, infoX - offset, yAt(65), 13 * scale, "regular", 0, paint.muted});
         commands.append(QJsonArray{"restore"});
         paint.drawing.albumScrolling = true;
     } else {
-        paint.label(detail, infoX, y + 65, 13, infoWidth, "regular", true);
+        paint.label(detail, infoX, yAt(65), 13, infoWidth, "regular", true);
     }
     if (state.hasTrack) {
-        paint.hit({x, y + 14, width, 74}, "player:lyrics", "当前歌曲歌词");
+        paint.hit({x, yAt(14), width, 74 * heightScale}, "player:lyrics", "当前歌曲歌词");
     }
 }
 
@@ -254,37 +269,72 @@ void lyrics(Painter &paint, const State &state, double x, double y) {
     }
 }
 
-void output(Painter &paint, const State &state, double x, double y, double right) {
+void output(Painter &paint, const State &state, const QRectF &row) {
+    const auto x = row.right() - 300;
+    const auto heightScale = row.height() / RowHeight;
+    const auto yAt = [top = row.top(), heightScale](double offset) { return top + offset * heightScale; };
     const auto scale = paint.glyphs.textScale();
     if (!state.applicationVolume) {
-        paint.fill({x - 22, y + 23, 1, 50}, paint.line);
-        paint.label("OUTPUT / 输出", x, y + 29, 11, 180, "regular", true);
-        paint.label("系统音量", x, y + 53, 14, 78);
+        paint.fill({x - 22, yAt(23), 1, 50 * heightScale}, paint.line);
+        paint.label("OUTPUT / 输出", x, yAt(29), 11, 180, "regular", true);
+        paint.label("系统音量", x, yAt(53), 14, 78);
     }
     if (state.applicationVolume) {
-        paint.fill({x - 22, y + 23, 1, 50}, paint.line);
-        paint.label("OUTPUT / 输出", x, y + 29, 11, 180, "regular", true);
+        paint.fill({x - 22, yAt(23), 1, 50 * heightScale}, paint.line);
+        paint.label("OUTPUT / 输出", x, yAt(29), 11, 180, "regular", true);
         const double volumeLabelWidth = scale > 1 ? 54 : 78;
-        paint.label("音量", x, y + 53, 14, volumeLabelWidth);
+        paint.label("音量", x, yAt(53), 14, volumeLabelWidth);
         const auto volumeX = x + 58;
-        paint.drawing.volume = QRectF(volumeX, y + 47, 100, 28);
-        paint.fill({volumeX, y + 60, 100, 3}, paint.line);
-        paint.fill({volumeX, y + 60, 100 * std::clamp(state.volume, 0.0, 1.0), 3}, paint.ink);
+        paint.drawing.volume = QRectF(volumeX, yAt(47), 100, 28 * heightScale);
+        paint.fill({volumeX, yAt(60), 100, 3}, paint.line);
+        paint.fill({volumeX, yAt(60), 100 * std::clamp(state.volume, 0.0, 1.0), 3}, paint.ink);
         paint.hit(*paint.drawing.volume, "player:volume-fraction:0", "音量");
         const auto volume = int(std::lround(std::clamp(state.volume, 0.0, 1.0) * 100));
-        paint.label(QString::number(volume) + "%", volumeX + 108, y + 53, 11, 42 + 30 * (scale - 1),
+        paint.label(QString::number(volume) + "%", volumeX + 108, yAt(53), 11, 42 + 30 * (scale - 1),
                     "regular", true);
     }
-    const auto queueX = right - 65;
-    paint.fill({queueX, y + 28, 19, 1.5}, paint.ink);
-    paint.fill({queueX, y + 34, 19, 1.5}, paint.ink);
-    paint.fill({queueX, y + 40, 13, 1.5}, paint.ink);
-    paint.label("队列", queueX - 3, y + 57, 11, 50);
-    paint.hit({queueX - 14, y + 16, 54, 65}, "player:open", "播放队列");
+    const auto queueX = row.right() - 65;
+    const auto queueY = yAt(34);
+    paint.fill({queueX, queueY - 6, 19, 1.5}, paint.ink);
+    paint.fill({queueX, queueY, 19, 1.5}, paint.ink);
+    paint.fill({queueX, queueY + 6, 13, 1.5}, paint.ink);
+    paint.label("队列", queueX - 3, yAt(57), 11, 50);
+    paint.hit({queueX - 14, yAt(16), 54, 65 * heightScale}, "player:open", "播放队列");
+}
+
+void paintControls(Painter &paint, const State &state, const QRectF &row, double cornerRadius = 0.) {
+    const auto center = row.center().x();
+    const auto favoriteX = row.x() + row.width() * 0.23;
+    const auto songWidth = favoriteX - row.x() - 62;
+    paint.drawing.inputBounds = row.adjusted(0, -6, 0, 0);
+    song(paint, state, row.x() + 28, row, songWidth, cornerRadius);
+    const auto centerY = row.center().y();
+    favorite(paint, state, favoriteX, centerY);
+    paint.controls(state, center, centerY);
+    lyrics(paint, state, row.right() - (state.musicVideo ? 490 : 470), centerY);
+    if (state.musicVideo) {
+        const auto mvX = row.right() - 435;
+        paint.centeredLabel("MV", {mvX, centerY}, 15, "regular");
+        paint.hit({mvX - 24, centerY - 24, 48, 48}, "player:mv", "打开 MV 播放窗口");
+    }
+    playbackMode(paint, state, row.right() - 380, centerY);
 }
 }
 
-/** 将播放快照转换为独立绘制命令，装饰仅在浮窗模式组合，不访问或修改播放状态。 */
+/** 共用歌曲信息、图标和命中坐标，外壳与进度条由各主题组合。 */
+Drawing renderControls(const State &state, const QRectF &row, bool dark, Glyphs &glyphs, double cornerRadius,
+                       const QJsonArray &muted, const QJsonArray &line) {
+    Painter paint(glyphs, dark);
+    if (!muted.isEmpty()) {
+        paint.muted = muted;
+        paint.line = line;
+    }
+    paintControls(paint, state, row, cornerRadius);
+    output(paint, state, row);
+    return paint.drawing;
+}
+
+/** 将播放快照转换为经典内嵌或浮窗的绘制命令。 */
 Drawing render(const State &state, const QRectF &bounds, bool dark, Glyphs &glyphs, Surface surface) {
     Painter paint(glyphs, dark);
     paint.fill(bounds, paint.paper);
@@ -293,25 +343,10 @@ Drawing render(const State &state, const QRectF &bounds, bool dark, Glyphs &glyp
         paint.chrome(state, bounds);
         y += HeaderHeight;
     }
-    const auto center = bounds.center().x();
-    const auto outputX = bounds.right() - 300;
-    const auto favoriteX = bounds.x() + bounds.width() * 0.23;
-    const auto songWidth = favoriteX - bounds.x() - 62;
     const QRectF row(bounds.x(), y, bounds.width(), RowHeight);
-    paint.drawing.inputBounds = row.adjusted(0, -6, 0, 0);
-    song(paint, state, bounds.x() + 28, y, songWidth);
-    const auto centerY = y + RowHeight / 2;
-    favorite(paint, state, favoriteX, centerY);
-    paint.controls(state, center, centerY);
-    lyrics(paint, state, bounds.right() - (state.musicVideo ? 490 : 470), centerY);
-    if (state.musicVideo) {
-        const auto mvX = bounds.right() - 435;
-        paint.centeredLabel("MV", {mvX, centerY}, 15, "regular");
-        paint.hit({mvX - 24, centerY - 24, 48, 48}, "player:mv", "打开 MV 播放窗口");
-    }
-    playbackMode(paint, state, bounds.right() - 380, centerY);
+    paintControls(paint, state, row);
     timeline(paint, state, row);
-    output(paint, state, outputX, y, bounds.right());
+    output(paint, state, row);
     return paint.drawing;
 }
 }

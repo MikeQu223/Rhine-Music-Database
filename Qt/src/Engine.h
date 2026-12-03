@@ -21,6 +21,9 @@
 #include <QPointer>
 #include <array>
 #include <atomic>
+#ifdef Q_OS_DARWIN
+class AppleHudGlass;
+#endif
 class Engine : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap state READ state NOTIFY stateChanged)
@@ -127,6 +130,7 @@ class Engine : public QObject {
     Q_INVOKABLE void searchAccepted(QString text, int modifiers);
     Q_INVOKABLE void wheelInput(double x, double y, double pixelDelta, double angleDelta);
     Q_INVOKABLE void adjustPlayer(QString control, double x, double width);
+    Q_INVOKABLE void setGlassSeekExpanded(bool expanded);
     Q_INVOKABLE void toggleFullscreen();
     Q_INVOKABLE void minimizeWindow();
     // FG 路径呈现层是裸 QWindow（无 QQuickWindow），所以这里只要求 QWindow。
@@ -568,6 +572,9 @@ class Engine : public QObject {
     qint64 m_detailEnterWallMs = -1;
     bool m_detailGrace = false;
     QPointer<QWindow> m_window;
+#ifdef Q_OS_DARWIN
+    std::unique_ptr<AppleHudGlass> m_appleHudGlass;
+#endif
     QWindow::Visibility m_windowedVisibility = QWindow::Windowed;
     QString m_loginMethod;
     QString m_cover;

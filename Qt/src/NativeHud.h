@@ -4,6 +4,7 @@
 #include "GlobalShortcuts.h"
 #include "Glyphs.h"
 #include "HudScroll.h"
+#include "HudGlassSurface.h"
 #include "ResponsiveHudLayout.h"
 #include "MusicLibrary.h"
 #include "SettingsSchema.h"
@@ -57,6 +58,9 @@ class NativeHud : public QObject {
         return m_lyricDisplay;
     }
     void draw(QJsonObject frame, double width, double time, double windowWidth = 393.);
+    bool setGlassSeekExpanded(bool expanded);
+    bool nativeGlassAvailable = false;
+    HudGlassSurface glassPlayerSurface;
     QJsonObject state() const;
     bool compactLayout() const {
         return m_responsive.compact();
@@ -299,6 +303,10 @@ class NativeHud : public QObject {
         int desired;
     };
     Host *m_host;
+    bool m_useGlass = false;
+    bool m_glassPlayerActive = false;
+    bool m_glassSeekExpanded = false;
+    UiMotion::SurfaceMotion m_glassSeekMotion;
     Glyphs *m_glyphs;
     MusicLibrary *m_music;
 #ifdef Q_OS_IOS

@@ -1195,6 +1195,123 @@ bool checkPlayerBar(Glyphs &glyphs) {
     return true;
 }
 
+bool checkGlassPlayerBar(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.player.current = song(802);
+    music.player.coverImage = QStringLiteral("glass-player-cover");
+    music.player.state["seekable"] = true;
+    music.player.state["duration"] = 180000;
+    music.player.state["position"] = 15000;
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    const QJsonObject classic{{"mode", "archive"}};
+    QJsonObject glass = classic;
+    glass["glassCase"] = true;
+    const auto hasPlayingTitle = [&](const QJsonArray &commands) {
+        return std::any_of(commands.cbegin(), commands.cend(), [&](const QJsonValue &value) {
+            const auto command = value.toArray();
+            return command.at(0) == "text" && command.at(1) == music.player.current["title"];
+        });
+    };
+    hud.draw(glass, 1920, 20.);
+    if (!hud.glassPlayerSurface.commands.isEmpty() || !hasPlayingTitle(hud.commands) ||
+        !hud.state()["glassPlayer"].toBool()) {
+        return false;
+    }
+
+    hud.nativeGlassAvailable = true;
+    hud.draw(glass, 1920, 21.);
+    if (!hasPlayingTitle(hud.glassPlayerSurface.commands) || hasPlayingTitle(hud.commands) ||
+        !hasAction(hud.hits, "player:seek-fraction:0")) {
+        return false;
+    }
+    const auto seek = hud.playerSeekRect;
+    const auto toggle = getHit(hud.hits, "player:toggle");
+    const auto &panel = hud.glassPlayerSurface;
+    const auto artwork = std::find_if(panel.commands.cbegin(), panel.commands.cend(), [](const auto &value) {
+        return value.toArray().at(0) == "rounded-image";
+    });
+    if (panel.bounds.height() >= PlayerBar::RowHeight || panel.bounds.left() != 1080 - panel.bounds.bottom() ||
+        panel.bounds.left() != 1920 - panel.bounds.right() ||
+        artwork == panel.commands.cend()) {
+        return false;
+    }
+    const auto cover = (*artwork).toArray();
+    if (cover.at(4) != 54 || cover.at(5) != 54 ||
+        !qFuzzyCompare(cover.at(6).toDouble() / cover.at(4).toDouble(),
+                       panel.cornerRadius / panel.bounds.height())) {
+        return false;
+    }
+    if (!seek || seek->center().x() != toggle["x"].toDouble() + toggle["width"].toDouble() / 2. ||
+        seek->top() <= toggle["y"].toDouble() + toggle["height"].toDouble()) {
+        return false;
+    }
+    const auto raster = [&]() {
+        const auto &panel = hud.glassPlayerSurface;
+        QImage pixels(panel.bounds.size().toSize(), QImage::Format_ARGB32_Premultiplied);
+        pixels.fill(Qt::transparent);
+        QPainter painter(&pixels);
+        painter.translate(-panel.bounds.topLeft());
+        glyphs.commands(painter, panel.commands, [](QString) {
+            QImage cover(64, 64, QImage::Format_ARGB32_Premultiplied);
+            cover.fill(QColor(24, 180, 210));
+            return cover;
+        });
+        painter.end();
+        return pixels;
+    };
+    const auto thin = raster();
+    const auto originalHits = hud.hits;
+    if (!hud.setGlassSeekExpanded(true)) {
+        return false;
+    }
+    hud.draw(glass, 1920, 21.1);
+    const auto thick = raster();
+    const auto localCenter = seek->center() - hud.glassPlayerSurface.bounds.topLeft();
+    const auto sample = QPoint(qRound(localCenter.x()), qRound(localCenter.y() + 4.));
+    const auto playedSample = QPoint(qRound(localCenter.x() - seek->width() / 2. + 12.),
+                                     qRound(localCenter.y()));
+    const auto coverCorner = QPoint(qRound(cover.at(2).toDouble() - panel.bounds.x()),
+                                    int(std::ceil(cover.at(3).toDouble() - panel.bounds.y())));
+    if (thin.pixelColor(sample).alpha() != 0 || thick.pixelColor(sample).alpha() == 0 ||
+        thin.pixelColor(playedSample) != QColor(Qt::white) ||
+        thick.pixelColor(playedSample) != QColor(Qt::white) ||
+        thin.pixelColor(coverCorner).alpha() != 0 ||
+        hud.playerSeekRect != seek || hud.hits != originalHits) {
+        return false;
+    }
+    for (const auto &label : {QStringLiteral("0:15"), QStringLiteral("−2:45")}) {
+        const auto time = std::find_if(panel.commands.cbegin(), panel.commands.cend(), [&](const auto &value) {
+            const auto command = value.toArray();
+            return command.at(0) == "text" && command.at(1) == label;
+        });
+        if (time == panel.commands.cend()) {
+            return false;
+        }
+        const auto command = (*time).toArray();
+        const auto size = command.at(4).toDouble();
+        const auto outline = glyphs.boundsAtSize(label, size, command.at(5).toString());
+        const auto glyphBottom = command.at(3).toDouble() + outline["y"].toDouble() +
+                                 outline["height"].toDouble();
+        if (size < 15. || glyphBottom > seek->center().y() - 10.) {
+            return false;
+        }
+    }
+    hud.setGlassSeekExpanded(false);
+    hud.draw(glass, 1920, 21.2);
+    if (raster() != thin) {
+        return false;
+    }
+    hud.draw(classic, 1920, 22.);
+    if (!hud.glassPlayerSurface.commands.isEmpty() || !hasPlayingTitle(hud.commands) ||
+        hud.state()["glassPlayer"].toBool()) {
+        return false;
+    }
+
+    hud.draw(glass, 500, 23.);
+    return hud.glassPlayerSurface.commands.isEmpty() && !hud.state()["glassPlayer"].toBool();
+}
+
 bool checkDetailIdReveal(Host &host, Glyphs &glyphs, const QJsonObject &content) {
     MusicLibrary music(&host, content);
     music.current = song(0);
@@ -5234,6 +5351,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
     ok &= record("cover controls", checkCoverControls(host, glyphs, content));
+    ok &= record("glass player theme, layout and input", checkGlassPlayerBar(host, glyphs, content));
     ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
