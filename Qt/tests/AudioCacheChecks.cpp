@@ -51,8 +51,9 @@ QByteArray makeFakeFlacPayload(int sizeBytes) {
 
 class MockRangeServer : public QObject {
   public:
-    explicit MockRangeServer(QByteArray payload, QByteArray contentType = "audio/flac")
-        : m_payload(std::move(payload)), m_contentType(std::move(contentType)) {
+    explicit MockRangeServer(QByteArray payload, QByteArray contentType = "audio/flac", qint64 reportedTotal = -1)
+        : m_payload(std::move(payload)), m_contentType(std::move(contentType)),
+          m_reportedTotal(reportedTotal < 0 ? m_payload.size() : reportedTotal) {
         connect(&m_server, &QTcpServer::newConnection, this, [this] { accept(); });
     }
 
@@ -93,7 +94,7 @@ class MockRangeServer : public QObject {
                 if (ranged) {
                     header += "HTTP/1.1 206 Partial Content\r\n";
                     header += "Content-Range: bytes " + QByteArray::number(start) + "-" +
-                              QByteArray::number(end) + "/" + QByteArray::number(m_payload.size()) + "\r\n";
+                              QByteArray::number(end) + "/" + QByteArray::number(m_reportedTotal) + "\r\n";
                 } else {
                     header += "HTTP/1.1 200 OK\r\n";
                 }
@@ -113,6 +114,7 @@ class MockRangeServer : public QObject {
     QTcpServer m_server;
     QByteArray m_payload;
     QByteArray m_contentType;
+    qint64 m_reportedTotal;
 };
 
 QByteArray httpExchange(quint16 port, const QByteArray &rawRequest) {
@@ -222,6 +224,22 @@ void testStoreLruAndPin() {
     expect(reopenedAfterBatchDelete->open(), "reopen after batch delete succeeds");
     expect(reopenedAfterBatchDelete->listEntries().isEmpty(),
            "no ghost SQLite entries remain after multi-key delete");
+}
+
+void testOversizeBypassesCache() {
+    QTemporaryDir temp;
+    auto store = std::make_shared<AudioCacheStore>(temp.path(), 2048);
+    expect(store->open(), "store opens for bypass test");
+    MockRangeServer server(makeFakeFlacPayload(32), "audio/flac", AudioCacheStore::MaxSingleEntryBytes + 1);
+    expect(server.start(), "oversize source listens");
+    AudioCacheSession::Options options;
+    options.sourceUrl = server.url();
+    options.store = store;
+    AudioCacheSession session(std::move(options));
+    bool bypass = false;
+    QObject::connect(&session, &AudioCacheSession::cacheBypassRequested, [&] { bypass = true; });
+    expect(session.start() && waitUntil([&] { return bypass; }) && !session.isReady(),
+           "oversize source bypasses cache before handing bytes to the decoder");
 }
 
 void testSessionDeviceSeekAndGapFill() {
@@ -348,6 +366,7 @@ void testLocalProxyRangeAndToken() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testStoreLruAndPin();
+    testOversizeBypassesCache();
     testSessionDeviceSeekAndGapFill();
     testLocalProxyRangeAndToken();
     if (failures > 0) {

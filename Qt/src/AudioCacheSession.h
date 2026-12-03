@@ -83,8 +83,8 @@ class AudioCacheSession : public QObject {
     void failed();
     /** 主动取消时发出（用于唤醒非阻塞代理连接）。 */
     void cancelled();
-    /** 本地暂存文件打开或写入失败时发出（由播放器回退到无缓存流式播放）。 */
-    void storageFailed();
+    /** 音源超过缓存上限或暂存失败时，通知播放器绕过缓存。 */
+    void cacheBypassRequested();
     /** 100% 下载并原子提交为正式本地缓存后发出。 */
     void committed(AudioCacheEntry entry);
 
@@ -100,7 +100,7 @@ class AudioCacheSession : public QObject {
     void notifyTransport();
     void notifyFailed();
     void notifyCancelled();
-    void notifyStorageFailed();
+    void notifyCacheBypass();
     void notifyCommitted(AudioCacheEntry entry);
 
     Options m_options;

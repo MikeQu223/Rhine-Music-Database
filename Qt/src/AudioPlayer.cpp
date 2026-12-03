@@ -638,7 +638,7 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
                 handleStreamFailure();
             }
         });
-        QObject::connect(cacheSession.get(), &AudioCacheSession::storageFailed, player.get(),
+        QObject::connect(cacheSession.get(), &AudioCacheSession::cacheBypassRequested, player.get(),
                          [this, url, sessionToken] {
                              if (sessionToken != sourceSerial) {
                                  return;
@@ -1574,7 +1574,7 @@ QUrl AudioPlayer::startAppleCachedSession(const QUrl &source, const CacheOptions
                              appleAnalysisFile = std::make_shared<const QString>(entry.blobPath);
                          }
                      });
-    QObject::connect(session.get(), &AudioCacheSession::storageFailed, &playbackWatchdog,
+    QObject::connect(session.get(), &AudioCacheSession::cacheBypassRequested, &playbackWatchdog,
                      [this, sessionWeak, sessionToken, forTransition] {
                          auto s = sessionWeak.lock();
                          if (!s) {

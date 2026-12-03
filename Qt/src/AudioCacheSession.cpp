@@ -226,7 +226,7 @@ class AudioCacheSession::Worker : public QObject {
 
     QByteArray m_validator;
 
-    void fail(bool storageError = false) {
+    void fail(bool bypassCache = false) {
         {
             QMutexLocker lock(&m_shared.mutex);
             m_shared.broken = true;
@@ -234,11 +234,12 @@ class AudioCacheSession::Worker : public QObject {
             m_shared.arrived.wakeAll();
         }
         stop();
+        if (bypassCache) {
+            m_owner->notifyCacheBypass();
+        }
         m_owner->notifyData();
         m_owner->notifyTransport();
-        if (storageError) {
-            m_owner->notifyStorageFailed();
-        } else {
+        if (!bypassCache) {
             m_owner->notifyFailed();
         }
     }
@@ -442,11 +443,15 @@ class AudioCacheSession::Worker : public QObject {
             abortAux();
             return;
         }
+        if (total > MaxStreamBytes) {
+            fail(true);
+            return;
+        }
         bool invalid = false;
         {
             QMutexLocker lock(&m_shared.mutex);
             invalid =
-                total > MaxStreamBytes || (total >= 0 && m_shared.total >= 0 && total != m_shared.total);
+                total >= 0 && m_shared.total >= 0 && total != m_shared.total;
             if (!invalid && m_shared.total < 0 && total >= 0) {
                 m_shared.total = total;
             }
@@ -469,8 +474,11 @@ class AudioCacheSession::Worker : public QObject {
                 break;
             }
             const auto start = m_auxWriteOffset;
-            if (start + bytes.size() > MaxStreamBytes ||
-                (m_auxResponseEnd >= 0 && start + bytes.size() > m_auxResponseEnd)) {
+            if (start + bytes.size() > MaxStreamBytes) {
+                fail(true);
+                return;
+            }
+            if (m_auxResponseEnd >= 0 && start + bytes.size() > m_auxResponseEnd) {
                 abortAux();
                 return;
             }
@@ -565,11 +573,15 @@ class AudioCacheSession::Worker : public QObject {
             total = hasLength ? length : -1;
             m_responseEnd = total;
         }
+        if (total > MaxStreamBytes) {
+            fail(true);
+            return;
+        }
         bool invalid = false;
         {
             QMutexLocker lock(&m_shared.mutex);
             invalid =
-                total > MaxStreamBytes || (total >= 0 && m_shared.total >= 0 && total != m_shared.total);
+                total >= 0 && m_shared.total >= 0 && total != m_shared.total;
             if (!invalid) {
                 if (total >= 0) {
                     m_shared.total = total;
@@ -616,8 +628,11 @@ class AudioCacheSession::Worker : public QObject {
                 break;
             }
             const auto start = m_writeOffset;
-            if (start + bytes.size() > MaxStreamBytes ||
-                (m_responseEnd >= 0 && start + bytes.size() > m_responseEnd)) {
+            if (start + bytes.size() > MaxStreamBytes) {
+                fail(true);
+                return;
+            }
+            if (m_responseEnd >= 0 && start + bytes.size() > m_responseEnd) {
                 fail();
                 return;
             }
@@ -1222,12 +1237,12 @@ void AudioCacheSession::notifyCancelled() {
         Qt::QueuedConnection);
 }
 
-void AudioCacheSession::notifyStorageFailed() {
+void AudioCacheSession::notifyCacheBypass() {
     QMetaObject::invokeMethod(
         this,
         [guard = QPointer(this)] {
             if (guard && !guard->isCancelled()) {
-                emit guard->storageFailed();
+                emit guard->cacheBypassRequested();
             }
         },
         Qt::QueuedConnection);
