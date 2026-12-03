@@ -349,7 +349,7 @@ void ResponsiveHudCanvas::terminalHeader(const QString &title, const QString &co
     }
 }
 void ResponsiveHudCanvas::terminalSearchField(QRectF bounds, bool focused, bool canSubmit) {
-    fill(bounds, searchFill.isEmpty() ? surface : searchFill);
+    fill(bounds, surface);
     border(bounds, focused ? amber : line);
     const double iconTop = bounds.center().y() - 8.5;
     icon("search", bounds.left() + 12., iconTop, 17.);

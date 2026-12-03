@@ -240,9 +240,7 @@ void ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &so
         c.line[3] = .22;
         c.amber = {196 / 255., 91 / 255., 0, 1};
     }
-    if (!c.glassPage) {
-        c.fill({0., 0., 393., c.height}, c.paper);
-    }
+    c.fill({0., 0., 393., c.height}, c.paper);
     const auto title = page.searching ? QStringLiteral("搜索结果") :
                        page.showCategories ? QStringLiteral("设置") : page.title;
     double titleLeft = Left;

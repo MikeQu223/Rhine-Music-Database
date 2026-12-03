@@ -155,7 +155,7 @@ QJsonArray NativeHud::ink() const {
 }
 
 QColor NativeHud::glassInsetColor() const {
-    if (!frame["glassCase"].toBool()) {
+    if (!m_useGlass) {
         return {};
     }
     const auto background = frame["background"].toArray();
@@ -688,7 +688,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     frame = next;
     glassPlayerSurface = {};
     glassPageSurface = {};
-    m_useGlass = nativeGlassAvailable && frame["glassCase"].toBool();
+    m_useGlass = nativeGlassAvailable && actualStageWidth > 1080. && frame["glassCase"].toBool();
     m_glassPlayerActive = false;
     if (!frame["glassCase"].toBool() || compactLayout || frame["mode"] == "boot") {
         m_glassSeekExpanded = false;
@@ -1044,8 +1044,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["pluginInstall"] = pluginInstall;
         mobile["pluginInstallLines"] = QJsonArray::fromStringList(pluginInstallLines());
     }
-    QRectF glassBounds;
-    m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs, m_useGlass ? &glassBounds : nullptr);
+    m_responsive.arrange(commands, hits, mobile, scope, *m_glyphs);
     if (const auto scroll = m_responsive.settingsScroll()) {
         settingsScroll = *scroll;
     }
@@ -1072,19 +1071,11 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         scenePage = ScenePage::Archive;
     }
     QJsonArray pageBackground;
-    if (glassBounds.isEmpty() && m_mobileTransition.needsBackground(pageKey)) {
+    if (m_mobileTransition.needsBackground(pageKey)) {
         pageBackground = {"fill", ResponsiveHudCanvas::paperColor(dark), 0, 0, stageWidth, 1080};
     }
     m_mobileTransition.apply(commands, hits, pageKey, time, 1080, reduced, scenePage,
                              frame["detail"].toDouble(), pageBackground);
-    if (!glassBounds.isEmpty()) {
-        // 分类 Tab 与迷你播放栏继续在 Qt 层绘制，玻璃只替代上方原有的纸色背景。
-        QJsonArray navigation = commands;
-        navigation.prepend(QJsonArray{"clip", 0, glassBounds.bottom(), stageWidth, 1080. - glassBounds.bottom()});
-        navigation.prepend(QJsonArray{"save"});
-        navigation.append(QJsonArray{"restore"});
-        movePageToGlass(glassBounds, std::move(navigation));
-    }
 
     // 列表滚动把固定槽位上的歌曲交给原有选择流程；下一帧再绘制新的选中状态。
     if (const int selection = m_responsive.takeArchiveSelection(); selection >= 0) {

@@ -33,6 +33,7 @@ Item {
     property bool frameless: controlledHost && Qt.platform.os === "windows"
     readonly property bool ios: Qt.platform.os === "ios"
     readonly property bool compactLayout: rhine.state.compactLayout === true
+    readonly property bool glassPage: width > height && rhine.state.glassPage === true
     readonly property real textScale: rhine.state.textScale || 1
     readonly property bool phoneLogin: rhine.state.modal === "login" && rhine.state.loginMethod === "phone"
     // 背景和原生按钮共用快捷键层。手机号表单可输入时，离屏宿主可以从该层补回焦点。
@@ -687,10 +688,10 @@ Item {
         y: searchInput.y
         width: searchInput.width
         height: searchInput.height
-        color: rhine.state.glassPage === true && rhine.state.glassInsetColor
+        color: overlay.glassPage && rhine.state.glassInsetColor
             ? rhine.state.glassInsetColor : (rhine.state.dark ? "#ffffff" : "#141613")
         // 玻璃遮罩下由 Qt 补齐输入区域的底色，保留文字、光标及输入法绘制。
-        opacity: rhine.state.glassPage === true ? (searchInput.playlistSearch ? 1 : (rhine.state.modalOpacity || 0))
+        opacity: overlay.glassPage ? (searchInput.playlistSearch ? 1 : (rhine.state.modalOpacity || 0))
             : searchInput.modalSearch ? 0 : (rhine.state.modalOpacity || 0) * 0.045
     }
     TextInput {
@@ -813,14 +814,15 @@ Item {
         y: region ? region.y * overlay.stageScale : 0
         width: region ? region.width * overlay.stageScale : 0
         height: region ? region.height * overlay.stageScale : 0
-        color: overlay.compactLayout && rhine.state.glassPage !== true ? "transparent"
-            : (rhine.state.glassInsetColor || (rhine.state.dark ? "#222924" : "#f0efe5"))
+        color: overlay.compactLayout ? "transparent"
+            : overlay.glassPage && rhine.state.glassInsetColor ? rhine.state.glassInsetColor
+            : (rhine.state.dark ? "#222924" : "#f0efe5")
         border.width: overlay.compactLayout ? 0 : Math.max(1, overlay.stageScale)
         border.color: settingsSearchInput.activeFocus ? "#d5a348" : rhine.state.dark ? "#596052" : "#a4aa9a"
         Text {
             anchors.fill: settingsSearchInput
             verticalAlignment: Text.AlignVCenter
-            visible: (!overlay.compactLayout || rhine.state.glassPage === true) && settingsSearchInput.text.length === 0
+            visible: !overlay.compactLayout && settingsSearchInput.text.length === 0
             font: settingsSearchInput.font
             color: rhine.state.dark ? "#aeb6a5" : "#60685a"
             text: "搜索设置"

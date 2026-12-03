@@ -1371,20 +1371,39 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
     hud.lyricsMode = false;
     hud.reduced = true;
     hud.openModal("search");
-    hud.draw(archive, 500, 17.);
-    if (hud.glassPageSurface.bounds.isEmpty() || hud.glassPageSurface.bounds.bottom() >= 1080. ||
-        !hud.state()["compactInputVisible"].toBool()) {
+    hud.draw(archive, 1920, 17.);
+    if (!hud.state()["glassPage"].toBool() || hud.glassPlayerSurface.commands.isEmpty()) {
         return false;
     }
 
-    hud.nativeGlassAvailable = false;
+    const auto noGlass = [&] {
+        const auto state = hud.state();
+        return hud.glassPageSurface.commands.isEmpty() && hud.glassPlayerSurface.commands.isEmpty() &&
+               !state["glassPage"].toBool() && state["glassInsetColor"].toString().isEmpty();
+    };
     hud.draw(archive, 500, 18.);
     const auto opaquePage = [](const QJsonValue &value) {
         const auto cmd = value.toArray();
-        return cmd[0] == "fill" && cmd[2] == 0 && cmd[3] == 0 && cmd[4] == 393;
+        return cmd[0] == "fill" && cmd[2] == 0 && cmd[3] == 0 && cmd[4] == 393 &&
+               cmd[1].toArray()[3] == 1.;
     };
-    return !hud.state()["glassPage"].toBool() &&
-           std::any_of(hud.commands.cbegin(), hud.commands.cend(), opaquePage);
+    if (!noGlass() || !hud.state()["compactInputVisible"].toBool() ||
+        !std::any_of(hud.commands.cbegin(), hud.commands.cend(), opaquePage)) {
+        return false;
+    }
+
+    hud.draw(archive, 1080, 19.);
+    if (!noGlass()) {
+        return false;
+    }
+    hud.draw(archive, 1920, 20.);
+    if (!hud.state()["glassPage"].toBool() || hud.state()["glassInsetColor"].toString().isEmpty() ||
+        hud.glassPlayerSurface.commands.isEmpty()) {
+        return false;
+    }
+    hud.nativeGlassAvailable = false;
+    hud.draw(archive, 1920, 21.);
+    return noGlass() && hud.state()["glassPlayer"].toBool();
 }
 
 bool checkGlassInsetColors(Host &host, Glyphs &glyphs, const QJsonObject &content) {

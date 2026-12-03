@@ -21,7 +21,7 @@
 #include <QPointer>
 #include <array>
 #include <atomic>
-#ifdef Q_OS_DARWIN
+#ifdef Q_OS_MACOS
 class AppleHudGlass;
 #endif
 class Engine : public QObject {
@@ -572,7 +572,7 @@ class Engine : public QObject {
     qint64 m_detailEnterWallMs = -1;
     bool m_detailGrace = false;
     QPointer<QWindow> m_window;
-#ifdef Q_OS_DARWIN
+#ifdef Q_OS_MACOS
     std::unique_ptr<AppleHudGlass> m_appleHudGlass;
 #endif
     QWindow::Visibility m_windowedVisibility = QWindow::Windowed;

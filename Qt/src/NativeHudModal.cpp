@@ -69,7 +69,7 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
 /** 弹窗共用一次绘制栈与命中表，关闭曲线结束后才释放当前面板。 */
 void NativeHud::modalDraw(double width) {
     const auto bounds = modalBounds(width).translated(0, modalOffset());
-    const bool glass = m_useGlass && !m_responsive.compact() && !bounds.isEmpty();
+    const bool glass = m_useGlass && !bounds.isEmpty();
     if (!glass) {
         paintModal(width, false);
         return;

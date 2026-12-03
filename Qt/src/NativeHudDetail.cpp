@@ -117,8 +117,7 @@ void NativeHud::detail(double width, double opacity) {
     constexpr double gap = 12;
     const auto buttonWidth = (usable - gap * 2) / 3;
     const auto bounds = detailBounds(width);
-    const bool glass = m_useGlass && !m_responsive.compact() && !lyricsMode && modal.isEmpty() &&
-                       !bounds.isEmpty();
+    const bool glass = m_useGlass && !lyricsMode && modal.isEmpty() && !bounds.isEmpty();
     QJsonArray underlay;
     const auto finishCard = [&] {
         restore();
