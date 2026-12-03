@@ -1293,7 +1293,13 @@ bool PresentationShell::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     if (m_host && (event->isInputEvent() || event->type() == QEvent::InputMethod)) {
-        m_host->markOverlayDirty();
+#ifdef Q_OS_WIN
+        // Hover changes already invalidate the overlay through QML or the engine.
+        if (event->type() != QEvent::MouseMove)
+#endif
+        {
+            m_host->markOverlayDirty();
+        }
         scheduleNext();
     }
     return QObject::eventFilter(watched, event);
