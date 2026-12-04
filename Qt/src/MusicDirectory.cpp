@@ -8,6 +8,9 @@
 
 /** 详情与唱片资料库共享同一显示顺序，原始曲目和分页 ID 保持来源原序。 */
 QJsonArray MusicDirectory::orderedSongs() const {
+    if (sortField == "none" && !sortDescending) {
+        return songs;
+    }
     if (cachedSongs != songs || cachedSortField != sortField || cachedSortDescending != sortDescending) {
         cachedSongs = songs;
         cachedSortField = sortField;

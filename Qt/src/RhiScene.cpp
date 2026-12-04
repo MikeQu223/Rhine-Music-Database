@@ -34,6 +34,7 @@
 #include "fg/FgCapability.h"
 #include <cstdio>
 #include "DiscGeometry.h"
+#include "DiscLabelCache.h"
 #include "Engine.h"
 #include "Glyphs.h"
 #include <QFile>
@@ -387,6 +388,7 @@ class Renderer {
     std::array<ArchiveHudLabel::Tile, ArchiveHudLabel::TileCount> archiveHudTiles;
     QVector<float> archiveHudSlots;
     QJsonArray archiveHudContents;
+    bool archiveHudPending = false;
     QRhiTexture *archiveIndexAtlas = nullptr;
     QVector<float> archiveIndexCodes;
     QVector<float> archiveIndexDistances;
@@ -567,7 +569,7 @@ class Renderer {
     QString directWriteFallback;
     uchar *materialArenaMap = nullptr;
     QHash<QString, QRhiShaderResourceBindings *> postBindings;
-    QHash<QString, QString> labelRevisions;
+    QHash<QString, QStringList> labelRevisions;
     QHash<QString, qint64> coverRevisions;
     SceneDrawBuffers nativeBuffers;
     quint64 generation = 0;
@@ -624,7 +626,9 @@ class Renderer {
     quint64 cancelledDemands = 0;   // 逻辑取消的需求数（撤意图/切歌/淘汰）
     quint64 gatedUpdates = 0;       // 因未准入而跳过资源创建的更新次数
     quint64 labelGenerations = 0;   // 标签生成次数
-    qint64 labelNanos = 0;          // 标签绘制+缩放+上传累计 CPU 时间
+    quint64 labelCacheHits = 0;
+    quint64 labelFallbacks = 0;
+    qint64 labelNanos = 0;          // 标签在渲染线程上的准备和上传提交耗时
     QHash<QString, qint64> admittedFrame;  // key → 首次以"已准入"出现的帧号（等换绑）
     QVector<int> rebindLatency;     // 准入→封面换绑的帧差样本（上限 COVER_LATENCY_SAMPLES）
     int admittedKeysThisFrame = 0;  // 本帧快照里已准入的 key 数
@@ -634,6 +638,9 @@ class Renderer {
     QSize size;
     QSize viewSize;
     std::unique_ptr<Glyphs> glyphs;
+    std::unique_ptr<DiscLabelCache> labelCache;
+    QJsonObject lastLabelItem;
+    QList<QJsonObject> lastLabelNeighbors;
     QJsonObject musicItem;
     QString revision;
     template <class T> T *own(T *value, bool resize = false, bool temporary = false) {
@@ -1127,7 +1134,7 @@ class Renderer {
             // 普通资料库即可预先栅格化数字。共享像素可跨 RHI 重建复用，渲染线程无需等待字形首次加载。
             static const auto digits = QtConcurrent::run(ArchiveIndexDigits::rasterize);
             archiveIndexPending = !items.isEmpty() && !referenceRender && !digits.isFinished();
-            if (items.isEmpty() || archiveIndexPending) {
+            if (!digits.isFinished() && (items.isEmpty() || archiveIndexPending)) {
                 return;
             }
             ensureArchiveHudPlane();
@@ -1145,10 +1152,11 @@ class Renderer {
     }
 
     void updateArchiveHud(const QJsonArray &labels) {
-        if (labels == archiveHudContents) {
+        if (labels == archiveHudContents && !archiveHudPending) {
             return;
         }
         archiveHudContents = labels;
+        archiveHudPending = false;
         archiveHudSlots.clear();
         if (labels.isEmpty()) {
             return;
@@ -1166,12 +1174,15 @@ class Renderer {
             contents.append({title.isEmpty() ? QStringLiteral("未命名歌单") : title, row["total"].toInt(-1),
                              row["position"].toInt(), row["kind"].toString(), row["playing"].toBool()});
         }
-        const auto assignments = ArchiveHudLabel::assignTiles(archiveHudTiles, contents, generation);
+        // Spread the first overview's expensive text masks and mip uploads across frames.
+        const auto assignments = ArchiveHudLabel::assignTiles(
+            archiveHudTiles, contents, generation, referenceRender ? ArchiveHudLabel::TileCount : 1);
         QList<QRhiTextureUploadEntry> entries;
         for (qsizetype i = 0; i < assignments.size(); ++i) {
             const auto &assignment = assignments.at(i);
             if (assignment.slot < 0) {
                 archiveHudSlots.append(-1.f);
+                archiveHudPending |= i < ArchiveHudLabel::TileCount && !referenceRender;
                 continue;
             }
             const bool selected = labels.at(i).toObject()["selected"].toBool();
@@ -2562,6 +2573,7 @@ class Renderer {
                                                     .arg(double(uploadedBytes) / 1048576., 0, 'f', 2)
                           << "| 标签" << labelGenerations
                           << QStringLiteral("(%1 ms)").arg(double(labelNanos) / 1e6, 0, 'f', 2)
+                          << "| labelCacheHits" << labelCacheHits << "labelFallbacks" << labelFallbacks
                           << "| 换绑"
                           << QStringLiteral("%1 帧/最大 %2 样本 %3")
                                  .arg(rebindAverage, 0, 'f', 2)
@@ -2570,7 +2582,7 @@ class Renderer {
         deferredFrames = 0;
         // 新字段按窗口清零；prepCompleted/dropped/在途峰值保持累计，便于对照总量。
         texturesCreated = uploadedBytes = cancelledDemands = gatedUpdates = 0;
-        labelGenerations = 0;
+        labelGenerations = labelCacheHits = labelFallbacks = 0;
         labelNanos = 0;
     }
     /**
@@ -2625,18 +2637,74 @@ class Renderer {
         }
         retireCoverRevision(key, revision, previous);
     }
-    /**
-     * B02：admitted=false 表示这一首只是"快速路过"，还不值得为它创建冷纹理。
-     * 身份、列表顺序、选中态照常更新（画面不能停在上一首），但标签绘制/缩放/mip 上传、
-     * 封面合成与预处理全部跳过，绘制侧回落到中性占位——绝不借用上一首的纹理。
-     */
+    void prefetchLabels(const QJsonObject &item, const QList<QJsonObject> &neighbors) {
+        if (glassAtlas || (item == lastLabelItem && neighbors == lastLabelNeighbors)) {
+            return;
+        }
+        lastLabelItem = item;
+        lastLabelNeighbors = neighbors;
+        QList<QJsonObject> pending;
+        const auto request = [&](const QJsonObject &candidate) {
+            const auto key = candidate["key"].toString();
+            if (!key.isEmpty() && labelRevisions.value(key) != DiscLabelCache::revision(candidate)) {
+                pending.append(candidate);
+            }
+        };
+        request(item);
+        for (const auto &neighbor : neighbors) {
+            request(neighbor);
+        }
+        if (!labelCache && !pending.isEmpty()) {
+            labelCache = std::make_unique<DiscLabelCache>(*glyphs);
+        }
+        if (labelCache) {
+            labelCache->prefetch(pending);
+        }
+    }
+
+    void updateLabel(const QString &key, const QJsonObject &item) {
+        const auto revision = DiscLabelCache::revision(item);
+        if (labelRevisions.value(key) == revision) {
+            return;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        auto levels = labelCache ? labelCache->lookup(revision) : QList<QImage>{};
+        if (levels.isEmpty()) {
+            // A jump to an unprepared track and a single-frame reference must be correct immediately.
+            ++labelFallbacks;
+            levels = DiscLabelCache::buildMips(*glyphs, item);
+        } else {
+            ++labelCacheHits;
+        }
+        if (const auto previous = labels.take(key)) {
+            invalidateBindings(previous);
+            retire(previous);
+        }
+        if (levels.isEmpty()) {
+            labelRevisions.remove(key);
+            return;
+        }
+        auto *target = texture(levels.constFirst().size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
+        QList<QRhiTextureUploadEntry> entries;
+        entries.reserve(levels.size());
+        for (int i = 0; i < levels.size(); ++i) {
+            entries.append(QRhiTextureUploadEntry(0, i, QRhiTextureSubresourceUploadDescription(levels.at(i))));
+        }
+        QRhiTextureUploadDescription description;
+        description.setEntries(entries.cbegin(), entries.cend());
+        updates->uploadTexture(target, description);
+        labels.insert(key, target);
+        labelRevisions.insert(key, revision);
+        ++labelGenerations;
+        labelNanos += timer.nsecsElapsed();
+    }
+
     void updateMusic(const QJsonObject &value, QImage image, bool admitted, bool labelOnly = false) {
         // 空条目不占纹理槽：启动阶段或选中项清空时，key 为空，如果照旧登记，会白占一条
         // 标签纹理与 LRU 名额（而且永远不会再被用到）。这种情况只更新条目本身。
         const auto key = value["key"].toString();
         const bool hasKey = !key.isEmpty();
-        const auto labelRevision = value["title"].toString() + "|" + value["artist"].toString() + "|" +
-                                   value["kind"].toString() + "|" + value["id"].toString();
         const qint64 coverRevision = image.cacheKey();
         musicItem = value;
         if (hasKey) {
@@ -2659,23 +2727,8 @@ class Renderer {
             // 从准入这一刻开始等封面换绑，用于探针统计"焦点稳定→画面到位"的帧数。
             admittedFrame.insert(key, frameIndex);
         }
-        if (hasKey && allowLabel
-            && (!labels.contains(key) || labelRevisions.value(key) != labelRevision)) {
-            if (const auto previous = labels.value(key)) {
-                invalidateBindings(previous);
-            }
-            // 覆盖同一 key 时退休的是该 key 的旧对象，而非上一首当前曲目的对象。
-            retire(labels.take(key));
-            // 与主渲染路径一致：绘制按 1024×440 排版，上传前减半以匹配实际屏幕尺寸。
-            QElapsedTimer labelTimer;
-            labelTimer.start();
-            const auto label =
-                glyphs->label(value).scaled(512, 220, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            labels[key] = texture(label.size(), QRhiTexture::RGBA8, QRhiTexture::MipMapped);
-            uploadMipped(labels[key], label);
-            labelRevisions[key] = labelRevision;
-            ++labelGenerations;
-            labelNanos += labelTimer.nsecsElapsed();
+        if (hasKey && allowLabel) {
+            updateLabel(key, value);
         }
         // 登记的意图已经不是当前这张图了：撤销意图并作废在途请求，否则迟到的结果会把
         // 已经切走的封面又贴回来。有图才判（默认值取当前 revision，没登记时本分支不触发）；
@@ -4446,6 +4499,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
     QJsonObject frame, item;
     SceneDrawBuffers buffers;
     Engine::MusicTextures musicTextures;
+    QList<QJsonObject> labelNeighbors;
     QHash<QString, QColor> archiveSpineColors;
     QImage cover;
     QString root;
@@ -4537,6 +4591,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                 frame["geometryRevision"] = double(signature.geometryRevision);
                 buffers = engine->drawBuffers();
                 item = engine->current();
+                labelNeighbors = engine->scene.archiveLabelNeighbors();
                 cover = engine->cover();
                 root = engine->root();
                 cachedSync = signature;
@@ -4744,6 +4799,8 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         backend->recordGeometryFrame(cachedSync.geometryRevision);
 #endif
 #endif
+        // Schedule after this frame's uploads so a cold synchronous build isn't also queued.
+        renderer->prefetchLabels(item, labelNeighbors);
         // 待上传的数字图集和唱片脊需要重新标记 3D 层，确保引擎休眠时也能显示成品。
         const bool spineFading = !renderer->archiveSpineImmediate &&
                                  renderer->archiveSpineTime < renderer->archiveSpineFadeUntil;
@@ -4753,7 +4810,8 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #else
         const bool coverPending = sceneFrozen && renderer->coverUploadPending();
 #endif
-        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading || coverPending) {
+        if (renderer->archiveIndexPending || renderer->archiveHudPending ||
+            renderer->archiveSpinePending || spineFading || coverPending) {
             QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
         }
 #ifndef Q_OS_WIN
