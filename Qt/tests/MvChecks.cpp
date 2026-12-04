@@ -264,6 +264,11 @@ int main(int argc, char **argv) {
                 if (!request.contains("\r\n\r\n")) {
                     return;
                 }
+                if (request.startsWith("GET /expired.mp4 ")) {
+                    socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    socket->disconnectFromHost();
+                    return;
+                }
                 const auto match = QRegularExpression("Range: bytes=(\\d+)-(\\d*)",
                                                       QRegularExpression::CaseInsensitiveOption)
                                        .match(QString::fromLatin1(request));
@@ -374,6 +379,43 @@ int main(int argc, char **argv) {
     videoWindow.beforeHide = {};
     check(video.source().isEmpty() && music.state["playing"].toBool(),
           "closing video releases its source and leaves audio playing");
+    music.state = {{"playing", false}, {"position", 0}};
+    {
+        music.current = song("recovery");
+        music.state = {{"playing", false}, {"position", 1200}, {"duration", 6000}};
+        const auto musicState = music.state;
+        QVideoSink recoveredSink;
+        QList<QJsonObject> recoveredRequests;
+        MvController recovered(&host, &music, nullptr, [&](const QJsonObject &track, MusicApi::Reply reply) {
+            recoveredRequests.append(track);
+            if (recoveredRequests.size() == 1) {
+                reply({{}, "temporary network error", {{"code", 503}}});
+                return;
+            }
+            const auto path = recoveredRequests.size() == 2 ? "expired.mp4" : "sample.mp4";
+            reply({QJsonObject{{"id", "quality-video"},
+                               {"url", QString("http://127.0.0.1:%1/%2").arg(server.serverPort()).arg(path)},
+                               {"resolution", track["videoResolution"].toInt(1080)},
+                               {"availableResolutions", QJsonArray{720, 1080, 720}}},
+                   {},
+                   {}});
+        });
+        recovered.attachVideo(&recoveredSink);
+        recovered.setEnabled(true);
+        check(waitFor([&] { return recovered.ready() && recoveredSink.videoFrame().isValid(); }) &&
+                  recoveredRequests.size() == 3 && recoveredRequests.last()["videoID"] == "quality-video" &&
+                  music.state == musicState && recoveredSink.videoFrame().startTime() >= 1000000,
+              "a metadata error and an expired video URL recover the same MV at the current paused music position");
+        check(recovered.qualityLabels() == QStringList{"自动", "1080p", "720p"} && recovered.qualityIndex() == 0,
+              "the quality list contains Auto and the provider's distinct grades");
+        recovered.setQualityIndex(2);
+        check(recoveredRequests.size() == 4 && recoveredRequests.last()["videoID"] == "quality-video" &&
+                  recoveredRequests.last()["videoResolution"] == 720 && recovered.qualityIndex() == 2 &&
+                  waitFor([&] { return recovered.ready() && recoveredSink.videoFrame().isValid(); }) &&
+                  music.state == musicState,
+              "selecting a quality reloads the current MV without altering song playback");
+        recovered.setEnabled(false);
+    }
     music.state = {{"playing", false}, {"position", 0}};
     // Exercise both ends of QJsonObject's key ordering when the saved-offset limit is reached.
     host.offline = false;

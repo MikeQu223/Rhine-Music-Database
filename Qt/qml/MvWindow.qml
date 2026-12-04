@@ -79,6 +79,11 @@ ApplicationWindow {
             revealControls();
     }
 
+    function timeText(ms) {
+        const seconds = Math.max(0, Math.floor(ms / 1000));
+        return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    }
+
     function revealControls() {
         controlsVisible = true;
         if (fullscreen && visible)
@@ -98,7 +103,9 @@ ApplicationWindow {
         id: controlsTimer
         interval: 2500
         onTriggered: {
-            if (root.locked || versionBox.popup.visible || opacityControl.pressed || activityPress.pressed)
+            if (root.locked || versionBox.popup.visible || qualityBox.popup.visible || opacityControl.pressed
+                    || activityPress.pressed || playbackProgress.pressed || playbackProgress.visualFocus
+                    || playbackToggle.visualFocus)
                 restart();
             else
                 root.controlsVisible = false;
@@ -128,6 +135,30 @@ ApplicationWindow {
         }
         HoverHandler {
             cursorShape: Qt.PointingHandCursor
+        }
+    }
+    component TerminalSlider: Slider {
+        id: control
+        implicitHeight: 34
+        background: Rectangle {
+            x: control.leftPadding
+            y: control.topPadding + (control.availableHeight - height) / 2
+            width: control.availableWidth
+            height: 3
+            color: root.faint
+            Rectangle {
+                width: parent.width * control.visualPosition
+                height: parent.height
+                color: control.enabled ? root.gold : root.line
+            }
+        }
+        handle: Rectangle {
+            x: control.leftPadding + control.visualPosition * (control.availableWidth - width)
+            y: control.topPadding + (control.availableHeight - height) / 2
+            width: 8
+            height: 18
+            color: control.enabled ? root.ink : root.muted
+            border.color: control.visualFocus ? root.gold : color
         }
     }
     component TerminalCombo: ComboBox {
@@ -403,6 +434,7 @@ ApplicationWindow {
                 // ComboBox selects its first row when a new model arrives; restore the actual selection afterwards.
                 Qt.callLater(function () {
                     versionBox.currentIndex = rhineMv.versionIndex;
+                    qualityBox.currentIndex = rhineMv.qualityIndex;
                 });
             }
             function onScreensChanged() {
@@ -466,6 +498,55 @@ ApplicationWindow {
             anchors.bottomMargin: 14
             spacing: 10
             RowLayout {
+                spacing: 12
+                TerminalButton {
+                    id: playbackToggle
+                    objectName: "mvPlaybackToggle"
+                    enabled: rhineMv.title.length > 0 || rhineMv.duration > 0 || rhineMv.playing
+                    text: rhineMv.playing ? "暂停" : "播放"
+                    onClicked: {
+                        root.revealControls();
+                        rhineMv.toggleMusic();
+                    }
+                }
+                Label {
+                    text: root.timeText(playbackProgress.position * rhineMv.duration)
+                    color: root.muted
+                    font.pixelSize: 12
+                }
+                TerminalSlider {
+                    id: playbackProgress
+                    objectName: "mvPlaybackProgress"
+                    Accessible.name: "音乐播放进度"
+                    Layout.fillWidth: true
+                    enabled: rhineMv.seekable
+                    live: false
+                    stepSize: rhineMv.duration > 0 ? Math.min(1, 5000 / rhineMv.duration) : 0
+                    Component.onCompleted: value = rhineMv.progress
+                    onPressedChanged: {
+                        if (pressed)
+                            root.revealControls();
+                    }
+                    onValueChanged: {
+                        // Track the music clock while idle. A drag commits its seek on release.
+                        if (pressed)
+                            rhineMv.seekMusic(value);
+                    }
+                    Connections {
+                        target: rhineMv
+                        function onPlaybackChanged() {
+                            if (!playbackProgress.pressed)
+                                playbackProgress.value = rhineMv.progress;
+                        }
+                    }
+                }
+                Label {
+                    text: root.timeText(rhineMv.duration)
+                    color: root.muted
+                    font.pixelSize: 12
+                }
+            }
+            RowLayout {
                 spacing: 24
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -483,6 +564,21 @@ ApplicationWindow {
                     }
                 }
                 ColumnLayout {
+                    visible: qualityBox.count > 0
+                    Layout.preferredWidth: 114
+                    spacing: 6
+                    SectionLabel {
+                        text: "清晰度"
+                    }
+                    TerminalCombo {
+                        id: qualityBox
+                        objectName: "mvQuality"
+                        model: rhineMv.qualityLabels
+                        currentIndex: rhineMv.qualityIndex
+                        onActivated: rhineMv.qualityIndex = currentIndex
+                    }
+                }
+                ColumnLayout {
                     Layout.preferredWidth: 218
                     Layout.minimumWidth: 218
                     Layout.maximumWidth: 218
@@ -492,10 +588,9 @@ ApplicationWindow {
                     }
                     RowLayout {
                         spacing: 12
-                        Slider {
+                        TerminalSlider {
                             id: opacityControl
                             Layout.fillWidth: true
-                            implicitHeight: 34
                             from: 0.2
                             to: 1.0
                             stepSize: 0.05
@@ -504,26 +599,6 @@ ApplicationWindow {
                                 if (root.controlsReady && Math.abs(value - rhineMv.opacity) > 0.001) {
                                     rhineMv.opacity = value;
                                 }
-                            }
-                            background: Rectangle {
-                                x: opacityControl.leftPadding
-                                y: opacityControl.topPadding + (opacityControl.availableHeight - height) / 2
-                                width: opacityControl.availableWidth
-                                height: 3
-                                color: root.faint
-                                Rectangle {
-                                    width: parent.width * opacityControl.visualPosition
-                                    height: parent.height
-                                    color: root.gold
-                                }
-                            }
-                            handle: Rectangle {
-                                x: opacityControl.leftPadding + opacityControl.visualPosition * (opacityControl.availableWidth - width)
-                                y: opacityControl.topPadding + (opacityControl.availableHeight - height) / 2
-                                width: 8
-                                height: 18
-                                color: root.ink
-                                border.color: opacityControl.visualFocus ? root.gold : root.ink
                             }
                         }
                         Label {

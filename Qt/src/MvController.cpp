@@ -8,20 +8,20 @@
 #include <QImage>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+
+namespace {
+constexpr int RecoveryDelayMs[] = {500, 1500};
+constexpr int VideoWatchdogMs = 12000;
+} // namespace
 
 MvController::MvController(Host *host, MusicPlayer *music, QObject *parent, Resolve resolve, Resolve versions)
     : QObject(parent), m_host(host), m_music(music), m_api(host), m_resolve(std::move(resolve)),
       m_versionsResolve(std::move(versions)) {
-    if (!m_resolve) {
-        if (!m_versionsResolve) {
-            m_versionsResolve = [this](const QJsonObject &track, MusicApi::Reply reply) {
-                m_api.provider = track["provider"].toString();
-                m_api.call("mvVersions", {track}, std::move(reply));
-            };
-        }
-        m_resolve = [this](const QJsonObject &track, MusicApi::Reply reply) {
+    if (!m_resolve && !m_versionsResolve) {
+        m_versionsResolve = [this](const QJsonObject &track, MusicApi::Reply reply) {
             m_api.provider = track["provider"].toString();
-            m_api.call("mv", {track}, std::move(reply));
+            m_api.call("mvVersions", {track}, std::move(reply));
         };
     }
     // Deliberately no QAudioOutput: the MV must never duplicate the music audio.
@@ -48,6 +48,12 @@ MvController::MvController(Host *host, MusicPlayer *music, QObject *parent, Reso
     });
     m_timer.setInterval(250);
     connect(&m_timer, &QTimer::timeout, this, &MvController::sync);
+    m_recoveryTimer.setSingleShot(true);
+    connect(&m_recoveryTimer, &QTimer::timeout, this, [this] { resolveVideo(true); });
+    m_videoWatchdog.setSingleShot(true);
+    connect(&m_videoWatchdog, &QTimer::timeout, this, [this] {
+        handleVideoFailure(QStringLiteral("MV 缓冲超时，请重试"));
+    });
     connect(&m_video, &QMediaPlayer::mediaStatusChanged, this, [this] {
         if (m_video.mediaStatus() == QMediaPlayer::LoadedMedia) {
             m_video.setActiveAudioTrack(-1);
@@ -57,22 +63,19 @@ MvController::MvController(Host *host, MusicPlayer *music, QObject *parent, Reso
             }
         }
         sync();
+        updateVideoWatchdog();
         updateOutput();
         emit changed();
     });
     connect(&m_video, &QMediaPlayer::hasVideoChanged, this, [this] {
+        updateVideoWatchdog();
         updateOutput();
         emit changed();
     });
     connect(&m_video, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error error, const QString &) {
-        if (error == QMediaPlayer::NoError) {
-            return;
+        if (error != QMediaPlayer::NoError && !m_video.source().isEmpty()) {
+            handleVideoFailure(QStringLiteral("MV 播放失败，请重试"), error != QMediaPlayer::AccessDeniedError);
         }
-        m_error = true;
-        m_timer.stop();
-        m_status = QStringLiteral("MV 播放失败，请重试；音乐播放不受影响");
-        updateOutput();
-        emit changed();
     });
     const auto displayChanged = [this] {
         QTimer::singleShot(0, this, [this] {
@@ -161,11 +164,9 @@ void MvController::attachWallpaperVideo(QVideoSink *sink) {
 void MvController::hideForQuit() {
     m_quitting = true;
     ++m_generation;
-    m_timer.stop();
-    m_video.stop();
-    m_video.setSource({});
+    m_recoveryTimer.stop();
+    clearVideoSource();
     m_video.setVideoSink(nullptr);
-    emit videoCleared();
     m_desktopTimer.stop();
     m_controlsTimer.stop();
     m_desktop.detach();
@@ -554,11 +555,43 @@ void MvController::adjustOffset(int milliseconds) {
 void MvController::resetOffset() {
     saveOffset(0);
 }
-void MvController::retry() {
-    refresh(true);
+QStringList MvController::qualityLabels() const {
+    if (m_resolutions.size() < 2) {
+        return {};
+    }
+    QStringList labels{QStringLiteral("自动")};
+    for (int resolution : m_resolutions) {
+        labels.append(QStringLiteral("%1p").arg(resolution));
+    }
+    return labels;
 }
 
-void MvController::refresh(bool force) {
+int MvController::qualityIndex() const {
+    return int(m_resolutions.indexOf(m_videoRequest["videoResolution"].toInt())) + 1;
+}
+
+void MvController::setQualityIndex(int index) {
+    if (m_resolutions.size() < 2 || index < 0 || index > m_resolutions.size() ||
+        index == qualityIndex() || !m_enabled || m_quitting) {
+        return;
+    }
+    auto request = m_videoRequest;
+    if (index == 0) {
+        request.remove("videoResolution");
+    } else {
+        request["videoResolution"] = m_resolutions.at(index - 1);
+    }
+    selectVideo(request, true);
+}
+
+void MvController::retry() {
+    refresh(true, true);
+}
+
+void MvController::refresh(bool force, bool bypassCache) {
+    if (m_quitting) {
+        return;
+    }
     const auto track = m_music->current;
     const auto key = track["provider"].toString() + ':' + track["id"].toString();
     if (!force && key == m_key && m_epoch == m_host->epoch) {
@@ -566,17 +599,20 @@ void MvController::refresh(bool force) {
         return;
     }
     const auto generation = ++m_generation;
-    if (key != m_key || m_epoch != m_host->epoch) {
+    const bool sameSong = key == m_key && m_epoch == m_host->epoch;
+    const auto previousRequest = sameSong && bypassCache ? m_videoRequest : QJsonObject{};
+    if (!sameSong) {
         m_versions = {};
     }
     m_versionStatus.clear();
     m_key = key;
     m_epoch = m_host->epoch;
-    m_timer.stop();
-    m_video.stop();
-    m_video.setSource({});
-    updateOutput();
-    emit videoCleared();
+    m_recoveryTimer.stop();
+    m_videoRequest = {};
+    if (previousRequest.isEmpty()) {
+        m_resolutions.clear();
+    }
+    clearVideoSource();
     m_error = false;
     m_mvID.clear();
     m_requestedMvID.clear();
@@ -599,10 +635,13 @@ void MvController::refresh(bool force) {
     const int epoch = m_epoch;
     auto requestTrack = track;
     const auto selected = m_selections.value(m_key).toString();
-    if (!selected.isEmpty()) {
+    if (previousRequest.contains("videoResolution")) {
+        requestTrack["videoResolution"] = previousRequest["videoResolution"];
+        requestTrack["videoID"] = previousRequest["videoID"];
+    } else if (!selected.isEmpty()) {
         requestTrack["videoID"] = selected;
     }
-    resolveVideo(requestTrack, generation, epoch);
+    selectVideo(requestTrack, bypassCache);
     if (m_versionsResolve) {
         m_versionStatus = QStringLiteral("正在查找视频版本…");
         m_versionsResolve(track, [owner = QPointer(this), generation, epoch, track](MusicReply reply) {
@@ -619,11 +658,12 @@ void MvController::refresh(bool force) {
                         QJsonObject{{"id", selected}, {"title", QStringLiteral("已选版本 · ") + selected}});
                 }
                 if (owner->m_selections.value(owner->m_key).toString().isEmpty() &&
-                    !owner->m_versions.isEmpty() &&
+                    !owner->m_videoRequest.contains("videoResolution") && !owner->m_versions.isEmpty() &&
                     !owner->m_versions.first().toObject()["associated"].toBool()) {
                     auto selectedTrack = track;
                     selectedTrack["videoID"] = owner->m_versions.first().toObject()["id"];
-                    owner->resolveVideo(selectedTrack, generation, epoch);
+                    owner->m_resolutions.clear();
+                    owner->selectVideo(selectedTrack, false);
                 }
                 if (owner->m_versions.isEmpty() && owner->m_versionStatus.isEmpty()) {
                     owner->m_versionStatus = QStringLiteral("未找到其他视频版本");
@@ -636,38 +676,126 @@ void MvController::refresh(bool force) {
     }
 }
 
-void MvController::resolveVideo(QJsonObject track, quint64 generation, int epoch) {
-    const auto sourceGeneration = ++m_sourceGeneration;
-    m_requestedMvID = track.value("videoID").toString();
-    m_status = QStringLiteral("正在加载视频版本…");
+void MvController::selectVideo(QJsonObject track, bool bypassCache) {
+    m_recoveryTimer.stop();
+    m_recoveryAttempts = 0;
+    m_videoRequest = std::move(track);
+    resolveVideo(bypassCache);
+}
+
+void MvController::clearVideoSource() {
+    m_error = true;
+    m_timer.stop();
+    m_videoWatchdog.stop();
+    const bool hadVideo = !m_video.source().isEmpty();
+    m_video.stop();
+    m_video.setSource({});
+    updateOutput();
+    if (hadVideo) {
+        emit videoCleared();
+    }
+}
+
+void MvController::updateVideoWatchdog() {
+    const auto status = m_video.mediaStatus();
+    const bool waiting = status == QMediaPlayer::LoadingMedia || status == QMediaPlayer::StalledMedia ||
+                         (status == QMediaPlayer::LoadedMedia && !m_video.hasVideo());
+    if (!waiting || !m_enabled || m_quitting || m_error || m_video.source().isEmpty()) {
+        m_videoWatchdog.stop();
+    } else if (!m_videoWatchdog.isActive()) {
+        m_videoWatchdog.start(VideoWatchdogMs);
+    }
+}
+
+void MvController::handleVideoFailure(const QString &message, bool retryable, int retryAfterMs) {
+    if (!m_enabled || m_quitting || m_videoRequest.isEmpty() || m_error) {
+        return;
+    }
+    m_error = true;
+    m_timer.stop();
+    m_videoWatchdog.stop();
+    if (retryable && m_recoveryAttempts < int(std::size(RecoveryDelayMs))) {
+        const int delay = std::max(RecoveryDelayMs[m_recoveryAttempts++], retryAfterMs);
+        m_status = QStringLiteral("MV 正在尝试恢复…");
+        m_recoveryTimer.start(delay);
+    } else {
+        m_status = message;
+    }
+    updateOutput();
     emit changed();
-    m_resolve(track, [owner = QPointer(this), generation, epoch, sourceGeneration](MusicReply reply) {
-        if (!owner || owner->m_generation != generation || owner->m_sourceGeneration != sourceGeneration ||
-            owner->m_host->epoch != epoch || !owner->m_enabled) {
+}
+
+void MvController::resolveVideo(bool bypassCache) {
+    if (!m_enabled || m_quitting || m_epoch != m_host->epoch || m_videoRequest.isEmpty()) {
+        return;
+    }
+    const auto generation = m_generation;
+    const auto sourceGeneration = ++m_sourceGeneration;
+    const auto epoch = m_epoch;
+    m_requestedMvID = m_videoRequest.value("videoID").toString();
+    clearVideoSource();
+    m_error = false;
+    m_status = m_recoveryAttempts > 0 ? QStringLiteral("MV 正在尝试恢复…") : QStringLiteral("正在加载视频版本…");
+    emit changed();
+    const auto valid = [owner = QPointer(this), generation, epoch, sourceGeneration] {
+        return owner && owner->m_generation == generation && owner->m_sourceGeneration == sourceGeneration &&
+               owner->m_host->epoch == epoch && owner->m_enabled && !owner->m_quitting;
+    };
+    auto onResolved = [this, valid](MusicReply reply) {
+        if (!valid()) {
             return;
         }
         if (!reply.ok()) {
-            owner->m_status = QStringLiteral("MV 加载失败：") + reply.error;
-        } else if (!reply.value.isObject()) {
-            owner->m_status = QStringLiteral("此歌曲没有关联 MV，可手动选择视频版本");
-        } else {
-            const auto mv = reply.value.toObject();
-            const QUrl url(mv["url"].toString());
-            if ((url.scheme() != "http" && url.scheme() != "https") || url.host().isEmpty() ||
-                !url.userInfo().isEmpty()) {
-                owner->m_status = QStringLiteral("MV 播放地址无效");
-                emit owner->changed();
-                return;
-            }
-            owner->m_mvID = mv["id"].toString();
-            owner->m_title = mv["title"].toString(owner->m_title);
-            owner->m_status = QStringLiteral("静音跟随音乐 · %1p").arg(mv["resolution"].toInt());
-            owner->m_video.setSource(url);
-            owner->m_timer.start();
-            owner->sync();
+            const auto code = reply.failure["code"].toInt();
+            const bool transientCode = code == 0 || code == 408 || code == 429 || code >= 500;
+            const bool retryable =
+                !reply.failure["authExpired"].toBool() && reply.failure["retryable"].toBool(transientCode);
+            handleVideoFailure(QStringLiteral("MV 加载失败：") + reply.error, retryable,
+                               reply.failure["retryAfterMs"].toInt());
+            return;
         }
-        emit owner->changed();
-    });
+        if (!reply.value.isObject()) {
+            m_status = QStringLiteral("此歌曲没有关联 MV，可手动选择视频版本");
+            emit changed();
+            return;
+        }
+        const auto mv = reply.value.toObject();
+        const QUrl url(mv["url"].toString());
+        if ((url.scheme() != "http" && url.scheme() != "https") || url.host().isEmpty() ||
+            !url.userInfo().isEmpty()) {
+            handleVideoFailure(QStringLiteral("MV 播放地址无效"), false);
+            return;
+        }
+        m_mvID = mv["id"].toString();
+        if (!m_mvID.isEmpty()) {
+            m_videoRequest["videoID"] = m_mvID;
+        }
+        m_title = mv["title"].toString(m_title);
+        m_resolutions.clear();
+        for (const auto &value : mv["availableResolutions"].toArray()) {
+            const auto resolution = value.toInt();
+            if (resolution > 0 && !m_resolutions.contains(resolution)) {
+                m_resolutions.append(resolution);
+            }
+        }
+        std::sort(m_resolutions.begin(), m_resolutions.end(), std::greater<>());
+        const auto resolution = mv["resolution"].toInt();
+        m_status = resolution > 0 ? QStringLiteral("静音跟随音乐 · %1p").arg(resolution)
+                                  : QStringLiteral("静音跟随音乐");
+        m_video.setSource(url);
+        updateVideoWatchdog();
+        if (!m_error) {
+            m_timer.start();
+            sync();
+        }
+        emit changed();
+    };
+    if (m_resolve) {
+        m_resolve(m_videoRequest, std::move(onResolved));
+    } else {
+        m_api.provider = m_videoRequest["provider"].toString();
+        m_api.call("mv", {m_videoRequest}, std::move(onResolved), valid, bypassCache);
+    }
 }
 
 double MvController::audioPosition() const {

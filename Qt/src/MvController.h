@@ -22,6 +22,8 @@ class MvController : public QObject {
     Q_PROPERTY(QStringList versionLabels READ versionLabels NOTIFY changed)
     Q_PROPERTY(int versionIndex READ versionIndex WRITE setVersionIndex NOTIFY changed)
     Q_PROPERTY(QString versionStatus READ versionStatus NOTIFY changed)
+    Q_PROPERTY(QStringList qualityLabels READ qualityLabels NOTIFY changed)
+    Q_PROPERTY(int qualityIndex READ qualityIndex WRITE setQualityIndex NOTIFY changed)
     Q_PROPERTY(int offset READ offset NOTIFY changed)
     Q_PROPERTY(bool wallpaperSupported READ wallpaperSupported CONSTANT)
     Q_PROPERTY(bool wallpaper READ wallpaper WRITE setWallpaper NOTIFY changed)
@@ -64,6 +66,9 @@ class MvController : public QObject {
     QString versionStatus() const {
         return m_versionStatus;
     }
+    QStringList qualityLabels() const;
+    int qualityIndex() const;
+    void setQualityIndex(int index);
     int offset() const;
     QUrl source() const {
         return m_video.source();
@@ -132,8 +137,12 @@ class MvController : public QObject {
     void desktopGeometryChanged();
 
   private:
-    void refresh(bool force = false);
-    void resolveVideo(QJsonObject track, quint64 generation, int epoch);
+    void refresh(bool force = false, bool bypassCache = false);
+    void selectVideo(QJsonObject track, bool bypassCache);
+    void resolveVideo(bool bypassCache);
+    void clearVideoSource();
+    void updateVideoWatchdog();
+    void handleVideoFailure(const QString &message, bool retryable = true, int retryAfterMs = 0);
     void sync();
     double audioPosition() const;
     void preferencesChanged(const QString &key);
@@ -157,10 +166,14 @@ class MvController : public QObject {
     QTimer m_desktopTimer;
     QTimer m_controlsTimer;
     QTimer m_timer;
+    QTimer m_recoveryTimer;
+    QTimer m_videoWatchdog;
     QElapsedTimer m_audioClock;
     QJsonObject m_offsets;
     QJsonObject m_selections;
     QJsonArray m_versions;
+    QJsonObject m_videoRequest;
+    QList<int> m_resolutions;
     QVariantList m_spectrum;
     QString m_key, m_mvID, m_title, m_status, m_versionStatus;
     QString m_screenName, m_presentationStatus;
@@ -168,6 +181,7 @@ class MvController : public QObject {
     quint64 m_sourceGeneration = 0;
     QString m_requestedMvID;
     int m_epoch = -1;
+    int m_recoveryAttempts = 0;
     double m_audioPosition = -1;
     double m_opacity = 1;
     bool m_enabled = false;
