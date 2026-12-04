@@ -81,6 +81,9 @@ class MusicLibrary : public QObject {
     bool archivePlayPendingTrack();
     bool archiveTrackHasMore() const;
     bool archiveSelectTrack(int index, bool play);
+    bool playSelectedArchiveTrack();
+    bool appendSelectedArchiveTrack();
+    bool queueSelectedArchiveTrackNext();
     bool selectArchiveTrack(qint64 index, TrackAction action, bool cyclic);
     bool archiveHasReturn() const;
     bool archiveBack();

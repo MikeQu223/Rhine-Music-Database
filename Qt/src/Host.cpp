@@ -2227,6 +2227,7 @@ const QStringList &preferenceKeys() {
         "mv-mode",
         "global-shortcuts",
         "global-shortcuts-enabled",
+        "archive-shortcuts",
         // Linux 显卡选择：存的是 /sys/class/drm 里 cardN 的序号（0 基），不是型号。
         // 换卡后序号可能指向另一张卡或不存在，启动时由 initializeLinuxGraphics 校验并回退。
         "gpu-index",

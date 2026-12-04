@@ -1291,6 +1291,13 @@ void NativeHud::action(QString value) {
         }
         return;
     }
+    if (value == "archive:play-selection") {
+        if (modal.isEmpty() && frame["mode"] == "archive" && !frame["viewer"].toBool() &&
+            !m_archiveOverviewSelection && music.desktopArchiveEnabled()) {
+            music.playSelectedArchiveTrack();
+        }
+        return;
+    }
     if (value.startsWith("archive:track-play:")) {
         if (trackListMode && supportsTrackList() && !m_responsive.compact() && !m_archiveOverviewSelection &&
             music.desktopArchiveViewing()) {

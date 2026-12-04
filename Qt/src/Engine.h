@@ -124,9 +124,9 @@ class Engine : public QObject {
     Q_INVOKABLE void playSurfaceSound(bool opened);
     Q_INVOKABLE void submitForm(QString account, QString captcha);
     Q_INVOKABLE void sendLoginCode(QString phone);
-    Q_INVOKABLE bool keyEvent(int key, int modifiers, QString text);
+    Q_INVOKABLE bool keyEvent(int key, int modifiers, QString text, bool autoRepeat = false);
     /// 真正的按键处理；keyEvent 负责探针记录后转发。
-    bool keyEventImpl(int key, int modifiers, QString text);
+    bool keyEventImpl(int key, int modifiers, QString text, bool autoRepeat = false);
     Q_INVOKABLE void searchAccepted(QString text, int modifiers);
     Q_INVOKABLE void wheelInput(double x, double y, double pixelDelta, double angleDelta);
     Q_INVOKABLE void adjustPlayer(QString control, double x, double width);
@@ -305,6 +305,7 @@ class Engine : public QObject {
   private:
     QQueue<QUrl> m_pluginImports;
     void startNextPluginImport();
+    bool handleArchiveShortcut(QKeyCombination combination, bool autoRepeat);
     bool archiveInputAvailable(bool allowCompact = false) const;
     bool archiveInputHit(QPointF point) const;
     bool routeArchivePointer(const QString &type, QPointF point);

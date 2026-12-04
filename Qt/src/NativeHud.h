@@ -585,6 +585,7 @@ class NativeHud : public QObject {
     double m_settingsStageWidth = 1920;
     bool m_settingsShowCategories = true;
     bool m_providerFromCompactSettings = false;
+    bool m_archiveShortcutSettings = false;
     QList<ResponsiveHudLayout::SettingsMatch> m_settingsMatches;
     QString m_settingsTarget;
     QString m_settingsTargetRenderer;

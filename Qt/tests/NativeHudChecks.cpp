@@ -155,7 +155,7 @@ bool checkSettingsSchema() {
 #ifdef Q_OS_MACOS
              "menu-bar-lyrics",
 #endif
-             "global-shortcuts-settings", "single-play-mode",
+             "global-shortcuts-settings", "archive-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
              "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
              "archive-wheel-action",
@@ -2772,8 +2772,70 @@ bool checkArchiveOutline(Host &host, Glyphs &glyphs, const QJsonObject &content)
     return true;
 }
 
+bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.setDesktopArchiveEnabled(true);
+    auto track = song(1);
+    track["provider"] = music.provider;
+    if (!music.openArchiveSnapshot("Collection", {track}, track, false)) {
+        return false;
+    }
+
+    GlobalShortcuts shortcuts(&host);
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.shortcuts = &shortcuts;
+    hud.reduced = true;
+    const QJsonObject archive{{"mode", "archive"}, {"detail", 1}, {"viewer", false}};
+    hud.draw(archive, 1920, 10.);
+
+    const auto textY = [&](const QString &label) -> std::optional<double> {
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command.at(0) == "text" && command.at(1) == label) {
+                return command.at(3).toDouble();
+            }
+        }
+        return std::nullopt;
+    };
+    const auto play = textY("立刻播放该乐曲");
+    const auto append = textY("添加到播放队列");
+    const auto next = textY("下一首立刻播放");
+    const auto playKey = shortcuts.binding("archive-play");
+    const auto appendKey = shortcuts.binding("archive-append");
+    const auto nextKey = shortcuts.binding("archive-next");
+    if (!play || !append || !next || *play >= *append || *append >= *next ||
+        playKey.isEmpty() || !textY(playKey) || appendKey.isEmpty() || !textY(appendKey) ||
+        nextKey.isEmpty() || !textY(nextKey)) {
+        qCritical() << "Archive playback shortcuts did not appear on separate tutorial rows";
+        return false;
+    }
+
+    if (!shortcuts.setBinding("archive-play", "Shift+P") ||
+        !shortcuts.setBinding("archive-append", {})) {
+        return false;
+    }
+    hud.draw(archive, 1920, 11.);
+    if (!textY("立刻播放该乐曲") || !textY(shortcuts.binding("archive-play")) || textY(playKey) ||
+        textY("添加到播放队列") || textY(appendKey) || !textY("下一首立刻播放") || !textY(nextKey)) {
+        qCritical() << "Archive tutorial did not follow changed and cleared shortcuts";
+        return false;
+    }
+
+    hud.action("shortcuts:archive");
+    hud.draw(archive, 1920, 12.);
+    if (hud.modal != "shortcuts" || !hasAction(hud.hits, "shortcuts:record:archive-play") ||
+        !hasAction(hud.hits, "shortcuts:record:archive-append") ||
+        !hasAction(hud.hits, "shortcuts:record:archive-next") ||
+        hasAction(hud.hits, "shortcuts:enabled") || hasAction(hud.hits, "shortcuts:record:toggle")) {
+        qCritical() << "Archive shortcut settings should expose only local playback bindings";
+        return false;
+    }
+    shortcuts.restoreDefaults(true);
+    return true;
+}
+
 bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonObject &content) {
-    constexpr auto playAll = "music:play-loaded";
+    constexpr auto playSelection = "archive:play-selection";
     constexpr auto returnToPlaying = "archive:return-playing";
     constexpr auto directoryInfo = "music:directory-info";
     MusicLibrary music(&host, content);
@@ -2793,7 +2855,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     const QJsonObject frame{{"mode", "archive"}, {"selected", 0}, {"detail", 1}};
     hud.draw(frame, 1920, 10.);
     if (getHit(hud.hits, directoryInfo)["label"] != "查看歌单详情" ||
-        hasAction(hud.hits, playAll) || hasAction(hud.hits, returnToPlaying) ||
+        hasAction(hud.hits, playSelection) || hasAction(hud.hits, returnToPlaying) ||
         !hasAction(hud.hits, "player:open")) {
         qCritical() << "Unexpected archive actions or missing queue button in the player bar";
         return false;
@@ -2806,12 +2868,23 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     hud.key("Escape", false);
     hud.draw(frame, 1920, 10.2);
     if (!hud.modal.isEmpty() ||
-        !music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+        !music.archiveSelectTrack(1, false)) {
+        return false;
+    }
+    hud.draw(frame, 1920, 10.3);
+    if (getHit(hud.hits, playSelection)["label"] != "播放歌曲" || music.player.current["id"] != playing["id"] ||
+        !music.openArchiveSnapshot("Other collection", {playing, browsing}, playing, false)) {
+        qCritical() << "Previewing another track should expose explicit playback without starting it";
+        return false;
+    }
+    hud.draw(frame, 1920, 10.4);
+    if (getHit(hud.hits, playSelection)["label"] != "播放该歌单" || !music.archiveSelectTrack(1, false)) {
+        qCritical() << "Switching collections must be offered even when both tracks match";
         return false;
     }
     for (const double width : {1920., 760.}) {
         hud.draw(frame, width, 11.);
-        const auto play = width >= 1080. ? playAll : "mobile:play-archive";
+        const auto play = width >= 1080. ? playSelection : "mobile:play-archive";
         if (width >= 1080.) {
             const auto button = getHit(hud.hits, play);
             const auto header = getHit(hud.hits, directoryInfo);
@@ -2872,7 +2945,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     hud.action(returnToPlaying);
     hud.draw(frame, 1920, 12.);
     if (playbackStarts != 0 || music.current["id"] != playing["id"] ||
-        music.player.current["id"] != playing["id"] || hasAction(hud.hits, playAll) ||
+        music.player.current["id"] != playing["id"] || hasAction(hud.hits, playSelection) ||
         hasAction(hud.hits, returnToPlaying)) {
         qCritical() << "Return to Playing restarted the track or failed to restore its collection";
         return false;
@@ -2919,7 +2992,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
         qCritical() << "Escape should locate the playing song and clear its return hint";
         return false;
     }
-    if (!music.openArchiveSnapshot("Other collection", {browsing}, browsing, false)) {
+    if (!music.openArchiveSnapshot("Other collection", {playing, browsing, otherTrack}, browsing, false)) {
         return false;
     }
     hud.draw(frame, 1920, 14.8);
@@ -2932,15 +3005,31 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     }
     music.returnToDirectory();
     hud.draw(frame, 1920, 14.9);
-    hud.action(getHit(hud.hits, playAll)["action"].toString());
+    hud.action(getHit(hud.hits, playSelection)["action"].toString());
     hud.draw(frame, 1920, 15.);
     const auto info = getHit(hud.hits, directoryInfo);
     if (!music.archiveSelectionIsPlaybackSource() || music.player.current["id"] != browsing["id"] ||
-        info != browsingInfo || hasAction(hud.hits, returnToPlaying)) {
+        info != browsingInfo || hasAction(hud.hits, returnToPlaying) || hasAction(hud.hits, playSelection) ||
+        music.player.queue.size() != 3 || music.player.queue.index() != 1 || playbackStarts != 1) {
+        qCritical() << "Playing a browsed collection should start its selected track and replace the queue";
         return false;
     }
     hud.action(info["action"].toString());
-    return music.directoryInfo && music.current["title"] == "Other collection" && playbackStarts == 1;
+    if (!music.directoryInfo || music.current["title"] != "Other collection" || playbackStarts != 1) {
+        return false;
+    }
+    music.returnToDirectory();
+    if (!music.archiveSelectTrack(0, false) || !music.appendSelectedArchiveTrack() ||
+        music.player.queue.at(2)["id"] != playing["id"] || !music.queueSelectedArchiveTrackNext() ||
+        music.player.queue.index() != 0 || music.player.queue.at(1)["id"] != playing["id"] || playbackStarts != 1) {
+        qCritical() << "Queueing a selected track changed current playback or inserted it in the wrong position";
+        return false;
+    }
+    const auto manualQueue = music.player.queue.items();
+    hud.draw(frame, 1920, 15.1);
+    hud.action(getHit(hud.hits, playSelection)["action"].toString());
+    return music.archiveSelectionIsPlaybackSource() && music.player.current["id"] == playing["id"] &&
+           music.player.queue.items() == manualQueue && playbackStarts == 2;
 }
 
 bool checkArchiveTrackListPlayback(Host &host, Glyphs &glyphs, const QJsonObject &content) {
@@ -4843,7 +4932,7 @@ bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJson
     hud.draw(archive, 1920, 59.1);
     const auto albumInfo = getHit(hud.hits, "music:directory-info");
     if (albumInfo["x"] != 59 || albumInfo["label"] != "查看专辑详情" ||
-        getHit(hud.hits, "music:play-loaded")["label"] != "播放该专辑") {
+        getHit(hud.hits, "archive:play-selection")["label"] != "播放该专辑") {
         return false;
     }
     hud.action(albumInfo["action"].toString());
@@ -5826,6 +5915,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     }
     ok &= record("archive action outline", checkArchiveOutline(host, glyphs, content));
     ok &= record("reverse collection sorting", checkReverseCollectionSort(host, glyphs, content));
+    ok &= record("archive playback shortcut guide", checkArchiveShortcutGuide(host, glyphs, content));
     ok &= record("desktop archive playback actions", checkDesktopArchivePlaybackActions(host, glyphs, content));
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
     ok &= record("cover controls", checkCoverControls(host, glyphs, content));

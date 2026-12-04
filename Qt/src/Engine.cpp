@@ -1223,8 +1223,8 @@ void Engine::gamepadPressed(const QString &button) {
     }
 }
 
-bool Engine::keyEvent(int keyCode, int modifiers, QString text) {
-    const bool accepted = keyEventImpl(keyCode, modifiers, text);
+bool Engine::keyEvent(int keyCode, int modifiers, QString text, bool autoRepeat) {
+    const bool accepted = keyEventImpl(keyCode, modifiers, text, autoRepeat);
     // 探针：确认按键真的走进了 QML 输入层，以及有没有被消费掉（RHINE_KEY_PROBE=1）。
     if (qEnvironmentVariableIntValue("RHINE_KEY_PROBE") == 1) {
         qInfo().noquote() << "按键到达输入层: 键" << keyCode << "接受" << accepted;
@@ -1232,7 +1232,11 @@ bool Engine::keyEvent(int keyCode, int modifiers, QString text) {
     return accepted;
 }
 
-bool Engine::keyEventImpl(int keyCode, int modifiers, QString text) {
+bool Engine::keyEventImpl(int keyCode, int modifiers, QString text, bool autoRepeat) {
+    const auto combination = QKeyCombination(Qt::KeyboardModifiers::fromInt(modifiers), Qt::Key(keyCode));
+    if (handleArchiveShortcut(combination, autoRepeat)) {
+        return true;
+    }
     switch (keyCode) {
     case Qt::Key_MediaTogglePlayPause:
     case Qt::Key_MediaPlay:
@@ -1291,6 +1295,32 @@ bool Engine::keyEventImpl(int keyCode, int modifiers, QString text) {
     }
     // Qt 在 macOS 将 ControlModifier 映射到命令键。
     key(text, modifiers & Qt::ControlModifier);
+    return true;
+}
+bool Engine::handleArchiveShortcut(QKeyCombination combination, bool autoRepeat) {
+    auto &music = app->music;
+    if (!music.desktopArchiveEnabled() || compactLayout() || scene.mode() != "archive" || scene.viewerOpen() ||
+        m_archiveOverview || !app->hud.modal.isEmpty() || app->hud.lyricsMode || app->hud.commentsMode ||
+        music.current["kind"] != "song") {
+        return false;
+    }
+    const auto shortcut = app->shortcuts.localAction(combination);
+    if (shortcut.isEmpty()) {
+        // A cleared or rebound Enter must not fall through to the legacy play/details behavior.
+        return combination.key() == Qt::Key_Return || combination.key() == Qt::Key_Enter;
+    }
+    if (autoRepeat) {
+        return true;
+    }
+    cancelArchiveInput();
+    if (shortcut == "archive-play") {
+        music.playSelectedArchiveTrack();
+    } else if (shortcut == "archive-append") {
+        music.appendSelectedArchiveTrack();
+    } else if (shortcut == "archive-next") {
+        music.queueSelectedArchiveTrackNext();
+    }
+    wake();
     return true;
 }
 void Engine::searchAccepted(QString text, int modifiers) {
@@ -2942,6 +2972,47 @@ int Engine::selfTest() {
         qCritical() << "Desktop archive hold, overview navigation, or short drag failed";
     }
     ok &= held;
+
+    const auto checkArchiveShortcuts = [&] {
+        auto &music = app->music;
+        auto &queue = music.player.queue;
+        auto tail = nextSong;
+        tail["id"] = QStringLiteral("archive-queue-tail");
+        tail["key"] = tail["id"];
+        if (!music.openArchiveSnapshot("Archive keyboard shortcuts", {song, nextSong}, nextSong, false)) {
+            return false;
+        }
+        scene.setMode("archive");
+        const auto queueId = [&queue](int index) { return queue.at(index).value("id"); };
+        queue.syncSnapshot({song, tail}, 0);
+        music.player.current = song;
+        app->hud.modal = "settings";
+        keyEventImpl(Qt::Key_Return, Qt::ShiftModifier, {});
+        app->hud.modal.clear();
+        if (queue.items().size() != 2 || music.player.current["id"] != song["id"] ||
+            !keyEventImpl(Qt::Key_Return, Qt::ShiftModifier, {}) || queueId(2) != nextSong["id"] ||
+            !keyEventImpl(Qt::Key_Enter, Qt::AltModifier | Qt::KeypadModifier, {}) ||
+            queueId(1) != nextSong["id"] || queueId(2) != tail["id"] ||
+            music.player.current["id"] != song["id"]) {
+            return false;
+        }
+        if (!app->shortcuts.setBinding("archive-play", "P")) {
+            return false;
+        }
+        const bool played = keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}) &&
+                            music.player.current["id"] == song["id"] &&
+                            keyEventImpl(Qt::Key_P, Qt::NoModifier, {}, true) &&
+                            music.player.current["id"] == song["id"] &&
+                            keyEventImpl(Qt::Key_P, Qt::NoModifier, {}) &&
+                            music.player.current["id"] == nextSong["id"] && scene.mode() == "archive";
+        app->shortcuts.restoreDefaults(true);
+        return played;
+    };
+    const bool archiveShortcuts = checkArchiveShortcuts();
+    if (!archiveShortcuts) {
+        qCritical() << "Desktop archive Enter shortcuts or custom binding failed";
+    }
+    ok &= archiveShortcuts;
 
     const auto hotSpineCache = [&] {
         if (!spineCacheStorage.isValid() || !AppStorage::initializePortable(spineCacheStorage.path()).isEmpty()) {
