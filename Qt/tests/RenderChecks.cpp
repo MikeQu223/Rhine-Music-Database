@@ -418,6 +418,22 @@ int main()
     ok &= materialSlotKeys();
     ok &= sceneSyncCache();
     ok &= frameGenerationHistory();
+    RhineRender::MetalFrameGenerationBudget budget;
+    budget.configure(1, {2560, 1440}, 120.);
+    budget.record(25.);
+    budget.record(5.);
+    budget.record(25.);
+    budget.record(25.);
+    ok &= check(!budget.blocked(), "GPU spike does not disable interpolation", "false", boolText(budget.blocked()));
+    budget.record(25.);
+    budget.configure(1, {2560, 1440}, 120.);
+    budget.record(5.);
+    ok &= check(budget.blocked(), "GPU overload stays on native frames", "true", boolText(budget.blocked()));
+    budget.configure(2, {2560, 1440}, 60.);
+    for (int i = 0; i < 3; ++i) {
+        budget.record(25.);
+    }
+    ok &= check(!budget.blocked(), "GPU budget follows display refresh and settings", "false", boolText(budget.blocked()));
 #ifdef Q_OS_DARWIN
     ok &= metalFrameGenerationSettings();
 #endif

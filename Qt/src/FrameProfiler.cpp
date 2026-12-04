@@ -623,13 +623,16 @@ void FrameProfiler::sample() {
     m_metrics.insert("effectiveRenderScale", displayWidth > 0 ? double(renderWidth) / displayWidth : 0.);
 #ifdef Q_OS_DARWIN
     const auto renderSettings = m_engine->renderConfiguration.snapshot();
+    const bool fgGpuBudgetExceeded = renderer.value("details").toMap().value("presentation").toMap()
+                                         .value("fgGpuBudgetExceeded").toBool();
     const auto renderMode = RhineRender::resolveRenderMode(
         renderSettings.renderPercent, renderSettings.supersample, renderSettings.modeName,
         renderSettings.interpolation && renderSettings.nativeInterpolationAvailable);
     const bool frameGenerationRequested = renderSettings.interpolation;
     const bool frameGenerationEffective =
-        renderMode.frameGeneration && m_engine->sceneLayer() == Engine::SceneLayer::Live;
+        renderMode.frameGeneration && !fgGpuBudgetExceeded && m_engine->sceneLayer() == Engine::SceneLayer::Live;
 #else
+    constexpr bool fgGpuBudgetExceeded = false;
     const auto renderMode = RhineRender::currentRenderMode(qEnvironmentVariable("RHINE_AA_MODE"),
                                                            RhineFg::parseBool(qgetenv("RHINE_FG"), false));
     const bool frameGenerationRequested = renderMode.requestedFrameGeneration;
@@ -643,8 +646,13 @@ void FrameProfiler::sample() {
     m_metrics.insert("aaModeEffective", renderMode.aaMode);
     m_metrics.insert("frameGenerationRequested", frameGenerationRequested);
     m_metrics.insert("frameGenerationEffective", frameGenerationEffective);
-    m_metrics.insert("frameGenerationBlockedReason",
-                     renderMode.supersampling ? QStringLiteral("supersampling") : QString());
+    QString frameGenerationBlockedReason;
+    if (renderMode.supersampling) {
+        frameGenerationBlockedReason = QStringLiteral("supersampling");
+    } else if (fgGpuBudgetExceeded) {
+        frameGenerationBlockedReason = QStringLiteral("gpu-budget");
+    }
+    m_metrics.insert("frameGenerationBlockedReason", frameGenerationBlockedReason);
     // —— 帧生成呈现层 ——
     // FG 路径把 present 收归呈现层自己，Qt 的 frameSwapped 永远不会触发：上面的
     // qtFps / 帧间隔在那种模式下恒定是 0。所以这里改成读呈现层自己的统计，

@@ -1,5 +1,8 @@
 #include <QtGlobal>
 #include <QLibraryInfo>
+#ifdef Q_OS_MACOS
+#include <QScreen>
+#endif
 #include "RhiScene.h"
 #if RHINE_SENTRY
 #include "SentryTelemetry.h"
@@ -4377,6 +4380,8 @@ class ItemRenderer : public QQuickRhiItemRenderer {
     double lastOrigin = 0;
     RhineRender::FrameGenerationHistory generationHistory;
     std::unique_ptr<RhineRender::MetalFramePresentation> presentation;
+    RhineRender::MetalFrameGenerationBudget generationBudget;
+    double refreshHz = 0.;
     bool sourceAnimating = false;
     bool capabilityKnown = false;
     bool capabilityAvailable = false;
@@ -4412,6 +4417,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #ifdef Q_OS_MACOS
         if (backend != engine) {
             presentation.reset();
+            generationBudget = {};
         }
 #endif
         const bool engineChanged = backend != engine;
@@ -4426,6 +4432,8 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                 renderer->setFrozenCoverReceiver(synchronizedFrozen ? engine : nullptr);
             }
 #ifdef Q_OS_MACOS
+            const auto *screen = value->window() ? value->window()->screen() : nullptr;
+            refreshHz = screen ? screen->refreshRate() : 0.;
             sourceAnimating = !engine->performance().value("idle").toBool();
             // 提前探测 MetalFX 补帧能力：设置页需要知道开关是否可点，不能等到首帧场景渲染。
             if (rhi() && !presentation) {
@@ -4548,6 +4556,16 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
 #ifdef Q_OS_DARWIN
         renderer->settings = backend->renderConfiguration.snapshot();
+        const bool generationRequested = renderer->settings.interpolation;
+#ifdef Q_OS_MACOS
+        const bool generationWanted = renderer->settings.frameGeneration();
+        generationBudget.configure(renderer->settings.revision, renderTarget()->pixelSize(), refreshHz);
+        const bool generationBudgetExceeded = generationWanted && generationBudget.blocked();
+        if (generationBudgetExceeded) {
+            // 仅改变渲染线程的配置副本，释放只服务于插帧的运动矢量与深度附件。
+            renderer->settings.interpolation = false;
+        }
+#endif
         renderer->frameInputs = &backend->metalFxInputs;
         const auto previousTemporalBindings =
             renderer->lightTemporal ? renderer->lightTemporal->bindingCreations : 0;
@@ -4657,9 +4675,14 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         QVariantMap presentationDetails;
 #ifdef Q_OS_MACOS
         presentationDetails = presentation ? presentation->telemetry() : QVariantMap{};
+        presentationDetails.insert("fgGpuBudgetExceeded", generationBudgetExceeded);
 #endif
-        presentationDetails.insert("fgRequested", renderer->settings.interpolation);
+        presentationDetails.insert("fgRequested", generationRequested);
+#ifdef Q_OS_MACOS
+        presentationDetails.insert("fgWanted", generationWanted);
+#else
         presentationDetails.insert("fgWanted", renderer->settings.frameGeneration());
+#endif
         presentationDetails.insert("supersampling",
                                    RhineRender::supersamplingEnabled(renderer->settings.renderPercent,
                                                                      renderer->settings.supersample));
@@ -4711,6 +4734,10 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                 gpuTimingSupported ? cb->lastCompletedGpuTime() * 1000.0 : 0.0;
 #ifdef Q_OS_MACOS
             if (renderedReal) {
+                if (useGeneration && sourceAnimating && !presentation->asynchronous() &&
+                    RhineRender::timestampsRequested()) {
+                    generationBudget.record(gpuTimeMs);
+                }
 #endif
             backend->recordRender(resources, bindings, renderer->musicTextureBytes(),
                                   renderer->coverUploads - previousUploads, draws, gpuTimeMs,
@@ -4753,7 +4780,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                     backend,
                     [target = backend, presented = presentation->presented(),
                      interpolated = presentation->interpolated(), rendered = presentation->rendered(),
-                     available = presentation->supported(), wanted = renderer->settings.frameGeneration(),
+                     available = presentation->supported(), wanted = generationWanted,
                      active, depthReady = inputs.depth != nullptr,
                      motionVectorsReady = inputs.motionVectors != nullptr, renderSize = renderer->size,
                      displaySize = renderer->viewSize] {

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QString>
+#include <QSize>
+#include <cmath>
 
 /**
  * 渲染策略里可以离线判定的那一半：GPU 计时可信度、时间戳登记、运动矢量需求。
@@ -9,6 +11,37 @@
  * 写错的后果不是崩溃而是“数字看着合理但含义错”，只有用例拦得住。
  */
 namespace RhineRender {
+
+/** 同步补帧连续超过两个刷新周期时，让出 GPU 给原生帧；设置或显示规格变化后重新探测。 */
+class MetalFrameGenerationBudget {
+  public:
+    void configure(quint64 revision, QSize size, double refreshHz) {
+        if (m_revision != revision || m_size != size || m_refreshHz != refreshHz) {
+            m_revision = revision;
+            m_size = size;
+            m_refreshHz = refreshHz;
+            m_slowFrames = 0;
+        }
+    }
+
+    void record(double gpuMs) {
+        if (blocked() || !std::isfinite(gpuMs) || gpuMs <= 0. ||
+            !std::isfinite(m_refreshHz) || m_refreshHz <= 0.) {
+            return;
+        }
+        m_slowFrames = gpuMs > 2000. / m_refreshHz ? m_slowFrames + 1 : 0;
+    }
+
+    bool blocked() const {
+        return m_slowFrames >= 3;
+    }
+
+  private:
+    quint64 m_revision = 0;
+    QSize m_size;
+    double m_refreshHz = 0.;
+    int m_slowFrames = 0;
+};
 
 /**
  * GPU 计时可信度的四态。
