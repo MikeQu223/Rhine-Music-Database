@@ -388,7 +388,9 @@ void NativeHud::lyricsPanel(double x, double width) {
     constexpr double top = 360;
     constexpr double bottom = 889;
     const auto document = lyrics.document();
-    const auto lines = document["lines"].toArray();
+    const auto timedLines = document["lines"].toArray();
+    const bool timed = !timedLines.isEmpty();
+    const auto lines = timed ? timedLines : m_lyricDisplay.cantonesePlainLines();
     if (lines.isEmpty()) {
         save();
         clip(x, top, width, bottom - top);
@@ -409,6 +411,8 @@ void NativeHud::lyricsPanel(double x, double width) {
         restore();
         if (lyrics.status == "error" || lyrics.status == "empty") {
             button("重新查找歌词 ↗", x, 909, 170, 36, "player:lyrics-retry", 14);
+        } else if (m_lyricDisplay.canSetCantonese()) {
+            button("歌词选项 ⌃", x, 914, 144, 32, "player:lyrics-offset", 13);
         }
         return;
     }
@@ -429,23 +433,26 @@ void NativeHud::lyricsPanel(double x, double width) {
             height += row.height + row.gap;
             m_lyricsLayout.append(std::move(row));
         }
+        const auto &last = m_lyricsLayout.constLast();
+        m_lyricsBrowseMaximum = timed ? last.top : std::max(0., last.top + last.height + 64 - (bottom - top));
         m_lyricsBrowse.reset();
-        m_lyricsLastIndex = lyrics.index;
+        m_lyricsLastIndex = timed ? lyrics.index : -1;
         m_lyricsLineUpdates = 0;
         m_lyricsPlainOffset = 0;
         m_lyricsTarget.reset();
         m_lyricsCurve.reset();
-        m_lyricsScroll = m_lyricsLayout.at(std::clamp(lyrics.index, 0, int(m_lyricsLayout.size()) - 1)).top;
+        m_lyricsScroll =
+            m_lyricsLayout.at(std::clamp(m_lyricsLastIndex, 0, int(m_lyricsLayout.size()) - 1)).top;
     }
     // 每更新两行歌词重置歌词位置
-    if (lyrics.index != m_lyricsLastIndex) {
+    if (timed && lyrics.index != m_lyricsLastIndex) {
         m_lyricsLastIndex = lyrics.index;
         if (m_lyricsBrowse && lyrics.index >= 0 && ++m_lyricsLineUpdates >= 2) {
             m_lyricsLineUpdates = 0;
             m_lyricsBrowse.reset();
         }
     }
-    const auto active = std::clamp(lyrics.index, 0, int(m_lyricsLayout.size()) - 1);
+    const auto active = std::clamp(m_lyricsLastIndex, 0, int(m_lyricsLayout.size()) - 1);
     const bool browsing = m_lyricsBrowse.has_value();
     const auto target = m_lyricsBrowse.value_or(m_lyricsLayout.at(active).top);
     const auto sample =
@@ -460,8 +467,9 @@ void NativeHud::lyricsPanel(double x, double width) {
             m_lyricsCurve.emplace(sample[0], target, sample[1], lastTime, browsing ? 0.18 : 0.42);
         }
     }
-    constexpr double focusY = top + 155;
-    const auto activeTime = lyrics.index >= 0 ? lines.at(active).toObject()["startMs"] : QJsonValue();
+    const double focusY = top + (timed ? 155 : 32);
+    const auto activeTime =
+        timed && lyrics.index >= 0 ? lines.at(active).toObject()["startMs"] : QJsonValue();
     const bool blurFollowing = m_host->preference("lyrics-blur") != "off";
     save();
     clip(x - 4, top, contentWidth + 8, bottom - top);
@@ -474,10 +482,10 @@ void NativeHud::lyricsPanel(double x, double width) {
             continue;
         }
         auto color = ink();
-        const bool isActive = lyrics.index >= 0 && line["startMs"] == activeTime;
-        const bool blurred = blurFollowing && !browsing && lyrics.index >= 0 && index > lyrics.index;
+        const bool isActive = timed && lyrics.index >= 0 && line["startMs"] == activeTime;
+        const bool blurred = timed && blurFollowing && !browsing && lyrics.index >= 0 && index > lyrics.index;
         const auto edge = std::clamp(std::min((y + height - top) / 55, (bottom - y) / 55), 0.0, 1.0);
-        const double inactiveOpacity = browsing ? 0.78 : 0.28;
+        const double inactiveOpacity = !timed || browsing ? 0.78 : 0.28;
         color[3] = (isActive ? 1 : inactiveOpacity) * edge;
         for (const auto &run : row.runs) {
             using LyricPronunciation::Role;
@@ -493,7 +501,7 @@ void NativeHud::lyricsPanel(double x, double width) {
                 text(run.text, x + run.x, y + run.y, run.size, weight, 0, runColor);
             }
         }
-        if (player.state["seekable"].toBool()) {
+        if (timed && player.state["seekable"].toBool()) {
             const auto hitY = std::max(top, y);
             const auto label = line["text"].toString();
             hit(x, hitY, contentWidth, std::max(0.0, std::min(bottom, y + height + 20) - hitY),
@@ -522,8 +530,11 @@ void NativeHud::lyricsPanel(double x, double width) {
         hit(controlX, controlY, diameter, diameter, toggle["action"].toString(), toggle["label"].toString());
         controlY += buttonStep;
     }
-    button("歌词偏移 ⌃", x, 914, 144, 32, "player:lyrics-offset", 13);
-    if (browsing && lyrics.index >= 0 && lyrics.index < lines.size()) {
+    if (timed || m_lyricDisplay.canSetCantonese()) {
+        button(m_lyricDisplay.canSetCantonese() ? "歌词选项 ⌃" : "歌词偏移 ⌃", x, 914, 144, 32,
+               "player:lyrics-offset", 13);
+    }
+    if (timed && browsing && lyrics.index >= 0 && lyrics.index < lines.size()) {
         control("回到当前句", x + width - 140, 906, 130, "player:lyrics-follow", true);
     }
 }

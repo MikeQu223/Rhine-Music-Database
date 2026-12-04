@@ -58,7 +58,7 @@ const SettingsCategory *findCategory(const QString &id) {
 QString settingsCategory(SettingsSchema::SectionId section, const QString &id = {}) {
     using SettingsSchema::SectionId;
     if (id == "desktop-lyrics" || id == "menu-bar-lyrics" || id == "lyrics-blur" ||
-        id == "lyrics-font-scale") {
+        id == "lyrics-font-scale" || id == "cantonese-spelling") {
         return "lyrics";
     }
     if (id == "global-shortcuts-settings" || id == "motion") {

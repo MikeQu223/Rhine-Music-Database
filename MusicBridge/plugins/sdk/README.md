@@ -389,7 +389,8 @@ interface LyricsDocument {
     offsetMs: number;
     lines: Array<{ startMs: number; endMs?: number; text: string; translation?: string; words?: ... }>;
     plainText?: string;
-    romanization?: { line?: LyricTimeline; word?: LyricTimeline };
+    language?: string;
+    romanization?: { scheme?: string; line?: LyricTimeline; word?: LyricTimeline };
 }
 
 interface LyricTimeline {
@@ -402,6 +403,9 @@ interface LyricTimeline {
 每条时间轴都包含自己的 `offsetMs`，行结构与原词相同。时间戳换算为播放时间时减去各自的 `offsetMs`。
 主程序以当前曲目中能够和原词时间轴对齐的数据为准。只有部分曲目或部分行有数据时，返回实际能提供的内容即可。
 当前曲目没有罗马音时省略该字段。`capabilities.lyrics` 仍用来声明插件提供歌词。
+
+已知原词语言时可传 BCP 47 标签，例如 `language: "yue-HK"`。明确知道罗马音为粤拼时，可在
+`romanization.scheme` 传 `"jyutping"`。主程序使用这些可选提示选择注音方式。
 
 没有歌词时返回 `null`。插件负责向宿主返回归一化的歌词结构。
 

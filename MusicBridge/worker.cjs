@@ -204,6 +204,11 @@ async function dispatchRequest(message) {
         const { lyricsFurigana } = require('./lyrics-furigana.cjs');
         return { body: await lyricsFurigana(message.params?.lines), cookies: [] };
     }
+    if (process.env.RHINE_DESKTOP_FURIGANA !== '0' && message.route === '/local/cantonese') {
+        const { lyricsCantonese } = require('./lyrics-cantonese.cjs');
+        const { lines, spelling, sourceScheme } = message.params ?? {};
+        return { body: await lyricsCantonese(lines, spelling, sourceScheme), cookies: [] };
+    }
     if (message.route === '/local/lyrics') {
         let content = message.params?.content;
         let encoding;

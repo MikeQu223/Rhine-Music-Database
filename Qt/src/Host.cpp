@@ -850,6 +850,7 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
     // 跳过缓存标记只作用于宿主层，不在缓存键和下游插件参数中透传。
     const bool bypassCache = values.take(QStringLiteral("_bypassCache")).toBool();
     if (provider == "local" && route != "/local/lyrics" && route != "/local/furigana" &&
+        route != "/local/cantonese" &&
         !(route.startsWith("/native/") &&
           QStringList{"search", "lyrics", "songs"}.contains(route.section('/', 3, 3)))) {
         callback({}, QStringLiteral("本地模式已禁用在线平台操作"));
@@ -2255,6 +2256,8 @@ const QStringList &preferenceKeys() {
         "lyrics-font-scale",
         "lyrics-global-offset-ms",
         "lyrics-pronunciation",
+        "cantoneseSpelling",
+        "cantonese-track-overrides",
         "lyrics-translation",
         "audio-cache-limit-mib",
         "desktop-lyrics",

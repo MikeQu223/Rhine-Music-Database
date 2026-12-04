@@ -1,0 +1,28 @@
+Cantonese lyric pronunciation data
+
+The Cantonese character and word readings are adapted from the Rime Cantonese
+Input project by the Cantonese Computational Linguistics Infrastructure
+Development Workgroup (CanCLID) and its contributors. The source files identify
+https://github.com/CanCLID/rime-cantonese-upstream as the underlying dataset.
+The character and word dictionaries are licensed under Creative Commons
+Attribution 4.0 International. A copy accompanies this file.
+
+https://github.com/rime/rime-cantonese/tree/259f0e48bba840c3a2e0d117539e96937f3d89bc
+https://creativecommons.org/licenses/by/4.0/
+
+The simplified Chinese lookup aliases were generated using Open Chinese
+Convert by Carbo Kuo and contributors. Its TSCharacters.txt and TSPhrases.txt
+conversion tables are licensed under the Apache License, Version 2.0.
+The license and upstream AUTHORS file accompany this file.
+
+https://github.com/BYVoid/OpenCC/tree/556ed22496d650bd0b13b6c163be9814637970ae
+
+Rhine Music Database filters jyut6ping3.chars.dict.yaml and
+jyut6ping3.words.dict.yaml to Han entries with one tone-bearing syllable per
+character, adds simplified spellings and the greeting 你好, and combines all
+readings for each spelling in a sorted Brotli-compressed UTF-8 table.
+
+To reproduce the packaged data, run the following from the application source
+tree with clean checkouts of the two revisions linked above.
+
+node scripts/generate-cantonese-dictionary.cjs <rime-cantonese> <OpenCC>

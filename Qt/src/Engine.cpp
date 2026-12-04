@@ -1881,11 +1881,11 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
                     : overview.indexForLane(press.overviewLane);
                 previewArchiveOverview(index, true);
             }
-        } else if (!music.libraryItems().isEmpty()) {
+        } else if (const auto trackCount = music.libraryItems().size(); trackCount > 0) {
             const double distance = press.horizontal ? displacement.x() : displacement.y();
             const double position = press.track - distance / ArchiveTrackDragPitch;
             press.target = qRound(position);
-            const auto last = double(music.libraryItems().size() - 1);
+            const auto last = double(trackCount - 1);
             const auto preview = music.archiveTrackHasMore() ? std::min(position, last) : position;
             scene.setArchiveGesture(false, 0, preview - press.track);
         }

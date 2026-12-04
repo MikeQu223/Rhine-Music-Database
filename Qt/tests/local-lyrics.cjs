@@ -21,6 +21,18 @@ async function main() {
     cases.push(['bad-base64', { contentBase64: '!!!!' }]);
     cases.push(['utf8-fallback', { content: '[00:01.00]内嵌歌词', contentBase64: '//4AAAE=' }]);
     const desktopFurigana = ['darwin', 'win32'].includes(process.platform);
+    const cantoneseLines = [
+        { text: '👋你好', romaji: 'nei⁵hou' },
+        { text: '銀行行路' },
+        { text: '银行', romaji: 'ngan4 hong2' },
+        { text: '好', romaji: 'hou' },
+        { text: '你你好', romaji: 'nei5 hou2' },
+        { text: '我 like 你', romaji: 'ngo5 like nei5' },
+        { text: '廣東話' },
+        { text: '我佢唔食魚月', romaji: 'ngo5 keoi5 m4 sik6 jyu4 jyut6' },
+        { text: '香港', romaji: 'unknown spelling' },
+        { text: '想吳春追', romaji: 'soeng2 ng4 ceon1 zeoi1' },
+    ];
     // 词尾长音采用词典拼写；中间音拍或整词读音不同时保留来源。
     const longVowelCases = [
         ['今日', 'kyo', 0, 2, 'きょう'],
@@ -73,6 +85,14 @@ async function main() {
             ],
             ['furigana-chinese', { lines: [{ text: '今天的歌' }] }, '/local/furigana'],
             ['furigana-invalid', { lines: [{}] }, '/local/furigana'],
+            ['cantonese-yale', { lines: cantoneseLines }, '/local/cantonese'],
+            ['cantonese-jyutping', { lines: cantoneseLines, spelling: 'jyutping' }, '/local/cantonese'],
+            [
+                'cantonese-other-scheme',
+                { lines: [{ text: '你好', romaji: 'ni3 hao3' }], sourceScheme: 'pinyin' },
+                '/local/cantonese',
+            ],
+            ['cantonese-invalid', { lines: [{}] }, '/local/cantonese'],
         );
     }
     const optionalCases = [];
@@ -201,6 +221,42 @@ async function main() {
         }
         assert.deepEqual(responses.get('furigana-chinese'), { code: 200, value: [] });
         assert.equal(responses.get('furigana-invalid').code, 400);
+        const yale = responses.get('cantonese-yale');
+        assert.equal(yale.code, 200);
+        assert.deepEqual(yale.value[0], [
+            { start: 2, length: 1, reading: 'néih' },
+            { start: 3, length: 1, reading: 'hóu' },
+        ]);
+        assert.equal(yale.lineReadings[0], 'néih hóu');
+        assert.equal(yale.lineReadings[1], 'ngàhn hòhng hàahng louh');
+        assert.equal(yale.lineReadings[2], 'ngàhn hóng');
+        assert.equal(yale.lineReadings[3], '');
+        assert.deepEqual(yale.value[3], []);
+        assert.deepEqual(yale.value[4], [{ start: 2, length: 1, reading: 'hóu' }]);
+        assert.equal(yale.lineReadings[5], 'ngóh like néih');
+        assert.deepEqual(
+            yale.value[5].map((span) => span.start),
+            [0, 7],
+        );
+        assert.equal(yale.lineReadings[6], 'gwóng dūng wá');
+        assert.equal(yale.lineReadings[7], 'ngóh kéuih m̀h sihk yùh yuht');
+        assert.equal(yale.lineReadings[8], 'unknown spelling');
+        assert.deepEqual(yale.value[8], []);
+        assert.equal(yale.lineReadings[9], 'séung ǹgh chēun jēui');
+        const jyutping = responses.get('cantonese-jyutping');
+        assert.equal(jyutping.code, 200);
+        assert.deepEqual(jyutping.lineReadings.slice(0, 4), [
+            'nei⁵ hou²',
+            'ngan⁴ hong⁴ haang⁴ lou⁶',
+            'ngan⁴ hong²',
+            'hou',
+        ]);
+        assert.deepEqual(responses.get('cantonese-other-scheme'), {
+            code: 200,
+            value: [[]],
+            lineReadings: ['ni3 hao3'],
+        });
+        assert.equal(responses.get('cantonese-invalid').code, 400);
     }
     for (const id of optionalCases) {
         const result = responses.get(id);

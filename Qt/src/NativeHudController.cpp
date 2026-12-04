@@ -827,6 +827,8 @@ void NativeHud::playerAction(const QStringList &parts) {
         }
         lyricsMode = false;
         suspendLyricsControls();
+    } else if (name == "lyrics-cantonese") {
+        m_lyricDisplay.toggleCantoneseOverride();
     } else if (name == "lyrics-pronunciation") {
         m_lyricDisplay.cyclePronunciation();
     } else if (name == "lyrics-translation") {

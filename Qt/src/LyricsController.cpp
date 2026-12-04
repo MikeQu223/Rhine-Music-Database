@@ -95,6 +95,10 @@ QJsonObject cacheDocument(const QJsonObject &document) {
                        {"plainText", document["plainText"]},
                        {"lines", cachedLyricLines(document["lines"].toArray())}};
     const auto romanization = document["romanization"].toObject();
+    const auto language = document["language"].toString();
+    if (!language.isEmpty() && language.size() <= 80) {
+        cached["language"] = language;
+    }
     QJsonObject tracks;
     for (const auto *name : {"line", "word"}) {
         const auto track = romanization.value(name).toObject();
@@ -106,6 +110,10 @@ QJsonObject cacheDocument(const QJsonObject &document) {
         }
     }
     if (!tracks.isEmpty()) {
+        const auto scheme = romanization["scheme"].toString();
+        if (!scheme.isEmpty() && scheme.size() <= 40) {
+            tracks["scheme"] = scheme;
+        }
         cached["romanization"] = tracks;
     }
     return cached;

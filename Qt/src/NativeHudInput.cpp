@@ -269,7 +269,7 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         const auto movement = distance.value_or((-delta / 120) * 65);
         if (movement != 0 && !m_lyricsLayout.isEmpty()) {
             const auto previous = m_lyricsBrowse.value_or(m_lyricsScroll);
-            const auto target = std::clamp(previous + movement, 0.0, m_lyricsLayout.constLast().top);
+            const auto target = std::clamp(previous + movement, 0.0, m_lyricsBrowseMaximum);
             if (m_lyricsBrowse || target != previous) {
                 m_lyricsBrowse = target;
                 m_lyricsLineUpdates = 0;

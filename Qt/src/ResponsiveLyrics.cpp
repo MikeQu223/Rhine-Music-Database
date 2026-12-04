@@ -10,7 +10,9 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
     const double width = controls.isEmpty() ? 353. : 300.;
     const auto fontScale = source["lyricsFontScale"].toDouble(1.);
     const auto document = source["lyricDocument"].toObject();
-    const auto lines = document["lines"].toArray();
+    const auto timedLines = document["lines"].toArray();
+    const bool timed = !timedLines.isEmpty();
+    const auto lines = timed ? timedLines : source["cantonesePlainLines"].toArray();
     if (lines.isEmpty()) {
         const auto plain = document["plainText"].toString();
         auto message = source["lyricMessage"].toString();
@@ -48,13 +50,13 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
             m_lyricRows.append(std::move(row));
         }
         m_lyricContentHeight = y;
-        m_lyricLastIndex = source["lyricIndex"].toInt(-1);
+        m_lyricLastIndex = timed ? source["lyricIndex"].toInt(-1) : -1;
         m_lyricLineUpdates = 0;
         m_lyricTarget.reset();
         m_lyricCurve.reset();
         m_lyricScroll = 0;
     }
-    const int active = source["lyricIndex"].toInt(-1);
+    const int active = timed ? source["lyricIndex"].toInt(-1) : -1;
     if (active != m_lyricLastIndex) {
         m_lyricLastIndex = active;
         if (!m_followLyrics && active >= 0 && ++m_lyricLineUpdates >= 2) {
@@ -70,7 +72,8 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
     const double normalMaximum = std::max(0., m_lyricContentHeight - (viewBottom - viewTop) + 60);
     // 末尾没有后续歌词时仍允许继续滚动，让当前句停在阅读区首行。
     const double maximum = std::max(normalMaximum, activeTop);
-    if (m_followLyrics) {
+    const bool follow = timed && m_followLyrics;
+    if (follow) {
         const double target = activeTop;
         if (!m_lyricTarget || target != *m_lyricTarget) {
             m_lyricTarget = target;
@@ -91,8 +94,8 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
     } else {
         m_lyricScroll = m_scroll;
     }
-    const double scroll = m_followLyrics ? m_lyricScroll : m_scroll;
-    const double inactiveOpacity = m_followLyrics ? .28 : .78;
+    const double scroll = m_lyricScroll;
+    const double inactiveOpacity = follow ? .28 : .78;
     const bool blurFollowing = source["lyricsBlur"].toBool(true);
     for (int index = 0; index < m_lyricRows.size(); ++index) {
         const auto &row = m_lyricRows[index];
@@ -106,7 +109,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
             std::clamp(std::min((y + height - viewTop) / 36., (viewBottom - y) / 36.), 0., 1.);
         auto color = c.ink;
         color[3] = (isActive ? 1. : inactiveOpacity) * edge;
-        const bool blur = blurFollowing && m_followLyrics && hasActive && index > active;
+        const bool blur = blurFollowing && follow && hasActive && index > active;
         for (const auto &run : row.runs) {
             using LyricPronunciation::Role;
             const bool original = run.role == Role::Original;
@@ -122,7 +125,7 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
                 c.text(run.text, 20 + run.x, y + run.y, run.size, width - run.x, weight, runColor);
             }
         }
-        if (m_player.seekable) {
+        if (timed && m_player.seekable) {
             const double hitTop = std::max(viewTop, y - 7);
             const double hitBottom = std::min(viewBottom, y + height + 14);
             if (hitBottom - hitTop > 8) {
@@ -166,9 +169,16 @@ void ResponsiveHudLayout::optionsSheet(ResponsiveHudCanvas &c, const QJsonObject
     c.text(m_lyricsPage ? "歌词操作" : "歌曲操作", 20, sheetTop + 18, 18, 300, "demibold");
     QVector<SongDetailCard::Action> actions;
     if (m_lyricsPage) {
-        actions.append(SongDetailCard::Action{"歌词提前 0.2s", "player:lyrics-earlier"});
-        actions.append(SongDetailCard::Action{"歌词延后 0.2s", "player:lyrics-later"});
-        actions.append(SongDetailCard::Action{"重置歌词偏移", "player:lyrics-reset"});
+        if (!source["lyricDocument"].toObject()["lines"].toArray().isEmpty()) {
+            actions.append(SongDetailCard::Action{"歌词提前 0.2s", "player:lyrics-earlier"});
+            actions.append(SongDetailCard::Action{"歌词延后 0.2s", "player:lyrics-later"});
+            actions.append(SongDetailCard::Action{"重置歌词偏移", "player:lyrics-reset"});
+        }
+        if (source["canSetCantonese"].toBool()) {
+            actions.append(SongDetailCard::Action{
+                source["cantoneseOverride"].toBool() ? "恢复本曲语言自动识别" : "本曲按粤语注音",
+                "player:lyrics-cantonese"});
+        }
         const auto playingProvider = source["playingProvider"].toString(source["provider"].toString());
         if (m_player.hasTrack && (playingProvider == "local" || playingProvider == "siren")) {
             actions.append(SongDetailCard::Action{"歌词来源", "player:lyrics-sources"});

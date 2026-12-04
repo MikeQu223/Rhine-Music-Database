@@ -27,9 +27,13 @@ class Display final : public QObject {
     Q_OBJECT
   public:
     explicit Display(Host *host);
-    void sync(const QJsonObject &document);
+    void sync(const QJsonObject &document, const QJsonObject &track);
     void cyclePronunciation();
     void toggleTranslation();
+    bool canSetCantonese() const;
+    bool cantoneseOverride() const;
+    void toggleCantoneseOverride();
+    QJsonArray cantonesePlainLines() const;
     QJsonArray controls() const;
     QJsonArray annotations() const;
     bool showTranslation() const {
@@ -40,9 +44,11 @@ class Display final : public QObject {
     void changed();
 
   private:
-    enum class Mode { Off, Romaji, Furigana };
-    enum class FuriganaState { Idle, Loading, Complete, Failed };
+    enum class Mode { Off, Line, Ruby };
+    enum class ReadingState { Idle, Loading, Complete, Failed };
     Mode visibleMode() const;
+    bool cantonese() const;
+    void clearReadings();
     static Mode readMode(const QString &preference);
     static QString modePreference(Mode mode);
     Host *m_host;
@@ -50,11 +56,19 @@ class Display final : public QObject {
     bool m_showTranslation = true;
     bool m_hasTranslation = false;
     bool m_canFurigana = false;
-    FuriganaState m_furiganaState = FuriganaState::Idle;
+    bool m_hasHan = false;
+    bool m_autoCantonese = false;
+    ReadingState m_readingState = ReadingState::Idle;
     quint64 m_generation = 0;
     QJsonObject m_document;
+    QJsonObject m_track;
+    QString m_trackKey;
+    QString m_spelling;
+    QJsonObject m_cantoneseOverrides;
     QJsonArray m_romaji;
-    QJsonArray m_furigana;
+    QJsonArray m_ruby;
+    QJsonArray m_cantoneseLines;
+    QJsonArray m_plainLines;
 };
 
 enum class Role { Original, Romaji, Ruby, Translation };

@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHoverEvent>
+#include <QKeyEvent>
 #include <QList>
 #include <QMatrix4x4>
 #include <QMouseEvent>
@@ -1187,6 +1188,23 @@ bool PresentationShell::eventFilter(QObject *watched, QEvent *event) {
                           << "修饰键=" << int(key->modifiers());
     }
 
+    // QML shortcuts belong to a hidden window under QQuickRenderControl.
+    // Handle F10 on the native host before forwarding input to the overlay.
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_F10 && key->modifiers() == Qt::NoModifier) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                m_backend->action(QStringLiteral("performance:toggle"));
+                if (m_host) {
+                    m_host->markOverlayDirty();
+                    scheduleNext();
+                }
+            }
+            return true;
+        }
+    }
+
     // QQuickRenderControl 没有自己的事件来源：可见窗口收到的输入必须原样转发给
     // 离屏的 UI 窗口，否则按钮、滚轮、快捷键全部失效。
     if (QQuickWindow *overlay = m_host ? m_host->overlayWindow() : nullptr) {
@@ -1275,7 +1293,13 @@ bool PresentationShell::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     if (m_host && (event->isInputEvent() || event->type() == QEvent::InputMethod)) {
-        m_host->markOverlayDirty();
+#ifdef Q_OS_WIN
+        // Hover changes already invalidate the overlay through QML or the engine.
+        if (event->type() != QEvent::MouseMove)
+#endif
+        {
+            m_host->markOverlayDirty();
+        }
         scheduleNext();
     }
     return QObject::eventFilter(watched, event);
