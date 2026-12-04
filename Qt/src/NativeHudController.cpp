@@ -1017,6 +1017,17 @@ void NativeHud::playerAction(const QStringList &parts) {
             m_downloadNotice.clear();
             openModal("download");
         }
+    } else if (name == "download-track") {
+        const auto row = parts.value(2).toInt();
+        const auto track = player.queue.at(row);
+        if (PlatformFeatures::DesktopWindowControls && !track.isEmpty()) {
+            m_downloadTracks = QJsonArray{track};
+            m_downloadDirectory.clear();
+            m_downloadQuality = QStringLiteral("auto");
+            m_downloadFormat = QStringLiteral("source");
+            m_downloadNotice.clear();
+            openModal("download");
+        }
     }
 }
 

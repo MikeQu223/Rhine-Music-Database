@@ -103,8 +103,9 @@ void paint(const Model &model, const Canvas &canvas) {
         label(song.value("artist").toString(), x + 82, top + 32, 11, width - 213, true);
         label(MusicData::time(song), x + width - 100, top + 18, 12, 55, true);
         // 曲目与移除按钮使用独立命中区域，避免点击移除时触发播放。
-        canvas.hit(x + 5, top, width - 50, 55, "player:queue:" + QString::number(index),
+        canvas.hit(x + 5, top, width - 90, 55, "player:queue:" + QString::number(index),
                    "播放 " + song.value("title").toString());
+        action({x + width - 84, top + 6, 42, 42}, "↓", "player:download-track:" + QString::number(index));
         if (!current) {
             action({x + width - 38, top + 6, 38, 42}, "×", "player:remove:" + QString::number(index));
         }
