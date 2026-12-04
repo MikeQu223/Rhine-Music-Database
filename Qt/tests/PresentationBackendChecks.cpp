@@ -94,18 +94,38 @@ Item {
     if (!checkOverlayPixels(layers, rhi)) {
         return false;
     }
+    const auto renderedScene = layers.sceneRenderCount();
     const auto renderedOverlay = layers.overlayRenderCount();
-    layers.markSceneDirty();
-    if (!checkOverlayPixels(layers, rhi) || layers.overlayRenderCount() != renderedOverlay) {
+    layers.setResourceRevision(1, 0);
+    if (!checkOverlayPixels(layers, rhi) || layers.sceneRenderCount() != renderedScene + 1 ||
+        layers.overlayRenderCount() != renderedOverlay) {
         std::fprintf(stderr, "%s scene-only update repainted the overlay\n", rhi->backendName());
         return false;
     }
     layers.overlayRootItem()->setProperty("foreground", QColor(Qt::green));
-    if (!checkOverlayPixels(layers, rhi, Qt::green)) {
+    if (!checkOverlayPixels(layers, rhi, Qt::green) || layers.sceneRenderCount() != renderedScene + 1 ||
+        layers.overlayRenderCount() != renderedOverlay + 1) {
+        std::fprintf(stderr, "%s HUD-only update repainted the 3D layer or did not update the HUD\n",
+                     rhi->backendName());
+        return false;
+    }
+    layers.setResourceRevision(1, 0);
+    if (!layers.renderFrame() || layers.sceneRenderCount() != renderedScene + 1 ||
+        layers.overlayRenderCount() != renderedOverlay + 1) {
+        std::fprintf(stderr, "%s unchanged content repainted a layer\n", rhi->backendName());
+        return false;
+    }
+    auto *sceneRoot = layers.sceneWindow()->contentItem()->childItems().constFirst();
+    sceneRoot->setOpacity(0.5);
+    if (!layers.renderFrame() || layers.sceneRenderCount() != renderedScene + 2 ||
+        layers.overlayRenderCount() != renderedOverlay + 1) {
+        std::fprintf(stderr, "%s 3D composition change did not independently update its layer\n",
+                     rhi->backendName());
         return false;
     }
     layers.resize(QSize(640, 360));
-    return checkOverlayPixels(layers, rhi, Qt::green);
+    return checkOverlayPixels(layers, rhi, Qt::green) && layers.sceneRenderCount() == renderedScene + 3 &&
+           layers.overlayRenderCount() == renderedOverlay + 2;
 }
 
 int checkVulkanOverlay() {

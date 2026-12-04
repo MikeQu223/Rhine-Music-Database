@@ -205,7 +205,7 @@ struct CoverMailbox {
     QMutex mutex;
     QQueue<CoverPrepareResult> queue;
     // Engine 晚于场景销毁；渲染器解绑与工作线程通知共用此锁。
-    Engine *frozenScene = nullptr;
+    Engine *completionReceiver = nullptr;
 };
 /**
  * 单个封面的合成 + mip 链生成。
@@ -223,8 +223,8 @@ class CoverPrepareTask : public QRunnable {
         // 无论成败都入队一条：失败也要让渲染线程知道该改走同步路径，不能静默丢封面。
         QMutexLocker lock(&m_box->mutex);
         m_box->queue.enqueue(std::move(result));
-        if (m_box->frozenScene) {
-            QMetaObject::invokeMethod(m_box->frozenScene, "requestSceneContent", Qt::QueuedConnection);
+        if (m_box->completionReceiver) {
+            QMetaObject::invokeMethod(m_box->completionReceiver, "requestSceneContent", Qt::QueuedConnection);
         }
     }
 
@@ -1509,7 +1509,7 @@ class Renderer {
     }
 
     ~Renderer() {
-        setFrozenCoverReceiver(nullptr);
+        setCoverCompletionReceiver(nullptr);
         if (updates) {
             updates->release();
         }
@@ -2514,9 +2514,9 @@ class Renderer {
     bool coverUploadPending() const {
         return !uploadQueue.isEmpty() || coverRetryPending;
     }
-    void setFrozenCoverReceiver(Engine *engine) {
+    void setCoverCompletionReceiver(Engine *engine) {
         QMutexLocker lock(&mailbox->mutex);
-        mailbox->frozenScene = engine;
+        mailbox->completionReceiver = engine;
     }
     /** RHINE_TEXTURE_PROBE=1 时每 120 帧一行；字段名固定，方便直接 grep/喂脚本。 */
     void reportCoverProbe() {
@@ -4422,7 +4422,7 @@ class Renderer {
 class ItemRenderer : public QQuickRhiItemRenderer {
     Engine *backend = nullptr;
     bool synchronizedFrozen = false;
-    quint64 renderedRevision = 0;
+    RhineRender::SceneSyncSignature renderedSync;
     QRhiRenderTarget *renderedTarget = nullptr;
     QSize renderedSize;
 #ifdef Q_OS_MACOS
@@ -4473,16 +4473,28 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         }
 #endif
         const bool engineChanged = backend != engine;
+#ifdef Q_OS_WIN
+        if (engineChanged) {
+            renderedTarget = nullptr;
+            cachedSync = {};
+            if (renderer) {
+                renderer->setCoverCompletionReceiver(engine);
+            }
+        }
+#else
         const bool wasFrozen = synchronizedFrozen;
         if (renderer && engineChanged && wasFrozen) {
-            renderer->setFrozenCoverReceiver(nullptr);
+            renderer->setCoverCompletionReceiver(nullptr);
         }
+#endif
         backend = engine;
         if (engine) {
+#ifndef Q_OS_WIN
             synchronizedFrozen = engine->sceneLayerFrozen();
             if (renderer && (engineChanged || synchronizedFrozen != wasFrozen)) {
-                renderer->setFrozenCoverReceiver(synchronizedFrozen ? engine : nullptr);
+                renderer->setCoverCompletionReceiver(synchronizedFrozen ? engine : nullptr);
             }
+#endif
 #ifdef Q_OS_MACOS
             const auto *screen = value->window() ? value->window()->screen() : nullptr;
             refreshHz = screen ? screen->refreshRate() : 0.;
@@ -4528,9 +4540,15 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                 cover = engine->cover();
                 root = engine->root();
                 cachedSync = signature;
+#ifdef Q_OS_WIN
+                musicTextures = engine->musicTextures();
+                archiveSpineColors = engine->archiveSpineColors();
+#endif
             }
+#ifndef Q_OS_WIN
             musicTextures = engine->musicTextures();
             archiveSpineColors = engine->archiveSpineColors();
+#endif
             // C04：这一份快照已经被取走。只写原子序号，队列回调在主线程恢复节拍。
             engine->noteSceneConsumed(engine->sceneRevision());
             // C01：自定义同步耗时（复制帧／缓冲区／纹理快照）单独上报。
@@ -4562,9 +4580,16 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
             return;
         }
+#ifdef Q_OS_WIN
+        // Qt Quick can composite this item's texture while repainting only the HUD.
+        // Resource completions and temporal convergence each publish their own scene revision.
+        const bool mayReuse = true;
+#else
         const bool sceneFrozen = layer == Engine::SceneLayer::Frozen;
-        if (sceneFrozen && renderedTarget == renderTarget() && renderedSize == renderTarget()->pixelSize() &&
-            renderedRevision == cachedSync.revision) {
+        const bool mayReuse = sceneFrozen;
+#endif
+        if (mayReuse && renderedTarget == renderTarget() && renderedSize == renderTarget()->pixelSize() &&
+            RhineRender::sceneSyncReusable(renderedSync, cachedSync)) {
             return;
         }
         if (qEnvironmentVariableIsSet("RHINE_DEBUG_DRAWS")) {
@@ -4579,6 +4604,11 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         if (!cameraReady || (frame.value("mode") == "boot" && frame.value("time").toDouble() < 21.9)) {
             cb->beginPass(renderTarget(), Qt::transparent, {1, 0});
             cb->endPass();
+#ifdef Q_OS_WIN
+            renderedSync = cachedSync;
+            renderedTarget = renderTarget();
+            renderedSize = renderedTarget->pixelSize();
+#endif
             return;
         }
         const bool glassCase = frame["glassCase"].toBool();
@@ -4598,9 +4628,13 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         }
         if (!renderer) {
             renderer = std::make_unique<Renderer>(root, rhi(), glassCase);
+#ifdef Q_OS_WIN
+            renderer->setCoverCompletionReceiver(backend);
+#else
             if (sceneFrozen) {
-                renderer->setFrozenCoverReceiver(backend);
+                renderer->setCoverCompletionReceiver(backend);
             }
+#endif
         }
 #ifdef Q_OS_MACOS
         backend->renderConfiguration.setNativeInterpolationAvailable(presentation &&
@@ -4711,16 +4745,23 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
 #endif
         // 待上传的数字图集和唱片脊需要重新标记 3D 层，确保引擎休眠时也能显示成品。
-        // 冻结层的封面线程会自行唤醒宿主；这里只续传预算放不下的成品。
         const bool spineFading = !renderer->archiveSpineImmediate &&
                                  renderer->archiveSpineTime < renderer->archiveSpineFadeUntil;
-        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading ||
-            (sceneFrozen && renderer->coverUploadPending())) {
+#ifdef Q_OS_WIN
+        // Workers wake the scene upon completion. Only ready uploads need another render now.
+        const bool coverPending = renderer->coverUploadPending();
+#else
+        const bool coverPending = sceneFrozen && renderer->coverUploadPending();
+#endif
+        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading || coverPending) {
             QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
-        } else if (!sceneFrozen && renderer->coverWorkPending()) {
+        }
+#ifndef Q_OS_WIN
+        else if (!sceneFrozen && renderer->coverWorkPending()) {
             update();
         }
-        renderedRevision = cachedSync.revision;
+#endif
+        renderedSync = cachedSync;
         renderedTarget = renderTarget();
         renderedSize = renderedTarget->pixelSize();
 #ifdef Q_OS_DARWIN
@@ -4799,6 +4840,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #ifdef Q_OS_MACOS
             }
 #endif
+#ifndef Q_OS_WIN
             // 本帧新建过 SRB，说明有新资源真的落地了（异步封面/模型上传完成，或
             // 渲染目标重建后重新绑定）。这类变化在引擎的帧字段里看不出来，主线程的
             // 帧签名比较永远判不到，只能由发现它的渲染线程回报一次；否则 3D 层要等
@@ -4807,6 +4849,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             if (bindings > 0 && !sceneFrozen) {
                 QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
             }
+#endif
             if (gpuTimeMs > 0 && qEnvironmentVariableIsSet("RHINE_DEBUG_GPU")) {
                 static bool reported = false;
                 if (!reported) {

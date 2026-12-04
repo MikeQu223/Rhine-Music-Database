@@ -49,6 +49,13 @@ constexpr qint64 ArchiveHoldHintDelayMs = 95;
 constexpr int ArchiveSwipePlaybackDelayMs = 160;
 constexpr double ArchiveTrackDragPitch = 52.;
 
+#ifdef Q_OS_WIN
+bool waitingForBootGeometry(const QJsonObject &frame) {
+    // The scene item starts drawing geometry when the boot camera begins.
+    return frame.value("mode") == "boot" && frame.value("time").toDouble() < 21.9;
+}
+#endif
+
 // Halton(2,3) 低差异序列：8 个相位平移到 [-0.5, 0.5) 像素，覆盖 ±0.5 像素抖动范围。
 QPointF haltonJitter(int phase) {
     const auto halton = [](int index, int base) {
@@ -149,7 +156,19 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     // 呈现层出一帧。不能靠"继续出帧等到期"：引擎静止时根本没有下一帧。
     m_admissionScheduler.setHandler([this](const QString &key, quint64 generation) {
         if (m_admission.expire(key, generation, clock.elapsed())) {
-            if (compactLayout()) {
+#ifdef Q_OS_WIN
+            // Windows can present the cached scene in either layout without another engine step.
+            // At capacity, refresh every retained entry in case this admission evicted an older key.
+            const bool refreshAll = m_admission.admittedCount() == RhineRender::MusicTextureAdmission::MaxAdmitted;
+            if (!refreshAll) {
+                if (auto it = m_musicTextureSnapshot.find(key); it != m_musicTextureSnapshot.end()) {
+                    it->admitted = true;
+                }
+            }
+#else
+            const bool refreshAll = compactLayout();
+#endif
+            if (refreshAll) {
                 // 静止时不再靠额外更新推进准入，直接同步保留曲目的状态。
                 for (auto it = m_musicTextureSnapshot.begin(); it != m_musicTextureSnapshot.end(); ++it) {
                     it->admitted = m_admission.isAdmitted(it.key());
@@ -361,32 +380,42 @@ bool Engine::eventFilter(QObject *watched, QEvent *event) {
         releaseArchiveGesture();
     }
     // 原生文本框和滑块也属于用户输入，不能只依赖资料库 MouseArea 的事件。
+#ifdef Q_OS_WIN
+    // Raw window events also reach HUD controls. The scene input handlers wake the camera when needed.
+    constexpr auto windowInput = WakeSource::HudInput;
+#else
+    constexpr auto windowInput = WakeSource::Input;
+#endif
     switch (event->type()) {
     case QEvent::MouseButtonPress:
         m_pressed = true;
-        wake();
+        wake(windowInput);
         break;
     case QEvent::MouseButtonRelease:
         m_pressed = false;
-        wake();
+        wake(windowInput);
         break;
     case QEvent::MouseMove:
+    case QEvent::TouchUpdate:
+        if (!coalescingTrackDrag()) {
+            wake(windowInput);
+        }
+        break;
     case QEvent::Wheel:
     case QEvent::KeyPress:
     case QEvent::TouchBegin:
-    case QEvent::TouchUpdate:
-        wake();
+        wake(windowInput);
         break;
     case QEvent::TouchEnd:
         if (compactLayout()) {
             m_pressed = false;
         }
-        wake();
+        wake(windowInput);
         break;
     case QEvent::TouchCancel:
         if (compactLayout()) {
             m_pressed = false;
-            wake();
+            wake(windowInput);
         }
         break;
     default:
@@ -602,8 +631,12 @@ void Engine::wake(bool input) {
 void Engine::wake(WakeSource source) {
     switch (source) {
     case WakeSource::Input:
+    case WakeSource::HudInput:
+    case WakeSource::ArchiveDrag:
         ++m_wakesInput;
-        m_inputPending = true;
+        if (source != WakeSource::ArchiveDrag) {
+            m_inputPending = true;
+        }
         break;
     case WakeSource::Host:
         ++m_wakesHost;
@@ -616,11 +649,12 @@ void Engine::wake(WakeSource source) {
         break;
     }
     ++m_wakes;
-    const bool input = source == WakeSource::Input;
     const bool wasSleeping = m_sleeping;
     const auto now = clock.elapsed();
-    if (input) {
+    if (source == WakeSource::Input || source == WakeSource::HudInput || source == WakeSource::ArchiveDrag) {
         m_lastInput = now;
+    }
+    if (source == WakeSource::Input) {
         // 竖屏详情的输入只操作 HUD，不能反复重置镜头收束计数。
         if (!compactLayout() || scene.mode() != "detail" || scene.viewerOpen()) {
             m_sceneSleeping = false;
@@ -647,7 +681,7 @@ void Engine::wake(WakeSource source) {
         const int resumeMs = frameIntervalMs();
         timer.start(resumeMs > 0 ? resumeMs : 0);
     }
-    if (m_waitingForScene && timer.isActive()) {
+    if (source != WakeSource::ArchiveDrag && m_waitingForScene && timer.isActive()) {
         m_waitingForScene = false;
         timer.start(0);
     }
@@ -929,15 +963,21 @@ void Engine::tick() {
     // 现在算出来的中间状态会被直接覆盖——这部分 CPU 在任何一帧上都看不到。
     const bool compact = compactLayout();
     m_waitingForScene = false;
+#ifdef Q_OS_WIN
+    const bool limitHudTicks = true;
+#else
+    const bool limitHudTicks = compact;
+#endif
     qint64 displayPeriodNs = 0;
-    if (compact) {
+    if (limitHudTicks) {
         const auto screen = m_window ? m_window->screen() : QGuiApplication::primaryScreen();
         const double refreshRate = screen ? screen->refreshRate() : 60.0;
         const bool validRefreshRate = std::isfinite(refreshRate) && refreshRate >= 1.0;
         displayPeriodNs = qint64(1e9 / (validRefreshRate ? refreshRate : 60.0));
     }
     const quint64 previousSceneRevision = sceneRevision();
-    const bool inputPending = m_inputPending || m_wheelPending || m_pointerPending || (!compact && m_pressed);
+    const bool pointerMustRun = !coalescingTrackDrag() && (m_pointerPending || (!compact && m_pressed));
+    const bool inputPending = m_inputPending || m_wheelPending || pointerMustRun;
     // 页面过渡期视为「有工作」：否则 pacing 会因为上一份快照还没被消费而 Skip 掉整帧，
     // 引擎也可能直接休眠，HUD 的命令流就停在这一帧。
     const bool scenePaused = compactScenePaused();
@@ -1031,7 +1071,7 @@ void Engine::tick() {
     // C04：节奏只由"上一份快照有没有被消费"决定。tick() 内部量到的 frameNs-stepNs
     // 测不到呈现阻塞（呈现工作在别的回调里），原来用它推断节流只会恒定落到 1ms。
     int intervalMs = m_pacing.awaitingConsumption() ? 1 : 0;
-    if (compact && (hudTransition || sceneRevision() == previousSceneRevision)) {
+    if ((compact && hudTransition) || (limitHudTicks && sceneRevision() == previousSceneRevision)) {
         // HUD 动画没有场景消费回调。按显示周期扣除本次工作耗时，避免无变化时连轴转。
         const qint64 remainingNs = displayPeriodNs - (clock.nsecsElapsed() - enterNs);
         intervalMs = int(qMax<qint64>(1, remainingNs / 1000000));
@@ -1121,8 +1161,11 @@ void Engine::action(QString value) {
     if (!app->hud.compactLayout() || !scrollGesture) {
         pollMedia();
     }
-    // 所有 HUD 动作保留输入唤醒语义，横屏和移动布局都要退出场景休眠。
+#ifdef Q_OS_WIN
+    wake(WakeSource::HudInput);
+#else
     wake();
+#endif
 }
 
 void Engine::playSurfaceSound(bool opened) {
@@ -1442,8 +1485,17 @@ void Engine::pointer(QString type, double x, double y) {
         stopCompactFlick();
     }
     if (type == "pointermove" && m_archivePress) {
-        routeArchivePointer(type, {x, y});
-        wake();
+        if (!coalescingTrackDrag()) {
+            // Resolve the threshold and axis before coalescing later drag coordinates.
+            routeArchivePointer(type, {x, y});
+            wake();
+            return;
+        }
+        m_pointerX = x;
+        m_pointerY = y;
+        if (!std::exchange(m_pointerPending, true)) {
+            wake(WakeSource::ArchiveDrag);
+        }
         return;
     }
     if (type == "pointermove") {
@@ -1467,6 +1519,14 @@ void Engine::pointer(QString type, double x, double y) {
     }
     wake();
 }
+bool Engine::coalescingTrackDrag() const {
+#ifdef Q_OS_WIN
+    return m_archivePress && m_archivePress->moving && !m_archiveOverview;
+#else
+    return false;
+#endif
+}
+
 bool Engine::archiveInputAvailable(bool allowCompact) const {
     return app && app->music.desktopArchiveViewing() && (allowCompact || !compactLayout()) && scene.mode() == "archive" &&
            !scene.viewerOpen() && app->hud.modal.isEmpty() && !app->hud.lyricsMode && !app->hud.commentsMode;
@@ -1571,6 +1631,9 @@ void Engine::releaseArchiveGesture() {
         } else {
             scene.setArchiveGesture(false);
         }
+    }
+    if (coalescingTrackDrag()) {
+        m_pointerPending = false;
     }
     m_archivePress.reset();
     m_archivePointerSequence = false;
@@ -2234,6 +2297,9 @@ void Engine::step(double time) {
 #endif
     const auto previousPanelTop = m_frame.value("songPanelTop");
     const auto previousPanelTransition = m_frame.value("songPanelTransition");
+#ifdef Q_OS_WIN
+    const bool bootGeometryChanged = waitingForBootGeometry(m_frame) != waitingForBootGeometry(scene.frame);
+#endif
     m_frame = scene.frame;
     const auto current = object["current"].toObject();
     const int focusedSpine = m_frame.value("archiveSpineFocus").toInt(-1);
@@ -2397,6 +2463,9 @@ void Engine::step(double time) {
     [[maybe_unused]] const bool coverArrived = coverRevision != m_coverRevision;
     bool visualChanged = discChanged || !stable || current != m_current || cover != m_cover ||
                          coverRevision != m_coverRevision;
+#ifdef Q_OS_WIN
+    visualChanged |= bootGeometryChanged;
+#endif
     if (!temporal) {
         m_temporalFramesRemaining = 0;
     }
@@ -2443,7 +2512,7 @@ void Engine::step(double time) {
         counters.musicTextures.store(int(m_musicTextures.size()), std::memory_order_relaxed);
         counters.coverBytes.store(coverBytes, std::memory_order_relaxed);
     }
-    // C03：准入状态只在这里写一次。synchronize() 拿到的就是这份快照，不再对每个条目
+    // C03：每次 step 更新准入快照，静止时由准入计时器更新。synchronize() 拿到的就是这份快照，不再对每个条目
     // 重新赋值 admitted——那会让整块 QHash 每帧 detach 一遍。
     m_musicTextureSnapshot.clear();
     for (auto it = m_musicTextures.cbegin(); it != m_musicTextures.cend(); ++it) {
@@ -2548,12 +2617,16 @@ void Engine::step(double time) {
         ++m_hudUpdates;
         m_hudRevision.fetch_add(1, std::memory_order_relaxed);
     }
-    if (compact && coverArrived) {
+#ifdef Q_OS_WIN
+    const bool hudArtworkChanged = coverArrived;
+#else
+    const bool hudArtworkChanged = compact && coverArrived;
+#endif
+    if (hudArtworkChanged) {
         m_hudDirtyFull = true;
     }
     // 自管呈现的横屏过渡仍沿用连续提交；竖屏 HUD 只提交命令或图片发生变化的帧。
-    if (hudChanged || (compact && coverArrived) ||
-        (!compact && (clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace))) {
+    if (hudChanged || hudArtworkChanged || (!compact && (clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace))) {
         publishHudFrame();
     }
 #ifdef Q_OS_IOS
@@ -2568,9 +2641,13 @@ void Engine::step(double time) {
     if (visualChanged && sceneLayerVisible()) {
         ++m_sceneUpdates;
     }
-    // 横屏保留 HUD 对呈现的原有联动；竖屏由 HUD 独立申请窗口合成。
-    notifySceneRenderers(sceneLayerVisible() &&
-                         (visualChanged || layerNeedsDraw || (!compact && (hudChanged || m_detailGrace))));
+#ifdef Q_OS_WIN
+    // Both presentation paths receive HUD changes independently via hudUpdated.
+    const bool refreshScene = visualChanged || layerNeedsDraw;
+#else
+    const bool refreshScene = visualChanged || layerNeedsDraw || (!compact && (hudChanged || m_detailGrace));
+#endif
+    notifySceneRenderers(sceneLayerVisible() && refreshScene);
     if constexpr (PlatformFeatures::InterfaceSounds) {
         // 自然结束、跳过和关闭动画均从第一个已提交的内容帧触发。
         if (m_startupSoundPending && m_started && m_visible && (pageMode == "archive" || pageMode == "detail")) {
@@ -2958,12 +3035,23 @@ int Engine::selfTest() {
         held = held && !m_archiveOverview && app->music.archiveColumnPosition() == keySelection;
 
         m_archivePress = ArchivePress{{}, clock.elapsed(), keySelection, track, track};
-        routeArchivePointer("pointermove", {-ArchiveTrackDragPitch, 0});
+        pointer("pointermove", -ArchiveTrackDragPitch, 0);
         held = held && m_archivePress && m_archivePress->horizontal && !m_archiveOverview &&
                m_archivePress->target == track + 1;
+#ifdef Q_OS_WIN
+        m_inputPending = false;
+        pointer("pointermove", -ArchiveTrackDragPitch * 2, 0);
+        pointer("pointermove", -ArchiveTrackDragPitch * 3, 0);
+        held = held && m_archivePress && m_archivePress->target == track + 1 &&
+               m_pointerPending && !m_inputPending;
+        flushPointer();
+        held = held && m_archivePress && m_archivePress->target == track + 3 && !m_pointerPending;
+        pointer("pointermove", -ArchiveTrackDragPitch * 2, 0);
+#endif
         const auto playing = PlaybackQueue::identity(app->music.player.current);
-        routeArchivePointer("pointerup", {-ArchiveTrackDragPitch, 0});
-        held = held && m_archiveSwipePlayback && m_archiveSwipeTimer.isActive() &&
+        pointer("pointerup", -ArchiveTrackDragPitch, 0);
+        held = held && !m_pointerPending && !m_archivePress &&
+               m_archiveSwipePlayback && m_archiveSwipeTimer.isActive() &&
                app->music.archiveTrackIndex() == track + 1 &&
                PlaybackQueue::identity(app->music.player.current) == playing;
         queueArchiveSwipePlayback(track + 1, track);

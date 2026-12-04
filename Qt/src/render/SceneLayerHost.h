@@ -218,7 +218,7 @@ class SceneLayerHost {
     quint64 m_sceneRenders = 0;
     quint64 m_overlayRenders = 0;
     /// 最近一次被消费的内容版本。只有版本前进才置脏一次；重复推同一个值直接返回。
-    /// 跨平台保留（非 Linux 分支只记录、不改变置脏策略），这样上层代码不必再套 ifdef。
+    /// Windows 和开启版本模式的 Linux 用版本驱动活动图层，其他路径用它判断冻结层。
     quint64 m_resourceRevision = 0;
     quint64 m_hudResourceRevision = 0;
 #ifdef Q_OS_LINUX

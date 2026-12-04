@@ -225,8 +225,7 @@ class Engine : public QObject {
                                      bool available, bool wanted, bool active, bool depthReady,
                                      bool motionReady, QSize renderSize, QSize displaySize);
 #endif
-    /// 唤醒来源只影响诊断计数，不改变行为。
-    enum class WakeSource { Input, Host, Media, Other };
+    enum class WakeSource { Input, HudInput, ArchiveDrag, Host, Media, Other };
     void wake(bool input = true);
     void wake(WakeSource source);
     void start();
@@ -308,6 +307,7 @@ class Engine : public QObject {
     bool handleArchiveShortcut(QKeyCombination combination, bool autoRepeat);
     bool archiveInputAvailable(bool allowCompact = false) const;
     bool archiveInputHit(QPointF point) const;
+    bool coalescingTrackDrag() const;
     bool routeArchivePointer(const QString &type, QPointF point);
     bool routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::ScrollPhase phase);
     void advanceArchiveInput(qint64 now);

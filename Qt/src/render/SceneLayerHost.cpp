@@ -159,7 +159,14 @@ bool SceneLayerHost::startInternal(QQmlEngine &engine, const QUrl &scene3dUrl, c
 #endif
     const auto watch = [this](Layer &layer) {
         const auto invalidate = [this, &layer] {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_WIN)
+            // Scene3D has its own content revision and explicit QML composition changes.
+            // Qt Quick can also emit these signals as a side effect of recording a frame.
+            if (&layer == &m_scene) {
+                return;
+            }
+            layer.dirty = true;
+#elif defined(Q_OS_LINUX)
             ++m_dirtyQt;
 #else
             layer.dirty = true;
@@ -320,6 +327,19 @@ bool SceneLayerHost::loadLayer(Layer &layer, QQmlEngine &engine, const QUrl &url
     item->setTransformOrigin(QQuickItem::TopLeft);
     item->setScale(1.0);
     layer.rootItem = item;
+#ifdef Q_OS_WIN
+    if (&layer == &m_scene) {
+        // A compact-layout fade changes how the existing 3D texture is composed.
+        const auto invalidate = [this] {
+            markSceneDirty();
+            if (requestRender) {
+                requestRender();
+            }
+        };
+        QObject::connect(item, &QQuickItem::opacityChanged, item, invalidate);
+        QObject::connect(item, &QQuickItem::visibleChanged, item, invalidate);
+    }
+#endif
     return true;
 }
 
@@ -468,7 +488,11 @@ bool SceneLayerHost::setSceneLayerPolicy(bool visible, bool frozen) {
     }
     m_sceneLayerVisible = visible;
     m_sceneLayerFrozen = frozen;
+#ifdef Q_OS_WIN
+    if (visible) {
+#else
     if (sceneLayerActive()) {
+#endif
         m_scene.dirty = true;
     }
     return true;
@@ -479,6 +503,11 @@ bool SceneLayerHost::sceneNeedsRender() const {
         return false;
     }
     if (m_sceneLayerFrozen) {
+#ifdef Q_OS_WIN
+        if (m_scene.dirty) {
+            return true;
+        }
+#endif
         // Qt 信号和兜底置脏不能反复录制同一张静态场景。
         return !m_sceneTargetReady || m_renderedSceneRevision != m_resourceRevision;
     }
@@ -513,6 +542,7 @@ bool SceneLayerHost::renderFrame() {
     // 压到 ~0.3s，其余帧完全交给 Qt 的 renderRequested/sceneChanged 与显式标脏。
     // 兜底间隔可用 RHINE_LAYER_SAFETY_FRAMES 调（<=0 表示恢复每帧置脏）。
 #endif
+#ifndef Q_OS_WIN
     if (m_rhi->backend() != QRhi::Metal) {
 #ifdef Q_OS_LINUX
         if (m_safetyFrames <= 0) {
@@ -527,12 +557,10 @@ bool SceneLayerHost::renderFrame() {
         }
 #else
         m_scene.dirty = true;
-#ifndef Q_OS_WIN
         m_overlay.dirty = true;
 #endif
-        // Windows keeps the last overlay until Qt Quick or the HUD reports a change.
-#endif
     }
+#endif
 #ifdef Q_OS_LINUX
     // 挂起释放后 control 可能为空，与 dirty 一起判断，避免对空控制对象录制。
     if (sceneNeedsRender() && m_scene.control) {
@@ -700,6 +728,9 @@ void SceneLayerHost::setResourceRevision(quint64 sceneRevision, quint64 hudRevis
         }
         return;
     }
+#elif defined(Q_OS_WIN)
+    m_scene.dirty |= sceneRevision != m_resourceRevision;
+    m_overlay.dirty |= hudRevision != m_hudResourceRevision;
 #endif
     m_resourceRevision = sceneRevision;
     m_hudResourceRevision = hudRevision;
