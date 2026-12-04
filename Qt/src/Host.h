@@ -203,6 +203,10 @@ class Host : public QObject {
     QHash<QString, QString> pending;
     QQueue<QString> queue;
     BridgeProcess child;
+#ifdef Q_OS_WIN
+    quint64 m_bridgeGeneration = 0;
+    void resolveBridgeProxy(const QJsonObject &message);
+#endif
     std::unique_ptr<AudioPlayer> audio;
     std::unique_ptr<QTemporaryDir> temporary;
     QByteArray buffer;

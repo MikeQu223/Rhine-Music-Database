@@ -9,6 +9,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { PluginRegistry } = require('./core/registry.cjs');
 const { createHost } = require('./core/host.cjs');
+const { createSystemProxyResolver } = require('./core/system-proxy.cjs');
 const { assertValid, normalizeLyricsRomanization } = require('./plugins/sdk/models.cjs');
 const { createHostContext } = require('./plugins/sdk/compatibility.cjs');
 const {
@@ -27,6 +28,10 @@ function buildRegistry({ clientVersion, platform, userRoot, disabled }) {
 }
 
 let pluginRegistry;
+const systemProxy =
+    process.platform === 'win32' && process.env.RHINE_WINDOWS_SYSTEM_PROXY === '1'
+        ? createSystemProxyResolver(send)
+        : undefined;
 let hostConfiguration = {
     clientVersion: process.env.RHINE_CLIENT_VERSION,
     platform: process.env.RHINE_PLATFORM,
@@ -81,13 +86,18 @@ function validatePluginResult(operation, value) {
     return assertValid(operation, operation === 'lyrics' ? normalizeLyricsRomanization(value) : value);
 }
 
-async function dispatchPluginNative(message, provider, operation, args) {
-    const events = playbackDiagnosticContext.getStore();
-    const host = createHost(
+function createPluginHost(message, events) {
+    return createHost(
         message,
         dispatchRequest,
         events ? (fields) => recordPluginDiagnostic(events, fields) : undefined,
+        systemProxy?.resolve,
     );
+}
+
+async function dispatchPluginNative(message, provider, operation, args) {
+    const events = playbackDiagnosticContext.getStore();
+    const host = createPluginHost(message, events);
     try {
         if (!pluginRegistry.has(provider)) {
             return {
@@ -132,12 +142,7 @@ async function dispatchPluginNative(message, provider, operation, args) {
 }
 
 async function dispatchPluginRoute(message, provider, route, params) {
-    const events = playbackDiagnosticContext.getStore();
-    const host = createHost(
-        message,
-        dispatchRequest,
-        events ? (fields) => recordPluginDiagnostic(events, fields) : undefined,
-    );
+    const host = createPluginHost(message, playbackDiagnosticContext.getStore());
     try {
         const plugin = await pluginRegistry.load(provider, host);
         if (!plugin) {
@@ -168,7 +173,7 @@ async function dispatchRequest(message) {
             }
             return dispatchPluginRoute(message, provider, route, message.params?.params || {});
         }
-        const host = createHost(message, dispatchRequest);
+        const host = createPluginHost(message);
         try {
             const plugin = await pluginRegistry.load(provider, host);
             if (!plugin) {
@@ -343,6 +348,10 @@ readline
         let message;
         try {
             message = JSON.parse(line);
+            if (message.control === 'systemProxy.resolved') {
+                systemProxy?.receive(message);
+                return;
+            }
             // 移动端 Worker 不保证继承 env。仅接受来自父进程的首帧配置，不通过插件音乐路由分派。
             if (message.control === 'plugins.configure' && !pluginRegistry) {
                 hostConfiguration = message;
