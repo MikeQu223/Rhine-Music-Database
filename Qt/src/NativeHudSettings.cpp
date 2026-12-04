@@ -61,7 +61,7 @@ QString settingsCategory(SettingsSchema::SectionId section, const QString &id = 
         id == "lyrics-font-scale" || id == "cantonese-spelling") {
         return "lyrics";
     }
-    if (id == "global-shortcuts-settings" || id == "motion") {
+    if (id == "global-shortcuts-settings" || id == "archive-shortcuts-settings" || id == "motion") {
         return "interface";
     }
     switch (section) {
@@ -1363,12 +1363,14 @@ void NativeHud::restoreSettingsDefaults() {
     m_host->setPreference("auto-update", QString());
     // 调试模式仍是内部诊断偏好，但设置项已隐藏，恢复默认时必须显式关闭。
     m_host->setPreference("debug-mode", "off");
+    if (PlatformFeatures::DesktopWindowControls && shortcuts) {
+        if (PlatformFeatures::GlobalShortcuts) {
+            shortcuts->setEnabled(false);
+        }
+        shortcuts->restoreDefaults();
+    }
     // 桌面歌词的样式行不在主表中，整组恢复到新的默认值并关闭悬浮层。
     if (PlatformFeatures::DesktopLyrics) {
-        if (shortcuts) {
-            shortcuts->setEnabled(false);
-            shortcuts->restoreDefaults();
-        }
         m_host->setPreference(QString::fromLatin1(DesktopLyrics::EnabledKey), QStringLiteral("off"));
         DesktopLyrics::resetAppearance(m_host);
         desktopLyricsAppearanceLoaded = false;

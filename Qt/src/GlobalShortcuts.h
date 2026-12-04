@@ -5,6 +5,7 @@
 #include <QVector>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class Host;
 class GlobalShortcutBackend {
@@ -21,6 +22,7 @@ class GlobalShortcuts : public QObject {
   public:
     struct Action {
         QString id, label, defaultSequence;
+        bool local = false;
     };
     explicit GlobalShortcuts(Host *host, QObject *parent = nullptr,
                              std::unique_ptr<GlobalShortcutBackend> backend = {});
@@ -32,6 +34,7 @@ class GlobalShortcuts : public QObject {
         return m_enabled;
     }
     QString binding(const QString &id) const;
+    QString localAction(QKeyCombination combination) const;
     QString error(const QString &id) const {
         return m_errors.value(id);
     }
@@ -45,7 +48,7 @@ class GlobalShortcuts : public QObject {
     bool setBinding(const QString &id, const QString &sequence);
     void beginRecording(const QString &id);
     void cancelRecording();
-    void restoreDefaults();
+    void restoreDefaults(std::optional<bool> local = std::nullopt);
   signals:
     void changed();
     void activated(QString action);
@@ -60,6 +63,6 @@ class GlobalShortcuts : public QObject {
     QString m_recording, m_message;
     bool m_enabled = false, m_writing = false, m_waitingRelease = false;
     void reload();
-    void save();
+    void save(std::optional<bool> local);
     void apply();
 };

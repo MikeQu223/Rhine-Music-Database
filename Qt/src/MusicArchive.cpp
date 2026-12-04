@@ -866,6 +866,28 @@ bool MusicLibrary::archiveSelectTrack(int index, bool play) {
     return selectArchiveTrack(index, play ? TrackAction::Play : TrackAction::Preview, false);
 }
 
+bool MusicLibrary::playSelectedArchiveTrack() {
+    if (current["kind"] != "song" || current["id"].toString().isEmpty()) {
+        return false;
+    }
+    m_sourcePlayback.reset();
+    m_archivePendingTrack.reset();
+    if (directory && !archiveSelectionIsPlaybackSource()) {
+        playDirectoryTrack(current, directorySource(), true);
+    } else {
+        player.play(current);
+    }
+    return true;
+}
+
+bool MusicLibrary::appendSelectedArchiveTrack() {
+    return player.enqueue(current, false);
+}
+
+bool MusicLibrary::queueSelectedArchiveTrackNext() {
+    return player.enqueue(current, true);
+}
+
 bool MusicLibrary::selectArchiveTrack(qint64 index, TrackAction action, bool cyclic) {
     if (!desktopArchiveViewing() || !directory || (!cyclic && index < 0)) {
         return false;

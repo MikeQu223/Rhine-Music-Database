@@ -214,7 +214,7 @@ Item {
             wheel.accepted = true;
         }
         Keys.onPressed: function (event) {
-            event.accepted = rhine.keyEvent(event.key, event.modifiers, event.text);
+            event.accepted = rhine.keyEvent(event.key, event.modifiers, event.text, event.isAutoRepeat);
         }
     }
     // 阻止事件进入资料库

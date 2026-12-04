@@ -129,6 +129,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         bindTrackAction("archive-disc-action", m_discClickAction);
         bindTrackAction("archive-track-key-action", m_trackKeyAction);
         bindTrackAction("archive-wheel-action", m_wheelAction);
+        bindTrackAction("archive-drag-action", m_dragAction);
         m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
         connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
             if (key == "archive-column-key-action") {
@@ -1288,6 +1289,13 @@ void NativeHud::action(QString value) {
             commentsMode = false;
             playlistSearchActive = false;
             detailQuery.clear();
+        }
+        return;
+    }
+    if (value == "archive:play-selection") {
+        if (modal.isEmpty() && frame["mode"] == "archive" && !frame["viewer"].toBool() &&
+            !m_archiveOverviewSelection && music.desktopArchiveEnabled()) {
+            music.playSelectedArchiveTrack();
         }
         return;
     }

@@ -1352,9 +1352,12 @@ void NativeHud::archive(double width) {
                     label = "浏览歌手作品 →";
                 }
                 control(label, x, 703, 190, "open", true);
-                if (hasCollection && !music.archiveSelectionIsPlaybackSource()) {
-                    pluginButton(album ? "播放该专辑" : "播放该歌单", x + 212, 703, 210, 54,
-                                 "music:play-loaded", 20, true);
+                const bool otherCollection = hasCollection && !music.archiveSelectionIsPlaybackSource();
+                const bool otherTrack =
+                    desktop && song && PlaybackQueue::identity(item) != PlaybackQueue::identity(music.player.current);
+                if (otherCollection || otherTrack) {
+                    const auto playLabel = otherCollection ? (album ? "播放该专辑" : "播放该歌单") : "播放歌曲";
+                    pluginButton(playLabel, x + 212, 703, 210, 54, "archive:play-selection", 20, true);
                 }
             }
         });
@@ -1426,10 +1429,25 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     const double guideScale = textScale();
     const double rowHeight = 32. * guideScale;
     const QString returnLabel = QStringLiteral("返回正在播放的列表");
-    const double labelWidth = std::max(m_glyphs->width("切换歌单 / 专辑", 15., "demibold"),
-                                       m_glyphs->width(returnLabel, 15., "demibold"));
+    double labelWidth = std::max(m_glyphs->width("切换歌单 / 专辑", 15., "demibold"),
+                                 m_glyphs->width(returnLabel, 15., "demibold"));
+    QList<QPair<QString, QString>> playBindings;
+    if (shortcuts) {
+        static const QList<QPair<QString, QString>> playActions{
+            {"archive-play", "立刻播放该乐曲"},
+            {"archive-append", "添加到播放队列"},
+            {"archive-next", "下一首立刻播放"},
+        };
+        for (const auto &[action, label] : playActions) {
+            const auto binding = shortcuts->binding(action);
+            if (!binding.isEmpty()) {
+                playBindings.append({label, binding});
+                labelWidth = std::max(labelWidth, m_glyphs->width(label, 15., "demibold"));
+            }
+        }
+    }
     const double keyX = 60. + labelWidth + 18.;
-    const int lastRow = canReturnToPlaying ? 5 : 4;
+    const int lastRow = 4 + int(playBindings.size()) + (canReturnToPlaying ? 1 : 0);
     const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
         shortcutGuideRow(827. - (lastRow - index) * rowHeight, keyX, label, keys, longPress);
     };
@@ -1442,8 +1460,12 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
 #endif
     row(3, "点选唱片", {});
     row(4, "长按切换专辑", {}, true);
+    int playRow = 5;
+    for (const auto &[label, binding] : playBindings) {
+        row(playRow++, label, {binding});
+    }
     if (canReturnToPlaying) {
-        row(5, returnLabel, {"Esc"});
+        row(playRow, returnLabel, {"Esc"});
     }
 }
 

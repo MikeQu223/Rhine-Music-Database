@@ -43,6 +43,13 @@ int main(int argc, char **argv) {
     if (!check(!keys.enabled() && fake->registered.isEmpty(), "Global shortcuts must default to off")) {
         return 1;
     }
+    if (!check(keys.localAction(QKeyCombination(Qt::Key_Return)) == "archive-play" &&
+                   keys.localAction(QKeyCombination(Qt::ShiftModifier, Qt::Key_Return)) == "archive-append" &&
+                   keys.localAction(QKeyCombination(Qt::AltModifier | Qt::KeypadModifier, Qt::Key_Enter)) ==
+                       "archive-next",
+               "Archive defaults must match normal Return and keypad Enter while globals are off")) {
+        return 1;
+    }
     if (!check(!GlobalShortcuts::valid(QKeySequence("A")) &&
                    !GlobalShortcuts::valid(QKeySequence("Ctrl+K, Ctrl+C")) &&
                    !GlobalShortcuts::valid(QKeySequence("F11")) &&
@@ -54,6 +61,32 @@ int main(int argc, char **argv) {
     if (!check(fake->registered.size() == 8, "Enabling must register all defaults")) {
         return 1;
     }
+    if (!check(!keys.setBinding("archive-play", "F10") && !keys.setBinding("archive-play", "F11") &&
+                   !keys.setBinding("archive-play", "Up") && !keys.setBinding("archive-play", "Shift+Return") &&
+                   keys.setBinding("archive-play", "P") && fake->registered.size() == 8 &&
+                   keys.localAction(QKeyCombination(Qt::Key_Return)).isEmpty(),
+               "Local bindings must reject reserved and duplicate keys without registering with the OS")) {
+        return 1;
+    }
+    {
+        GlobalShortcuts restored(&host, nullptr, std::make_unique<FakeBackend>());
+        if (!check(restored.localAction(QKeyCombination(Qt::Key_P)) == "archive-play",
+                   "Archive bindings must survive recreation")) {
+            return 1;
+        }
+    }
+    if (!check(keys.setBinding("like", "Ctrl+Alt+J") && keys.setBinding("archive-play", "Ctrl+Alt+L"),
+               "A free global chord must be available for local use")) {
+        return 1;
+    }
+    keys.restoreDefaults(false);
+    if (!check(fake->registered.size() == 7 && !keys.error("like").isEmpty() &&
+                   keys.localAction(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_L)) ==
+                       "archive-play",
+               "Restoring global defaults must leave the existing local chord usable")) {
+        return 1;
+    }
+    keys.restoreDefaults(true);
     if (!check(!keys.setBinding("next", "Ctrl+Alt+Left") && !keys.message().isEmpty(),
                "Duplicates must be rejected")) {
         return 1;

@@ -267,7 +267,7 @@ void NativeHud::paintModal(double width, bool glass) {
     } else if (modal == "menu-bar-lyrics") {
         category = "MENU BAR LYRICS";
     } else if (modal == "shortcuts") {
-        category = "GLOBAL SHORTCUTS";
+        category = m_archiveShortcutSettings ? "ARCHIVE SHORTCUTS" : "GLOBAL SHORTCUTS";
     } else if (modal == "player") {
         category = "AUDIO TERMINAL";
     } else if (modal == "quality") {
@@ -287,14 +287,17 @@ void NativeHud::paintModal(double width, bool glass) {
     const auto extra = textScale() - 1;
     const double titleSize = pluginPage ? 44. : 38.;
     const double subtitleSize = pluginPage ? 17. : (modal == "settings" ? 18. : 15.);
+    const bool archiveShortcuts = modal == "shortcuts" && m_archiveShortcutSettings;
+    const auto title = archiveShortcuts ? QStringLiteral("资料库快捷键") : modalTitle(modal, music);
+    const auto subtitle = archiveShortcuts ? QStringLiteral("仅在歌曲资料库中响应") : modalSubtitle(modal, music);
     if (extra > 0) {
-        limited(modalTitle(modal, music), x + 53, y + 91 - titleSize * extra, titleSize, usable - 106,
+        limited(title, x + 53, y + 91 - titleSize * extra, titleSize, usable - 106,
                 "demibold");
-        limited(modalSubtitle(modal, music), x + 53, y + 147 - subtitleSize * extra, subtitleSize,
+        limited(subtitle, x + 53, y + 147 - subtitleSize * extra, subtitleSize,
                 usable - 106);
     } else {
-        text(modalTitle(modal, music), x + 53, y + 91, titleSize, "demibold");
-        text(modalSubtitle(modal, music), x + 53, y + 147, subtitleSize);
+        text(title, x + 53, y + 91, titleSize, "demibold");
+        text(subtitle, x + 53, y + 147, subtitleSize);
     }
     modalBody(x, y, usable);
     m_modalControls = false;

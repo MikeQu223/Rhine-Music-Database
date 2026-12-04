@@ -112,6 +112,9 @@ class NativeHud : public QObject {
     bool enterPlaysSelection() const;
     void clickArchiveDisc(int index);
     void scrollArchiveTracks(int step);
+    MusicLibrary::TrackAction archiveDragAction() const {
+        return m_dragAction;
+    }
     QVector<Row> rows(int lane);
     QRectF modalBounds(double width) const;
     double modalOffset() const {
@@ -558,6 +561,7 @@ class NativeHud : public QObject {
     bool categorizedSettingsOpen() const;
     MusicLibrary::TrackAction m_discClickAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_wheelAction = MusicLibrary::TrackAction::Play;
+    MusicLibrary::TrackAction m_dragAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_trackKeyAction = MusicLibrary::TrackAction::Preview;
     bool m_columnKeyPlays = false;
     bool desktopSettingsWide() const;
@@ -585,6 +589,7 @@ class NativeHud : public QObject {
     double m_settingsStageWidth = 1920;
     bool m_settingsShowCategories = true;
     bool m_providerFromCompactSettings = false;
+    bool m_archiveShortcutSettings = false;
     QList<ResponsiveHudLayout::SettingsMatch> m_settingsMatches;
     QString m_settingsTarget;
     QString m_settingsTargetRenderer;
