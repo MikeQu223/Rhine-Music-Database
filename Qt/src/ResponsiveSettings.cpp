@@ -261,9 +261,6 @@ void ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &so
     const QRectF search{Left, SearchTop, Width, std::max(SearchHeight, touchSize)};
     const bool canSubmit = page.searching && !page.matches.isEmpty();
     c.terminalSearchField(search, page.focus == "settings:search", canSubmit);
-    if (source["settingsSearchText"].toString().isEmpty()) {
-        c.text("搜索设置", Left + 38., search.center().y() - 8., 14., Width - 38. - touchSize, "regular", c.muted);
-    }
     c.field("settingsSearch", search.adjusted(0., 0., -touchSize, 0.));
     if (canSubmit) {
         const QRectF submit{Right - touchSize, search.top(), touchSize, search.height()};

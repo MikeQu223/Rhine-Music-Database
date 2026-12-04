@@ -820,11 +820,13 @@ Item {
         border.width: overlay.compactLayout ? 0 : Math.max(1, overlay.stageScale)
         border.color: settingsSearchInput.activeFocus ? "#d5a348" : rhine.state.dark ? "#596052" : "#a4aa9a"
         Text {
+            objectName: "settingsSearchPlaceholder"
             anchors.fill: settingsSearchInput
             verticalAlignment: Text.AlignVCenter
-            visible: !overlay.compactLayout && settingsSearchInput.text.length === 0
+            visible: settingsSearchInput.text.length === 0 && !settingsSearchInput.preeditText
             font: settingsSearchInput.font
-            color: rhine.state.dark ? "#aeb6a5" : "#60685a"
+            color: overlay.compactLayout ? (rhine.state.dark ? "#a1ad99" : "#525654")
+                                         : (rhine.state.dark ? "#aeb6a5" : "#60685a")
             text: "搜索设置"
         }
         TapHandler {
@@ -876,7 +878,16 @@ Item {
                     event.accepted = true;
                 }
             }
-            Keys.onReturnPressed: rhine.key("Enter", false)
+            function submitSearch(event) {
+                if (inputMethodComposing) {
+                    event.accepted = false;
+                    return;
+                }
+                if (!event.isAutoRepeat)
+                    rhine.key("Enter", false);
+            }
+            Keys.onReturnPressed: function (event) { submitSearch(event) }
+            Keys.onEnterPressed: function (event) { submitSearch(event) }
             Keys.onEscapePressed: rhine.key("Escape", false)
         }
     }

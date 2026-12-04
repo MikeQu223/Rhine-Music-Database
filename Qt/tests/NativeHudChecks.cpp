@@ -3063,10 +3063,14 @@ bool checkPortraitSettings(Host &host, Glyphs &glyphs, const QJsonObject &conten
         return false;
     }
 
-    hud.setSettingsSearch(QStringLiteral("界面配色"));
+    const auto originalTheme = hud.themeMode;
+    const QString targetTheme = originalTheme == "light" ? "dark" : "light";
+    const auto targetLabel = targetTheme == "light" ? QStringLiteral("亮色") : QStringLiteral("暗色");
+    hud.setSettingsSearch(targetLabel);
     draw();
-    if (!hasAction(hud.hits, "settings:search-submit")) {
-        qCritical() << "Portrait settings search did not find the theme setting";
+    if (!hasAction(hud.hits, "settings:search-submit") ||
+        getHit(hud.hits, "settings:found:0").value("label") != "界面配色") {
+        qCritical() << "Portrait settings search did not match an unselected theme option";
         return false;
     }
     hud.action("settings:search-submit");
@@ -3078,8 +3082,6 @@ bool checkPortraitSettings(Host &host, Glyphs &glyphs, const QJsonObject &conten
     hud.action("expand:theme");
     draw();
     const auto theme = getHit(hud.hits, "expand:theme");
-    const auto originalTheme = hud.themeMode;
-    const QString targetTheme = originalTheme == "light" ? "dark" : "light";
     const auto optionAction = "setting:theme:" + targetTheme;
     const auto option = getHit(hud.hits, optionAction);
     if (!option["radio"].toBool() ||
@@ -6062,11 +6064,12 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 if constexpr (LyricPronunciation::Available) {
                     reachableSettings.append("expand:cantonese-spelling");
                 }
-                hud.setSettingsSearch(QStringLiteral("界面配色"));
+                const auto targetLabel = hud.themeMode == "light" ? QStringLiteral("暗色") : QStringLiteral("亮色");
+                hud.setSettingsSearch(QStringLiteral("界面配色 ") + targetLabel);
                 hud.draw(archiveFrame, 1920, 50);
                 if (getHit(hud.hits, "settings:found:0").value("label") != "界面配色" ||
                     hasAction(hud.hits, "expand:quality")) {
-                    qCritical() << "Settings search did not filter visible settings" << provider << dark;
+                    qCritical() << "Settings search did not match the setting title and option" << provider << dark;
                     ok = false;
                 }
                 hud.action("settings:found:0");

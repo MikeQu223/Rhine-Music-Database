@@ -89,8 +89,8 @@ bool lyricsSettingsAvailable(const SettingsSchema::SettingsContext &context) {
     });
 }
 
-bool settingsMatch(const QString &text, const QString &query) {
-    for (const auto &term : query.split(' ', Qt::SkipEmptyParts)) {
+bool settingsMatch(const QString &text, const QStringList &terms) {
+    for (const auto &term : terms) {
         if (!text.contains(term, Qt::CaseInsensitive)) {
             return false;
         }
@@ -628,22 +628,34 @@ bool NativeHud::categorizedSettingsKey(const QString &value, bool command) {
 
 void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QString &search) {
     m_settingsMatches.clear();
-    if (search.isEmpty()) {
+    const auto terms = search.split(' ', Qt::SkipEmptyParts);
+    if (terms.isEmpty()) {
         return;
     }
     for (const auto &section : model.sections) {
         for (const auto &row : section.rows) {
             const auto &descriptor = *row.descriptor;
-            if (settingsMatch(descriptor.titleZh + ' ' + descriptor.titleEn + ' ' +
-                                  descriptor.description + ' ' + descriptor.help,
-                              search)) {
-                m_settingsMatches.append({settingsCategory(descriptor.section, descriptor.id),
-                                          descriptor.titleZh,
-                                          descriptor.description,
-                                          descriptor.id,
-                                          {},
-                                          settingFocusAction(row, compactSettingsOpen())});
+            const auto text = descriptor.titleZh + ' ' + descriptor.titleEn + ' ' +
+                              descriptor.description + ' ' + descriptor.help;
+            auto note = descriptor.description;
+            if (!settingsMatch(text, terms)) {
+                QStringList matchingOptions;
+                for (const auto &choice : row.choices) {
+                    if (settingsMatch(text + ' ' + choice.label, terms)) {
+                        matchingOptions.append(choice.label);
+                    }
+                }
+                if (matchingOptions.isEmpty()) {
+                    continue;
+                }
+                note = QStringLiteral("选项 · ") + matchingOptions.join(QStringLiteral("、"));
             }
+            m_settingsMatches.append({settingsCategory(descriptor.section, descriptor.id),
+                                      descriptor.titleZh,
+                                      note,
+                                      descriptor.id,
+                                      {},
+                                      settingFocusAction(row, compactSettingsOpen())});
         }
         if (section.meta->customRenderer.isEmpty()) {
             continue;
@@ -652,8 +664,7 @@ void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QStr
         const auto matchCount = m_settingsMatches.size();
         for (const auto &item : items) {
             if (!item.action.isEmpty() &&
-                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title,
-                              search)) {
+                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title, terms)) {
                 m_settingsMatches.append({settingsCategory(section.meta->id),
                                           item.title,
                                           {},
@@ -669,7 +680,7 @@ void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QStr
             resultTitle = findCategory("sources")->name;
             title += ' ' + resultTitle;
         }
-        if (m_settingsMatches.size() == matchCount && settingsMatch(title, search)) {
+        if (m_settingsMatches.size() == matchCount && settingsMatch(title, terms)) {
             m_settingsMatches.append({settingsCategory(section.meta->id),
                                       resultTitle,
                                       {},
