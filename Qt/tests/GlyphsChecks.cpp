@@ -239,10 +239,10 @@ int main(int argc, char **argv) {
               "play button SVG path morph dirties tight button rect under translate+scale");
 
         // 文字降部覆盖校验：y=100、size=20 时基线在 120.88，降部约到 130，必须落入脏区。
-        const QJsonArray textBefore{
-            QJsonArray{"text", "gyjpq", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}}};
-        const QJsonArray textAfter{
-            QJsonArray{"text", "GYJPQ", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}}};
+        QJsonArray textBefore;
+        textBefore.append(QJsonArray{"text", "gyjpq", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}});
+        QJsonArray textAfter;
+        textAfter.append(QJsonArray{"text", "GYJPQ", 20., 100., 20., "regular", 0., QJsonArray{.1, .1, .1, 1.}});
         const auto textDirty = RhineRender::hudDirtyRect(textBefore, textAfter, QSizeF(1920., 1080.));
         check(!textDirty.full && textDirty.rect.top() <= 100. && textDirty.rect.bottom() >= 130.,
               "text dirty rect covers full ascender and descender below y");
@@ -269,6 +269,16 @@ int main(int argc, char **argv) {
                                     QJsonArray{"restore"}};
         check(RhineRender::hudDirtyRect(shiftBefore, shiftAfter, QSizeF(1920., 1080.)).full,
               "translate leak into common suffix safely falls back to full repaint");
+
+        const QJsonArray fadeBefore{QJsonArray{"save"}, QJsonArray{"alpha", 0.4},
+                                    QJsonArray{"fill", QJsonArray{1., 0., 0., 1.}, 40., 30., 80., 20.},
+                                    QJsonArray{"restore"},
+                                    QJsonArray{"fill", QJsonArray{0., 0., 0., 1.}, 0., 200., 1920., 880.}};
+        auto fadeAfter = fadeBefore;
+        fadeAfter.replace(1, QJsonArray{"alpha", 0.6});
+        const auto fadeDirty = RhineRender::hudDirtyRect(fadeBefore, fadeAfter, QSizeF(1920., 1080.));
+        check(!fadeDirty.full && fadeDirty.rect == QRectF(40., 30., 80., 20.),
+              "HUD opacity animates only the draws inside its saved scope");
 
         // 视口预筛（含根节点 scale 与图标 translate+scale）与未裁剪渲染像素一致，且不触发裁剪外图片加载。
         QImage cover1024(1024, 1024, QImage::Format_RGBA8888_Premultiplied);
@@ -306,6 +316,29 @@ int main(int argc, char **argv) {
               "portrait viewport culling skips off-clip commands and mini-player cover lookup");
         check(culledImg.copy(clipBand) == fullRef.copy(clipBand),
               "portrait viewport culling matches unclipped reference pixels bit-for-bit");
+
+        // 用上一帧的画布局部重画，验证被移走的内容会清除，且其他区域完全保留。
+        QImage retained(canvasPx, QImage::Format_RGBA8888_Premultiplied);
+        retained.fill(Qt::transparent);
+        const qreal scale = 852. / 1080.;
+        const auto coverLookup = [&](QString key) { return key == "cover://mini" ? cover1024 : QImage(); };
+        {
+            QPainter painter(&retained);
+            painter.scale(scale, scale);
+            glyphs.commands(painter, frameA, coverLookup);
+        }
+        const QRect repaint = QTransform::fromScale(scale, scale)
+                                  .mapRect(scrollDirty.rect).adjusted(-2, -2, 2, 2).toAlignedRect();
+        {
+            QPainter painter(&retained);
+            painter.setClipRect(repaint);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(repaint, Qt::transparent);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            painter.scale(scale, scale);
+            glyphs.commands(painter, frameScroll, coverLookup);
+        }
+        check(retained == fullRef, "HUD partial repaint matches a full redraw, including removed pixels");
 
         // 预缩放 HUD 封面缓存：1024×1024 封面画进 34pt@3x（102px）和 rounded-image 56pt@3x 命中缓存且可清理。
         glyphs.clearBlurCache();

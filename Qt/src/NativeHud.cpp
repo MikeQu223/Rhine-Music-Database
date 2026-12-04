@@ -732,7 +732,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     commands = {};
     hits = {};
     m_archiveMarqueeActive = m_playerAlbumMarqueeActive = false;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     m_staticCommands = 0;
 #endif
     playerBounds.reset();
@@ -823,7 +823,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         archiveChrome(-72, -62, [&] { brand(); });
         archiveChrome(62, -64, [&] { navigation(width); });
         archiveChrome(0, 62, [&] { footer(width); });
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         // 分层切分点：以上的遮罩 / 品牌 / 导航 / footer 只在换页、换主题、改名时变，
         // 之后的详情 / 列表 / 浮层 / 播放条每帧都在动（见 render/HudLayers.h）。
         // 切在 footer 之后而不是 archiveMask 之后，是因为 brand/navigation/footer 也

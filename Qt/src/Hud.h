@@ -16,7 +16,7 @@ class Hud : public QQuickPaintedItem {
   signals:
     void engineChanged();
 
-#ifdef Q_OS_DARWIN
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
   protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) override;
 #endif
@@ -28,7 +28,7 @@ class Hud : public QQuickPaintedItem {
     /// HUD 命令流变化后显式请求窗口出帧（见 Hud.cpp：item 标脏不等于有呈现帧）。
     void requestWindowFrame();
     Engine *m_engine = nullptr;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     /// 待重绘区域（item 逻辑坐标）。分层后动态层用 m_pendingDirty、静态层用
     /// m_pendingStatic；对应的 *Full 为假且待绘区域为空时表示这一层不用画。
     QRectF m_pendingDirty;
@@ -41,5 +41,7 @@ class Hud : public QQuickPaintedItem {
     /// 上一次 updatePaintNode 建的节点形态：true = 容器节点下两个纹理节点（静态在前），
     /// false = 单个纹理节点。形态切换时必须重建整棵树，不能拿旧节点强转。
     bool m_layeredNode = false;
+    bool m_customTextureNode = false;
+    QSizeF m_renderedSize;
 #endif
 };

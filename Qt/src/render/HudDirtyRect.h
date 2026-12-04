@@ -24,15 +24,16 @@ struct HudDirtyResult {
 
 namespace hud_dirty {
 
-/// save/restore 作用域：记录舞台空间裁剪区与局部→舞台变换（平移与缩放）。
+/// save/restore 作用域：记录舞台空间裁剪区、变换与不透明度。
 struct Scope {
     QRectF clip;
     QTransform transform;
-    bool operator==(const Scope &other) const {
+    double opacity = 1.0;
+    bool sameGeometry(const Scope &other) const {
         return clip == other.clip && transform == other.transform;
     }
-    bool operator!=(const Scope &other) const {
-        return !(*this == other);
+    bool operator==(const Scope &other) const {
+        return sameGeometry(other) && opacity == other.opacity;
     }
 };
 
@@ -347,6 +348,8 @@ inline bool seedClips(const QJsonArray &commands, qsizetype end, QVector<Scope> 
             stack->removeLast();
         } else if (op == QLatin1String("clip")) {
             stack->last().clip = intersectClip(stack->last(), command);
+        } else if (op == QLatin1String("alpha")) {
+            stack->last().opacity = qBound(0.0, stack->last().opacity * command.at(1).toDouble(), 1.0);
         } else if (op == QLatin1String("translate") || op == QLatin1String("scale")) {
             if (!applyTransform(&stack->last(), op, command)) {
                 return false;
@@ -379,12 +382,7 @@ inline bool collectRange(const QJsonArray &commands, qsizetype begin, qsizetype 
             continue;
         }
         if (op == QLatin1String("alpha")) {
-            // alpha 是作用域级修饰：它变化时影响当前裁剪区内其后绘制的全部像素。
-            // 绝不能静默跳过——详情淡入期间唯一逐帧变化的命令就是 alpha，跳过它
-            // 会归因出空矩形，叠加调用侧的 adjusted(-2,-2,2,2) 就变成「只重画
-            // 6x6 像素、整层 HUD 停在上一页」的故障。把当前裁剪区并进脏区，
-            // 保守覆盖 alpha 作用域的可视范围。
-            merge(rect, stack->last().clip);
+            stack->last().opacity = qBound(0.0, stack->last().opacity * command.at(1).toDouble(), 1.0);
             continue;
         }
         if (op == QLatin1String("translate") || op == QLatin1String("scale")) {
@@ -425,7 +423,7 @@ inline bool collectRange(const QJsonArray &commands, qsizetype begin, qsizetype 
  * 前缀/后缀夹出"中间段"后，中间段整体当脏，两端各自的变换与裁剪栈都由前缀重放得到。
  *
  * 安全优先：中间段里出现 rotate、未登记命令、save/restore 不平衡，或前后两份流的
- * 状态栈在后缀入口处不一致，一律 `full = true` 退回整块重画——宁可多画一帧，也不能留残影。
+ * 变换或裁剪栈在后缀入口处不一致时退回整块重画。仅不透明度不同时，继续归入受影响的后缀命令。
  */
 inline HudDirtyResult hudDirtyRect(const QJsonArray &before, const QJsonArray &after, const QSizeF &stage) {
     using namespace hud_dirty;
@@ -461,10 +459,24 @@ inline HudDirtyResult hudDirtyRect(const QJsonArray &before, const QJsonArray &a
         result.full = true;
         return result;
     }
-    // 中间段改变了后续公共后缀所继承的变换或裁剪栈时，后缀位置可能已移动，退回整块重画。
     if (suffix > 0 && beforeStack != afterStack) {
-        result.full = true;
-        return result;
+        // 共同后缀的几何没变时只需收集一侧的绘制区域，直到 restore 等命令令两边状态重新一致。
+        if (beforeStack.size() != afterStack.size() ||
+            !std::equal(beforeStack.cbegin(), beforeStack.cend(), afterStack.cbegin(),
+                        [](const Scope &a, const Scope &b) { return a.sameGeometry(b); })) {
+            result.full = true;
+            return result;
+        }
+        for (qsizetype offset = 0; offset < suffix && beforeStack != afterStack; ++offset) {
+            const qsizetype oldIndex = oldSize - suffix + offset;
+            const qsizetype newIndex = newSize - suffix + offset;
+            QRectF unused;
+            if (!collectRange(before, oldIndex, oldIndex + 1, &beforeStack, &rect) ||
+                !collectRange(after, newIndex, newIndex + 1, &afterStack, &unused)) {
+                result.full = true;
+                return result;
+            }
+        }
     }
     result.rect = rect;
     return result;

@@ -19,7 +19,7 @@
 #if !RHINE_MOBILE
 #include "../tests/TransitionTestTrack.h"
 #endif
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #include "render/HudDirtyRect.h"
 #include "render/HudLayers.h"
 #endif
@@ -789,7 +789,7 @@ void Engine::setVisible(bool value) {
         m_hudRevision.fetch_add(1, std::memory_order_relaxed);
         // 重新显示时纹理可能已经被丢弃，命令流没有差异也必须整块重画。
         m_hudDirtyFull = true;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         m_hudStaticChanged = true;
         m_hudDynamicChanged = true;
         m_hudStaticDirtyFull = true;
@@ -2522,12 +2522,17 @@ void Engine::step(double time) {
     }
     auto commands = object["commands"].toArray();
     bool hudChanged = true;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     // 只比对一次：hudDirtyRect 内部的「公共前缀 + 公共后缀」顺带就能判出「逐条相同」，
     // 不必再跑一遍 `commands != m_commands` 的深比较——那是同一条命令流的第二遍遍历。
     const double stageWidth = m_height > 0 ? m_width / (m_height / 1080) : 1920;
     const QSizeF stageSize(stageWidth, 1080);
-    const bool transition = clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace;
+#ifdef Q_OS_IOS
+    const bool forceFullDuringTransition = clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace;
+#else
+    // 桌面按命令的作用域计算淡入的脏区。
+    constexpr bool forceFullDuringTransition = false;
+#endif
     // 分层（见 render/HudLayers.h）：静态前缀（遮罩 / 品牌 / 导航 / footer）一条都没变时，
     // 两张纹理只有动态层要重画。滑列表时静态遮罩是一条覆盖整个播放列表条带的渐变，
     // 它和滚动内容相交，于是单层的脏区每次都退化成整屏——分层就是为这条遮罩做的。
@@ -2549,14 +2554,12 @@ void Engine::step(double time) {
         hudChanged = m_hudStaticChanged || m_hudDynamicChanged;
         if (m_hudStaticChanged) {
             m_hudStaticDirtyStage = staticDirty.rect;
-            // 过渡窗口（详情淡入）里 alpha 会包住整条命令流，任何局部归因都可能漏像素：
-            // 两层都整块重画。
-            m_hudStaticDirtyFull = staticDirty.full || transition;
+            m_hudStaticDirtyFull = staticDirty.full || forceFullDuringTransition;
             m_hudStaticCommands = layers.staticCommands;
         }
         if (m_hudDynamicChanged) {
             m_hudDirtyStage = dirty.rect;
-            m_hudDirtyFull = dirty.full || transition;
+            m_hudDirtyFull = dirty.full || forceFullDuringTransition;
             m_hudDynamicCommands = layers.dynamicCommands;
         }
         if (!m_hudLayered) {
@@ -2575,12 +2578,7 @@ void Engine::step(double time) {
         m_hudDynamicChanged = hudChanged;
         if (hudChanged) {
             m_hudDirtyStage = dirty.rect;
-            m_hudDirtyFull = dirty.full;
-            // 淡入时唯一逐帧变化的是 alpha，没有包围盒可归因；
-            // 过渡期一律整窗重绘，漏画就是 HUD 停在上一页。
-            if (transition) {
-                m_hudDirtyFull = true;
-            }
+            m_hudDirtyFull = dirty.full || forceFullDuringTransition;
         }
         if (m_hudLayered) {
             // 分层 → 单层（启动动画 / 全屏播放页 / 前缀不自成作用域）：节点形态变了，
@@ -2605,7 +2603,7 @@ void Engine::step(double time) {
         // 整页换内容：局部重绘会留下上一页的残影，强制整窗且必须发一次更新。
         hudChanged = true;
         m_hudDirtyFull = true;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         // 换页时静态前缀也变了（主题色、导航选中态、footer 文案），两层都整块重画。
         m_hudStaticChanged = true;
         m_hudDynamicChanged = true;
@@ -2617,27 +2615,22 @@ void Engine::step(double time) {
         ++m_hudUpdates;
         m_hudRevision.fetch_add(1, std::memory_order_relaxed);
     }
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN)
     const bool hudArtworkChanged = coverArrived;
 #else
     const bool hudArtworkChanged = compact && coverArrived;
 #endif
     if (hudArtworkChanged) {
         m_hudDirtyFull = true;
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+        // 封面像素可以在命令不变时到达。封面只出现在动态层。
+        m_hudDynamicChanged = true;
+#endif
     }
     // 自管呈现的横屏过渡仍沿用连续提交；竖屏 HUD 只提交命令或图片发生变化的帧。
     if (hudChanged || hudArtworkChanged || (!compact && (clock.elapsed() < m_hudTransitionUntilMs || m_detailGrace))) {
         publishHudFrame();
     }
-#ifdef Q_OS_IOS
-    if (coverArrived && (!compact || (m_hudLayered && !m_hudDynamicChanged))) {
-        // 命令流没变但 HUD 上的像素变了（封面异步到位）：补一次整块重画。
-        // 封面只出现在动态层，静态前缀不受影响，不要连带把静态层也整块重画。
-        m_hudDynamicChanged = true;
-        m_hudDirtyFull = true;
-        publishHudFrame();
-    }
-#endif
     if (visualChanged && sceneLayerVisible()) {
         ++m_sceneUpdates;
     }

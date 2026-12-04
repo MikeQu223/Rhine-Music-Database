@@ -3,8 +3,8 @@
 #include <QImage>
 #include <QPainter>
 #include <QSGTexture>
+#include <QSysInfo>
 #include <rhi/qrhi.h>
-#include <cstring>
 #include <atomic>
 #include <functional>
 
@@ -22,6 +22,12 @@ inline HudUploadCounters &hudUploadCounters() {
 /** 保留完整 HUD 像素，只上传实际变化的区域；对象随场景图在渲染线程销毁。 */
 class HudUploadTexture final : public QSGTexture {
   public:
+    // 和 Qt Quick 默认纹理保持一致，优先使用 QPainter 的 ARGB32 与同字节布局的 BGRA8。
+    explicit HudUploadTexture(QRhi *rhi)
+        : format(QSysInfo::ByteOrder == QSysInfo::LittleEndian &&
+                         rhi->isTextureFormatSupported(QRhiTexture::BGRA8)
+                     ? QRhiTexture::BGRA8
+                     : QRhiTexture::RGBA8) {}
     ~HudUploadTexture() override {
         if (texture) {
             texture->deleteLater();
@@ -42,28 +48,15 @@ class HudUploadTexture final : public QSGTexture {
     bool hasMipmaps() const override {
         return false;
     }
-    void paint(QSize pixels, const std::function<void(QPainter &)> &draw) {
-        const bool resized = canvas.size() != pixels;
-        if (resized) {
-            canvas = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
-        }
-        canvas.fill(Qt::transparent);
-        QPainter painter(&canvas);
-        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
-                               QPainter::SmoothPixmapTransform);
-        draw(painter);
-        painter.end();
-        findDirtyPixels(resized);
-    }
     /**
      * 只重画 region 这一块：省掉整张画布的透明填充与逐像素比对。
-     * iOS 用——脏区由命令流比对算出（见 render/HudDirtyRect.h），
-     * 滑列表时只有曲目条带在动，避免整张画布的透明填充与全量上传。
+     * 脏区由命令流比对算出（见 render/HudDirtyRect.h），列表滚动时只更新曲目条带。
      */
     void paintRegion(QSize pixels, QRect region, const std::function<void(QPainter &)> &draw) {
         if (canvas.size() != pixels) {
-            canvas = QImage(pixels, QImage::Format_RGBA8888_Premultiplied);
-            canvas.fill(Qt::transparent);
+            canvas = QImage(pixels, format == QRhiTexture::BGRA8
+                                       ? QImage::Format_ARGB32_Premultiplied
+                                       : QImage::Format_RGBA8888_Premultiplied);
             dirty = canvas.rect();
             region = canvas.rect();
         }
@@ -85,13 +78,12 @@ class HudUploadTexture final : public QSGTexture {
         painter.end();
         dirty = dirty.united(area);
     }
-    /** 上传批次持有独立小图，下一次绘制不会触发整张画布的隐式共享分离。 */
     void commitTextureOperations(QRhi *rhi, QRhiResourceUpdateBatch *updates) override {
         if (!texture || texture->pixelSize() != canvas.size()) {
             if (texture) {
                 texture->deleteLater();
             }
-            texture = rhi->newTexture(QRhiTexture::RGBA8, canvas.size(), 1);
+            texture = rhi->newTexture(format, canvas.size(), 1);
             if (!texture->create()) {
                 qFatal("Cannot allocate HUD texture");
             }
@@ -101,9 +93,17 @@ class HudUploadTexture final : public QSGTexture {
         if (dirty.isEmpty()) {
             return;
         }
-        QRhiTextureSubresourceUploadDescription patch(canvas.copy(dirty));
-        patch.setDestinationTopLeft(dirty.topLeft());
-        updates->uploadTexture(texture, QRhiTextureUploadDescription{QRhiTextureUploadEntry(0, 0, patch)});
+        if (dirty == canvas.rect()) {
+            updates->uploadTexture(texture, canvas);
+        } else {
+            // 由 QRhi 按源矩形读取画布，提交前无需拷贝子图。
+            QRhiTextureSubresourceUploadDescription patch(canvas);
+            patch.setSourceTopLeft(dirty.topLeft());
+            patch.setSourceSize(dirty.size());
+            patch.setDestinationTopLeft(dirty.topLeft());
+            updates->uploadTexture(texture,
+                                   QRhiTextureUploadDescription{QRhiTextureUploadEntry(0, 0, patch)});
+        }
         uploadedBytes += quint64(dirty.width()) * dirty.height() * 4;
         ++uploads;
         hudUploadCounters().bytes.fetch_add(quint64(dirty.width()) * dirty.height() * 4);
@@ -118,37 +118,8 @@ class HudUploadTexture final : public QSGTexture {
     }
 
   private:
-    /** 镜像独占 CPU 字节，逐行比较；只有变化区间回写镜像，不复制整张旧图。 */
-    void findDirtyPixels(bool resized) {
-        if (resized || mirror.size() != canvas.sizeInBytes()) {
-            mirror = QByteArray(reinterpret_cast<const char *>(canvas.constBits()), canvas.sizeInBytes());
-            dirty = canvas.rect();
-            return;
-        }
-        auto previousBytes = mirror.data();
-        const int width = canvas.width();
-        QRect changes;
-        for (int y = 0; y < canvas.height(); ++y) {
-            const auto current = reinterpret_cast<const quint32 *>(canvas.constScanLine(y));
-            auto previous = reinterpret_cast<quint32 *>(previousBytes + y * canvas.bytesPerLine());
-            if (std::memcmp(current, previous, size_t(width) * 4) == 0) {
-                continue;
-            }
-            int first = 0;
-            int last = width;
-            while (first < last && current[first] == previous[first]) {
-                ++first;
-            }
-            while (last > first && current[last - 1] == previous[last - 1]) {
-                --last;
-            }
-            std::memcpy(previous + first, current + first, size_t(last - first) * 4);
-            changes = changes.united(QRect(first, y, last - first, 1));
-        }
-        dirty = dirty.united(changes);
-    }
+    const QRhiTexture::Format format;
     QImage canvas;
-    QByteArray mirror;
     QRhiTexture *texture = nullptr;
     QRect dirty;
     quint64 uploadedBytes = 0;

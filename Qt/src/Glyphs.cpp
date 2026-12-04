@@ -610,6 +610,9 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
         const auto value = qEnvironmentVariable("RHINE_HUD_CULL");
 #ifdef Q_OS_IOS
         return value.isEmpty() || value != QLatin1String("0");
+#elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+        return value.isEmpty() ? qEnvironmentVariable("RHINE_HUD_DIRTY_RECT") != QLatin1String("0")
+                               : value == QLatin1String("1");
 #else
         return value == QLatin1String("1");
 #endif

@@ -1,7 +1,7 @@
 # Rhine Music Panel 渲染层架构
 
 > 本文以当前源码为准，梳理 MetalFX、Windows/Linux Vulkan/D3D12 受控呈现、
-> iOS HUD 分层与局部重绘（以及 macOS `RHINE_HUD_PARTIAL_UPLOAD` 局部上传实验）和性能统计。
+> Windows、macOS、iOS 的 HUD 分层与局部重绘和性能统计。
 > 本文按“共同场景渲染器 + 各平台宿主”梳理当前实际运行的每条管线；Metal 只是其中一条平台路径，
 > 但会写清它从窗口到屏幕的完整链路。
 
@@ -307,22 +307,21 @@ resize / ScenePostProcess::prepare（非 Apple）
   （`RHINE_TEXTURE_ADMISSION_MS` 可覆盖）。快速滚动时不给每个路过条目建 GPU 资源。
 - `renderReference()` 强制同步封面，保证离线截图与实时路径一致。
 
-### 2.9 HUD 命令流、iOS 分层局部重绘与 macOS 局部上传实验
+### 2.9 HUD 命令流、分层重绘与局部上传
 
 HUD 是 `QQuickPaintedItem` 绘制的独立命令流，不是 3D 场景的一部分。桌面默认窗口由 Qt Quick 合成 HUD；
 受控呈现层把 HUD 画到 `Overlay.qml` 的 RGBA8 离屏层，再在插值之后叠加。HUD 不参与 FG，避免文字重影。
 
-- iOS 默认开启 HUD 静/动态双层缓存（`HudLayers.h`、`RHINE_HUD_LAYERED`）与局部重绘（`RHINE_HUD_DIRTY_RECT`）：
+- Windows、macOS、iOS 默认开启 HUD 静/动态双层缓存（`HudLayers.h`、`RHINE_HUD_LAYERED`）与局部重绘（`RHINE_HUD_DIRTY_RECT`）：
   `Engine` 比较前后两份命令流的公共前缀/后缀，用 `HudDirtyRect` 估计改动段的保守包围盒，再按舞台 1080 高坐标系映射到画布。
-- 出现换页、详情过渡、封面到齐、`translate/scale/rotate`、未知命令或 save/restore 不平衡时，强制整窗重绘；
-  抗锯齿外溢统一向外扩 2 像素。脏区超过画布 92% 也回退整窗。
+- 换页和尺寸变化时重画两层。封面像素异步到齐时重画动态层。无法确定影响范围时重画整层；
+  抗锯齿外溢向外扩 2 个逻辑像素，脏区超过画布 92% 时按整层处理。
 - `HudUploadTexture` 只上传 `dirty` 子矩形，减少每帧透明清屏和纹理写带宽。
   `RHINE_HUD_TEXTURE_SCALE=50..100` 可作为整窗重绘的额外像素档位。
-- 局部重绘仍执行完整命令流，但 `RHINE_HUD_CULL` 会在 iOS 按命令包围盒跳过裁剪区外内容；无法定位的
+- 局部重绘仍执行完整命令流，但 `RHINE_HUD_CULL` 会按命令包围盒跳过裁剪区外内容；无法定位的
   命令照画，宁可多画不漏画。
-- macOS 的 `RHINE_HUD_PARTIAL_UPLOAD=1` 是排障候选，只在 Metal 上替换上传策略；默认仍走 Qt 的
-  `QQuickPaintedItem` 节点。
-- iOS 性能 JSON 额外记录 `hudDirtyPercent`、`hudCullPercent`、`hudPaints`，用于验证局部重绘是否真的减少了像素和命令成本。
+- `RHINE_HUD_DIRTY_RECT=0` 可切回 Qt 的整层绘制路径，便于对照。
+- Windows、macOS、iOS 性能 JSON 额外记录 `hudDirtyPercent`、`hudCullPercent`、`hudPaints`，用于验证局部重绘是否真的减少了像素和命令成本。
 
 ## 3. 管线 A：Apple 默认 QQuickWindow（macOS / iOS，Metal）
 
@@ -621,7 +620,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 | `RHINE_VK_RESOURCE_PROBE` / `RHINE_MEMORY_PROBE` / `RHINE_TEXTURE_PROBE` / `RHINE_MOTION_PROBE`          | Vulkan 资源、内存、纹理准入、运动矢量配对       |
 | `RHINE_DEBUG_FSR` / `RHINE_DEBUG_GPU` / `RHINE_DEBUG_DRAWS` / `RHINE_DEBUG_TINT` / `RHINE_DEBUG_ATLAS`   | 各专项调试                                      |
 | `RHINE_DRAW_PROBE` / `RHINE_GPU_PROBE` / `RHINE_KEY_PROBE` / `RHINE_HUD_SKIP_PAINT` / `RHINE_POST_REUSE` | 绘制/HUD/后处理探针                             |
-| `RHINE_HUD_LAYERED` / `RHINE_HUD_DIRTY_RECT` / `RHINE_HUD_CULL` / `RHINE_HUD_TEXTURE_SCALE`             | iOS HUD 静/动态分层、脏区、命令预筛与纹理分辨率 |
+| `RHINE_HUD_LAYERED` / `RHINE_HUD_DIRTY_RECT` / `RHINE_HUD_CULL` / `RHINE_HUD_TEXTURE_SCALE`             | HUD 静/动态分层、脏区、命令预筛与纹理分辨率 |
 | `RHINE_PRESENT_CONTENT_ONLY` / `RHINE_PRESENT_ALWAYS`                                                   | Linux 内容代次与上屏节流对照                    |
 | `RHINE_WARP_PROBE` / `RHINE_WARP_SHOW`                                                                   | Linux 重投影探针                                |
 | `RHINE_FG_DEBUG` / `RHINE_FG_SWAP_IMAGES` / `RHINE_RESOURCE_BUDGET_MB`                                   | FG 呈现与资源预算                               |
@@ -721,7 +720,7 @@ D3D12 上不会因为该变量创建 `FgBackend`。
 | `Qt/src/render/RenderPolicy.h` / `FramePacingPolicy.h`                                | GPU 计时、时间戳、节拍纯逻辑                                            |
 | `Qt/src/render/MusicTextureAdmission.h` / `CoverPrepBudget.h`                         | 冷纹理准入与封面预处理预算                                              |
 | `Qt/src/render/FrameGenerationHistory.h`                                              | 移动端插帧场景隔离与重置判据                                            |
-| `Qt/src/render/HudLayers.h` / `HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h` | iOS HUD 分层、命令差分、子矩形上传与性能账本（`HudUploadTexture.h` 亦用于 macOS `RHINE_HUD_PARTIAL_UPLOAD=1` 实验） |
+| `Qt/src/render/HudLayers.h` / `HudDirtyRect.h` / `HudUploadTexture.h` / `HudPaintStats.h` | Windows、macOS、iOS HUD 分层、命令差分、子矩形上传与性能账本 |
 | `Qt/src/render/SceneSyncCache.h` / `MaterialSlotKey.h`                                | 同步签名与材质槽键                                                      |
 | `Qt/src/render/SceneResources.h` / `VulkanResourcePolicy.h` / `VulkanResourceProbe.h` | 资源所有权、arena/池化策略与探针                                        |
 | `Qt/src/render/FrameGenerator.h`                                                      | 原生插帧算法契约                                                        |
