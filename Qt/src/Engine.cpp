@@ -129,6 +129,8 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
             scene.setGlassCase(value == "glass");
             m_archiveDirty = true;
             ++m_geometryRevision;
+            // 竖屏详情的冻结画面包含旧盒体，外观切换后须重新采样。
+            m_hasFrozenScene = false;
             m_hiddenSceneDirty = true;
             resetTemporalState();
         }
@@ -2626,7 +2628,7 @@ int Engine::selfTest() {
         }
         return ready();
     };
-    const auto portraitSpinesKeepArtwork = [&] {
+    const auto portraitSpineThemes = [&] {
         QTemporaryDir covers;
         Engine probe(root(), true);
         probe.resize(393, 852);
@@ -2668,6 +2670,18 @@ int Engine::selfTest() {
                        spine["title"].toString().isEmpty() && spine["focused"].toBool() == focused;
             });
         };
+        const auto hidesRhineSpines = [&](int end) {
+            while (tick < end) {
+                advance(tick + 1);
+                if (probe.scene.drawBuffers.contains(ArchiveSpineDrawId) ||
+                    probe.m_frame.contains("archiveSpineFocus") ||
+                    !probe.m_frame.value("archiveSpines").toArray().isEmpty()) {
+                    qCritical() << "Portrait Rhine drew a spine in" << probe.scene.mode() << "at tick" << tick;
+                    return false;
+                }
+            }
+            return true;
+        };
         const auto firstCover = first["cover"].toString();
         const auto secondCover = second["cover"].toString();
         const auto captureRoot = qEnvironmentVariable("RHINE_HUD_CAPTURE_DIR");
@@ -2702,6 +2716,11 @@ int Engine::selfTest() {
         if (!capture("detail")) {
             return false;
         }
+        emit probe.host.preferenceChanged("case-appearance", "classic");
+        if (!hidesRhineSpines(231)) {
+            return false;
+        }
+        emit probe.host.preferenceChanged("case-appearance", "glass");
         probe.action("back");
         advance(250);
         if (probe.scene.mode() != "archive" || !hasSpine(first, true)) {
@@ -2714,10 +2733,45 @@ int Engine::selfTest() {
             qCritical() << "Portrait shelf: the disc lost its color after settling";
             return false;
         }
-        return capture("returned");
+        if (!capture("returned")) {
+            return false;
+        }
+
+        emit probe.host.preferenceChanged("case-appearance", "classic");
+        music.setDesktopArchiveEnabled(true);
+        if (!music.openArchiveSnapshot("Portrait Rhine", QJsonArray{first, second}, first, false)) {
+            qCritical() << "Cannot open the portrait Rhine archive fixture";
+            return false;
+        }
+        probe.scene.setMode("archive");
+        if (!hidesRhineSpines(490)) {
+            return false;
+        }
+        if (!music.selectArchiveTrack(0, MusicLibrary::TrackAction::Details, false)) {
+            qCritical() << "Cannot select a song in the portrait Rhine archive fixture";
+            return false;
+        }
+        if (!hidesRhineSpines(650)) {
+            return false;
+        }
+        const auto draws = probe.m_frame.value("draws").toArray();
+        const bool discVisible = std::any_of(draws.cbegin(), draws.cend(), [&](const auto &entry) {
+            const auto draw = entry.toObject();
+            return draw["musicSelected"].toBool() && draw["musicKey"] == first["key"];
+        });
+        if (probe.scene.mode() != "detail" || !discVisible) {
+            qCritical() << "Portrait Rhine did not render the open disc" << probe.scene.mode();
+            return false;
+        }
+        probe.action("back");
+        if (probe.scene.mode() != "archive") {
+            qCritical() << "Portrait Rhine did not return to the archive";
+            return false;
+        }
+        return hidesRhineSpines(810);
     };
-    const bool portraitSpines = portraitSpinesKeepArtwork();
-    qInfo() << "Portrait glass spine artwork before, during and after extraction:"
+    const bool portraitSpines = portraitSpineThemes();
+    qInfo() << "Portrait glass spine artwork and hidden Rhine spines during extraction:"
             << (portraitSpines ? "passed" : "FAILED");
 
     bool ok =

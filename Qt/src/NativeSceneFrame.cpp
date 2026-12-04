@@ -212,8 +212,9 @@ void NativeScene::emitFrame(double time, bool songDetail) {
 
     QJsonArray actors;
     QByteArray actorBytes;
-    const bool drawRackSpines = m_glassCase || archiveLayout() || decorativeArchive();
-    const bool drawDetailSpine = m_mode == "detail" && songDetail;
+    const bool showSpines = m_glassCase || m_width >= m_height;
+    const bool drawRackSpines = showSpines && (m_glassCase || archiveLayout() || decorativeArchive());
+    const bool drawDetailSpine = showSpines && m_mode == "detail" && songDetail;
     QList<const Actor *> spineActors;
     const SceneMath::Frustum cameraFrustum(m_projection * m_view);
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
@@ -391,12 +392,13 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         const auto stableCell = archiveStableCell(cell);
         spineBuffer.ids.append(quint32(quint16(stableCell.lane)) << 16 | quint16(stableCell.row));
     };
-    for (qsizetype slot = 0; drawRackSpines && slot < m_drawnCells.size(); ++slot) {
+    // 资料库栏目标识仍需要架位变换，即使竖屏莱茵主题不绘制封条。
+    for (qsizetype slot = 0; (drawRackSpines || hasTracks) && slot < m_drawnCells.size(); ++slot) {
         // 封条的图集槽位和邻接索引沿用玻璃架位顺序，呼吸时不用按距离反复重排。
         const qsizetype i = m_glassCase ? m_glassInstanceOrder.at(slot) : slot;
         const float glow =
             m_glassCase ? float(SceneMotion::smooth(hoverLift(m_drawnCells[i]) / glassLiftScale)) : 0.f;
-        append(m_drawnCells[i], m_drawnMatrices[i], nullptr, true, glow);
+        append(m_drawnCells[i], m_drawnMatrices[i], nullptr, drawRackSpines, glow);
     }
     const auto appendActor = [&](const Actor &actor) {
         const bool focused = &actor == &m_actor && m_mode == "detail";
