@@ -937,7 +937,9 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
     if (!bypassCache && cached && cache.contains(key) &&
         cache[key].expiry > QDateTime::currentMSecsSinceEpoch()) {
         auto body = cache[key].body;
-        QTimer::singleShot(0, this, [=, this] { respond(waiter, {{"body", body}}, {}); });
+        QTimer::singleShot(0, this, [=, this] {
+            respond(waiter, {{"body", body}, {"_metadataCacheHit", true}}, {});
+        });
         return;
     }
     if (flights.contains(key)) {
@@ -975,7 +977,7 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
                 !flight.waiters.isEmpty() && flight.waiters.first().epoch == epoch) {
                 const auto work = flights.take(key);
                 for (const auto &waiting : work.waiters) {
-                    respond(waiting, {{"body", *hit}}, {});
+                    respond(waiting, {{"body", *hit}, {"_metadataCacheHit", true}}, {});
                 }
                 return;
             }
@@ -1165,6 +1167,7 @@ void Host::finish(QString key, QJsonObject response, QString error) {
         response.remove(it.key());
     }
     response.remove("_credentialKey");
+    response.remove("_metadataCacheHit");
     const auto body = response["body"].toObject();
     const auto code = body["code"].toInt(200);
     const auto expiredCodes =

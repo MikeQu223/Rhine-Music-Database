@@ -136,7 +136,7 @@ void MusicLibrary::refreshAccountFeatures() {
     }
 }
 
-void MusicLibrary::restoreAccount(Completion done) {
+void MusicLibrary::restoreAccount(Completion done, bool bypassCache) {
     if (isLocal() || isSiren()) {
         if (done) {
             done(true);
@@ -157,10 +157,25 @@ void MusicLibrary::restoreAccount(Completion done) {
         "account", {},
         [this, done](MusicReply result) {
             restoringAccount = false;
+            const auto values = result.value.toObject();
+            const auto accountID = values["uid"].toString();
+            const bool expired = !result.ok() && result.failure["authExpired"].toBool();
+            const bool discardArchive = desktopArchiveEnabled() && !uid.isEmpty() &&
+                (expired || (result.ok() && uid != accountID));
+            if (discardArchive) {
+                m_restoredArchiveCollections = {};
+                details.clear();
+                subscriptions.clear();
+                playlistCursor = albumCursor = 0;
+                personalLoading = false;
+                for (int lane = 1; lane < 5; ++lane) {
+                    lists[lane] = {};
+                    totals[lane] = offsets[lane] = rowMemory[lane] = 0;
+                    hasMore[lane] = true;
+                }
+            }
             if (result.ok()) {
                 accountExpired = false;
-                const auto values = result.value.toObject();
-                const auto accountID = values["uid"].toString();
                 if (uid != accountID) {
                     cancelPersonalRefresh();
                     ++m_accountGeneration;
@@ -169,7 +184,12 @@ void MusicLibrary::restoreAccount(Completion done) {
                 uid = accountID;
                 nickname = values["nickname"].toString();
                 rememberIdentityName(provider, nickname);
-            } else if (result.failure["authExpired"].toBool()) {
+            } else if (expired) {
+                if (discardArchive) {
+                    cancelPersonalRefresh();
+                    ++m_accountGeneration;
+                    resetLikeState();
+                }
                 accountExpired = true;
                 uid.clear();
                 nickname = QStringLiteral("登录已失效");
@@ -184,12 +204,15 @@ void MusicLibrary::restoreAccount(Completion done) {
             if (result.ok() && pending > 0) {
                 loadMoreSource(pending);
             }
+            if (discardArchive) {
+                emit archiveCollectionCacheCleared();
+            }
             changed();
             if (done) {
                 done(result.ok());
             }
         },
-        valid(m_accountGeneration, &m_accountGeneration));
+        valid(m_accountGeneration, &m_accountGeneration), bypassCache);
 }
 
 /** 换来源先隔离旧请求并停止播放，再恢复目标来源的独立凭据和显示状态。 */
@@ -734,5 +757,8 @@ void MusicLibrary::logout() {
     choose(clearSelection ? QJsonObject{} : current);
     privateSelection = false;
     status = QStringLiteral("已退出登录");
+    if (desktopArchiveEnabled()) {
+        emit archiveCollectionCacheCleared();
+    }
     changed();
 }

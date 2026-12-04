@@ -248,6 +248,10 @@ void MusicLibrary::reloadPluginState() {
 void MusicLibrary::clearCaches(StorageCoordinator::Completion done) {
     ++m_archiveCacheGeneration;
     m_restoredArchiveCollections = {};
+    if (!m_archiveRevalidationKey.isEmpty()) {
+        m_archiveRevalidationKey.clear();
+        m_archiveOverviewTimer->stop();
+    }
     for (auto &entry : m_archiveEntries) {
         entry.fetchedMs = 0;
     }

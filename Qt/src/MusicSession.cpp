@@ -62,9 +62,11 @@ QJsonObject MusicLibrary::sessionState() const {
             const auto entry = m_archiveEntries.constFind(key);
             if (entry == m_archiveEntries.cend() ||
                 (entry->item["kind"] != "playlist" && entry->item["kind"] != "album") ||
-                !entry->loaded || !entry->folder || entry->fetchedMs > now ||
-                now - entry->fetchedMs >= ArchiveCollectionCacheLifetimeMs ||
+                !entry->loaded || !entry->folder || entry->fetchedMs == 0 || entry->fetchedMs > now ||
                 entry->folder->ids.size() > ArchiveCollectionCachedIds) {
+                continue;
+            }
+            if (!isOnlineArchivePlaylist(entry->item) && now - entry->fetchedMs >= ArchiveCollectionFreshnessMs) {
                 continue;
             }
             const auto &folder = *entry->folder;
@@ -83,6 +85,9 @@ QJsonObject MusicLibrary::sessionState() const {
                                  {"ids", folder.ids}};
             if (!entry->needsDetails) {
                 snapshot.insert("detail", folder.item);
+            }
+            if (entry->needsRevalidation) {
+                snapshot.insert("needsRevalidation", true);
             }
             const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact).size();
             if (bytes > byteBudget) {

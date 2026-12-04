@@ -4470,7 +4470,6 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
     const auto playlist = MusicData::item("playlist", "302", "在线歌单", {}, music.provider);
     music.lists[1] = {track(1)};
     music.lists[2] = {playlist};
-    int playlistTrack = 5;
     int playlistRequests = 0;
     host.fixture = [&](const QString &route, const QJsonObject &parameters) {
         QJsonArray items;
@@ -4479,10 +4478,7 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         } else if (route.endsWith("/detail") &&
                    parameters["args"].toArray().first().toObject()["id"] == "302") {
             ++playlistRequests;
-            if (playlistTrack == 0) {
-                return QJsonObject{{"body", QJsonObject{{"code", 503}, {"message", "离线"}}}};
-            }
-            items = {playlist, QJsonArray{track(playlistTrack)}, QJsonArray{QString::number(playlistTrack)}};
+            items = {playlist, QJsonArray{track(5)}, QJsonArray{"5"}};
         } else if (route.endsWith("/songs")) {
             items = {track(3), track(4)};
         }
@@ -4516,9 +4512,8 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         !music.archiveMoveTrack(1, false) || !waitFor([&] { return music.current["id"] == "4"; })) {
         return false;
     }
-    playlistTrack = 6;
     if (!music.openArchiveCollection(playlist, false) ||
-        !waitFor([&] { return music.current["id"] == "6"; }) || playlistRequests != 2) {
+        music.current["id"] != "5" || music.directoryLoading || playlistRequests != 1) {
         return false;
     }
     music.setDirectorySort("title", true);
@@ -4529,10 +4524,151 @@ bool checkArchiveDetailsAndSortedPagination(const QString &root, const QJsonObje
         !music.archiveSelectColumnAtPosition(0)) {
         return false;
     }
-    // 显式播放需先尝试刷新。离线时保留已有曲目和播放意图。
-    playlistTrack = 0;
     return music.openArchiveCollection(playlist, true) &&
-           waitFor([&] { return music.player.current["id"] == "6"; }) && playlistRequests == 3;
+           music.player.current["id"] == "5" && playlistRequests == 1;
+}
+
+bool checkArchivePlaylistCache(const QString &root, const QJsonObject &content) {
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.provider = music.api.provider = "archive-cache-fixture";
+    music.uid = "cache-fixture";
+    music.frame["mode"] = "archive";
+    music.hasMore.fill(false);
+    const auto track = [&](int id) {
+        auto item = song(id);
+        item["provider"] = music.provider;
+        item["cover"] = "file:///rhine-offline/archive-cover.png";
+        return item;
+    };
+    const auto playlist = [&](const QString &id) {
+        auto item = MusicData::item("playlist", id, id, {}, music.provider);
+        item["trackCount"] = 3;
+        return item;
+    };
+    const auto fresh = playlist("fresh");
+    const auto stale = playlist("stale");
+    const auto paging = playlist("paging");
+    const auto sameOrder = playlist("same-order");
+    const auto coldFirst = playlist("cold-first");
+    const auto coldSkipped = playlist("cold-skipped");
+    const auto coldLast = playlist("cold-last");
+    music.lists[1] = {track(1)};
+    music.lists[2] = {fresh, stale, paging, sameOrder, coldFirst, coldSkipped, coldLast};
+    auto session = music.sessionState();
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto yesterday = now - 24 * 60 * 60 * 1000LL;
+    session["archiveCollections"] = QJsonObject{
+        {fresh["key"].toString(), QJsonObject{{"fetchedMs", now}, {"trackCount", 3}, {"detail", fresh},
+                                              {"songs", QJsonArray{track(2)}}, {"ids", QJsonArray{"2"}}}},
+        {stale["key"].toString(), QJsonObject{{"fetchedMs", yesterday}, {"trackCount", 1}, {"detail", stale},
+                                              {"songs", QJsonArray{track(3)}}, {"ids", QJsonArray{"3"}}}},
+        {paging["key"].toString(), QJsonObject{{"fetchedMs", yesterday}, {"trackCount", 3}, {"detail", paging},
+                                               {"songs", QJsonArray{track(4), track(5)}},
+                                               {"ids", QJsonArray{"4", "5", "6"}}}},
+        {sameOrder["key"].toString(), QJsonObject{{"fetchedMs", yesterday}, {"trackCount", 3},
+                                                  {"detail", sameOrder}, {"songs", QJsonArray{track(9)}},
+                                                  {"ids", QJsonArray{"9", "10", "11"}}}}};
+    if (!music.restoreSessionState(session)) {
+        return false;
+    }
+
+    QStringList detailsRequested;
+    QList<QJsonArray> pagesRequested;
+    int staleStatus = 503;
+    host.fixture = [&](const QString &route, const QJsonObject &params) {
+        const auto args = params["args"].toArray();
+        QJsonArray result;
+        if (route.endsWith("/detail")) {
+            auto item = args.at(0).toObject();
+            const auto id = item["id"].toString();
+            detailsRequested.append(id);
+            if (id == "stale") {
+                return QJsonObject{{"body", QJsonObject{{"code", staleStatus}, {"message", "夹具读取失败"}}}};
+            }
+            if (id == "paging") {
+                // 校验在途时允许按旧快照补页。新顺序生效后，旧页响应不得覆盖它。
+                music.loadDirectoryPage();
+                result = {item, QJsonArray{track(5)}, QJsonArray{"5", "7"}};
+            } else if (id == "same-order") {
+                music.loadDirectoryPage();
+                result = {item, QJsonArray{track(9), track(10)}, QJsonArray{"9", "10", "11"}};
+            } else {
+                result = {item, QJsonArray{track(8)}, QJsonArray{"8"}};
+            }
+        } else if (route.endsWith("/songs")) {
+            const auto ids = args.at(0).toArray();
+            pagesRequested.append(ids);
+            if (ids == QJsonArray{"6"}) {
+                result = {track(6)};
+            } else if (ids == QJsonArray{"7"}) {
+                result = {track(7)};
+            } else if (ids == QJsonArray{"10", "11"}) {
+                result = {track(10), track(11)};
+            }
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", result}}}};
+    };
+    const auto waitFor = [](const auto &predicate) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!predicate() && timer.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        return predicate();
+    };
+    music.setDesktopArchiveEnabled(true);
+    if (!music.sessionState()["archiveCollections"].toObject().contains(stale["key"].toString()) ||
+        !music.openArchiveCollection(stale, true) || music.directoryLoading || music.current["id"] != "3" ||
+        music.player.current["id"] != "3" ||
+        !music.openArchiveCollection(fresh, false) || music.directoryLoading || music.current["id"] != "2" ||
+        !music.openArchiveCollection(paging, false) || music.current["id"] != "4" ||
+        music.directoryLoading || !detailsRequested.isEmpty() || !music.archiveSelectTrack(1, false)) {
+        qCritical() << "Archive snapshots did not restore or play immediately" << detailsRequested;
+        return false;
+    }
+    if (!waitFor([&] { return !pagesRequested.isEmpty(); }) ||
+        detailsRequested != QStringList{"paging"} || pagesRequested != QList<QJsonArray>{QJsonArray{"6"}} ||
+        music.directoryLoading || music.current["id"] != "5" || music.player.current["id"] != "3" ||
+        music.libraryItems() != QJsonArray{track(5)} || music.directory->ids != QJsonArray{"5", "7"} ||
+        !music.archiveSelectTrack(1, false) || !waitFor([&] { return music.current["id"] == "7"; })) {
+        qCritical() << "Archive playlist refresh did not isolate the old page" << detailsRequested
+                    << pagesRequested << music.directoryLoading << music.current["id"];
+        return false;
+    }
+
+    if (!music.openArchiveCollection(sameOrder, false) ||
+        !waitFor([&] { return music.libraryItems().size() == 3; }) ||
+        music.directoryLoading || music.directory->cursor != 3) {
+        qCritical() << "Archive refresh advanced the pagination cursor twice" << pagesRequested;
+        return false;
+    }
+    if (!music.openArchiveCollection(stale, false) || music.current["id"] != "3" ||
+        !waitFor([&] { return music.status.startsWith("读取失败"); }) ||
+        music.current["id"] != "3" || music.directoryLoading ||
+        detailsRequested != QStringList{"paging", "same-order", "stale"}) {
+        qCritical() << "A temporary refresh failure discarded the archive snapshot" << detailsRequested;
+        return false;
+    }
+    staleStatus = 403;
+    if (!music.openArchiveCollection(fresh, false) || !music.openArchiveCollection(stale, false) ||
+        !waitFor([&] { return music.libraryItems().isEmpty(); }) ||
+        music.sessionState()["archiveCollections"].toObject().contains(stale["key"].toString())) {
+        qCritical() << "A denied playlist retained its archive snapshot" << detailsRequested;
+        return false;
+    }
+    const bool loadedLatest = music.openArchiveCollection(coldFirst, false) && music.directoryLoading &&
+        music.openArchiveCollection(coldSkipped, false) && music.directoryLoading &&
+        music.openArchiveCollection(coldLast, false) && music.directoryLoading &&
+        waitFor([&] { return music.current["id"] == "8" && !music.directoryLoading; });
+    const QStringList expected{"paging", "same-order", "stale", "stale", "cold-first", "cold-last"};
+    if (!loadedLatest || detailsRequested != expected) {
+        qCritical() << "Archive loaded a superseded selection or missed the final selection"
+                    << detailsRequested;
+        return false;
+    }
+    return true;
 }
 
 bool checkDesktopArchiveColumns(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
@@ -5926,6 +6062,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));
     ok &= record("search status and immediate submit", checkSearchStatusIsolation(root, glyphs, content));
     ok &= record("archive details and descending pagination", checkArchiveDetailsAndSortedPagination(root, content));
+    ok &= record("archive playlist cache and refresh", checkArchivePlaylistCache(root, content));
     ok &= record("desktop archive columns", checkDesktopArchiveColumns(root, glyphs, content));
     ok &= record("album track selection", checkAlbumTrackSelection(root, glyphs, content));
     ok &= record("desktop archive startup and empty wave", checkDesktopArchiveStartup(root, host, glyphs, content));

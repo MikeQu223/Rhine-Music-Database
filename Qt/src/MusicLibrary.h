@@ -175,7 +175,7 @@ class MusicLibrary : public QObject {
     }
     void switchProvider(QString provider, QString edition = {}, Completion done = {});
     void reloadPluginState();
-    void restoreAccount(Completion done = {});
+    void restoreAccount(Completion done = {}, bool bypassCache = false);
     void restoreIdentityName();
     void startLogin();
     void cancelLogin(Completion done = {});
@@ -311,7 +311,8 @@ class MusicLibrary : public QObject {
     static constexpr int ArchiveCollectionCacheLimit = 16;
     static constexpr int ArchiveCollectionCachedSongs = 600;
     static constexpr int ArchiveCollectionCachedIds = 20000;
-    static constexpr qint64 ArchiveCollectionCacheLifetimeMs = 15 * 60 * 1000;
+    static constexpr qint64 ArchiveCollectionFreshnessMs = 15 * 60 * 1000;
+    static constexpr qint64 ArchiveCollectionUnknownFetchMs = -1;
     struct ArchiveEntry {
         QJsonObject item;
         std::shared_ptr<MusicDirectory> folder;
@@ -323,11 +324,13 @@ class MusicLibrary : public QObject {
         quint64 cacheGeneration = 0;
         bool needsDetails = false;
         int sourceLane = 0;
+        bool needsRevalidation = false;
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;
     quint64 m_archiveAccountGeneration = 0;
     quint64 m_archiveRequest = 0;
+    quint64 m_archiveDetailRequest = 0;
     quint64 m_archiveCacheGeneration = 0;
     QString m_archiveAccount;
     QStringList m_archiveOrder;
@@ -338,6 +341,7 @@ class MusicLibrary : public QObject {
     QHash<int, int> m_archiveRequestedCursors;
     QString m_archiveKey;
     QString m_archiveOverviewKey;
+    QString m_archiveRevalidationKey;
     QTimer *m_archiveOverviewTimer = nullptr;
     QString m_archiveReturnKey;
     QString m_archiveReturnDestination;
@@ -362,7 +366,12 @@ class MusicLibrary : public QObject {
     void playDirectoryTrack(const QJsonObject &song, const QueueSource &source, bool restart = false);
     QString archiveKeyAtPosition(int position) const;
     QStringList archiveColumnOrder() const;
-    void loadArchiveOverview();
+    bool isOnlineArchivePlaylist(const QJsonObject &item) const;
+    bool archivePlaylistNeedsRevalidation(const ArchiveEntry &entry) const;
+    void startArchiveDwell();
+    void scheduleArchiveRevalidation();
+    void advanceArchiveLoads();
+    void archivePlaylistEdited(const QString &id, bool tracksChanged);
     void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
     bool openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey);
     bool selectArchiveSongForDetail(const QJsonObject &song);

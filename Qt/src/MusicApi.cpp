@@ -104,6 +104,7 @@ void MusicApi::send(QString route, QJsonObject parameters, bool adapted, Reply c
                 QString::fromUtf8(
                     QJsonDocument(response["cookies"].toArray()).toJson(QJsonDocument::Compact)),
                 response["_epoch"].toInt(), response["_credentialKey"].toString(), source);
-            callback({adapted ? body["value"] : QJsonValue(body), {}, {}});
+            callback({adapted ? body["value"] : QJsonValue(body), {}, {},
+                      response["_metadataCacheHit"].toBool()});
         });
 }

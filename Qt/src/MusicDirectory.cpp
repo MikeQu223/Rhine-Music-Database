@@ -517,11 +517,12 @@ void MusicLibrary::loadDirectoryPage(std::optional<int> selectAfter) {
         return;
     }
     directoryLoading = true;
-    const auto ids = MusicData::slice(folder->ids, folder->cursor, 100);
+    const int start = folder->cursor;
+    const auto ids = MusicData::slice(folder->ids, start, 100);
     changed();
     api.call(
         "songs", {QJsonValue(ids)},
-        [this, folder, ids, selectAfter](MusicReply result) {
+        [this, folder, ids, start, selectAfter](MusicReply result) {
             directoryLoading = false;
             if (!result.ok()) {
                 status = result.error;
@@ -531,7 +532,8 @@ void MusicLibrary::loadDirectoryPage(std::optional<int> selectAfter) {
             folder->updateSongs(
                 MusicData::unique(folder->songs, MusicData::ordered(ids, result.value.toArray())),
                 folder->sortField);
-            folder->cursor += ids.size();
+            // 校验可能在补页期间载入了更多曲目，按请求覆盖的区间推进。
+            folder->cursor = std::max(folder->cursor, start + int(ids.size()));
             if (selectAfter && *selectAfter >= 0 && *selectAfter < folder->songs.size()) {
                 selectDirectory(*selectAfter);
             } else if (selectAfter && *selectAfter >= folder->songs.size() &&

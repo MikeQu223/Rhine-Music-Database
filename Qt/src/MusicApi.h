@@ -8,6 +8,7 @@ struct MusicReply {
     QJsonValue value;
     QString error;
     QJsonObject failure;
+    bool fromCache = false;
     bool ok() const {
         return error.isEmpty();
     }
