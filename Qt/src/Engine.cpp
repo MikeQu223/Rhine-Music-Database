@@ -1945,7 +1945,14 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
                     scene.setArchiveCommitOffset(0, done.target - done.track);
                     m_archiveDirty = true;
                 }
-                queueArchiveSwipePlayback(done.track, done.target);
+                const auto dragAction = compactLayout() ? MusicLibrary::TrackAction::Play
+                                                        : app->hud.archiveDragAction();
+                if (dragAction == MusicLibrary::TrackAction::Play) {
+                    queueArchiveSwipePlayback(done.track, done.target);
+                } else {
+                    cancelArchiveSwipePlayback();
+                    music.selectArchiveTrack(done.target, dragAction, true);
+                }
             }
         } else if (!archiveInputHit(point)) {
             if (const auto picked = scene.archivePick(point.x(), point.y());
@@ -2966,6 +2973,21 @@ int Engine::selfTest() {
         queueArchiveSwipePlayback(track, track + 1);
         submitArchiveSwipePlayback();
         held = held && !m_archiveSwipePlayback && app->music.player.current["id"] == nextSong["id"];
+
+        const auto drag = [&](int from, int step) {
+            m_archivePress = ArchivePress{{}, clock.elapsed(), keySelection, from, from};
+            routeArchivePointer("pointerup", {-ArchiveTrackDragPitch * step, 0});
+        };
+        host.preferenceChanged("archive-drag-action", "preview");
+        drag(track + 1, -1);
+        held = held && music.archiveTrackIndex() == track && music.current["id"] == song["id"] &&
+               music.player.current["id"] == nextSong["id"] && !m_archiveSwipePlayback &&
+               !m_archiveSwipeTimer.isActive() && scene.mode() == "archive";
+        host.preferenceChanged("archive-drag-action", "details");
+        drag(track, 1);
+        held = held && music.archiveTrackIndex() == track + 1 && music.frame["mode"] == "detail" &&
+               !m_archiveSwipePlayback;
+        host.preferenceChanged("archive-drag-action", "play");
         cancelArchiveInput();
     }
     if (!held) {

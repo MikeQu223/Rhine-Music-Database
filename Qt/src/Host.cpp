@@ -2207,6 +2207,7 @@ const QStringList &preferenceKeys() {
         "archive-disc-action",
         "archive-track-key-action",
         "archive-wheel-action",
+        "archive-drag-action",
         "archive-column-key-action",
         "single-play-mode",
         "disc-rotation",

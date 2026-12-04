@@ -783,6 +783,18 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "鼠标滚轮操作",
              .defaultValue = "play",
              .choices = archiveTrackChoices()});
+        add({.id = "archive-drag-action",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-drag-action",
+                         .actionPrefix = "setting:archive-drag-action:"},
+             .storage = StorageType::Enum,
+             .order = 125,
+             .titleEn = "DISC DRAG",
+             .titleZh = "拖动唱片的操作",
+             .defaultValue = "play",
+             .choices = archiveTrackChoices()});
         add({.id = "lyrics-font-scale",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,

@@ -158,7 +158,7 @@ bool checkSettingsSchema() {
              "global-shortcuts-settings", "archive-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
              "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
-             "archive-wheel-action",
+             "archive-wheel-action", "archive-drag-action",
 #endif
              "detail-autoplay", "skip-detail-on-switch"}},
         {SettingsSchema::SectionId::Preferences, preferences},
