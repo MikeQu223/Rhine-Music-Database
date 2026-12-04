@@ -4,14 +4,14 @@
     "frozenAt": "2026-11-20",
     "note": "Any contract change must update this file and follow the version policy in docs/插件系统.md.",
     "files": {
-        "MusicBridge/plugins/sdk/port.d.ts": "e56a1f77f636f2eea3e4fe5eb733e55e9d3836b0750ba57199514093159ab188",
+        "MusicBridge/plugins/sdk/port.d.ts": "3f45000a6d887361b3410c4d4e8f0b3a2acae40ee3ef9f77d820708929197960",
         "MusicBridge/plugins/sdk/registry.d.ts": "831ae08a56631a0279c0479f2163668fe33d80a494d8587cceee69edcb398f71",
         "MusicBridge/plugins/sdk/manifest.schema.json": "69593ae723512b56ea05a811aa6d6fa6501befbcc59b46484a89f49fc4695694",
-        "MusicBridge/plugins/sdk/compatibility.cjs": "8709b5b52a9c42057e233ba0032181a59059e1574bfbd7c03ec83c841f0d9fae",
+        "MusicBridge/plugins/sdk/compatibility.cjs": "ff36063addd9ea3f68f92f369a26716346839f15808472ef392ff3efec1f4640",
         "MusicBridge/plugins/sdk/manifest-validation.cjs": "2970fd81b119328fbf8c1f1b78df985693b5b1d5e62de3f8f5c24087a1e81b13",
         "MusicBridge/plugins/sdk/descriptor.schema.json": "e17eca76c9b62c1a0df6672c981437e17280d227e79a7e8c125520322f3f01d9",
         "MusicBridge/plugins/sdk/models.schema.json": "34399b95c63c85d17dc2355b3318d334346f279653743e2f9adef624491b0e16",
-        "MusicBridge/plugins/sdk/models.cjs": "dd2309a22ced27b809758d47dc1acccc62bd86db04bd1304d4d996cb4ac284ef",
+        "MusicBridge/plugins/sdk/models.cjs": "452510f9e8a605f3261a8e468cbb73e65c235e63a1fbcd17c25489e15e3043a9",
         "MusicBridge/plugins/sdk/base-api.mjs": "a88d0663c2656467f44c10b84ebe4de4cbc38812c42d8590ad03f855be340d84",
         "MusicBridge/plugins/sdk/failure.mjs": "06c64e2da672b7a193aad24dc557cc0b16e9ef61e7f65b75e0ac70a018880ef6",
         "MusicBridge/plugins/sdk/fixtures/fixture.schema.json": "7d608b4805f8bc1f9d91b31cd15b5b49403d39b7412acc8598d817b33faa57f0"

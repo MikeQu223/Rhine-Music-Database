@@ -13,13 +13,16 @@
 #include "ProviderRegistry.h"
 #include "render/RenderModePolicy.h"
 #include <QGuiApplication>
+#include <QDir>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QUrl>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 int wrap(int value, int count) {
@@ -33,6 +36,76 @@ QString cycle(const QStringList &values, const QString &value) {
 QString decode(const QString &value) {
     return QUrl::fromPercentEncoding(value.toUtf8());
 }
+}
+
+QStringList NativeHud::downloadQualityChoices() const {
+    if (m_downloadTracks.isEmpty()) return {QStringLiteral("auto")};
+    QString provider;
+    for (const auto &value : m_downloadTracks) {
+        const auto id = value.toObject()["provider"].toString();
+        if (provider.isEmpty()) provider = id;
+        if (provider != id) return {QStringLiteral("auto")};
+    }
+    QStringList values{QStringLiteral("auto")};
+    for (const auto &entry : ProviderRegistry::instance().qualityOptions(provider)) {
+        values.append(entry.first);
+    }
+    return values;
+}
+
+QStringList NativeHud::downloadFormatChoices() const {
+    QStringList values{QStringLiteral("source")};
+    if (!QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()) {
+        values << QStringLiteral("mp3") << QStringLiteral("flac") << QStringLiteral("m4a");
+    }
+    return values;
+}
+
+void NativeHud::downloadPanel(double x, double y, double width) {
+    const auto left = x + 53;
+    const auto usable = width - 106;
+    const auto qualities = downloadQualityChoices();
+    const auto formats = downloadFormatChoices();
+    if (!formats.contains(m_downloadFormat)) m_downloadFormat = QStringLiteral("source");
+    if (m_downloadDirectory.isEmpty()) {
+        auto downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (downloads.isEmpty()) downloads = QDir::homePath() + QStringLiteral("/Downloads");
+        m_downloadDirectory = downloads + QStringLiteral("/Rhine Music");
+    }
+    auto qualityLabel = m_downloadQuality;
+    if (qualities.size() > 1) {
+        const auto provider = m_downloadTracks.first().toObject()["provider"].toString();
+        qualityLabel = m_downloadQuality == "auto" ? QStringLiteral("自动音质")
+                                                     : ProviderRegistry::instance().qualityLabel(provider, m_downloadQuality,
+                                                                                                 m_downloadQuality);
+    } else {
+        qualityLabel = QStringLiteral("自动音质（混合音源）");
+    }
+    const auto formatLabel = m_downloadFormat == "source" ? QStringLiteral("原格式") : m_downloadFormat.toUpper();
+    text(QStringLiteral("待处理歌曲：%1 首").arg(m_downloadTracks.size()), left, y + 230, 18, "demibold");
+    text(QStringLiteral("输出目录"), left, y + 292, 14, "regular");
+    button(fit(m_downloadDirectory, 14, usable - 190), left, y + 310, usable - 190, 48,
+           "download:directory", 14);
+    button(QStringLiteral("选择"), left + usable - 170, y + 310, 170, 48, "download:directory", 14);
+    text(QStringLiteral("音质"), left, y + 392, 14, "regular");
+    button(qualityLabel + QStringLiteral("  ↻"), left, y + 410, usable, 48, "download:quality", 14);
+    text(QStringLiteral("输出格式"), left, y + 492, 14, "regular");
+    button(formatLabel + QStringLiteral("  ↻"), left, y + 510, usable, 48, "download:format", 14);
+    text(QStringLiteral("歌词会优先写入标签；格式不支持时生成同名 .lrc。封面只尝试内嵌。"), left,
+         y + 594, 13, "regular", 0, ink());
+    if (!m_downloadNotice.isEmpty()) text(m_downloadNotice, left, y + 640, 13, "regular", 0, ink());
+    button(QStringLiteral("开始下载"), left, y + 700, 180, 48, "download:start", 16, "demibold");
+    button(QStringLiteral("取消"), left + 200, y + 700, 140, 48, "download:cancel", 16);
+    const auto jobs = m_host->downloadJobs();
+    for (int index = std::max(0, int(jobs.size()) - 2); index < jobs.size(); ++index) {
+        const auto job = jobs.at(index).toObject();
+        const auto progress = std::clamp(job["progress"].toDouble() * 100., 0., 100.);
+        text(QStringLiteral("%1  %2  %3%%")
+                 .arg(fit(job["title"].toString(), 12, usable - 260))
+                 .arg(job["status"].toString())
+                 .arg(progress, 0, 'f', 0),
+             left, y + 778 + (index - std::max(0, int(jobs.size()) - 2)) * 24, 12);
+    }
 }
 
 /** 建立原生界面状态与音乐通知；所有延迟动作都绑定控制器生命周期和查询代数。 */
@@ -66,6 +139,9 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         if (modal == "plugin-install" || !error.isEmpty()) {
             openModal("plugins", modal == "plugin-install");
         }
+    });
+    connect(host, &Host::downloadsChanged, this, [this] {
+        if (modal == "download") m_host->invalidate();
     });
     themeMode = host->preference("theme");
     if (themeMode.isEmpty()) {
@@ -424,6 +500,14 @@ void NativeHud::setQuery(QString value, bool submit) {
         } else {
             m_host->schedule(700, search);
         }
+    }
+}
+
+void NativeHud::setDownloadDirectory(QString path) {
+    if (!path.isEmpty()) {
+        m_downloadDirectory = QDir::cleanPath(std::move(path));
+        m_downloadNotice.clear();
+        m_host->invalidate();
     }
 }
 
@@ -914,6 +998,25 @@ void NativeHud::playerAction(const QStringList &parts) {
         player.clearUpcoming();
     } else if (name == "official") {
         music.playOfficial(player.current);
+    } else if (name == "download") {
+        if (PlatformFeatures::DesktopWindowControls && !player.current.isEmpty()) {
+            m_downloadTracks = QJsonArray{player.current};
+            m_downloadDirectory.clear();
+            m_downloadQuality = QStringLiteral("auto");
+            m_downloadFormat = QStringLiteral("source");
+            m_downloadNotice.clear();
+            openModal("download");
+        }
+    } else if (name == "download-queue") {
+        const auto tracks = player.queue.items();
+        if (PlatformFeatures::DesktopWindowControls && !tracks.isEmpty()) {
+            m_downloadTracks = tracks;
+            m_downloadDirectory.clear();
+            m_downloadQuality = QStringLiteral("auto");
+            m_downloadFormat = QStringLiteral("source");
+            m_downloadNotice.clear();
+            openModal("download");
+        }
     }
 }
 
@@ -1201,6 +1304,31 @@ void NativeHud::action(QString value) {
     }
     if (value.startsWith("audio-cache:")) {
         applyAudioCacheAction(value);
+        return;
+    }
+    if (value.startsWith("download:")) {
+        const auto name = value.mid(QStringLiteral("download:").size());
+        if (name == "directory") {
+            emit downloadDirectoryRequested();
+        } else if (name == "quality") {
+            const auto choices = downloadQualityChoices();
+            if (!choices.isEmpty()) m_downloadQuality = cycle(choices, m_downloadQuality);
+            m_host->invalidate();
+        } else if (name == "format") {
+            const auto choices = downloadFormatChoices();
+            if (!choices.isEmpty()) m_downloadFormat = cycle(choices, m_downloadFormat);
+            m_host->invalidate();
+        } else if (name == "start") {
+            if (!m_downloadTracks.isEmpty()) {
+                m_host->startDownloads(m_downloadTracks, m_downloadDirectory, m_downloadQuality, m_downloadFormat);
+                m_downloadNotice = QStringLiteral("已加入下载队列，可在此查看进度。");
+                m_host->invalidate();
+            }
+        } else if (name == "cancel") {
+            m_host->cancelDownloads();
+            m_downloadNotice = QStringLiteral("已请求取消当前下载。");
+            m_host->invalidate();
+        }
         return;
     }
     if (value.startsWith("setting:")) {

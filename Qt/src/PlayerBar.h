@@ -30,6 +30,7 @@ struct State {
     bool liked = false;
     bool likeKnown = false;
     bool canLike = false;
+    bool downloadAvailable = true;
     bool musicVideo = false;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <QtGlobal>
 #include "MusicPlayer.h"
+#include "DownloadManager.h"
 #include "InterfaceSession.h"
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -31,6 +32,7 @@ class PlaybackService : public QObject {
     Host m_host;
     MusicApi m_api;
     MusicPlayer m_player;
+    DownloadManager m_downloads;
     StorageCoordinator m_storage;
     QLocalServer m_server;
     QHash<QLocalSocket *, Client> m_clients;

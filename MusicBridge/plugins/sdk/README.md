@@ -241,6 +241,7 @@ export interface PluginRuntime {
 | `trackPage`     | `(ref, offset)`，歌手页使用 `kind=artist`                  | `Page<Track>`                                   |
 | `catalog`       | `()`                                                      | `Page<MusicEntity>`                             |
 | `playback`      | `(track, qualityId, alternative)`                         | `PlaybackSource`                                |
+| `downloadSource`| `(track, qualityId)`                                      | `PlaybackSource`                                |
 | `preview`       | `(track, qualityId, alternative)`                         | `PlaybackSource`                                |
 | `lyrics`        | `(track)`                                                 | `LyricsDocument \| null`                        |
 | `account`       | `()`                                                      | `Account \| null`                               |

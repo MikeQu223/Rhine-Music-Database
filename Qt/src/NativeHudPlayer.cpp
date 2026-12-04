@@ -42,6 +42,7 @@ void NativeHud::playerBar(double x, double y, double width) {
     state.canLike = state.hasTrack && (m_music->isSiren() || !m_music->uid.isEmpty()) &&
                     !m_music->writeLoading && m_music->canMutate("/like") &&
                     player.current.value("provider").toString(m_music->provider) == m_music->provider;
+    state.downloadAvailable = PlatformFeatures::DesktopWindowControls;
     state.seekable = player.state["seekable"].toBool();
     state.applicationVolume = PlatformFeatures::ApplicationVolume;
     state.musicVideo = PlatformFeatures::MusicVideo;

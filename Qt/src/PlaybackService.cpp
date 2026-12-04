@@ -125,6 +125,7 @@ class PlaybackService::SessionWriter {
  */
 PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offline, QObject *parent)
     : QObject(parent), m_host(root, offline, nullptr, true), m_api(&m_host), m_player(&m_host, &m_api),
+      m_downloads(&m_host),
       m_interfaceSession(interfaceLaunch(root, guiExecutable, offline)) {
 #if RHINE_SENTRY
     connect(&m_host, &Host::preferenceChanged, this, [](const QString &key, const QString &value) {
@@ -138,6 +139,7 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
     connect(&m_interfaceSession, &InterfaceSession::activationRequested, this,
             [this] { send(m_gui, {{"event", "activate"}}); });
     connect(&m_interfaceSession, &InterfaceSession::stateChanged, this, &PlaybackService::publish);
+    connect(&m_downloads, &DownloadManager::changed, this, &PlaybackService::publish);
     auto provider = m_host.preference("provider");
     if (!ProviderRegistry::instance().contains(provider)) {
         provider = ProviderRegistry::instance().defaultId();
@@ -362,6 +364,7 @@ void PlaybackService::publish() {
     snapshot["accountEpoch"] = m_host.epoch;
     snapshot["selectionSerial"] = m_selectionSerial;
     snapshot["selectedTrack"] = m_selectedTrack;
+    snapshot["downloads"] = m_downloads.snapshot();
     snapshot["servicePid"] = double(QCoreApplication::applicationPid());
     const auto &interface = m_interfaceSession.state();
     snapshot["interfaceConnected"] = interface.connected;
@@ -500,6 +503,14 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         result = m_host.audioCacheClear();
     } else if (method == "audioCache.setLimit") {
         result = m_host.audioCacheSetLimit(arguments["limitMiB"].toInteger(AudioCacheStore::DefaultLimitMiB));
+    } else if (method == "download.start") {
+        const auto batch = m_downloads.start(arguments["tracks"].toArray(),
+                                             arguments["outputDirectory"].toString(),
+                                             arguments["quality"].toString("auto"),
+                                             arguments["format"].toString("source"));
+        result["batch"] = batch;
+    } else if (method == "download.cancel") {
+        m_downloads.cancel(arguments["id"].toString());
     } else if (method == "host.request") {
         QPointer<QLocalSocket> target(socket);
         m_host.requestJson(arguments["route"].toString(), arguments["values"].toObject(),

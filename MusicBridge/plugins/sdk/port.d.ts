@@ -651,6 +651,8 @@ export interface ProviderAdapter {
     catalog?(): Promise<Page<MusicEntity>>;
 
     playback?(ref: Track, qualityId: string, alternative: boolean): Promise<PlaybackSource>;
+    /** 用于文件导出的完整音频地址；未提供时宿主回退到 playback。 */
+    downloadSource?(ref: Track, qualityId: string): Promise<PlaybackSource>;
     preview?(ref: Track, qualityId: string, alternative: boolean): Promise<PlaybackSource>;
     lyrics?(ref: Track): Promise<LyricsDocument | null>;
 

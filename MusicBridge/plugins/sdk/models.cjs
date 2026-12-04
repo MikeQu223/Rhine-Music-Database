@@ -489,6 +489,7 @@ function validate(operation, value) {
             break;
         case 'playback':
         case 'preview':
+        case 'downloadSource':
             checkPlayback(value, path);
             break;
         case 'lyrics':

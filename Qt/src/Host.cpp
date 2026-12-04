@@ -637,6 +637,12 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
         provider = "siren";
     }
     connect(&updater, &AppUpdater::changed, this, &Host::invalidate);
+    if (!remote && !playbackOnly) {
+        m_downloads = std::make_unique<DownloadManager>(this, this);
+        connect(m_downloads.get(), &DownloadManager::changed, this, &Host::downloadsChanged);
+    } else if (remote) {
+        connect(remote, &PlaybackConnection::snapshotChanged, this, &Host::downloadsChanged);
+    }
     if (remote) {
         connect(remote, &PlaybackConnection::pluginRuntimeFailed, this, &Host::markPluginRuntimeFailure);
         connect(remote, &PlaybackConnection::storageInvalidated, this, [this] { clearNetworkImages(); });
@@ -804,6 +810,29 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
             finish(key, {}, QStringLiteral("音乐服务已退出，请重试"));
         }
     });
+}
+
+void Host::startDownloads(QJsonArray tracks, QString outputDirectory, QString quality, QString format) {
+    if (remote) {
+        remote->request("download.start",
+                        {{"tracks", tracks}, {"outputDirectory", outputDirectory},
+                         {"quality", quality}, {"format", format}},
+                        [this](QJsonObject, QString) { emit downloadsChanged(); });
+        return;
+    }
+    if (m_downloads) m_downloads->start(tracks, std::move(outputDirectory), std::move(quality), std::move(format));
+}
+
+void Host::cancelDownloads(QString id) {
+    if (remote) {
+        remote->request("download.cancel", {{"id", id}}, [this](QJsonObject, QString) { emit downloadsChanged(); });
+        return;
+    }
+    if (m_downloads) m_downloads->cancel(id);
+}
+
+QJsonArray Host::downloadJobs() const {
+    return remote ? remote->snapshot()["downloads"].toArray() : (m_downloads ? m_downloads->snapshot() : QJsonArray{});
 }
 Host::~Host() {
     shutdown();
