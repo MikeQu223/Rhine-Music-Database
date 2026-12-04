@@ -205,7 +205,7 @@ struct CoverMailbox {
     QMutex mutex;
     QQueue<CoverPrepareResult> queue;
     // Engine 晚于场景销毁；渲染器解绑与工作线程通知共用此锁。
-    Engine *frozenScene = nullptr;
+    Engine *completionReceiver = nullptr;
 };
 /**
  * 单个封面的合成 + mip 链生成。
@@ -223,8 +223,8 @@ class CoverPrepareTask : public QRunnable {
         // 无论成败都入队一条：失败也要让渲染线程知道该改走同步路径，不能静默丢封面。
         QMutexLocker lock(&m_box->mutex);
         m_box->queue.enqueue(std::move(result));
-        if (m_box->frozenScene) {
-            QMetaObject::invokeMethod(m_box->frozenScene, "requestSceneContent", Qt::QueuedConnection);
+        if (m_box->completionReceiver) {
+            QMetaObject::invokeMethod(m_box->completionReceiver, "requestSceneContent", Qt::QueuedConnection);
         }
     }
 
@@ -364,6 +364,9 @@ class Renderer {
     static constexpr qint64 SpineUploadLimit = 96 * 1024;
     static constexpr qint64 SpinePaintTimeLimitNs = 1'000'000;
     static constexpr qint64 SpineFadeDurationMs = 240;
+    static int packSealRgb(const QColor &color) {
+        return ((color.red() >> 3) << 11) | ((color.green() >> 2) << 5) | (color.blue() >> 3);
+    }
     struct SpineTile {
         QString key;
         QColor paperColor;
@@ -371,6 +374,13 @@ class Renderer {
         qint64 fadeStart = 0;
         int fadeFrom = 0;
         qint64 holdUntil = 0;
+        int sealRgb = 0;
+    };
+    struct ArchiveSpineEntry {
+        QString key;
+        QString title;
+        QString cover;
+        QColor palette;
     };
     QRhiBuffer *archiveHudPlane = nullptr;
     QRhiTexture *archiveHudAtlas = nullptr;
@@ -385,6 +395,7 @@ class Renderer {
     QRhiTexture *archiveSpineAtlas = nullptr;
     QHash<QString, int> archiveSpineIndices;
     QColor defaultSpineColor{0x71, 0x60, 0x4f};
+    int defaultSpineRgb = packSealRgb(defaultSpineColor);
     QHash<QString, QColor> archiveSpineColors;
     QHash<QString, QColor> archiveSpinePaletteContents;
     QList<SpineTile> archiveSpineTiles;
@@ -392,10 +403,14 @@ class Renderer {
     // 与架上实例同序：迎光侧相邻封条的 RGB565 辐射色，以及投影盒沿的世界高度。
     QVector<QVector2D> glassNeighbors;
     QVector<quint32> glassSpineIds;
+    QVector<quint32> glassRackIds;
+    QVector<int> glassNeighborSpines;
     QHash<quint32, int> glassSpinePositions;
     QVector<quint32> archiveSpineInstanceIds;
     QSet<quint32> archiveSpineDefaultIds;
     QJsonArray archiveSpineContents;
+    QList<ArchiveSpineEntry> archiveSpineEntries;
+    QList<qsizetype> archiveSpinePaintOrder;
     QElapsedTimer archiveSpineClock;
     qint64 archiveSpineTime = 0;
     qint64 archiveSpineFadeUntil = 0;
@@ -788,6 +803,7 @@ class Renderer {
             if (part["name"] == "Glass_Spine") {
                 glassSpineMesh = i;
                 defaultSpineColor = QColor(239, 236, 231);
+                defaultSpineRgb = packSealRgb(defaultSpineColor);
             } else if (part["name"] == "Glass_Disc") {
                 const auto low = vector(part["minimum"]);
                 const auto high = vector(part["maximum"]);
@@ -983,7 +999,8 @@ class Renderer {
         const auto &spines = nativeBuffers.value(ArchiveSpineDrawId);
         const auto &rack = nativeBuffers.value(10);
         // 呼吸只更新矩阵与盒沿高度，实例身份不变时直接复用邻接索引。
-        if (spines.ids != glassSpineIds) {
+        const bool spinesChanged = spines.ids != glassSpineIds;
+        if (spinesChanged) {
             glassSpineIds = spines.ids;
             if (glassSpinePositions.capacity() < spines.ids.size()) {
                 glassSpinePositions.reserve(spines.ids.size());
@@ -996,14 +1013,30 @@ class Renderer {
                 return index >= spines.ids.size() || spines.ids.at(index) != entry.key();
             });
         }
-        const auto paper = [&](int index) {
-            const int slot = archiveSpineSlots.value(index);
+        if (spinesChanged || rack.ids != glassRackIds) {
+            glassRackIds = rack.ids;
+            glassNeighborSpines.resize(rack.ids.size());
+            for (qsizetype i = 0; i < rack.ids.size(); ++i) {
+                const auto id = rack.ids.at(i);
+                const quint32 adjacent = (id & 0xffff0000u) | quint16(id + 1);
+                glassNeighborSpines[i] = glassSpinePositions.value(adjacent, -1);
+            }
+        }
+        const auto settled = [&](int slot) {
+            return archiveSpineImmediate ||
+                   archiveSpineTime >= archiveSpineTiles.at(slot).fadeStart + SpineFadeDurationMs;
+        };
+        const auto paper = [&](int slot) {
             if (!slot) {
                 return defaultSpineColor;
             }
-            const auto &tile = archiveSpineTiles[slot];
+            const auto &tile = archiveSpineTiles.at(slot);
+            if (settled(slot)) {
+                return tile.paperColor;
+            }
             const auto previous = tile.fadeFrom ? archiveSpineTiles[tile.fadeFrom].paperColor : defaultSpineColor;
-            float t = instanceClarity(ArchiveSpineDrawId, index, 1.f);
+            const auto elapsed = archiveSpineTime - tile.fadeStart;
+            float t = std::clamp(float(elapsed) / float(SpineFadeDurationMs), 0.f, 1.f);
             t = t * t * (3.f - 2.f * t);
             return QColor::fromRgbF(std::lerp(previous.redF(), tile.paperColor.redF(), t),
                                     std::lerp(previous.greenF(), tile.paperColor.greenF(), t),
@@ -1015,20 +1048,21 @@ class Renderer {
         QColor tint = archiveSpineColors.value(musicItem["cover"].toString(), defaultSpineColor);
         const int focusedSpine = frame.value("archiveSpineFocus").toInt(source);
         if (focusedSpine >= 0) {
-            tint = paper(focusedSpine);
+            tint = paper(archiveSpineSlots.value(focusedSpine));
         }
         g.emissionColor = {tint.redF(), tint.greenF(), tint.blueF(), 1.f};
         g.normalParams.setZ(1.f);
         glassNeighbors.resize(rack.ids.size());
         for (qsizetype i = 0; i < rack.ids.size(); ++i) {
-            const quint32 id = rack.ids[i];
-            const quint32 adjacent = (id & 0xffff0000u) | quint16(id + 1);
-            const int neighbor = glassSpinePositions.value(adjacent, -1);
+            const int neighbor = glassNeighborSpines.at(i);
             auto &sample = glassNeighbors[i];
             sample = {0.f, -10000.f};
             if (neighbor >= 0 && (neighbor + 1) * 64 <= spines.matrices.size()) {
-                const QColor color = paper(neighbor);
-                const int rgb = ((color.red() >> 3) << 11) | ((color.green() >> 2) << 5) | (color.blue() >> 3);
+                const int slot = archiveSpineSlots.value(neighbor);
+                // Static seal colors live on the tile. Blending remains per frame while a tile fades.
+                const int rgb = !slot ? defaultSpineRgb
+                                : settled(slot) ? archiveSpineTiles.at(slot).sealRgb
+                                                : packSealRgb(paper(slot));
                 float matrix[16];
                 memcpy(matrix, spines.matrices.constData() + neighbor * 64, sizeof(matrix));
                 sample = {float(rgb), matrix[13] + 3.69f * matrix[5]};
@@ -1293,6 +1327,34 @@ class Renderer {
         return image;
     }
 
+    void cacheArchiveSpineEntries(const QJsonArray &tracks) {
+        archiveSpineContents = tracks;
+        archiveSpineEntries.clear();
+        archiveSpineEntries.resize(tracks.size());
+        archiveSpinePaintOrder.clear();
+        archiveSpinePaintOrder.reserve(tracks.size());
+        QList<qsizetype> otherSpines;
+        for (qsizetype i = 0; i < tracks.size(); ++i) {
+            const auto entry = tracks.at(i);
+            if (entry.isNull()) {
+                continue;
+            }
+            const auto track = entry.toObject();
+            auto &cached = archiveSpineEntries[i];
+            cached.title = track["title"].toString();
+            cached.cover = track["cover"].toString();
+            cached.key = track["key"].toString() + QChar(0x1f) + cached.title + QChar(0x1f) + cached.cover;
+            // 先准备当前列和相邻列，图块仍按模型索引绑定。
+            if (track["focused"].toBool()) {
+                archiveSpinePaintOrder.prepend(i);
+            } else {
+                auto &queue = track["priority"].toBool() ? archiveSpinePaintOrder : otherSpines;
+                queue.append(i);
+            }
+        }
+        archiveSpinePaintOrder.append(otherSpines);
+    }
+
     void updateArchiveSpines(const QJsonArray &tracks, bool reducedMotion) {
         archiveSpineImmediate = referenceRender || reducedMotion;
         if (tracks.isEmpty()) {
@@ -1300,6 +1362,8 @@ class Renderer {
             archiveSpineInstanceIds.clear();
             archiveSpineDefaultIds.clear();
             archiveSpineContents = {};
+            archiveSpineEntries.clear();
+            archiveSpinePaintOrder.clear();
             archiveSpinePaletteContents.clear();
             archiveSpineFadeUntil = 0;
             archiveSpinePending = false;
@@ -1308,13 +1372,22 @@ class Renderer {
         initializeArchiveSpines();
         archiveSpineTime = archiveSpineClock.elapsed();
         const auto ids = nativeBuffers.value(ArchiveSpineDrawId).ids;
-        if (tracks == archiveSpineContents && ids == archiveSpineInstanceIds &&
-            archiveSpineColors == archiveSpinePaletteContents && !archiveSpinePending) {
+        const bool tracksChanged = tracks != archiveSpineContents;
+        const bool paletteChanged = tracksChanged || archiveSpineColors != archiveSpinePaletteContents;
+        if (!paletteChanged && ids == archiveSpineInstanceIds && !archiveSpinePending) {
             return;
         }
-        archiveSpineContents = tracks;
+        if (tracksChanged) {
+            cacheArchiveSpineEntries(tracks);
+        }
+        if (paletteChanged) {
+            archiveSpinePaletteContents = archiveSpineColors;
+            for (const auto index : std::as_const(archiveSpinePaintOrder)) {
+                auto &entry = archiveSpineEntries[index];
+                entry.palette = archiveSpineColors.value(entry.cover);
+            }
+        }
         archiveSpineInstanceIds = ids;
-        archiveSpinePaletteContents = archiveSpineColors;
         archiveSpinePending = false;
         archiveSpineFadeUntil = 0;
         // 相邻列离开视野时仍保留最近使用顺序，回切时可直接复用成品。
@@ -1330,62 +1403,38 @@ class Renderer {
                 hasHeldTiles = true;
             }
         }
-        struct VisibleSpine {
-            QString key;
-            QString title;
-            QColor color;
-        };
-        QList<VisibleSpine> visible;
-        visible.reserve(tracks.size());
         QSet<QString> fadingKeys;
-        QList<qsizetype> paintOrder;
-        QList<qsizetype> otherSpines;
-        // 先保护本帧会用到的图块，后面的上传才能回收其他图块。
-        for (const auto &entry : tracks) {
-            if (entry.isNull()) {
-                visible.append(VisibleSpine{});
-                continue;
+        QVector<QColor> colors(archiveSpineEntries.size());
+        // Keep tiles used by the current frame alive before choosing upload slots.
+        for (const auto i : std::as_const(archiveSpinePaintOrder)) {
+            const auto &entry = archiveSpineEntries.at(i);
+            if (i < ids.size() && archiveSpineDefaultIds.contains(ids.at(i))) {
+                fadingKeys.insert(entry.key);
             }
-            const auto track = entry.toObject();
-            // 先准备当前列和相邻列的成品，槽位仍按原模型顺序交付。
-            if (track["focused"].toBool()) {
-                paintOrder.prepend(visible.size());
-            } else {
-                auto &queue = track["priority"].toBool() ? paintOrder : otherSpines;
-                queue.append(visible.size());
-            }
-            const auto title = track["title"].toString();
-            const auto coverKey = track["cover"].toString();
-            const auto key = track["key"].toString() + QChar(0x1f) + title + QChar(0x1f) + coverKey;
-            if (visible.size() < ids.size() && archiveSpineDefaultIds.contains(ids.at(visible.size()))) {
-                fadingKeys.insert(key);
-            }
-            const auto palette = archiveSpineColors.constFind(coverKey);
-            const bool hasPalette = palette != archiveSpineColors.cend() && palette->isValid();
-            auto color = hasPalette ? palette.value() : defaultSpineColor;
-            const auto cached = archiveSpineIndices.constFind(key);
-            if (cached != archiveSpineIndices.cend()) {
+            const bool hasPalette = entry.palette.isValid();
+            auto color = hasPalette ? entry.palette : defaultSpineColor;
+            if (const auto cached = archiveSpineIndices.constFind(entry.key); cached != archiveSpineIndices.cend()) {
                 auto &tile = archiveSpineTiles[*cached];
                 tile.frame = generation;
                 if (!hasPalette) {
                     color = tile.paperColor;
                 }
             }
-            visible.append({key, title, color});
+            colors[i] = color;
         }
-        paintOrder.append(otherSpines);
         auto available = std::count_if(std::next(archiveSpineTiles.cbegin()), archiveSpineTiles.cend(),
                                        [this](const SpineTile &tile) { return tile.frame != generation; });
         const qint64 uploadBytes = uploadBudget > 0
                                        ? std::min(SpineUploadLimit, uploadBudget - uploadedThisFrame)
                                        : SpineUploadLimit;
-        archiveSpineSlots.fill(0, visible.size());
+        archiveSpineSlots.fill(0, archiveSpineEntries.size());
         QList<QRhiTextureUploadEntry> uploads;
         QElapsedTimer preparation;
-        for (const auto slot : paintOrder) {
-            const auto &entry = visible.at(slot);
+        for (const auto slot : std::as_const(archiveSpinePaintOrder)) {
+            const auto &entry = archiveSpineEntries.at(slot);
+            const auto color = colors.at(slot);
             auto index = archiveSpineIndices.value(entry.key, 0);
-            if (index > 0 && archiveSpineTiles.at(index).paperColor == entry.color) {
+            if (index > 0 && archiveSpineTiles.at(index).paperColor == color) {
                 archiveSpineSlots[slot] = index;
                 archiveSpineFadeUntil = std::max(archiveSpineFadeUntil,
                                                 archiveSpineTiles.at(index).fadeStart + SpineFadeDurationMs);
@@ -1414,7 +1463,7 @@ class Renderer {
             if (uploads.isEmpty()) {
                 preparation.start();
             }
-            auto pixels = paintArchiveSpine(entry.title, entry.color);
+            auto pixels = paintArchiveSpine(entry.title, color);
             if (pixels.isNull()) {
                 archiveSpineSlots[slot] = index;
                 continue;
@@ -1442,7 +1491,7 @@ class Renderer {
                 previousTile.key.clear();
                 previousTile.holdUntil = fadeStart + SpineFadeDurationMs;
             }
-            archiveSpineTiles[index] = {entry.key, entry.color, generation, fadeStart, fadeFrom};
+            archiveSpineTiles[index] = {entry.key, color, generation, fadeStart, fadeFrom, 0, packSealRgb(color)};
             archiveSpineFadeUntil = std::max(archiveSpineFadeUntil, fadeStart + SpineFadeDurationMs);
             archiveSpineSlots[slot] = index;
         }
@@ -1460,7 +1509,7 @@ class Renderer {
     }
 
     ~Renderer() {
-        setFrozenCoverReceiver(nullptr);
+        setCoverCompletionReceiver(nullptr);
         if (updates) {
             updates->release();
         }
@@ -2465,9 +2514,9 @@ class Renderer {
     bool coverUploadPending() const {
         return !uploadQueue.isEmpty() || coverRetryPending;
     }
-    void setFrozenCoverReceiver(Engine *engine) {
+    void setCoverCompletionReceiver(Engine *engine) {
         QMutexLocker lock(&mailbox->mutex);
-        mailbox->frozenScene = engine;
+        mailbox->completionReceiver = engine;
     }
     /** RHINE_TEXTURE_PROBE=1 时每 120 帧一行；字段名固定，方便直接 grep/喂脚本。 */
     void reportCoverProbe() {
@@ -4373,7 +4422,7 @@ class Renderer {
 class ItemRenderer : public QQuickRhiItemRenderer {
     Engine *backend = nullptr;
     bool synchronizedFrozen = false;
-    quint64 renderedRevision = 0;
+    RhineRender::SceneSyncSignature renderedSync;
     QRhiRenderTarget *renderedTarget = nullptr;
     QSize renderedSize;
 #ifdef Q_OS_MACOS
@@ -4424,16 +4473,28 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         }
 #endif
         const bool engineChanged = backend != engine;
+#ifdef Q_OS_WIN
+        if (engineChanged) {
+            renderedTarget = nullptr;
+            cachedSync = {};
+            if (renderer) {
+                renderer->setCoverCompletionReceiver(engine);
+            }
+        }
+#else
         const bool wasFrozen = synchronizedFrozen;
         if (renderer && engineChanged && wasFrozen) {
-            renderer->setFrozenCoverReceiver(nullptr);
+            renderer->setCoverCompletionReceiver(nullptr);
         }
+#endif
         backend = engine;
         if (engine) {
+#ifndef Q_OS_WIN
             synchronizedFrozen = engine->sceneLayerFrozen();
             if (renderer && (engineChanged || synchronizedFrozen != wasFrozen)) {
-                renderer->setFrozenCoverReceiver(synchronizedFrozen ? engine : nullptr);
+                renderer->setCoverCompletionReceiver(synchronizedFrozen ? engine : nullptr);
             }
+#endif
 #ifdef Q_OS_MACOS
             const auto *screen = value->window() ? value->window()->screen() : nullptr;
             refreshHz = screen ? screen->refreshRate() : 0.;
@@ -4479,9 +4540,15 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                 cover = engine->cover();
                 root = engine->root();
                 cachedSync = signature;
+#ifdef Q_OS_WIN
+                musicTextures = engine->musicTextures();
+                archiveSpineColors = engine->archiveSpineColors();
+#endif
             }
+#ifndef Q_OS_WIN
             musicTextures = engine->musicTextures();
             archiveSpineColors = engine->archiveSpineColors();
+#endif
             // C04：这一份快照已经被取走。只写原子序号，队列回调在主线程恢复节拍。
             engine->noteSceneConsumed(engine->sceneRevision());
             // C01：自定义同步耗时（复制帧／缓冲区／纹理快照）单独上报。
@@ -4513,9 +4580,16 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
             return;
         }
+#ifdef Q_OS_WIN
+        // Qt Quick can composite this item's texture while repainting only the HUD.
+        // Resource completions and temporal convergence each publish their own scene revision.
+        const bool mayReuse = true;
+#else
         const bool sceneFrozen = layer == Engine::SceneLayer::Frozen;
-        if (sceneFrozen && renderedTarget == renderTarget() && renderedSize == renderTarget()->pixelSize() &&
-            renderedRevision == cachedSync.revision) {
+        const bool mayReuse = sceneFrozen;
+#endif
+        if (mayReuse && renderedTarget == renderTarget() && renderedSize == renderTarget()->pixelSize() &&
+            RhineRender::sceneSyncReusable(renderedSync, cachedSync)) {
             return;
         }
         if (qEnvironmentVariableIsSet("RHINE_DEBUG_DRAWS")) {
@@ -4530,6 +4604,11 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         if (!cameraReady || (frame.value("mode") == "boot" && frame.value("time").toDouble() < 21.9)) {
             cb->beginPass(renderTarget(), Qt::transparent, {1, 0});
             cb->endPass();
+#ifdef Q_OS_WIN
+            renderedSync = cachedSync;
+            renderedTarget = renderTarget();
+            renderedSize = renderedTarget->pixelSize();
+#endif
             return;
         }
         const bool glassCase = frame["glassCase"].toBool();
@@ -4549,9 +4628,13 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         }
         if (!renderer) {
             renderer = std::make_unique<Renderer>(root, rhi(), glassCase);
+#ifdef Q_OS_WIN
+            renderer->setCoverCompletionReceiver(backend);
+#else
             if (sceneFrozen) {
-                renderer->setFrozenCoverReceiver(backend);
+                renderer->setCoverCompletionReceiver(backend);
             }
+#endif
         }
 #ifdef Q_OS_MACOS
         backend->renderConfiguration.setNativeInterpolationAvailable(presentation &&
@@ -4662,16 +4745,23 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
 #endif
         // 待上传的数字图集和唱片脊需要重新标记 3D 层，确保引擎休眠时也能显示成品。
-        // 冻结层的封面线程会自行唤醒宿主；这里只续传预算放不下的成品。
         const bool spineFading = !renderer->archiveSpineImmediate &&
                                  renderer->archiveSpineTime < renderer->archiveSpineFadeUntil;
-        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading ||
-            (sceneFrozen && renderer->coverUploadPending())) {
+#ifdef Q_OS_WIN
+        // Workers wake the scene upon completion. Only ready uploads need another render now.
+        const bool coverPending = renderer->coverUploadPending();
+#else
+        const bool coverPending = sceneFrozen && renderer->coverUploadPending();
+#endif
+        if (renderer->archiveIndexPending || renderer->archiveSpinePending || spineFading || coverPending) {
             QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
-        } else if (!sceneFrozen && renderer->coverWorkPending()) {
+        }
+#ifndef Q_OS_WIN
+        else if (!sceneFrozen && renderer->coverWorkPending()) {
             update();
         }
-        renderedRevision = cachedSync.revision;
+#endif
+        renderedSync = cachedSync;
         renderedTarget = renderTarget();
         renderedSize = renderedTarget->pixelSize();
 #ifdef Q_OS_DARWIN
@@ -4750,6 +4840,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #ifdef Q_OS_MACOS
             }
 #endif
+#ifndef Q_OS_WIN
             // 本帧新建过 SRB，说明有新资源真的落地了（异步封面/模型上传完成，或
             // 渲染目标重建后重新绑定）。这类变化在引擎的帧字段里看不出来，主线程的
             // 帧签名比较永远判不到，只能由发现它的渲染线程回报一次；否则 3D 层要等
@@ -4758,6 +4849,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             if (bindings > 0 && !sceneFrozen) {
                 QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
             }
+#endif
             if (gpuTimeMs > 0 && qEnvironmentVariableIsSet("RHINE_DEBUG_GPU")) {
                 static bool reported = false;
                 if (!reported) {

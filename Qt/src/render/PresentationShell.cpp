@@ -836,8 +836,9 @@ void PresentationShell::step() {
         return;
     }
     const bool idle = m_backend->performance().value(QStringLiteral("idle")).toBool();
-    // Vulkan 和 D3D12 沿用引擎驱动的呈现节拍，包括异步模型与纹理的轮询兜底。
+#ifndef Q_OS_WIN
     const bool engineDriven = m_backendName != QLatin1String("metal");
+#endif
     syncSizes();
     const bool scenePolicyChanged =
         m_host->setSceneLayerPolicy(m_backend->sceneLayerVisible(), m_backend->sceneLayerFrozen());
@@ -846,10 +847,14 @@ void PresentationShell::step() {
         m_pendingRealFrame = false;
         m_forcePresent = true;
     }
+#ifdef Q_OS_WIN
+    m_host->setResourceRevision(m_backend->sceneRevision(), m_backend->hudRevision());
+#else
     if (!sceneLayerActive) {
         // 冻结层由修订号决定是否需要重画，先于本拍的 contentDirty 检查更新。
         m_host->setResourceRevision(m_backend->sceneRevision(), m_backend->hudRevision());
     }
+#endif
     const bool interpolationWanted = sceneLayerActive && requested();
     if (!interpolationWanted && m_fg) {
         // 恢复动态场景或降回原生倍率后，从新帧重建插值历史。
@@ -873,10 +878,6 @@ void PresentationShell::step() {
         return;
     }
 
-    // 引擎每走一拍就放行一次渲染。这条**不能删**：模型/纹理是异步加载的，加载完成
-    // 不一定伴随 sceneUpdated，一旦只看脏标记，3D 房间几何就会永远不出现（实测如此）。
-    // 用 steps 的意义就是"引擎前进了"，代价是没变也要重渲——这是正确性的前提。
-    // 引擎计时推进不等于画面改变。两层都无更新且没有待呈现帧时让事件循环休眠。
 #ifdef Q_OS_LINUX
     const auto engineSteps =
         m_backend ? m_backend->performance().value(QStringLiteral("steps")).toULongLong() : 0;
@@ -902,7 +903,9 @@ void PresentationShell::step() {
             ? qEnvironmentVariableIntValue("RHINE_PRESENT_ALWAYS") != 0
             : true;
     if (!presentAlways && !m_host->contentDirty() && !engineAdvanced && !m_forcePresent &&
-         !m_pendingRealFrame) {
+        !m_pendingRealFrame) {
+#elif defined(Q_OS_WIN)
+    if (!m_host->contentDirty() && !m_forcePresent && !m_pendingRealFrame) {
 #else
     const auto engineSteps = m_backend->performance().value(QStringLiteral("steps")).toULongLong();
     const bool engineAdvanced = engineDriven && engineSteps != m_lastEngineSteps;
@@ -910,6 +913,7 @@ void PresentationShell::step() {
 #endif
         ++m_skippedSteps;
         publishStats(false);
+#ifndef Q_OS_WIN
         if (engineDriven) {
 #ifdef Q_OS_LINUX
             // 看门狗：连续跳过太久说明可能有人漏标脏，强制补渲一次把画面拉回来。
@@ -923,9 +927,12 @@ void PresentationShell::step() {
 #endif
             scheduleNext(idle ? 100 : 4);
         }
+#endif
         return;
     }
+#ifndef Q_OS_WIN
     m_lastEngineSteps = engineSteps;
+#endif
 #ifdef Q_OS_LINUX
     m_lastEngineHud = engineHud;
     m_lastEngineScene = engineScene;
@@ -994,10 +1001,10 @@ void PresentationShell::step() {
     }
 
     m_probe.restart();
-    // 把引擎侧内容版本推进到本帧。必须在 renderFrame() 之前——脏标记是在那一刻
-    // 被消费的，晚一行就要等到下一帧才生效。默认（RHINE_LAYER_REVISION 未开）这里只
-    // 记录版本，置脏仍由 sceneUpdated/hudUpdated 信号驱动，行为与优化前一致。
+#ifndef Q_OS_WIN
+    // Windows 在检查脏标记前已经同步了两层版本。
     m_host->setResourceRevision(m_backend->sceneRevision(), m_backend->hudRevision());
+#endif
     const auto previousSceneFrames = m_host->sceneRenderCount();
     const auto previousOverlayFrames = m_host->overlayRenderCount();
     const auto previousInputSerial = currentFrameInputs().serial;
@@ -1036,7 +1043,12 @@ void PresentationShell::step() {
     publishStats(interpolated);
     m_forcePresent = false;
     reportStats();
-    // 新更新和待呈现的真实帧继续排队；其余情况等待下一次内容更新。
+    // 插帧后的真实帧还要上屏，其他 Windows 更新由内容变化或资源就绪唤醒。
+#ifdef Q_OS_WIN
+    if (m_pendingRealFrame || m_host->contentDirty()) {
+        scheduleNext();
+    }
+#else
     if (engineDriven) {
         // 尾部立刻自续：关掉 vsync 时这个应用要的是"能跑多快跑多快"，限速会把帧率
         // 钉死在刷新率上，与设计意图相反。
@@ -1046,6 +1058,7 @@ void PresentationShell::step() {
     } else if (m_pendingRealFrame || m_host->contentDirty()) {
         scheduleNext();
     }
+#endif
 }
 
 void PresentationShell::reportStats() {
@@ -1107,7 +1120,11 @@ void PresentationShell::scheduleNext(int delayMs) {
     if (!m_timer || m_stopped || m_quitRequested || m_failed) {
         return;
     }
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_WIN
+    if (m_timer->isActive() && m_timer->remainingTime() <= delayMs) {
+        return;
+    }
+#elif defined(Q_OS_LINUX)
     if (delayMs == 0 && m_timer->isActive()) {
         // 已经排着一步：不重启定时器，只记下这次唤醒，等当前步跑完再补。
         m_wakePending = true;
@@ -1292,16 +1309,12 @@ bool PresentationShell::eventFilter(QObject *watched, QEvent *event) {
             break;
         }
     }
+#ifndef Q_OS_WIN
     if (m_host && (event->isInputEvent() || event->type() == QEvent::InputMethod)) {
-#ifdef Q_OS_WIN
-        // Hover changes already invalidate the overlay through QML or the engine.
-        if (event->type() != QEvent::MouseMove)
-#endif
-        {
-            m_host->markOverlayDirty();
-        }
+        m_host->markOverlayDirty();
         scheduleNext();
     }
+#endif
     return QObject::eventFilter(watched, event);
 }
 
@@ -1363,7 +1376,7 @@ bool PresentationShell::start(QSize initialSize, std::optional<QPoint> position)
     connect(m_backend, &Engine::sceneUpdated, this, [this] {
 #ifdef Q_OS_LINUX
         m_host->requestSceneContent();
-#else
+#elif !defined(Q_OS_WIN)
         m_host->markSceneDirty();
 #endif
         scheduleNext();

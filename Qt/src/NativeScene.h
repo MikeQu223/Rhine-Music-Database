@@ -234,6 +234,8 @@ class NativeScene {
     QVector<Cell> m_cells;
     QVector<Cell> m_drawnCells;
     QList<qsizetype> m_glassInstanceOrder;
+    QVector<quint32> m_glassSourceIds;
+    QVector<quint32> m_glassSortedIds;
     QVector<Matrix> m_drawnMatrices;
     SceneMotion::ThemeWave m_theme;
     SceneMotion::Decryption m_decryption;

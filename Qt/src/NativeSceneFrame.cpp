@@ -107,34 +107,39 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     const auto instanceBytes = drawBuffers.value(10);
     SceneDrawData glassInstances;
     if (m_glassCase) {
-        // 镜头从 -X、+Z 一侧看向架子。玻璃和封条共用按架位由远到近的顺序。
-        if (m_glassInstanceOrder.size() != instanceBytes.ids.size()) {
-            m_glassInstanceOrder.resize(instanceBytes.ids.size());
-            std::iota(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), qsizetype{0});
-        }
-        const auto backToFront = [this](qsizetype left, qsizetype right) {
-            const auto first = m_drawnCells.at(left);
-            const auto second = m_drawnCells.at(right);
-            if (first.lane != second.lane) {
-                return first.lane > second.lane;
+        // 镜头从 -X、+Z 一侧看向架子。按稳定架位排序，矩阵变化不改变玻璃的混合顺序。
+        if (instanceBytes.ids != m_glassSourceIds) {
+            m_glassSourceIds = instanceBytes.ids;
+            if (m_glassInstanceOrder.size() != instanceBytes.ids.size()) {
+                m_glassInstanceOrder.resize(instanceBytes.ids.size());
+                std::iota(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), qsizetype{0});
             }
-            return first.row < second.row;
-        };
-        if (!std::is_sorted(m_glassInstanceOrder.cbegin(), m_glassInstanceOrder.cend(), backToFront)) {
-            std::sort(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), backToFront);
+            const auto backToFront = [this](qsizetype left, qsizetype right) {
+                const auto first = m_drawnCells.at(left);
+                const auto second = m_drawnCells.at(right);
+                if (first.lane != second.lane) {
+                    return first.lane > second.lane;
+                }
+                return first.row < second.row;
+            };
+            if (!std::is_sorted(m_glassInstanceOrder.cbegin(), m_glassInstanceOrder.cend(), backToFront)) {
+                std::sort(m_glassInstanceOrder.begin(), m_glassInstanceOrder.end(), backToFront);
+            }
+            m_glassSortedIds.resizeForOverwrite(instanceBytes.ids.size());
+            for (qsizetype i = 0; i < m_glassInstanceOrder.size(); ++i) {
+                m_glassSortedIds[i] = instanceBytes.ids.at(m_glassInstanceOrder.at(i));
+            }
         }
         glassInstances.matrices.resizeForOverwrite(instanceBytes.matrices.size());
         glassInstances.themes.resizeForOverwrite(instanceBytes.themes.size());
-        glassInstances.ids.resizeForOverwrite(instanceBytes.ids.size());
+        glassInstances.ids = m_glassSortedIds;
         auto *matrices = glassInstances.matrices.data();
         auto *themes = glassInstances.themes.data();
-        auto *ids = glassInstances.ids.data();
         for (qsizetype i = 0; i < m_glassInstanceOrder.size(); ++i) {
             const qsizetype source = m_glassInstanceOrder.at(i);
             std::memcpy(matrices + i * 64, instanceBytes.matrices.constData() + source * 64, 64);
             std::memcpy(themes + i * sizeof(float), instanceBytes.themes.constData() + source * sizeof(float),
                         sizeof(float));
-            ids[i] = instanceBytes.ids.at(source);
         }
     }
     for (const auto &entry : m_appearance.instances) {
