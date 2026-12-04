@@ -808,6 +808,26 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
             c.setPen(QPen(color(a[7]), n(6), Qt::SolidLine, Qt::RoundCap));
             c.setBrush(Qt::NoBrush);
             c.drawPath(p);
+        } else if (op == "frosted-panel") {
+            const QRectF rect(n(2), n(3), n(4), n(5));
+            if (outside(rect)) {
+                ++culled;
+                continue;
+            }
+            // 在现有 HUD 内柔化背景反差，沿上缘保留轻微的受光变化。
+            const auto tint = color(a[1]);
+            QLinearGradient face(rect.topLeft(), rect.bottomLeft());
+            face.setColorAt(0., tint.lighter(116));
+            face.setColorAt(1., tint.darker(106));
+            auto edge = qGray(tint.rgb()) < 128 ? tint.lighter(158) : tint.darker(123);
+            edge.setAlphaF(tint.alphaF() * .58);
+            constexpr double edgeWidth = 1.;
+            c.save();
+            c.setPen(QPen(edge, edgeWidth));
+            c.setBrush(face);
+            const double radius = std::max(0., n(6) - edgeWidth / 2.);
+            c.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius);
+            c.restore();
         } else if (op == "vertical-mask") {
             const QRectF rect(n(2), n(3), n(4), n(5));
             if (outside(rect)) {

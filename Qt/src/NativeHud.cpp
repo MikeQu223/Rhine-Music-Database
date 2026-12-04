@@ -155,7 +155,7 @@ QJsonArray NativeHud::ink() const {
 }
 
 QColor NativeHud::glassInsetColor() const {
-    if (!m_useGlass) {
+    if (m_glassBackend == GlassBackend::None) {
         return {};
     }
     const auto background = frame["background"].toArray();
@@ -185,6 +185,18 @@ void NativeHud::op(QJsonArray command) {
 void NativeHud::movePageToGlass(const QRectF &bounds, QJsonArray underlay) {
     glassPageSurface = {bounds, 0, std::move(commands)};
     commands.swap(underlay);
+}
+
+void NativeHud::paintFrostedPanel(const QRectF &bounds, double radius, double opacity) {
+    const QColor neutral(dark ? Qt::black : Qt::white);
+    auto tint = blendColor(neutral, glassInsetColor(), dark ? .8 : .55);
+    tint.setAlphaF(opacity);
+    op({"frosted-panel", colorArray(tint), bounds.x(), bounds.y(), bounds.width(), bounds.height(), radius});
+}
+
+void NativeHud::paintFrostedPage(const QRectF &bounds) {
+    paintFrostedPanel(bounds, 0., .88);
+    m_frostedPagePainted = true;
 }
 void NativeHud::save() {
     op({"save"});
@@ -537,7 +549,8 @@ QJsonObject NativeHud::sourceState() const {
         {"searchListHeight", ResultListBottom - ResultListTop},
         {"playerBounds", rect(playerBounds)},
         {"glassPlayer", m_glassPlayerActive},
-        {"glassPage", !glassPageSurface.bounds.isEmpty()},
+        {"glassPage", m_frostedPagePainted || !glassPageSurface.bounds.isEmpty()},
+        {"nativeGlassPage", !glassPageSurface.bounds.isEmpty()},
         {"glassInsetColor", inset.isValid() ? inset.name() : QString()},
         {"seek", rect(playerSeekRect)},
         {"volume", rect(playerVolumeRect)},
@@ -696,7 +709,10 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     frame = next;
     glassPlayerSurface = {};
     glassPageSurface = {};
-    m_useGlass = nativeGlassAvailable && actualStageWidth > 1080. && frame["glassCase"].toBool();
+    m_glassBackend = !compactLayout && actualStageWidth > 1080. && frame["glassCase"].toBool()
+                         ? glassBackend
+                         : GlassBackend::None;
+    m_frostedPagePainted = false;
     m_glassPlayerActive = false;
     if (!frame["glassCase"].toBool() || compactLayout || frame["mode"] == "boot") {
         m_glassSeekExpanded = false;
@@ -755,7 +771,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         stopCompactFlick();
     }
     // During desktop transitions draw the archive beneath the fading settings page.
-    if (!m_useGlass && desktopSettingsOpen() && motion.finished()) {
+    if (m_glassBackend == GlassBackend::None && desktopSettingsOpen() && motion.finished()) {
         width = actualStageWidth;
         modalDraw(width);
         if (frame["mode"] != "boot") {

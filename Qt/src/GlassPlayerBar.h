@@ -9,5 +9,5 @@ constexpr double RowHeight = 82.;
 constexpr double CornerRadius = 33. * RowHeight / PlayerBar::RowHeight;
 
 PlayerBar::Drawing render(const PlayerBar::State &state, const QRectF &row, bool dark, Glyphs &glyphs,
-                          HudGlassSurface *nativeSurface, double focus);
+                          HudGlassSurface *nativeSurface, double focus, bool frosted);
 }

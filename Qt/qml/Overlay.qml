@@ -688,11 +688,12 @@ Item {
         y: searchInput.y
         width: searchInput.width
         height: searchInput.height
-        color: overlay.glassPage && rhine.state.glassInsetColor
+        readonly property bool nativeGlass: overlay.glassPage && rhine.state.nativeGlassPage === true
+        color: nativeGlass && rhine.state.glassInsetColor
             ? rhine.state.glassInsetColor : (rhine.state.dark ? "#ffffff" : "#141613")
         // 玻璃遮罩下由 Qt 补齐输入区域的底色，保留文字、光标及输入法绘制。
-        opacity: overlay.glassPage ? (searchInput.playlistSearch ? 1 : (rhine.state.modalOpacity || 0))
-            : searchInput.modalSearch ? 0 : (rhine.state.modalOpacity || 0) * 0.045
+        opacity: nativeGlass ? (searchInput.playlistSearch ? 1 : (rhine.state.modalOpacity || 0))
+            : overlay.glassPage || searchInput.modalSearch ? 0 : (rhine.state.modalOpacity || 0) * 0.045
     }
     TextInput {
         id: searchInput

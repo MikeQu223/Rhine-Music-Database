@@ -1229,7 +1229,7 @@ bool checkGlassPlayerBar(Host &host, Glyphs &glyphs, const QJsonObject &content)
         return false;
     }
 
-    hud.nativeGlassAvailable = true;
+    hud.glassBackend = NativeHud::GlassBackend::Apple;
     hud.draw(glass, 1920, 21.);
     if (!hasPlayingTitle(hud.glassPlayerSurface.commands) || hasPlayingTitle(hud.commands) ||
         !hasAction(hud.hits, "player:seek-fraction:0")) {
@@ -1342,7 +1342,7 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
     music.current = song(802);
     music.player.current = music.current;
     NativeHud hud(&host, &glyphs, &music, {});
-    hud.nativeGlassAvailable = true;
+    hud.glassBackend = NativeHud::GlassBackend::Apple;
     const QJsonObject archive{{"mode", "archive"}, {"glassCase", true}};
     hud.draw(archive, 1920, 10.);
     if (hud.state()["glassPage"].toBool()) {
@@ -1436,7 +1436,7 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
         hud.glassPlayerSurface.commands.isEmpty()) {
         return false;
     }
-    hud.nativeGlassAvailable = false;
+    hud.glassBackend = NativeHud::GlassBackend::None;
     hud.draw(archive, 1920, 21.);
     return noGlass() && hud.state()["glassPlayer"].toBool();
 }
@@ -1447,7 +1447,7 @@ bool checkGlassInsetColors(Host &host, Glyphs &glyphs, const QJsonObject &conten
     NativeHud hud(&host, &glyphs, &music, {});
     hud.dark = true;
     hud.reduced = true;
-    hud.nativeGlassAvailable = true;
+    hud.glassBackend = NativeHud::GlassBackend::Apple;
     const QJsonObject classic{{"mode", "archive"}};
     auto glass = classic;
     glass["glassCase"] = true;
@@ -1491,6 +1491,86 @@ bool checkGlassInsetColors(Host &host, Glyphs &glyphs, const QJsonObject &conten
            std::any_of(glassSearch.cbegin(), glassSearch.cend(), hasInset) &&
            hud.state()["glassInsetColor"].toString().isEmpty() &&
            std::none_of(hud.commands.cbegin(), hud.commands.cend(), hasInset);
+}
+
+bool checkFrostedHud(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    music.current = song(802);
+    music.player.current = music.current;
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    hud.glassBackend = NativeHud::GlassBackend::Frosted;
+    QJsonObject frame{{"mode", "detail"}, {"detail", 1}, {"glassCase", true}};
+    const auto panels = [&] {
+        QVector<QJsonArray> result;
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command.at(0) == "frosted-panel") {
+                result.append(command);
+            }
+        }
+        return result;
+    };
+
+    for (const bool dark : {false, true}) {
+        hud.dark = dark;
+        frame["background"] = dark ? QJsonArray{.006, .012, .027} : QJsonArray{.76, .82, .92};
+        hud.draw(frame, 1920, 20.);
+        const auto surfaces = panels();
+        const auto state = hud.state();
+        if (surfaces.size() != 2 || !state["glassPage"].toBool() || state["nativeGlassPage"].toBool() ||
+            !hud.glassPageSurface.commands.isEmpty() || !hud.glassPlayerSurface.commands.isEmpty()) {
+            return false;
+        }
+        const auto &detail = surfaces.front();
+        const auto &player = surfaces.back();
+        const auto detailBounds = hud.detailBounds(1920);
+        if (detail.at(2) != detailBounds.x() || detail.at(3) != detailBounds.y() ||
+            detail.at(4) != detailBounds.width() || detail.at(5) != detailBounds.height() ||
+            detail.at(6) != 0. || player.at(6).toDouble() <= 0.) {
+            return false;
+        }
+        const QRectF bounds(player.at(2).toDouble(), player.at(3).toDouble(), player.at(4).toDouble(),
+                            player.at(5).toDouble());
+        QImage pixels(bounds.size().toSize(), QImage::Format_ARGB32_Premultiplied);
+        pixels.fill(Qt::black);
+        QPainter painter(&pixels);
+        painter.fillRect(0, 0, pixels.width() / 2, pixels.height(), Qt::white);
+        painter.translate(-bounds.topLeft());
+        glyphs.commands(painter, QJsonArray{player}, [](QString) { return QImage(); });
+        painter.end();
+
+        const int middle = pixels.height() / 2;
+        const auto overWhite = qGray(pixels.pixel(pixels.width() / 4, middle));
+        const auto overBlack = qGray(pixels.pixel(pixels.width() * 3 / 4, middle));
+        if (overWhite - overBlack < 25 || overWhite - overBlack > 70 ||
+            pixels.pixelColor(0, 0) != QColor(Qt::white) ||
+            (dark && overWhite > 112) || (!dark && overBlack < 160)) {
+            return false;
+        }
+    }
+
+    hud.lyricsMode = true;
+    hud.draw(frame, 1920, 21.);
+    if (panels().size() != 1 || hud.state()["glassPage"].toBool()) {
+        return false;
+    }
+
+    hud.lyricsMode = false;
+    hud.openModal("search");
+    frame["mode"] = "archive";
+    hud.draw(frame, 1920, 22.);
+    if (panels().size() != 2 || hud.state()["glassInsetColor"].toString().isEmpty()) {
+        return false;
+    }
+    hud.draw(frame, 500, 23.);
+    if (!panels().isEmpty() || hud.state()["glassPage"].toBool() ||
+        !hud.state()["compactInputVisible"].toBool()) {
+        return false;
+    }
+    frame["glassCase"] = false;
+    hud.draw(frame, 1920, 24.);
+    return panels().isEmpty() && hud.state()["glassInsetColor"].toString().isEmpty();
 }
 
 bool checkDetailIdReveal(Host &host, Glyphs &glyphs, const QJsonObject &content) {
@@ -6157,6 +6237,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("cover controls", checkCoverControls(host, glyphs, content));
     ok &= record("glass player theme, layout and input", checkGlassPlayerBar(host, glyphs, content));
     ok &= record("glass page motion and solid fallback", checkGlassPageMotion(host, glyphs, content));
+    ok &= record("Qt frosted panels, contrast and layout scope", checkFrostedHud(host, glyphs, content));
     ok &= record("glass discovery and search inset colors", checkGlassInsetColors(host, glyphs, content));
     ok &= record("detail ID reveal", checkDetailIdReveal(host, glyphs, content));
     ok &= record("one-pass title marquees", checkTitleMarquees(host, glyphs, content));

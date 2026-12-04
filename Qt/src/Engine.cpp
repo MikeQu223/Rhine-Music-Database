@@ -1104,9 +1104,9 @@ void Engine::resize(double width, double height) {
     m_height = height;
 #ifdef Q_OS_DARWIN
     // 先移除原生视图，避免竖屏首帧仍被上一布局的玻璃覆盖。
-    if (width <= height && app->hud.nativeGlassAvailable && m_appleHudGlass) {
+    if (width <= height && app->hud.glassBackend == NativeHud::GlassBackend::Apple && m_appleHudGlass) {
         m_appleHudGlass->clear();
-        app->hud.nativeGlassAvailable = false;
+        app->hud.glassBackend = NativeHud::GlassBackend::None;
     }
 #endif
     m_sceneViewportDirty = true;
@@ -1186,13 +1186,14 @@ void Engine::submitForm(QString account, QString captcha) {
     app->hud.form(values);
     wake();
 }
-void Engine::setWindow(QWindow *window) {
+void Engine::setWindow(QWindow *window, QQuickWindow *renderWindow) {
 #ifdef Q_OS_DARWIN
     if (m_window != window || !m_appleHudGlass) {
         m_appleHudGlass = window ? std::make_unique<AppleHudGlass>() : nullptr;
     }
 #endif
     m_window = window;
+    m_renderWindow = renderWindow ? renderWindow : qobject_cast<QQuickWindow *>(window);
 }
 int Engine::frameIntervalMs() const {
     // 返回 >0 表示「人为覆盖帧间隔」；返回 -1 表示交给 tick() 里的动态自适应。
@@ -2267,17 +2268,27 @@ void Engine::step(double time) {
         m_sceneDark = app->hud.dark;
     }
     updateArchiveGestureHint(clock.elapsed());
+    auto glassBackend = NativeHud::GlassBackend::None;
+    if (m_width > m_height && scene.glassCase() && m_renderWindow) {
+        const auto api = m_renderWindow->rendererInterface()->graphicsApi();
+        if (api != QSGRendererInterface::Metal && api != QSGRendererInterface::Unknown &&
+            api != QSGRendererInterface::Null) {
+            glassBackend = NativeHud::GlassBackend::Frosted;
+        }
 #ifdef Q_OS_DARWIN
-    const bool hadGlass = app->hud.nativeGlassAvailable;
-    auto *quickWindow = qobject_cast<QQuickWindow *>(m_window.data());
-    app->hud.nativeGlassAvailable =
-        m_width > m_height && scene.glassCase() && m_appleHudGlass && quickWindow &&
-        quickWindow->rendererInterface()->graphicsApi() == QSGRendererInterface::Metal &&
-        m_appleHudGlass->prepare(quickWindow);
-    if (hadGlass && !app->hud.nativeGlassAvailable && m_appleHudGlass) {
+        if (api == QSGRendererInterface::Metal && m_appleHudGlass && m_renderWindow.data() == m_window.data() &&
+            m_appleHudGlass->prepare(m_window)) {
+            glassBackend = NativeHud::GlassBackend::Apple;
+        }
+#endif
+    }
+#ifdef Q_OS_DARWIN
+    if (app->hud.glassBackend == NativeHud::GlassBackend::Apple &&
+        glassBackend != NativeHud::GlassBackend::Apple && m_appleHudGlass) {
         m_appleHudGlass->clear();
     }
 #endif
+    app->hud.glassBackend = glassBackend;
     const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged, m_width);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double stepAppMs = stepProbe ? double(stepAppTimer.nsecsElapsed()) / 1e6 : 0.0;
@@ -2286,7 +2297,7 @@ void Engine::step(double time) {
         return;
     }
 #ifdef Q_OS_DARWIN
-    if (app->hud.nativeGlassAvailable) {
+    if (app->hud.glassBackend == NativeHud::GlassBackend::Apple) {
         m_appleHudGlass->update(app->hud.glassPageSurface, app->hud.glassPlayerSurface,
                                object["state"].toObject(), m_glyphs, host);
     }

@@ -218,7 +218,7 @@ inline bool bounds(const QJsonArray &command, const Scope &scope, QRectF *out) {
     const auto op = command.at(0).toString();
     const auto n = [&command](int i) { return command.at(i).toDouble(); };
     if (op == QLatin1String("fill") || op == QLatin1String("ellipse") || op == QLatin1String("image") ||
-        op == QLatin1String("vertical-mask")) {
+        op == QLatin1String("vertical-mask") || op == QLatin1String("frosted-panel")) {
         *out = mapToStage(scope, QRectF(n(2), n(3), n(4), n(5)));
         return true;
     }

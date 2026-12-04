@@ -69,18 +69,27 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
 /** 弹窗共用一次绘制栈与命中表，关闭曲线结束后才释放当前面板。 */
 void NativeHud::modalDraw(double width) {
     const auto bounds = modalBounds(width).translated(0, modalOffset());
-    const bool glass = m_useGlass && !bounds.isEmpty();
-    if (!glass) {
+    if (m_glassBackend == GlassBackend::None || bounds.isEmpty()) {
         paintModal(width, false);
         return;
     }
     const bool floatingMenu = modal == "lyrics-offset" || modal == "detail-sort" || modal == "lyrics-source";
-    if (!floatingMenu) {
-        // 遮罩与面板共用原有入场曲线。原生玻璃从首帧就使用同一材质。
+    const bool frosted = m_glassBackend == GlassBackend::Frosted;
+    if (!floatingMenu || frosted) {
+        // 磨砂底板与遮罩和前景共用原有入场曲线。
         save();
         alpha(motion.opacity);
-        paintModalScrim(width);
+        if (!floatingMenu) {
+            paintModalScrim(width);
+        }
+        if (frosted) {
+            paintFrostedPage(bounds);
+        }
         restore();
+    }
+    if (frosted) {
+        paintModal(width, true);
+        return;
     }
     QJsonArray underlay;
     underlay.swap(commands);

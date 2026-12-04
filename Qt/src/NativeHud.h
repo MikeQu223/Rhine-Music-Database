@@ -36,6 +36,8 @@ class UiSoundFeedback;
 class NativeHud : public QObject {
     Q_OBJECT
   public:
+    enum class GlassBackend { None, Apple, Frosted };
+
     struct Row {
         int index = -1;
         QJsonObject value;
@@ -59,7 +61,7 @@ class NativeHud : public QObject {
     }
     void draw(QJsonObject frame, double width, double time, double windowWidth = 393.);
     bool setGlassSeekExpanded(bool expanded);
-    bool nativeGlassAvailable = false;
+    GlassBackend glassBackend = GlassBackend::None;
     HudGlassSurface glassPlayerSurface;
     HudGlassSurface glassPageSurface;
     QJsonObject state() const;
@@ -309,7 +311,8 @@ class NativeHud : public QObject {
         int desired;
     };
     Host *m_host;
-    bool m_useGlass = false;
+    GlassBackend m_glassBackend = GlassBackend::None;
+    bool m_frostedPagePainted = false;
     bool m_glassPlayerActive = false;
     bool m_glassSeekExpanded = false;
     UiMotion::SurfaceMotion m_glassSeekMotion;
@@ -507,6 +510,8 @@ class NativeHud : public QObject {
     void actionButton(QString label, double x, double y, double width, QString action, bool primary = false);
     void detail(double width, double opacity);
     void movePageToGlass(const QRectF &bounds, QJsonArray underlay);
+    void paintFrostedPanel(const QRectF &bounds, double radius, double opacity);
+    void paintFrostedPage(const QRectF &bounds);
     QColor glassInsetColor() const;
     QJsonArray glassInsetFill() const;
     void albumTrackList(double x, double width);
