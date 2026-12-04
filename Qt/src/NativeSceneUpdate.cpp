@@ -220,7 +220,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             m_archivePreviewLifts.try_emplace(*previewCell);
         }
         for (auto it = m_archivePreviewLifts.begin(); it != m_archivePreviewLifts.end();) {
-            const double target = previewCell == it.key() ? 0.70 : 0.;
+            const double target = previewCell == it.key() ? ArchivePreviewLift : 0.;
             if (m_reduced) {
                 it.value() = {target, 0.};
             } else {
@@ -330,10 +330,11 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             m_actor.lift = {*m_actor.returnY - selectedBase, 0};
         } else {
             m_actor.returnY.reset();
-            const double browseLift = archive ? (m_archivePreviewCell == m_actor.cell ? 0.70 : 0.) : 0.4;
+            const double browseLift = archive ? (m_archivePreviewCell == m_actor.cell ? ArchivePreviewLift : 0.)
+                                              : LegacyPreviewLift;
             double target = browseLift * m_targetReveal;
             if (m_targetDetail != 0) {
-                target = waitingToExtract ? 0. : 4.05;
+                target = waitingToExtract ? 0. : DetailLift;
             } else if (std::any_of(m_returning.cbegin(), m_returning.cend(),
                                    [selectedLane, selectedRow](const Actor &actor) {
                                        return actor.returnY && actor.cell.lane == selectedLane &&
@@ -354,8 +355,8 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     } else if (m_actor.returnY) {
         cameraTarget = m_detail;
     } else {
-        const double browseLift = archive ? 0.70 : 0.4;
-        cameraTarget = SceneMotion::smooth((m_actor.lift.value - browseLift) / (4.05 - browseLift));
+        const double browseLift = archive ? ArchivePreviewLift : LegacyPreviewLift;
+        cameraTarget = SceneMotion::smooth((m_actor.lift.value - browseLift) / (DetailLift - browseLift));
     }
     m_detail = cinema ? cinema->zoom : lerp(m_detail, cameraTarget, blend);
     m_decryption.update(seconds, m_detail > 0.78 && m_actor.lift.value > 3.3, false,

@@ -49,8 +49,8 @@ vec3 bakedIllumination() {
 /** 主光方向：正上方略偏前。纯正上方时竖直的盘面 N·L 接近 0，
  *  盘面收不到光，看起来会发平；偏前一点才能让 CD 正面出高光。 */
 const vec3 KEY_LIGHT = normalize(vec3(0.0, 0.55, 0.84));
-vec3 keyLight(vec3 base, float gloss) {
-    if (v_mode < 0.5) {
+vec3 keyLight(vec3 base, float gloss, float weight) {
+    if (weight <= 0.0) {
         return base;
     }
     vec3 n = normalize(v_normal);
@@ -58,7 +58,7 @@ vec3 keyLight(vec3 base, float gloss) {
     vec3 v = normalize(g.eye.xyz - v_world);
     float ndl = max(dot(n, l), 0.0);
     float spec = pow(max(dot(n, normalize(l + v)), 0.0), mix(20.0, 90.0, gloss)) * mix(0.18, 0.85, gloss);
-    return base * (0.55 + 0.45 * ndl) + vec3(spec);
+    return mix(base, base * (0.55 + 0.45 * ndl) + vec3(spec), weight);
 }
 void main() {
     // 在丢弃片元前求出面内 UV 梯度；昼夜图块只相差半张图集的固定偏移，共用同一 mip 梯度。
@@ -90,8 +90,7 @@ void main() {
         return;
     }
     if (m.flags.x == 1.0) {
-        if (!gl_FrontFacing && v_mode > 0.5) {
-            // 素面封底：封面纸背不承载印刷内容，给一层哑光纸背底色。
+        if (!gl_FrontFacing && v_mode >= 1.0) {
             vec3 paperBack = mix(vec3(.82, .80, .76), vec3(.15, .16, .17), v_theme);
             fragColor = vec4(linearColor(paperBack), v_quality);
             return;
@@ -101,23 +100,23 @@ void main() {
         float amount = 1.0 - smoothstep(.12, .65, dot(rgb, vec3(.2126, .7152, .0722)));
         rgb = mix(rgb, mix(vec3(.023, .032, .037), vec3(.78, .78, .71), amount), v_theme);
         fragColor = vec4(rgb, ink.a * v_quality);
+        if (!gl_FrontFacing && v_mode > 0.0) {
+            vec3 paperBack = mix(vec3(.82, .80, .76), vec3(.15, .16, .17), v_theme);
+            fragColor = blendOpticalAppearance(fragColor, vec4(linearColor(paperBack), v_quality), v_mode);
+        }
         return;
     }
-    if (!gl_FrontFacing && v_mode > 0.5) {
+    // 同一表面在抬升或归位期间混合架上与详情材质，包含透明度。
+    vec4 detailAppearance = vec4(0.0);
+    bool blendDetail = false;
+    if (!gl_FrontFacing && v_mode > 0.0) {
         // 素面封底：表面图集与烘焙光场只对应正面，背面采样会取到错位的邻面图块，
         // 表现成一片发虚的色斑。背面一律给哑光底色，不采样图集。
         vec3 back = mix(m.color.rgb, m.darkColor.rgb, v_theme);
         back = mix(back, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(back, m.color.a);
-        return;
-    }
-    if (m.flags.x == 7.0) {
-        // 卡片上独立的装饰文字：只做线性化后直接叠加。
-        vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
-        fragColor = vec4(linearColor(ink.rgb), ink.a);
-        return;
-    }
-    if (m.flags.x == 9.0 && v_mode > 0.5) {
+        detailAppearance = vec4(back, m.color.a);
+        blendDetail = true;
+    } else if (m.flags.x == 9.0 && v_mode > 0.0) {
         // 唱片上的光学薄膜：本体几乎全透，只留下正上方主光的镜面高光与边缘菲涅耳。
         // 这层就是 CD 表面那圈玻璃反射的来源，缺了它盘面会显得发平。
         vec3 n = normalize(v_normal);
@@ -127,45 +126,17 @@ void main() {
         float spec = pow(max(dot(n, normalize(l + v)), 0.0), 160.0) * 1.8;
         float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.30;
         vec3 tint = mix(m.color.rgb, m.darkColor.rgb, v_theme);
-        fragColor = vec4(tint * (0.12 + 0.30 * ndl) + vec3(spec + rim), m.color.a);
-        return;
-    }
-    if (m.flags.x == 2.0) {
-        float coverage = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
-        if (v_quality <= coverage) {
-            discard;
-        }
-    }
-    if (m.flags.x == 4.0 && v_mode > 0.5) {
+        detailAppearance = vec4(tint * (0.12 + 0.30 * ndl) + vec3(spec + rim), m.color.a);
+        blendDetail = true;
+    } else if (m.flags.x == 4.0 && v_mode > 0.0) {
         // 象牙壳体是整块平整面板：面片图集按小唱片壳尺度烘焙，放大到这种尺寸会变成
         // 块状色斑。这里只用材料色加烘焙光场，得到干净的素面壳体。
         vec3 ivory = mix(m.color.rgb, m.darkColor.rgb, v_theme) + bakedIllumination();
-        ivory = keyLight(ivory, 0.35);
+        ivory = keyLight(ivory, 0.35, 1.0);
         ivory = mix(ivory, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
-        fragColor = vec4(ivory, m.color.a);
-        return;
-    }
-    bool shell = m.flags.x == 3.0 || m.flags.x == 4.0 || m.flags.x == 5.0;
-    // 纯夜色只采下半区；主题波的中间值继续分别采样昼夜图块并混合。
-    const bool nightOnly = v_theme >= 1.0;
-    vec2 surfaceUv = nightOnly ? v_surfaceUv + vec2(0.0, 0.5) : v_surfaceUv;
-    vec4 baked = textureGrad(surfaceAtlas, surfaceUv, surfaceUvDx, surfaceUvDy);
-    // 表面图集以 sRGB8 存放线性辐亮度/4；这里手工解码后乘回 4.0。
-    baked.rgb = linearColor(baked.rgb) * 4.0;
-    vec4 normalResponse = texture(normalAtlas, nightOnly ? v_normalUv + vec2(0.0, 0.5) : v_normalUv);
-    if (v_theme > 0.0 && !nightOnly) {
-        vec4 night = textureGrad(surfaceAtlas, v_surfaceUv + vec2(0.0, 0.5), surfaceUvDx, surfaceUvDy);
-        night.rgb = linearColor(night.rgb) * 4.0;
-        baked = mix(baked, night, v_theme);
-        normalResponse = mix(normalResponse, texture(normalAtlas, v_normalUv + vec2(0.0, 0.5)), v_theme);
-    }
-    // C++ 按文件字节数决定法线图集格式；这里跟随同一个运行时标志解码，
-    // 不依赖编译宏，避免桌面拿到 8 位资源时高光被放大 4 倍。
-    if (normalParams.x > 0.5) {
-        normalResponse *= vec4(4.0, 4.0, 4.0, 0.25);
-    }
-    vec3 color = baked.rgb * normalResponse.rgb + vec3(normalResponse.a);
-    if (m.flags.x == 3.0 && v_mode > 0.5) {
+        detailAppearance = vec4(ivory, m.color.a);
+        blendDetail = true;
+    } else if (m.flags.x == 3.0 && v_mode > 0.0) {
         // 玻璃壳：旧渲染器用 transmission/ior 走折射通道，把整张 CD 包在里面。
         // 这里没有背景捕获，改用菲涅耳近似——正视几乎全透，掠射角反射增强，
         // 再叠一条主光镜面高光，观感与折射玻璃一致。
@@ -192,24 +163,69 @@ void main() {
         vec3 milkyGlass = g.fogColor.xyz * 0.55 + tint * 0.45 + vec3(spec * 0.5);
         vec3 glass = mix(clearGlass, milkyGlass, frost * 0.35);
         float alpha = clamp(0.06 + rim * 1.30 + fresnel * 0.35 + frost * 0.06, 0.0, 0.92);
-        fragColor = vec4(glass, alpha);
+        detailAppearance = vec4(glass, alpha);
+        blendDetail = true;
+    }
+    if (blendDetail && v_mode >= 1.0) {
+        fragColor = detailAppearance;
         return;
     }
-    if (shell) {
-        // 磨砂：clarity 越低越接近毛玻璃。旧渲染器靠顶点高度推进霜层边界，
-        // 这里没有高度属性，改用亮度向散射白收拢来表达同一观感。
-        if (m.flags.x == 3.0 && g.viewport.w > 0.5) {
-            // 注意：clarity 在其他页面是解密动画进度，不能用来驱动霜层，
-            // 否则列表卡片会随解密动画一起变成磨砂。只有查看封面页的开关才有意义。
-            float frost = 1.0 - clamp(v_clarity, 0.0, 1.0);
-            float luma = dot(color, vec3(.2126, .7152, .0722));
-            color = mix(color, vec3(luma) * 1.18 + vec3(.015), frost * 0.7);
+    if (m.flags.x == 7.0) {
+        // 卡片上独立的装饰文字：只做线性化后直接叠加。
+        vec4 ink = texture(label, vec2(v_uv.x, 1.0 - v_uv.y));
+        fragColor = vec4(linearColor(ink.rgb), ink.a);
+        if (blendDetail) {
+            fragColor = blendOpticalAppearance(fragColor, detailAppearance, v_mode);
         }
-        // 选中壳体同样接收内部烘焙光，再叠加自身柔光，保持光源亮于受照邻壳。
-        color += bakedIllumination();
-        color += emissionColor.rgb * baked.a * m.emission.x * opticalLight.x * opticalLight.y;
-    } else {
-        color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + baked.rgb * 0.08;
+        return;
+    }
+    if (m.flags.x == 2.0) {
+        float coverage = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
+        if (v_quality <= coverage) {
+            discard;
+        }
+    }
+    const bool shell = m.flags.x == 3.0 || m.flags.x == 4.0 || m.flags.x == 5.0;
+    vec3 color;
+    // 印刷盘面直接取封面；其余部件才需要预烘焙响应。
+    if (m.flags.x != 6.0) {
+        // 纯夜色只采下半区；主题波的中间值继续分别采样昼夜图块并混合。
+        const bool nightOnly = v_theme >= 1.0;
+        vec2 surfaceUv = nightOnly ? v_surfaceUv + vec2(0.0, 0.5) : v_surfaceUv;
+        vec4 baked = textureGrad(surfaceAtlas, surfaceUv, surfaceUvDx, surfaceUvDy);
+        // 表面图集以 sRGB8 存放线性辐亮度/4；这里手工解码后乘回 4.0。
+        baked.rgb = linearColor(baked.rgb) * 4.0;
+        if (v_theme > 0.0 && !nightOnly) {
+            vec4 night = textureGrad(surfaceAtlas, v_surfaceUv + vec2(0.0, 0.5), surfaceUvDx, surfaceUvDy);
+            night.rgb = linearColor(night.rgb) * 4.0;
+            baked = mix(baked, night, v_theme);
+        }
+        if (shell) {
+            vec4 normalResponse = texture(normalAtlas, nightOnly ? v_normalUv + vec2(0.0, 0.5) : v_normalUv);
+            if (v_theme > 0.0 && !nightOnly) {
+                normalResponse = mix(normalResponse, texture(normalAtlas, v_normalUv + vec2(0.0, 0.5)), v_theme);
+            }
+            // C++ 按文件字节数决定法线图集格式；这里跟随同一个运行时标志解码，
+            // 不依赖编译宏，避免桌面拿到 8 位资源时高光被放大 4 倍。
+            if (normalParams.x > 0.5) {
+                normalResponse *= vec4(4.0, 4.0, 4.0, 0.25);
+            }
+            color = baked.rgb * normalResponse.rgb + vec3(normalResponse.a);
+            // 磨砂：clarity 越低越接近毛玻璃。旧渲染器靠顶点高度推进霜层边界，
+            // 这里没有高度属性，改用亮度向散射白收拢来表达同一观感。
+            if (m.flags.x == 3.0 && g.viewport.w > 0.5) {
+                // 注意：clarity 在其他页面是解密动画进度，不能用来驱动霜层，
+                // 否则列表卡片会随解密动画一起变成磨砂。只有查看封面页的开关才有意义。
+                float frost = 1.0 - clamp(v_clarity, 0.0, 1.0);
+                float luma = dot(color, vec3(.2126, .7152, .0722));
+                color = mix(color, vec3(luma) * 1.18 + vec3(.015), frost * 0.7);
+            }
+            // 选中壳体同样接收内部烘焙光，再叠加自身柔光，保持光源亮于受照邻壳。
+            color += bakedIllumination();
+            color += emissionColor.rgb * baked.a * m.emission.x * opticalLight.x * opticalLight.y;
+        } else {
+            color = mix(m.color.rgb, m.darkColor.rgb, v_theme) * 0.8 + baked.rgb * 0.08;
+        }
     }
     if (m.flags.x == 6.0) {
         vec2 discUv = vec2(v_uv.x, 1.0 - v_uv.y);
@@ -242,16 +258,19 @@ void main() {
             color = linearColor(art / total) * 0.8;
         }
         // 盘面是上光玻璃：给足高光，出射方向明确。
-        color = keyLight(color, 1.0);
+        color = keyLight(color, 1.0, v_mode);
     } else if (m.flags.x == 8.0) {
         // CD 本体（银层、轴心）没有贴图可模糊，用降对比 + 轻微提亮表达同一层霜。
         float blur = (g.viewport.w > 0.5) ? (1.0 - clamp(v_clarity, 0.0, 1.0)) : 0.0;
         float luma = dot(color, vec3(.2126, .7152, .0722));
         color = mix(color, vec3(luma) * 1.06 + vec3(.02), blur * 0.55);
-        color = keyLight(color, 0.6);
+        color = keyLight(color, 0.6, v_mode);
     } else {
-        color = keyLight(color, shell ? 0.6 : 0.15);
+        color = keyLight(color, shell ? 0.6 : 0.15, blendDetail ? 0.0 : v_mode);
     }
     color = mix(color, g.fogColor.xyz, smoothstep(g.fog.x, g.fog.y, v_viewZ));
     fragColor = vec4(color, m.color.a);
+    if (blendDetail) {
+        fragColor = blendOpticalAppearance(fragColor, detailAppearance, v_mode);
+    }
 }

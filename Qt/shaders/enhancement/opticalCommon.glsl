@@ -1,5 +1,13 @@
 // 保留原渲染器的 Three.js r183 公式；MIT 归属见 NOTICE。
 const float PI = 3.141592653589793;
+
+// 先在预乘空间混合，再交给使用直通 alpha 的材质管线。
+vec4 blendOpticalAppearance(vec4 rack, vec4 detail, float weight) {
+    float alpha = mix(rack.a, detail.a, weight);
+    vec3 premultiplied = mix(rack.rgb * rack.a, detail.rgb * detail.a, weight);
+    return vec4(premultiplied / max(alpha, 0.00001), alpha);
+}
+
 struct Globals {
     mat4 view;
     mat4 projection;

@@ -1071,12 +1071,12 @@ class Renderer {
         }
         return theme;
     }
-    float instanceMode(int drawId, float theme, bool hero) const {
+    float instanceMode(int drawId, float theme, float detailFade) const {
         if (glassAtlas && drawId == ArchiveSpineDrawId) {
             // 透明主题的封条明灭借用实例 mode 通道传递放入/放出进度，避免切歌时整条瞬变。
             return viewerMode ? 1.f : std::clamp(theme, 0.f, 1.f);
         }
-        return hero ? 1.f : 0.f;
+        return detailFade;
     }
 
     void updateArchiveIndex(const QJsonArray &items, bool archiveScene) {
@@ -2105,21 +2105,23 @@ class Renderer {
                 d["opacity"] = 0.35;
             }
             if (shell) {
-                // 固定透光外观来自烘焙图集；只有选中外壳用普通透明混合显示动态封面。
-                const bool selectedShell = name == "Frosted_Polymer" && d["musicSelected"].toBool();
+                // 架上壳体使用不透明图集；抬升和归位中的磨砂壳按透明度混合。
+                const bool frosted = name == "Frosted_Polymer";
+                const bool selectedShell = frosted && d["musicSelected"].toBool();
+                double opacity = 1.;
+                if (selectedShell) {
+                    opacity = detailMode ? .20 : .62;
+                    if (f["viewer"].toBool()) {
+                        opacity = .14;
+                    }
+                }
+                opacity = d.value("rhineShellOpacity").toDouble(opacity);
                 d["transmission"] = 0;
                 // 背景三只壳体都是闭合实体，背面永远不可见：单面剔除省掉约一半三角形。
                 // 选中卡片保留双面，透明 Frosted 壳与装配体部件仍需看到内侧。
                 d["side"] = d["instanced"].toBool() ? 0 : 2;
-                d["transparent"] = selectedShell;
-                d["depthWrite"] = !selectedShell;
-                double opacity = 1;
-                if (selectedShell) {
-                    opacity = detailMode ? 0.20 : 0.62;
-                    if (f["viewer"].toBool()) {
-                        opacity = 0.14;
-                    }
-                }
+                d["transparent"] = opacity < 1.;
+                d["depthWrite"] = opacity >= 1.;
                 d["opacity"] = opacity;
             }
             // C02：debugIndex 只有 RHINE_DEBUG_TINT 的诊断着色会读。默认不写，未改动的 draw
@@ -3046,7 +3048,8 @@ class Renderer {
         const float baseTheme = n(draw, "theme");
         const float quality = n(draw, "quality");
         const float clarity = n(draw, "clarity");
-        const bool hero = isFocusedSceneCard(draw, detailMode, viewerMode);
+        const float detailFade = float(draw.value("rhineDetailFade").toDouble(
+            isFocusedSceneCard(draw, detailMode, viewerMode) ? 1. : 0.));
         const auto motionIds = motionTarget
                                    ? RhineRender::motionInstanceIds(draw, native.ids, motionSelectedCell)
                                    : QVector<quint32>();
@@ -3070,7 +3073,7 @@ class Renderer {
             const float level = instanceQuality(drawId, i, quality);
             const float instanceClarityValue = instanceClarity(drawId, i, clarity);
             value.state = {level, instanceClarityValue, instanceTheme(drawId, i, theme),
-                           instanceMode(drawId, theme, hero)};
+                           instanceMode(drawId, theme, detailFade)};
             if (motionTarget) {
                 const auto previous = metalHistory.previousMatrix(drawId, i, motionIds);
                 if (previous) {
@@ -3154,11 +3157,12 @@ class Renderer {
             // state.w 标记"被聚焦的主体"：详情页与查看封面页只有焦点唱片用玻璃壳与主光。
             // 详情页背景卡与焦点卡一样是非实例化 draw，再按 musicSelected 收一次；
             // 查看封面页只有一张卡，viewer 打开时直接放行。
-            const bool hero = isFocusedSceneCard(draw, detailMode, viewerMode);
+            const float detailFade = float(draw.value("rhineDetailFade").toDouble(
+                isFocusedSceneCard(draw, detailMode, viewerMode) ? 1. : 0.));
             const float quality = instanceQuality(drawId, i, n(draw, "quality"));
             const float clarity = instanceClarity(drawId, i, n(draw, "clarity"));
             value.state = {quality, clarity, instanceTheme(drawId, i, theme),
-                           instanceMode(drawId, theme, hero)};
+                           instanceMode(drawId, theme, detailFade)};
 #ifdef Q_OS_LINUX
             value.previousModel = PackedMatrix();
             bool paired = false;

@@ -133,6 +133,12 @@ QJsonObject NativeCards::makeDraw(const Part &part, const QJsonObject &card, con
     if (card.contains("glassFade")) {
         draw["glassFade"] = card["glassFade"];
     }
+    if (card.contains("rhineDetailFade")) {
+        draw["rhineDetailFade"] = card["rhineDetailFade"];
+        if (part.frosted) {
+            draw["rhineShellOpacity"] = card["rhineShellOpacity"];
+        }
+    }
     draw["shadowOnly"] = shadowOnly;
     draw["instanced"] = false;
     draw["floor"] = false;

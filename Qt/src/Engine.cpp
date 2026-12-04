@@ -2670,6 +2670,7 @@ int Engine::selfTest() {
                        spine["title"].toString().isEmpty() && spine["focused"].toBool() == focused;
             });
         };
+        bool sawRhineFade = false;
         const auto hidesRhineSpines = [&](int end) {
             while (tick < end) {
                 advance(tick + 1);
@@ -2678,6 +2679,13 @@ int Engine::selfTest() {
                     !probe.m_frame.value("archiveSpines").toArray().isEmpty()) {
                     qCritical() << "Portrait Rhine drew a spine in" << probe.scene.mode() << "at tick" << tick;
                     return false;
+                }
+                for (const auto &entry : probe.m_frame.value("draws").toArray()) {
+                    const auto draw = entry.toObject();
+                    if (draw["name"] == "Frosted_Polymer" && draw["musicKey"] == first["key"]) {
+                        const auto fade = draw.value("rhineDetailFade").toDouble();
+                        sawRhineFade |= fade > .05 && fade < .95;
+                    }
                 }
             }
             return true;
@@ -2751,6 +2759,7 @@ int Engine::selfTest() {
             qCritical() << "Cannot select a song in the portrait Rhine archive fixture";
             return false;
         }
+        sawRhineFade = false;
         if (!hidesRhineSpines(650)) {
             return false;
         }
@@ -2759,8 +2768,17 @@ int Engine::selfTest() {
             const auto draw = entry.toObject();
             return draw["musicSelected"].toBool() && draw["musicKey"] == first["key"];
         });
-        if (probe.scene.mode() != "detail" || !discVisible) {
-            qCritical() << "Portrait Rhine did not render the open disc" << probe.scene.mode();
+        const bool detailMaterialSettled = std::any_of(draws.cbegin(), draws.cend(), [&](const auto &entry) {
+            const auto draw = entry.toObject();
+            return draw["name"] == "Frosted_Polymer" && draw["musicKey"] == first["key"] &&
+                   draw["rhineDetailFade"].toDouble() == 1. && draw["rhineShellOpacity"].toDouble() == .20;
+        });
+        if (!detailMaterialSettled) {
+            qCritical() << "Portrait Rhine did not settle at the original detail material";
+            return false;
+        }
+        if (probe.scene.mode() != "detail" || !discVisible || !sawRhineFade) {
+            qCritical() << "Portrait Rhine did not fade into the open disc appearance";
             return false;
         }
         probe.action("back");
@@ -2768,7 +2786,12 @@ int Engine::selfTest() {
             qCritical() << "Portrait Rhine did not return to the archive";
             return false;
         }
-        return hidesRhineSpines(810);
+        sawRhineFade = false;
+        const bool returned = hidesRhineSpines(810) && sawRhineFade;
+        if (!returned) {
+            qCritical() << "Portrait Rhine did not fade back into the rack appearance";
+        }
+        return returned;
     };
     const bool portraitSpines = portraitSpineThemes();
     qInfo() << "Portrait glass spine artwork and hidden Rhine spines during extraction:"

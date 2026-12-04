@@ -198,6 +198,9 @@ class NativeScene {
     static constexpr int ArchiveOverviewRacksPerSide = 4;
     static constexpr double ArchiveOverviewRackStep = 0.8;
     static constexpr double ArchiveOverviewRailShiftZ = 7.4;
+    static constexpr double ArchivePreviewLift = 0.70;
+    static constexpr double LegacyPreviewLift = 0.4;
+    static constexpr double DetailLift = 4.05;
     double m_archiveLaneOffset = 0;
     double m_archiveRowOffset = 0;
     double m_archiveOverview = 0;

@@ -9,7 +9,7 @@
 #include <numeric>
 
 bool NativeScene::detailSettled() const {
-    return m_mode == "detail" && m_detail >= .999 && std::abs(m_actor.lift.value - 4.05) < .01 &&
+    return m_mode == "detail" && m_detail >= .999 && std::abs(m_actor.lift.value - DetailLift) < .01 &&
            (m_reduced || m_decryption.settled()) && themeSettled();
 }
 
@@ -220,7 +220,7 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
     int culled = 0;
     int shadowOnly = 0;
-    const double glassLiftScale = archiveLayout() ? 0.70 : 0.4;
+    const double previewLift = archiveLayout() ? ArchivePreviewLift : LegacyPreviewLift;
     const auto add = [&](const Actor &actor, bool selected) {
         if (!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(actor.cell.lane)) {
             return;
@@ -254,7 +254,16 @@ void NativeScene::emitFrame(double time, bool songDetail) {
                                {"shadowOnly", shadow}};
         if (m_glassCase) {
             // 透明主题的封侧明灭与光盘封面淡入淡出共用放入/放出进度。
-            actorEntry["glassFade"] = SceneMotion::smooth(actor.lift.value / glassLiftScale);
+            actorEntry["glassFade"] = SceneMotion::smooth(actor.lift.value / previewLift);
+        } else if (m_mode != "boot") {
+            // 归位时仍用该唱片自己的抬升高度，避免焦点转移时提前切回架上材质。
+            // 在弹簧尾段前收束至原材质，避免稳定画面继续采样两套材质。
+            constexpr double DetailFadeEndLift = DetailLift - .25;
+            const double fade = SceneMotion::smooth((actor.lift.value - previewLift) /
+                                                    (DetailFadeEndLift - previewLift));
+            const double rackOpacity = 1. - .38 * SceneMotion::smooth(actor.lift.value / previewLift);
+            actorEntry["rhineDetailFade"] = fade;
+            actorEntry["rhineShellOpacity"] = std::lerp(rackOpacity, .20, fade);
         }
         actors.append(actorEntry);
         if ((drawRackSpines || (selected && drawDetailSpine)) && !shadow) {
@@ -349,7 +358,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     const bool hasTracks = archiveLayout();
     const bool showTitles = showsArchiveSpineTitles();
     const bool useSlotSpines = !m_archiveEnabled && !showTitles && m_mode != "boot";
-    const double glassLiftScale = hasTracks ? 0.70 : 0.4;
+    const double glassLiftScale = hasTracks ? ArchivePreviewLift : LegacyPreviewLift;
     int priorityLane = m_archiveOverviewTarget ? m_archivePreviewCell.lane : m_archiveCell.lane;
     if (useSlotSpines) {
         priorityLane = m_actor.cell.lane;
