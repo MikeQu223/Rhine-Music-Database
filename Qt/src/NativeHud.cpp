@@ -1013,23 +1013,15 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         const auto [first, last] = m_responsive.resultWindow(int(values.size()), modal == "search", gallery,
                                                              modal == "saved" && lane == 1);
         mobile["resultTotalCount"] = values.size();
-        if (modal == "saved" && lane >= 2) {
-            if (!m_savedArtwork) {
-                m_savedArtwork = new DiscoverArtwork(m_host, this);
-            }
-            QStringList urls;
-            for (int index = first; index < last; ++index) {
-                urls.append(values[index].value["cover"].toString());
-            }
-            m_savedArtwork->show(m_music->provider + ":" + QString::number(m_music->accountGeneration()) +
-                                     ":" + QString::number(lane),
-                                 urls);
-        }
+        mobile["resultGallery"] = gallery;
+        auto *artwork = modal == "saved" && !m_responsive.savedOverview()
+                            ? &prepareLibraryArtwork(values, lane, first, last, gallery)
+                            : nullptr;
         for (int index = first; index < last; ++index) {
             const auto &row = values[index];
             auto value = row.value;
-            if (modal == "saved" && lane >= 2) {
-                value["image"] = m_savedArtwork->image(value["cover"].toString());
+            if (artwork) {
+                value["image"] = artwork->image(value["cover"].toString());
             }
             const auto route =
                 value["kind"] == "group"

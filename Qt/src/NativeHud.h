@@ -164,6 +164,8 @@ class NativeHud : public QObject {
     static constexpr double ResultListTop = 328;
     static constexpr double ResultListBottom = 758;
     static constexpr double ResultRowHeight = 72;
+    static constexpr double LibraryCoverSize = 48;
+    static constexpr double LibraryCoverColumn = LibraryCoverSize + 12;
     double searchScroll = 0;
     int searchRowCount = 0;
     double savedScroll = 0;
@@ -344,7 +346,8 @@ class NativeHud : public QObject {
     QString m_sortNotice;
     // QObject 子对象拥有生命周期，封面回调不跨越 HUD 销毁。
     DiscoverArtwork *m_discoverArtwork = nullptr;
-    DiscoverArtwork *m_savedArtwork = nullptr;
+    DiscoverArtwork *m_libraryArtwork = nullptr;
+    DiscoverArtwork *m_libraryGalleryArtwork = nullptr;
     DiscoverArtwork *m_detailArtwork = nullptr;
     DiscoverArtwork *m_collectionArtwork = nullptr;
     QJsonArray m_collectionCoverTracks;
@@ -522,6 +525,8 @@ class NativeHud : public QObject {
     // 个人库沿用检索页的工具条、结果列表和页脚结构，外框几何仍由弹窗宿主决定。
     void libraryToolbar(double x, double y, double width);
     void libraryResultList(double x, double y, double width);
+    DiscoverArtwork &prepareLibraryArtwork(const QVector<Row> &rows, int lane, int first, int last,
+                                            bool gallery = false);
     void libraryFooter(double x, double y, double width);
     void libraryOutlineButton(const QRectF &rect, const QString &label, const QString &action, double size,
                               bool plus = false);
@@ -532,7 +537,8 @@ class NativeHud : public QObject {
     void searchPanel(double x, double y, double width);
     void searchToolbar(double x, double y, double width);
     void searchResultList(double x, double y, double width);
-    void resultListRow(const Row &entry, double x, double y, double width, const QString &query, int lane);
+    void resultListRow(const Row &entry, double x, double y, double width, const QString &query, int lane,
+                       const QString &coverKey = {});
     void searchTitle(const QString &title, const QString &query, double x, double y, double size,
                      double width);
     void searchFooter(double x, double y, double width);

@@ -16,6 +16,7 @@
 #include "SentryTelemetry.h"
 #endif
 #include <cstring>
+#include "LocalCollections.h"
 #include "MusicData.h"
 #include "MusicDiscover.h"
 #include "PlayerBar.h"
@@ -5935,6 +5936,104 @@ static bool checkDesktopSettingsFade(Host &host, Glyphs &glyphs, const QJsonObje
 }
 #endif
 
+static bool checkLibraryCovers(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    QTemporaryDir directory;
+    if (!directory.isValid()) {
+        return false;
+    }
+    const auto coverPath = directory.filePath("cover.png");
+    QImage art(24, 24, QImage::Format_RGB32);
+    art.fill(Qt::red);
+    if (!art.save(coverPath)) {
+        return false;
+    }
+    const auto cover = QUrl::fromLocalFile(coverPath).toString();
+    auto track = song(1);
+    track["cover"] = cover;
+    const auto uncovered = song(2);
+    auto album = MusicData::item("album", "42", "测试专辑", {}, "siren");
+    album["cover"] = cover;
+    Host host(root, true);
+    host.fixture = [&](QString route, QJsonObject) {
+        QJsonObject value;
+        if (route == "/native/siren/catalog") {
+            value = {{"songs", QJsonArray{track, uncovered}}, {"albums", QJsonArray{album}}};
+        }
+        return QJsonObject{{"body", QJsonObject{{"code", 200}, {"value", value}}}};
+    };
+    MusicLibrary music(&host, content);
+    music.provider = music.api.provider = "siren";
+    music.columns = ProviderRegistry::instance().columns("siren");
+    LocalCollections collections("siren", directory.path());
+    const auto playlistId = collections.createPlaylist("测试歌单")["id"].toString();
+    if (!collections.addTrack(playlistId, "1") || !collections.addTrack(playlistId, "2")) {
+        return false;
+    }
+    music.collections = std::make_unique<LocalCollections>("siren", directory.path());
+    music.reloadSirenCollections();
+    music.loadMoreSource(3);
+    const auto playlistCover = [&] {
+        return music.lists[2].at(0).toObject()["cover"].toString();
+    };
+    QElapsedTimer wait;
+    const auto waitFor = [&](const auto &ready) {
+        wait.restart();
+        while (!ready() && wait.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        return ready();
+    };
+    if (!waitFor([&] { return playlistCover() == cover; })) {
+        return false;
+    }
+    music.lists[1] = {track};
+    const auto checkLists = [&] {
+        const QJsonObject frame{{"mode", "archive"}};
+        const double portrait = 393. * 1080 / 852;
+        for (const auto width : {1920., portrait}) {
+            NativeHud hud(&host, &glyphs, &music, {});
+            hud.reduced = true;
+            hud.draw(frame, width, 1.);
+            hud.action("saved");
+            for (const auto lane : {1, 2, 3, 4}) {
+                hud.action("music:collection:" + QString::number(lane));
+                const bool gallery = width == portrait && lane >= 2 &&
+                                     music.lists[lane].first().toObject()["kind"] != "song";
+                const auto coverWidth = gallery ? 169. : (width == portrait ? 44. : 48.);
+                if (!waitFor([&] {
+                        hud.draw(frame, width, 2.);
+                        return std::any_of(hud.commands.cbegin(), hud.commands.cend(), [&](const auto &value) {
+                            const auto op = value.toArray();
+                            const auto imageKey = op[1].toString();
+                            return op[0] == "image" && op[4].toDouble() == coverWidth &&
+                                   (gallery ? imageKey == cover : imageKey.startsWith("cover-thumb:"));
+                        });
+                    }) ||
+                    !hasAction(hud.hits, "music:result:" + QString::number(lane) + ":0")) {
+                    qCritical() << "Missing library cover or row action" << music.provider << width << lane;
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    if (!checkLists()) {
+        return false;
+    }
+    const auto playlist = music.lists[2].first().toObject();
+    music.playlistTrack(playlistId, track, true, {});
+    if (!playlistCover().isEmpty()) {
+        return false;
+    }
+
+    // 插件未安装时也可用标准条目验证收藏歌曲、自建歌单、收藏歌单和收藏专辑。
+    music.provider = music.api.provider = "netease";
+    music.columns = {"搜索结果", "喜欢的歌曲", "我的歌单", "收藏歌单", "收藏专辑"};
+    music.lists[2] = music.lists[3] = {playlist};
+    return checkLists();
+}
+
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     Host host(root, true);
     const bool settingsSchemaOk = checkSettingsSchema();
@@ -5964,6 +6063,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("Cantonese spelling and track language", checkCantonesePronunciation(root));
     ok &= record("plugin reload", checkPluginReload(root, content));
     ok &= record("siren lyrics source and comments", checkSirenLyricsSourceAndComments(root, glyphs, content));
+    ok &= record("saved library covers", checkLibraryCovers(root, glyphs, content));
     ok &= record("mobile playlist actions", checkMobilePlaylistActions(root, glyphs, content));
     {
         // 快速切换可见页时，迟到的封面不能重新写回新页；只保留当前页的键。

@@ -1311,13 +1311,13 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
             const int row = entry["index"].toInt(index);
             auto value = entry["value"].toObject();
             c.row(y + row * 68., value["title"].toString(), value["artist"].toString(),
-                  MusicData::time(value), entry["action"].toString(), MusicData::pad(row + 1));
+                  MusicData::time(value), entry["action"].toString(), MusicData::pad(row + 1), false,
+                  {}, {}, value["image"].toString(), value["kind"] == "song");
         }
         y += resultCount * 68.;
         return y + m_scroll + 20;
     }
-    const bool gallery =
-        !search && !entries.isEmpty() && entries[0].toObject()["value"].toObject()["kind"] != "song";
+    const bool gallery = s["resultGallery"].toBool();
     if (gallery) {
         for (int index = 2; index < columns.size(); ++index) {
             c.chip({20 + (index - 2) * 120., y, 113, 36}, columns[index].toString(),
@@ -1395,7 +1395,8 @@ double ResponsiveHudLayout::library(ResponsiveHudCanvas &c, const QJsonObject &s
         auto value = entry["value"].toObject();
         const int row = entry["index"].toInt(i);
         c.row(y + row * 68., value["title"].toString(), value["artist"].toString(), MusicData::time(value),
-              entry["action"].toString(), MusicData::pad(row + 1));
+              entry["action"].toString(), MusicData::pad(row + 1), false, {}, {},
+              value["image"].toString(), !search && value["kind"] == "song");
     }
     y += resultCount * 68.;
     if (resultCount == 0) {

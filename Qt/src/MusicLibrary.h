@@ -105,6 +105,7 @@ class MusicLibrary : public QObject {
     void refreshLocal();
     void loadSirenSource(int lane);
     void loadSirenCatalog();
+    void refreshSirenPlaylists();
     void searchSirenLocal(QString query, QString kind, int start, bool more);
     bool openSirenAllSongs();
     void clearCaches(StorageCoordinator::Completion done);
