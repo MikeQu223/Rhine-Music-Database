@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
+#include <QDebug>
 #include <QSignalBlocker>
 #include <QWindow>
 
@@ -29,10 +30,16 @@ bool closesToTray() {
  */
 DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
     : QObject(parent), m_window(window) {
+#ifdef Q_OS_LINUX
+    // 部分托盘只响应右键菜单；显式给一个恢复入口，不依赖左键单击行为。
+    auto show = m_menu.addAction(QStringLiteral("显示主窗口"));
+    connect(show, &QAction::triggered, this, &DesktopTray::restoreWindow);
+    m_menu.addSeparator();
+#endif
     auto quit = m_menu.addAction(QStringLiteral("退出"));
     m_quit = quit;
     connect(quit, &QAction::triggered, this, &DesktopTray::quitApplication);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     m_icon.setObjectName("desktopTrayIcon");
     m_icon.setParent(this);
     m_icon.setIcon(rhineTrayIcon());
@@ -43,7 +50,13 @@ DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
             restoreWindow();
         }
     });
-    m_icon.show();
+    if (residentAvailable()) {
+        m_icon.show();
+    } else if (closesToTray()) {
+        // 配置要求驻留但当前桌面没有托盘（例如未装 AppIndicator 的 GNOME）：
+        // 明确退化为关闭即退出，避免用户以为窗口被隐藏到某个看不见的地方。
+        qWarning().noquote() << "系统托盘不可用，close-behavior=tray 将按退出处理";
+    }
 #endif
 #ifdef Q_OS_MACOS
     m_menuBar = new MacMenuBarController(
