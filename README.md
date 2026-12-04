@@ -62,9 +62,9 @@ Rhine Music Database 提供插件化多来源检索、账号登录、播放、�
 | 平台         | 程序                                                         |
 | ------------ | ------------------------------------------------------------ |
 | macOS        | `output/RHINE MUSIC DATABASE.app`                            |
-| Windows      | `output/RhineMusicDatabase-<构建标识>-Windows-x64-Setup.exe` |
-| Linux        | `output/RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage` |
-| iOS / iPadOS | `output/RhineMusicDatabase-<构建标识>-ios-unsigned.ipa`      |
+| Windows      | `output/RhineMusicDatabase-<版本或提交号>-Windows-x64-Setup.exe` |
+| Linux        | `output/RhineMusicDatabase-<版本或提交号>-Linux-x86_64.AppImage` |
+| iOS / iPadOS | `output/RhineMusicDatabase-<版本或提交号>-ios-unsigned.ipa`      |
 
 > [!WARNING]
 > 仅在确认安装包来自本项目 Releases 后执行以下命令。
@@ -77,13 +77,13 @@ Rhine Music Database 提供插件化多来源检索、账号登录、播放、�
 >
 > 随后前往「系统设置 → 隐私与安全性」允许打开。
 
-Windows 运行 `RhineMusicDatabase-<构建标识>-Windows-x64-Setup.exe` 安装程序。
+Windows 运行 `RhineMusicDatabase-<版本或提交号>-Windows-x64-Setup.exe` 安装程序。
 
 Linux 赋予执行权限后直接运行 AppImage。Qt 运行时、QML 模块、FFmpeg 与 Node 桥接都已随包提供：
 
 ```sh
-chmod +x 'RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage'
-./'RhineMusicDatabase-<构建标识>-Linux-x86_64.AppImage'
+chmod +x 'RhineMusicDatabase-<版本或提交号>-Linux-x86_64.AppImage'
+./'RhineMusicDatabase-<版本或提交号>-Linux-x86_64.AppImage'
 ```
 
 没有 FUSE 的环境（容器、部分滚动发行版）可追加 `--appimage-extract-and-run` 参数。
@@ -113,7 +113,6 @@ Linux 和 Windows 默认使用 FFmpeg 音频后端。Windows 设置 `QT_MEDIA_BA
 - [x] 关联 MV 自动静音播放、独立窗口、视频版本选择、全屏与透明度调节
 - [x] Windows 桌面壁纸模式、显示器选择、桌面进度控制与音乐频谱波浪
 - [ ] 云盘、电台
-- [ ] 音乐下载
 
 ### 本地音乐
 
@@ -170,7 +169,7 @@ Linux 和 Windows 默认使用 FFmpeg 音频后端。Windows 设置 `QT_MEDIA_BA
 克隆时请同步子模块（包含 FidelityFX SDK、DXC、glslang 等构建依赖）：
 
 ```
-git clone --recurse-submodules <仓库地址>
+git clone --recurse-submodules https://github.com/Rhine-Music-Database/Rhine-Music-Database
 ```
 
 **桌面端构建命令：**
