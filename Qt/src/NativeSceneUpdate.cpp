@@ -64,6 +64,7 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
     for (const auto cell : m_cells) {
         candidates.insert(cell.lane);
     }
+    bool addedOuterRack = false;
     for (int index = 0; index < lanes.size(); ++index) {
         const int lane = lanes.at(index);
         const int stableLane = lane + m_origin.lane;
@@ -71,10 +72,16 @@ void NativeScene::updateArchiveRackDrops(const QVector<int> &lanes, double time)
         if (drop == m_archiveRackDropStarts.cend()) {
             double start = time - ArchiveRackDropSeconds;
             if (index >= ArchiveCoreRackCount) {
-                if (!m_archiveOverviewTarget || !candidates.contains(lane)) {
+                if (!candidates.contains(lane)) {
                     continue;
                 }
-                if (!m_reduced) {
+                if (!m_archiveOverviewTarget) {
+                    // Restore browsing racks one at a time without replaying the entrance drop.
+                    if (addedOuterRack) {
+                        continue;
+                    }
+                    addedOuterRack = true;
+                } else if (!m_reduced) {
                     m_archiveRacksDropping = true;
                     if (m_archiveOverview < .58 || time < m_archiveNextRackDrop) {
                         continue;
@@ -104,11 +111,9 @@ bool NativeScene::activeActorVisible(bool songDetail) const {
 
 /** 一次推进原生根状态、相机与可见实例；归位卡片保留物理状态，不分配几何或材质树。 */
 void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDetail) {
-    auto elapsed = std::max(0.0, time - m_last);
-    if (time == m_last) {
-        elapsed = 0.016;
-    }
-    const auto seconds = std::min(elapsed, 0.05);
+    // A repeated sample may refresh content, but only real elapsed time can advance the camera.
+    const double elapsed = m_last < 0. && time == 0. ? 0.016 : time - std::max(0., m_last);
+    const auto seconds = std::clamp(elapsed, 0., 0.05);
     m_last = time;
     m_clock = time;
     m_cinema = cinema;
@@ -194,9 +199,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             m_archivePreviewCell.lane = nearestArchiveLane(previewLane);
         }
         m_archivePreviewCell.row = int(std::round(previewRow));
-        if (!m_glassCase) {
-            updateArchiveLabelNeighbors();
-        }
         if (m_archiveOverviewTarget && !m_archiveLaneDirect &&
             m_archivePreviewCell.lane != previousPreviewLane) {
             pulse(m_archivePreviewCell);
@@ -239,6 +241,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     } else {
         m_archivePreviewLifts.clear();
     }
+    updateArchiveLabelNeighbors(archive);
     m_shoulder.damp(previewRow, m_reduced ? 35 : 5, seconds);
     m_laneFocus.damp(previewLane, m_reduced ? 35 : 4, seconds);
     const double detailColumnX = chosen.x;
@@ -328,8 +331,14 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     const bool waitingToExtract = archive && songDetail && !m_reduced &&
         (returningFocusId >= 0 || std::abs(m_columnCamera.value - detailColumnX) > 0.9 ||
          std::abs(m_rail.value - detailRailZ) > 0.45);
+    const bool activeCard = activeActorVisible(songDetail);
     if (!cinema) {
-        if (m_actor.returnY && m_rotation != 0) {
+        if (archive && m_mode == "archive" && !activeCard) {
+            // An unloaded rack still displays a flat placeholder at the focus.
+            // Keep the hidden actor at that height until the track arrives.
+            m_actor.lift = {};
+            m_actor.returnY.reset();
+        } else if (m_actor.returnY && m_rotation != 0) {
             m_actor.lift = {*m_actor.returnY - selectedBase, 0};
         } else {
             m_actor.returnY.reset();
@@ -415,10 +424,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     updateCamera(seconds, cinema, focusActor == m_returning.cend() ? m_actor : *focusActor);
     const bool fixed = cinema.has_value() || !m_looping;
     // Keep visible racks under their labels throughout the camera's return from a distant column.
-    const int rackCenter = !m_archiveOverviewTarget && m_archiveOverview > .01
-                               ? nearestArchiveLane(m_columnCamera.value / 5.2 + 2.)
-                               : m_archivePreviewCell.lane;
-    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide, rackCenter);
+    const auto overviewVisible = std::max(m_archiveOverview, m_archiveOverviewCamera);
+    const bool overviewReturning = !m_archiveOverviewTarget && overviewVisible > .01;
+    const int rackCenter = overviewReturning ? nearestArchiveLane(m_columnCamera.value / 5.2 + 2.)
+                                             : m_archivePreviewCell.lane;
+    const int browsingRacks = overviewReturning ? int((1. - overviewVisible) * 8) : 0;
+    const auto overviewLanes = archiveOverviewLanes(ArchiveOverviewRacksPerSide + browsingRacks, rackCenter);
     if (fixed) {
         m_cells.clear();
         for (int index = 0; index < 160; ++index) {
@@ -479,7 +490,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     candidateProjection.values[0] /= 1.18;
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
-    const bool activeCard = activeActorVisible(songDetail);
     struct VisibleCell {
         Cell cell;
         Vector position;

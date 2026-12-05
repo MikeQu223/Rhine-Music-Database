@@ -81,6 +81,8 @@ class NativeHud : public QObject {
     void form(QJsonObject fields);
     void openModal(QString kind, bool returning = false);
     void closeModal();
+    void confirmPluginInitialization(const QString &providerName, std::function<void()> confirmed);
+    void setStartupProgress(double progress, QString status);
     void playSurfaceSound(bool opened);
     void playStartupSound();
     void setQuery(QString value, bool submit = false);
@@ -335,6 +337,8 @@ class NativeHud : public QObject {
     int m_trackListTarget = -1;
     std::optional<UiMotion::ReelCurve> m_trackListCurve;
     std::function<void()> m_confirm;
+    QString m_startupStatus;
+    double m_startupProgress = 0.;
     QCache<QString, QString> m_fitCache{512};
     std::map<QString, UiMotion::RollingLabel> m_rolling;
     QString m_archiveAlbumTitle, m_playerAlbumTitle;
@@ -641,6 +645,7 @@ class NativeHud : public QObject {
     void qualityChoice(const QString &id, int number, double x, double y, double width, bool featured);
     void logo(double x, double y, double width);
     void boot(double width);
+    void drawStartupProgress(double stageWidth);
     void scan(const QJsonObject &boot);
     static QString clock(double ms);
 };

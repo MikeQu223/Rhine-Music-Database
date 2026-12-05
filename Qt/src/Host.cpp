@@ -1716,7 +1716,6 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
         return;
     }
     coverFlights[flightKey] = {{callback, epoch}};
-    cleanupLegacyCoverCaches();
     const auto cachePath = coverCachePath(urlKey, thumbnail, dimension);
     const auto failFlight = [this, flightKey] {
         const auto waiters = coverFlights.take(flightKey);
@@ -1796,10 +1795,10 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
                     }));
                 });
     };
-    if (!cachePath.isEmpty() && QFileInfo::exists(cachePath)) {
+    if (!cachePath.isEmpty()) {
         auto watcher = new QFutureWatcher<QImage>(this);
         connect(watcher, &QFutureWatcher<QImage>::finished, this,
-                [this, watcher, cachePath, imageEpoch, imageGeneration, failFlight, completeFlight,
+                [this, watcher, imageEpoch, imageGeneration, failFlight, completeFlight,
                  requestNetwork] {
                     const auto image = watcher->result();
                     watcher->deleteLater();
@@ -1808,16 +1807,19 @@ void Host::loadCover(QString input, TextReply callback, int maximumDimension, bo
                         return;
                     }
                     if (image.isNull()) {
-                        QFile::remove(cachePath);
                         requestNetwork();
                         return;
                     }
-                    touchCoverCache(cachePath);
                     completeFlight(image);
                 });
         watcher->setFuture(QtConcurrent::run([cachePath, dimension, thumbnail, generationState,
                                               imageGeneration] {
-            return readCoverCache(cachePath, dimension, thumbnail, generationState, imageGeneration);
+            cleanupLegacyCoverCaches();
+            auto image = readCoverCache(cachePath, dimension, thumbnail, generationState, imageGeneration);
+            if (!image.isNull()) {
+                touchCoverCache(cachePath);
+            }
+            return image;
         }));
         return;
     }

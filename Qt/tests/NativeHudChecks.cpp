@@ -2670,6 +2670,103 @@ bool checkDesktopArchiveStartup(const QString &root, Host &host, Glyphs &glyphs,
     return true;
 }
 
+bool checkPluginInitialization(const QString &root, Glyphs &glyphs) {
+    Host host(root, true);
+    const auto content = QJsonDocument::fromJson(host.read("slots.json").toUtf8()).object();
+    NativeScene scene(root);
+    scene.resize(1920, 1080);
+    NativeApplication app(&host, &glyphs, &scene, content);
+    auto &music = app.music;
+    music.provider = music.api.provider = QStringLiteral("plugin-startup-fixture");
+    music.uid = QStringLiteral("42");
+    music.setDesktopArchiveEnabled(true);
+    scene.setMode("archive");
+    const auto step = [&](double time) { app.step(time, 1920, false, 1920); };
+    step(1.);
+
+    emit music.pluginLoginSucceeded();
+    step(2.);
+    if (app.hud.modal != "confirm" || !hasAction(app.hud.hits, "confirm:yes") || scene.mode() != "archive") {
+        qCritical() << "Successful plugin login did not wait for confirmation";
+        return false;
+    }
+    app.hud.action("close-modal");
+    app.hud.action("confirm:yes");
+    if (scene.mode() != "archive") {
+        qCritical() << "Dismissed plugin confirmation started initialization";
+        return false;
+    }
+
+    emit music.pluginLoginSucceeded();
+    music.logout();
+    music.uid = QStringLiteral("42");
+    app.hud.action("confirm:yes");
+    if (scene.mode() != "archive") {
+        qCritical() << "Plugin confirmation outlived its login session";
+        return false;
+    }
+
+    emit music.pluginLoginSucceeded();
+    step(4.);
+    app.hud.action("confirm:yes");
+    step(50.);
+    if (scene.mode() != "boot" || !app.hud.modal.isEmpty() || hasAction(app.hud.hits, "skip") ||
+        !hasHudText(app.hud, QStringLiteral("准备三维场景…")) || !hasHudText(app.hud, "0%")) {
+        qCritical() << "Plugin confirmation did not start with the scene preparation progress";
+        return false;
+    }
+    app.hud.key("Enter", false);
+    app.hud.key("Escape", false);
+    app.hud.action("skip");
+    app.hud.action("back");
+    if (scene.mode() != "boot") {
+        qCritical() << "Plugin intro could be skipped during preparation";
+        return false;
+    }
+    app.setStartupScenePrepared();
+    step(51.);
+    if (hasAction(app.hud.hits, "skip") ||
+        !hasHudText(app.hud, QStringLiteral("读取插件歌单目录…")) || !hasHudText(app.hud, "40%")) {
+        qCritical() << "Scene readiness skipped the pending plugin catalog preparation";
+        return false;
+    }
+    step(63.);
+    if (scene.mode() != "boot" || !hasAction(app.hud.hits, "skip") || !hasHudText(app.hud, "100%")) {
+        qCritical() << "Finished preparation did not enable early entry";
+        return false;
+    }
+    app.hud.action("skip");
+    if (scene.mode() != "archive") {
+        qCritical() << "Plugin intro could not be skipped after preparation";
+        return false;
+    }
+
+    emit music.pluginLoginSucceeded();
+    step(64.);
+    app.hud.action("confirm:yes");
+    step(65.);
+    step(68.);
+    app.hud.action("replay");
+    step(99.);
+    if (scene.mode() != "archive") {
+        qCritical() << "Plugin intro did not finish on its original timeline";
+        return false;
+    }
+
+    app.hud.action("replay");
+    step(100.);
+    if (scene.mode() != "boot" || !hasAction(app.hud.hits, "skip") || hasHudText(app.hud, "100%")) {
+        qCritical() << "Ordinary intro replay stayed locked after plugin initialization";
+        return false;
+    }
+    app.hud.key("Enter", false);
+    if (scene.mode() != "archive") {
+        qCritical() << "Ordinary intro replay could not be skipped";
+        return false;
+    }
+    return true;
+}
+
 bool checkLyricsBrowsing(Host &host, Glyphs &glyphs, const QJsonObject &content, double width) {
     MusicLibrary music(&host, content);
     music.current = song(1);
@@ -7714,6 +7811,9 @@ int main(int argc, char **argv) {
     }
     const auto root = application.arguments().value(1);
     Glyphs glyphs(root);
+    if (application.arguments().contains("--plugin-initialization")) {
+        return checkPluginInitialization(root, glyphs) ? 0 : 1;
+    }
     return runNativeHudChecks(root, glyphs) ? 0 : 1;
 }
 #endif

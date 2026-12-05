@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -271,10 +272,19 @@ void PlaybackConnection::readMessages() {
         m_socket.abort();
         return;
     }
+    static const bool traceArchive = qEnvironmentVariableIntValue("RHINE_ARCHIVE_LOAD_TRACE") == 1;
     qsizetype end;
     while ((end = m_buffer.indexOf('\n')) >= 0) {
+        QElapsedTimer parseClock;
+        if (traceArchive && end >= 32 * 1024) {
+            parseClock.start();
+        }
         const auto message = QJsonDocument::fromJson(m_buffer.left(end)).object();
         m_buffer.remove(0, end + 1);
+        if (parseClock.isValid()) {
+            qInfo("archive_playlist_probe event=ipc epoch=%lld request=0 bytes=%lld elapsed_us=%lld",
+                  QDateTime::currentMSecsSinceEpoch(), static_cast<long long>(end), parseClock.nsecsElapsed() / 1000);
+        }
         if (message.contains("snapshot")) {
             m_snapshot = message["snapshot"].toObject();
             emit snapshotChanged();

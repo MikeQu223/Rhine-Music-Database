@@ -7,7 +7,7 @@
 
 #include <QColor>
 #include <QDebug>
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
 #include <QElapsedTimer>
 #endif
 #include <QQmlComponent>
@@ -402,17 +402,38 @@ bool SceneLayerHost::renderLayer(Layer &layer, const char *name) {
     // 官方推荐的顺序：polishItems() 在 beginFrame() 之前，sync()/render() 必须在
     // beginFrame()/endFrame() 之间（QQuickRenderControl 文档的更新步骤示例）。
     layer.dirty = false;
+#ifdef Q_OS_WIN
+    QElapsedTimer timings;
+    auto takeStageMs = [&timings] {
+        const double elapsed = timings.nsecsElapsed() / 1e6;
+        timings.restart();
+        return elapsed;
+    };
+    if (m_profileLayers) {
+        timings.start();
+    }
+#endif
 #ifdef Q_OS_LINUX
     const auto blendMs = [](double prev, qint64 ns) { return prev * 0.8 + double(ns) / 1e6 * 0.2; };
     QElapsedTimer stage;
     stage.start();
 #endif
     control->polishItems();
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        layer.timings.totalMs = takeStageMs();
+    }
+#endif
 #ifdef Q_OS_LINUX
     layer.polishMs = blendMs(layer.polishMs, stage.nsecsElapsed());
     stage.restart();
 #endif
     control->beginFrame();
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        layer.timings.beginMs = takeStageMs();
+    }
+#endif
 #ifdef Q_OS_LINUX
     layer.beginMs = blendMs(layer.beginMs, stage.nsecsElapsed());
     stage.restart();
@@ -427,6 +448,11 @@ bool SceneLayerHost::renderLayer(Layer &layer, const char *name) {
     // "这一层本帧是否真的产出了新内容"。是否重渲只由 dirty 标记决定，上层用
     // sceneRenderCount() 的差分判断"有没有新场景"，这里保持无条件累加。
     control->sync();
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        layer.timings.syncMs = takeStageMs();
+    }
+#endif
 #ifdef Q_OS_LINUX
     // 三段计时：sync 是 CPU（同步场景图），render 是 CPU（录制命令），endFrame 是
     // 提交并等 GPU。三段谁大，决定了 18ms 该从 CPU 侧还是 GPU 侧下手。
@@ -434,6 +460,11 @@ bool SceneLayerHost::renderLayer(Layer &layer, const char *name) {
     stage.restart();
 #endif
     control->render();
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        layer.timings.recordMs = takeStageMs();
+    }
+#endif
 #ifdef Q_OS_LINUX
     layer.recordMs = blendMs(layer.recordMs, stage.nsecsElapsed());
     stage.restart();
@@ -444,6 +475,13 @@ bool SceneLayerHost::renderLayer(Layer &layer, const char *name) {
     }
 #endif
     control->endFrame();
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        layer.timings.submitMs = takeStageMs();
+        layer.timings.totalMs += layer.timings.beginMs + layer.timings.syncMs +
+                                layer.timings.recordMs + layer.timings.submitMs;
+    }
+#endif
 #ifdef Q_OS_LINUX
     layer.submitMs = blendMs(layer.submitMs, stage.nsecsElapsed());
 #endif
@@ -515,6 +553,12 @@ bool SceneLayerHost::sceneNeedsRender() const {
 }
 
 bool SceneLayerHost::renderFrame() {
+#ifdef Q_OS_WIN
+    if (m_profileLayers) {
+        m_scene.timings = {};
+        m_overlay.timings = {};
+    }
+#endif
     // 失败原因已经在 fail() 里打印过一次，这里直接返回，避免每帧刷屏。
     if (!m_valid || !resumeGraphics()) {
         return false;

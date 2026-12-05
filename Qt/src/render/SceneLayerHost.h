@@ -1,5 +1,8 @@
 #pragma once
 #include <QtGlobal>
+#ifdef Q_OS_WIN
+#include "../fg/FgStats.h"
+#endif
 
 #include <QSize>
 #include <QString>
@@ -145,6 +148,11 @@ class SceneLayerHost {
     quint64 overlayRenderCount() const {
         return m_overlayRenders;
     }
+#ifdef Q_OS_WIN
+    void profileLayers(bool enabled) { m_profileLayers = enabled; }
+    RhineFg::OffscreenTiming sceneTimings() const { return m_scene.timings; }
+    RhineFg::OffscreenTiming overlayTimings() const { return m_overlay.timings; }
+#endif
 #ifdef Q_OS_LINUX
     /// 各层最近一次渲染的耗时（指数滑动平均，ms）。排障用：判断 17ms 的单帧
     /// 到底花在 3D 层还是 UI 层，只有分开量才知道该优化哪一侧。
@@ -177,6 +185,9 @@ class SceneLayerHost {
         std::unique_ptr<QQuickRenderControl> control;
         std::unique_ptr<QQuickWindow> window;
         bool dirty = true;
+#ifdef Q_OS_WIN
+        RhineFg::OffscreenTiming timings;
+#endif
 #ifdef Q_OS_LINUX
         /// 单层渲染的三段耗时（指数滑动平均，ms）：sync 同步场景图（CPU）、
         /// record 录制命令（CPU）、submit 提交并等 GPU（endFrame，含等待）。
@@ -217,6 +228,9 @@ class SceneLayerHost {
     QWindow *m_visibleWindow = nullptr;
     quint64 m_sceneRenders = 0;
     quint64 m_overlayRenders = 0;
+#ifdef Q_OS_WIN
+    bool m_profileLayers = false;
+#endif
     /// 最近一次被消费的内容版本。只有版本前进才置脏一次；重复推同一个值直接返回。
     /// Windows 和开启版本模式的 Linux 用版本驱动活动图层，其他路径用它判断冻结层。
     quint64 m_resourceRevision = 0;

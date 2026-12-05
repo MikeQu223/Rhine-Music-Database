@@ -231,6 +231,15 @@ void NativeHud::playStartupSound() {
     }
 }
 
+void NativeHud::confirmPluginInitialization(const QString &providerName, std::function<void()> confirmed) {
+    confirmTitle = QStringLiteral("已登录 %1").arg(providerName);
+    confirmMessage = QStringLiteral("确认后重新初始化并预载资料库信息。");
+    confirmLabel = QStringLiteral("开始初始化");
+    m_confirm = std::move(confirmed);
+    openModal("confirm");
+    m_host->invalidate();
+}
+
 void NativeHud::openModal(QString kind, bool returning) {
     if (modal == "plugin-install" && kind != modal && !pluginInstall.isEmpty()) {
         pluginInstall = {};
@@ -251,6 +260,9 @@ void NativeHud::openModal(QString kind, bool returning) {
     }
     if (kind == "discover" && m_music->isSiren()) {
         return;
+    }
+    if (modal == "confirm" && kind != modal) {
+        m_confirm = {};
     }
     if (kind == "search") {
         clearPlaylistSearchScope();
@@ -360,6 +372,9 @@ void NativeHud::closeModal() {
     ++m_searchGeneration;
     if (modal == "login") {
         m_music->cancelLogin();
+    }
+    if (modal == "confirm") {
+        m_confirm = {};
     }
     if (modal == "saved") {
         m_music->cancelPersonalRefresh();
@@ -1495,6 +1510,9 @@ void NativeHud::action(QString value) {
         return;
     }
     if (value == "confirm:yes") {
+        if (modal != "confirm" || closing) {
+            return;
+        }
         const auto run = std::exchange(m_confirm, {});
         closeModal();
         if (run) {

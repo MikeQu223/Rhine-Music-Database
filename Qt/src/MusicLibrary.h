@@ -29,6 +29,7 @@ struct MusicDirectory {
     QJsonArray ids;
     QJsonArray albums;
     int cursor = 0;
+    int prefetchedCursor = -1;
     int index = 0;
     int anchor = 0;
     int page = 0;
@@ -63,9 +64,11 @@ class MusicLibrary : public QObject {
     void restoreArchivePlaybackSelection();
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }
     bool desktopArchiveViewing() const;
+    quint64 archiveContentRevision() const { return m_archiveContentRevision; }
     QVector<ArchiveColumn> archiveColumns() const;
     QHash<int, QJsonObject> archiveSlotSpines() const;
     int archiveColumnPosition() const;
+    int archiveColumnStepOffset(bool forward) const;
     QString archivePlaybackKey() const;
     bool archiveSelectionIsPlaybackSource() const;
     bool archiveCanReturnToPlaybackSource() const;
@@ -75,6 +78,10 @@ class MusicLibrary : public QObject {
     int archiveTrackIndex() const;
     int archiveSourceLane() const;
     void prefetchArchiveOverview(std::optional<int> position);
+    enum class PluginArchivePreload { Catalog, Tracks, Ready, Deferred };
+    void preloadPluginArchive();
+    PluginArchivePreload pluginArchivePreloadStage() const;
+    void finishPluginArchivePreload();
     bool archiveMoveColumn(int step, bool fromDetail = false, bool play = false);
     bool archiveSelectColumnAtPosition(int position);
     bool archiveMoveTrack(int step, bool play);
@@ -308,8 +315,13 @@ class MusicLibrary : public QObject {
     void musicIdentityRequested(QString key);
     void musicClearRequested();
     void archiveCollectionCacheCleared();
+    void pluginLoginSucceeded();
 
   private:
+    enum class Change { General, ArchiveSelection };
+    void changed(Change change);
+    void publishChange(Change change);
+    void choose(QJsonObject value, bool containerDetails, std::optional<bool> showDetails, Change change);
     static constexpr int ArchiveCollectionCacheLimit = 16;
     static constexpr int ArchiveCollectionCachedSongs = 600;
     static constexpr int ArchiveCollectionCachedIds = 20000;
@@ -330,7 +342,12 @@ class MusicLibrary : public QObject {
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;
+    quint64 m_archiveContentRevision = 0;
     quint64 m_archiveAccountGeneration = 0;
+    std::optional<quint64> m_startupArchiveAccount;
+    std::optional<bool> m_loginPlaylistCatalogReady;
+    std::optional<bool> m_startupArchiveTracksReady;
+    QString m_startupArchiveKey;
     quint64 m_archiveRequest = 0;
     quint64 m_archiveDetailRequest = 0;
     quint64 m_archiveCacheGeneration = 0;
@@ -374,7 +391,8 @@ class MusicLibrary : public QObject {
     void scheduleArchiveRevalidation();
     void advanceArchiveLoads();
     void archivePlaylistEdited(const QString &id, bool tracksChanged);
-    void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
+    void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false,
+                               Change change = Change::General);
     bool openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey);
     bool selectArchiveSongForDetail(const QJsonObject &song);
     void loadArchiveColumn(const QString &key, bool refresh = false);

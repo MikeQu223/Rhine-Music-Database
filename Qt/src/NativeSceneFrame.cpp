@@ -83,9 +83,9 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
         std::abs(m_rail.value - targetRailZ) > 0.002 || std::abs(m_rail.velocity) > 0.002;
     const bool archiveMoving =
         archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
-        (m_archiveOverviewTarget || std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
+        (m_archiveOverviewTarget || std::max(m_archiveOverview, m_archiveOverviewCamera) > 0.002 ||
          m_archiveRacksDropping || !m_archivePreviewLifts.isEmpty() || archiveColumnMoving ||
-         time - m_lastInteraction < 1.0);
+         std::abs(m_actor.lift.velocity) > 0.002 || time - m_lastInteraction < 1.0);
     const bool landscapeDiscReturning = m_mode == "archive" && !m_sceneFreeze &&
                                         frame.value("songDetailOpacity").toDouble() > 0.;
     m_changed = detailFading || archiveMoving || landscapeDiscReturning;
@@ -311,8 +311,12 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     };
     if (archiveLayout()) {
         // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
-        const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
-        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors, drawRackSpines);
+        QVector<int> labelLanes;
+        if (m_archiveOverviewTarget || m_archiveOverview > .01) {
+            const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
+            labelLanes = archiveOverviewLanes(3, cameraCenterLane);
+        }
+        emitArchiveMetadata(labelLanes, spineActors, drawRackSpines);
     } else if (drawRackSpines || drawDetailSpine) {
         emitArchiveMetadata({}, spineActors, drawRackSpines);
     } else {
@@ -350,10 +354,21 @@ void NativeScene::emitFrame(double time, bool songDetail) {
                     {"clearance", m_clearance},
                     {"coordinateOrigin", cell(m_origin)},
                     {"holdingArchive", m_holding}};
+    static const bool traceCameraTail = qEnvironmentVariableIntValue("RHINE_CAMERA_TAIL_TRACE") == 1;
+    if (traceCameraTail || m_profileFrames) {
+        auto stats = frame["stats"].toObject();
+        stats["cameraTail"] = QJsonArray{m_columnCamera.value + 5.2 * m_origin.lane, m_fov,
+                                         m_rail.value - .62 * m_origin.row, m_archiveOverview, m_clock,
+                                         std::abs(m_columnCamera.velocity) > .002 ||
+                                         std::abs(m_rail.velocity) > .002 ||
+                                         std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > .002 ||
+                                         std::abs(m_archiveOverviewCamera - double(m_archiveOverviewTarget)) > .002,
+                                         m_archiveRackOffsets.size(), m_drawnCells.size()};
+        frame["stats"] = stats;
+    }
 }
 void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
                                       const QList<const Actor *> &visibleActors, bool drawRackSpines) {
-    QJsonArray spines;
     SceneDrawData spineBuffer;
     const auto count = (drawRackSpines ? m_drawnCells.size() : 0) + visibleActors.size();
     spineBuffer.matrices.reserve(count * 64);
@@ -370,14 +385,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     if (useSlotSpines) {
         priorityLane = m_actor.cell.lane;
     }
-    const auto append = [&](Cell cell, const Matrix &matrix, const Actor *actor, bool drawSpine, float glow) {
-        // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
-        if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
-            rackTransforms.insert(cell.lane, matrix);
-        }
-        if (!drawSpine) {
-            return;
-        }
+    const auto spineMetadata = [&](Cell cell, const Actor *actor) -> QJsonValue {
         QJsonObject item;
         if (hasTracks) {
             item = archiveSong(cell);
@@ -389,17 +397,45 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
         const auto cover = item.value("cover");
         const bool hasContent = !title.isEmpty() || (!showTitles && !cover.toString().isEmpty());
         // 竖屏透明主题仍按封面取色。冷歌单的占位唱片也提交底条，保留模型和封条的一一对应。
-        if (hasContent && (!actor || actor->musicKey.isEmpty() || item.value("key").toString() == actor->musicKey)) {
-            QJsonObject spine{{"key", item.value("key")},
-                              {"title", showTitles ? title : QString()},
-                              {"cover", cover},
-                              {"priority", std::abs(cell.lane - priorityLane) <= 1}};
-            if (useSlotSpines && actor == &m_actor) {
-                spine["focused"] = true;
+        if (!hasContent || (actor && !actor->musicKey.isEmpty() && item.value("key").toString() != actor->musicKey)) {
+            return QJsonValue::Null;
+        }
+        QJsonObject spine{{"key", item.value("key")},
+                          {"title", showTitles ? title : QString()},
+                          {"cover", cover},
+                          {"priority", std::abs(cell.lane - priorityLane) <= 1}};
+        if (useSlotSpines && actor == &m_actor) {
+            spine["focused"] = true;
+        }
+        return spine;
+    };
+    const auto spineIndex = [&](qsizetype slot) { return m_glassCase ? m_glassInstanceOrder.at(slot) : slot; };
+    const bool cacheRackSpines = drawRackSpines && hasTracks;
+    QJsonArray spines;
+    if (cacheRackSpines) {
+        // Camera movement changes matrices each frame. Reuse the track metadata while the visible rack cells agree.
+        if (!m_rackSpineMetadata || m_rackSpineMetadata->priorityLane != priorityLane ||
+            m_rackSpineMetadata->showTitles != showTitles || m_rackSpineMetadata->glass != m_glassCase ||
+            m_rackSpineMetadata->cells != m_drawnCells) {
+            QJsonArray rackSpines;
+            for (qsizetype slot = 0; slot < m_drawnCells.size(); ++slot) {
+                rackSpines.append(spineMetadata(m_drawnCells.at(spineIndex(slot)), nullptr));
             }
-            spines.append(spine);
-        } else {
-            spines.append(QJsonValue::Null);
+            m_rackSpineMetadata = RackSpineMetadata{m_drawnCells, std::move(rackSpines),
+                                                   priorityLane, showTitles, m_glassCase};
+        }
+        spines = m_rackSpineMetadata->spines;
+    }
+    const auto append = [&](Cell cell, const Matrix &matrix, const Actor *actor, bool drawSpine, float glow) {
+        // 未预取的歌单也有实体架位，其标识不依赖曲目或封面是否已经载入。
+        if (cell.row == m_archivePreviewCell.row && overviewLanes.contains(cell.lane)) {
+            rackTransforms.insert(cell.lane, matrix);
+        }
+        if (!drawSpine) {
+            return;
+        }
+        if (!cacheRackSpines || actor) {
+            spines.append(spineMetadata(cell, actor));
         }
         spineBuffer.matrices.append(matrix.bytes());
         if (m_glassCase) {
@@ -411,7 +447,7 @@ void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
     // 资料库栏目标识仍需要架位变换，即使竖屏莱茵主题不绘制封条。
     for (qsizetype slot = 0; (drawRackSpines || hasTracks) && slot < m_drawnCells.size(); ++slot) {
         // 封条的图集槽位和邻接索引沿用玻璃架位顺序，呼吸时不用按距离反复重排。
-        const qsizetype i = m_glassCase ? m_glassInstanceOrder.at(slot) : slot;
+        const auto i = spineIndex(slot);
         const float glow =
             m_glassCase ? float(SceneMotion::smooth(hoverLift(m_drawnCells[i]) / glassLiftScale)) : 0.f;
         append(m_drawnCells[i], m_drawnMatrices[i], nullptr, drawRackSpines, glow);

@@ -229,7 +229,11 @@ FrameProfiler::FrameProfiler(Engine *engine, const QString &path, QObject *paren
                       "ledger_resources_peak,ledger_resources_peak_frame,ledger_texture_bytes_peak,"
                       "ledger_texture_bytes_peak_frame,ledger_frame_bindings,ledger_frame_cover_uploads,"
                       "ledger_cover_uploads_per_frame,ledger_cover_retransmit_per_kframe,gpu_time_ms,"
-                      "fg_presented,fg_interpolated,fg_rendered\n";
+                      "fg_presented,fg_interpolated,fg_rendered,archive_sync_ms,application_ms,hud_draw_ms,"
+                      "fg_present_epoch_ms,fg_scene_layer_ms,fg_scene_begin_ms,fg_scene_sync_ms,"
+                      "fg_scene_record_ms,fg_scene_submit_ms,fg_overlay_layer_ms,fg_overlay_begin_ms,"
+                      "fg_overlay_sync_ms,fg_overlay_record_ms,fg_overlay_submit_ms,"
+                      "hud_paints_total,hud_dirty_pixels_total,hud_canvas_pixels_total\n";
         } else {
             qWarning() << "Cannot open frame profile:" << file.errorString();
         }
@@ -375,7 +379,22 @@ void FrameProfiler::collectStep() {
            << ','
            // 最近一次完成的整帧 GPU 时间；FG 开关的 A/B 成本靠它与 render_frames 一起折算。
            << performance.value("gpuTimeMs").toDouble() << ',' << fg.presented << ',' << fg.interpolated
-           << ',' << fg.rendered << '\n';
+           << ',' << fg.rendered << ',' << timings.archiveSyncMs << ',' << timings.applicationMs << ','
+           << timings.hudDrawMs << ',' << fg.lastProfiledPresentMs;
+    for (const auto &layer : {fg.sceneLayerTiming, fg.overlayLayerTiming}) {
+        stream << ',' << layer.totalMs << ',' << layer.beginMs << ',' << layer.syncMs << ',' << layer.recordMs
+               << ',' << layer.submitMs;
+    }
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    const auto &hudPaint = RhineRender::hudPaintStats();
+    stream << ',' << hudPaint.paints.load(std::memory_order_relaxed) << ','
+           << hudPaint.dirtyPixels.load(std::memory_order_relaxed) << ','
+           << hudPaint.canvasPixels.load(std::memory_order_relaxed);
+#else
+    // Keep the CSV columns present when the HUD backend has no paint counters.
+    stream << ",,,";
+#endif
+    stream << '\n';
 }
 
 FrameProfiler::~FrameProfiler() {
@@ -709,7 +728,7 @@ void FrameProfiler::sample() {
     m_metrics.insert("fgDisplayWidth", fg.displaySize.width());
     m_metrics.insert("fgDisplayHeight", fg.displaySize.height());
     if (fg.layerActive && !fg.defaultWindow) {
-        // 呈现层接管时，屏幕上真正发生的事只有它知道：用它的间隔与计数覆盖。
+        // 自管呈现记录应用侧的提交完成时间。实际显示间隔由系统合成器和显示设备决定。
 #ifdef Q_OS_LINUX
         // qtFps 在这里只是"场景渲染帧"：呈现计数含插值帧与重复帧，直接当帧率会让人
         // 误判 Vulkan 比 OpenGL 快，而动画推进其实更慢。标题上的数字另由下面的
@@ -735,9 +754,7 @@ void FrameProfiler::sample() {
         }
     }
 #ifdef Q_OS_LINUX
-    // 标题帧率的口径在这里定：插帧真的在出帧时，屏幕上每秒多出来的那些画面就是插值帧，
-    // 只报渲染帧会明显低于肉眼所见。取渲染+插值而不是呈现计数——呈现还含强制重渲的
-    // 重复帧，用它当帧率会虚高。其余情况沿用原口径（未接管即 Qt 帧率，接管即场景渲染帧）。
+    // 保留诊断报告的旧字段。面板标题直接使用应用侧提交间隔。
     const bool interpolating = fg.layerActive && fg.interpolationAvailable && fg.interpolationWanted;
     m_metrics.insert("headlineFps",
                      interpolating ? fgRenderFps + fgInterpolatedFps : m_metrics.value("qtFps").toDouble());
@@ -830,50 +847,13 @@ void FrameProfiler::formatMetrics(bool withDetails) {
     const auto residentBytes = m_metrics.value("mainProcessResidentBytes").toLongLong();
     const auto cpu = m_metrics.value("mainProcessCpuOneCorePercent").toDouble();
     const bool fgActive = m_metrics.value("fgLayerActive").toBool();
-#ifdef Q_OS_LINUX
-    // 帧率口径由 sample() 的 headlineFps 决定：插帧真的在出帧时是"渲染+插值"，其余情况
-    // 是场景渲染帧。这里只负责让"%2"的状态说明和那个数字对得上，别再自己挑数字。
-    const bool fgAvailable = fgActive && m_metrics.value("fgInterpolationAvailable").toBool();
-    const bool interpolating = fgAvailable && m_metrics.value("fgInterpolationWanted").toBool();
-#else
-    // 呈现层接管后 qtFps 已经被替换成它的实测呈现帧率（见 sample()），所以 headline
-    // 的结构不用变，变的只是"%2"那段状态说明要讲清楚现在是不是在插值。
-#endif
-    QString stateLabel;
-    if (!fgActive) {
-        stateLabel =
-            shown ? (idle ? QStringLiteral("按需休眠") : QStringLiteral("活动")) : QStringLiteral("后台");
-#ifdef Q_OS_LINUX
-    } else if (!fgAvailable) {
-#else
-    } else if (!m_metrics.value("fgInterpolationAvailable").toBool()) {
-#endif
-        stateLabel = QStringLiteral("帧生成 · 仅合成");
-#ifdef Q_OS_LINUX
-    } else if (!interpolating) {
-#else
-    } else if (!m_metrics.value("fgInterpolationWanted").toBool()) {
-#endif
-        stateLabel = QStringLiteral("帧生成 · 插值关");
-    } else if (!shown) {
-        stateLabel = QStringLiteral("后台");
-    } else if (idle) {
-        stateLabel = QStringLiteral("帧生成 · 按需休眠");
-    } else {
-#ifdef Q_OS_LINUX
-        // 插值帧已经算进前面的数字里了，标签必须写清楚，否则会看成纯渲染帧率。
-        stateLabel = QStringLiteral("渲染+插值");
-#else
-        stateLabel = QStringLiteral("帧生成 · 插值中");
-#endif
-    }
-    const auto headline = QStringLiteral("%1 FPS · %2 · %3")
-#ifdef Q_OS_LINUX
-                              .arg(number("headlineFps"), stateLabel,
-#else
-                              .arg(number("qtFps"), stateLabel,
-#endif
-                                   m_metrics.value("fgPresentMode").toString());
+    const bool fgDefault = m_metrics.value("fgDefaultWindow").toBool();
+    const auto gapSource = fgActive && !fgDefault ? QStringLiteral("呈现提交间隔") : QStringLiteral("Qt 交换间隔");
+    const bool hasGaps = m_metrics.value("gapSamples").toInt() > 0;
+    const auto headline = !shown ? QStringLiteral("后台")
+                          : hasGaps ? QStringLiteral("%1 P99 %2 ms").arg(gapSource, number("gapP99Ms"))
+                          : idle    ? QStringLiteral("按需休眠")
+                                    : QStringLiteral("等待帧间隔采样");
     // 只在真的变了才通知：QML 那边重新求值一次属性、再比一次字符串，都是白付的。
     if (headline != m_headline) {
         m_headline = headline;
@@ -888,8 +868,7 @@ void FrameProfiler::formatMetrics(bool withDetails) {
     const auto previousDetails = m_details;
     const auto memory = residentBytes < 0 ? QStringLiteral("不可用")
                                           : QString::number(residentBytes / 1048576., 'f', 1) + " MiB";
-    // 帧生成块排在最前：接管呈现后，屏幕上真正发生的是什么只有这几行说得清。
-    const bool fgDefault = m_metrics.value("fgDefaultWindow").toBool();
+    // 应用层完成的呈现提交、3D 渲染和生成帧各自计数。
     QString fgDetails;
     if (!fgActive && RhineFg::capability().compiledIn) {
         // 没接管时也给一行：否则用户看不出"这台机器本可以插帧，只是这次走了默认路径"。
@@ -919,7 +898,7 @@ void FrameProfiler::formatMetrics(bool withDetails) {
         if (fgDefault) {
             // 默认 QQuickWindow 内补帧：只保留与它相关的数，交换链和离屏耗时归 Qt。
             fgDetails =
-                QStringLiteral("帧生成        默认窗口 · %1\n呈现 / 渲染    %2 / %3 FPS · 插值 %4 FPS\n")
+                QStringLiteral("帧生成        默认窗口 · %1\n呈现提交 / 3D 渲染    %2 / %3 FPS · 插值 %4 FPS\n")
                     .arg(interpolationState, number("fgPresentedFps"), number("fgRenderFps"),
                          number("fgInterpolatedFps")) +
                 QStringLiteral("输入 / 显示    %1 → %2\n深度 / 运动矢量  %3 / %4\n\n")
@@ -929,7 +908,7 @@ void FrameProfiler::formatMetrics(bool withDetails) {
         }
         if (!fgDefault) {
             fgDetails =
-                QStringLiteral("帧生成        %1 · %2\n呈现 / 渲染    %3 / %4 FPS · 插值 %5 FPS\n")
+                QStringLiteral("帧生成        %1 · %2\n呈现提交 / 3D 渲染    %3 / %4 FPS · 插值 %5 FPS\n")
                     .arg(QStringLiteral("已接管"), interpolationState, number("fgPresentedFps"),
                          number("fgRenderFps"), number("fgInterpolatedFps")) +
                 QStringLiteral("每帧耗时      取图 %1 · 场景 %2 · 光流+重建 %3 · 插值 %4 ms\n")
@@ -953,12 +932,14 @@ void FrameProfiler::formatMetrics(bool withDetails) {
     }
     m_details =
         fgDetails +
-        QStringLiteral("场景提交      %1 FPS\nQt 帧间隔 P50 / P95  %2 / %3 ms\n"
-                       "P99 / 峰值    %4 / %5 ms\n>33 / 50 / 100 ms   %6 / %7 / %8\n"
-                       "逻辑 CPU 均值 / 峰值  %9 / %10 ms\n同步 / 提交 CPU  %11 / %12 ms\n"
-                       "主进程 CPU    %13%\n主进程常驻内存  %14\n"
-                       "Draw calls / GPU 资源  %15 / %16\n封面 GPU 纹理  %17 MiB")
-            .arg(number("sceneFps"), number("gapP50Ms"), number("gapP95Ms"), number("gapP99Ms"))
+        QStringLiteral("3D 提交      %1 FPS\n").arg(number("sceneFps")) +
+        gapSource +
+        QStringLiteral(" P50 / P95  %1 / %2 ms\n"
+                       "P99 / 峰值    %3 / %4 ms\n>33 / 50 / 100 ms   %5 / %6 / %7\n"
+                       "逻辑 CPU 均值 / 峰值  %8 / %9 ms\n同步 / 提交 CPU  %10 / %11 ms\n"
+                       "主进程 CPU    %12%\n主进程常驻内存  %13\n"
+                       "Draw calls / GPU 资源  %14 / %15\n封面 GPU 纹理  %16 MiB")
+            .arg(number("gapP50Ms"), number("gapP95Ms"), number("gapP99Ms"))
             .arg(number("gapMaxMs"), number("over33ms", 0), number("over50ms", 0), number("over100ms", 0))
             .arg(number("stepMeanCpuMs", 2), number("stepMaxCpuMs", 2), number("latestSyncCpuMs", 2),
                  number("latestSubmitCpuMs", 2))
@@ -1385,7 +1366,9 @@ bool FrameProfiler::saveRecording() {
                            .toString(Qt::ISODateWithMs)},
         {"durationMs", m_recordStoppedMs - m_recordStartedMs},
         {"environment", environment()},
-        {"notes", "Qt FPS includes overlay repaints. Gaps include idle intervals. CPU is main-process "
+        {"notes", "Qt frame callbacks include overlay repaints. Gaps measure application callbacks or "
+                  "present submissions, and include idle intervals. Actual display times require system tracing. "
+                  "CPU is main-process "
                   "single-core percent; RSS excludes Node. Sync/submit are CPU wall time, not GPU time. No "
                   "account, request payload, track, screenshot, URL, IP, raw error, device identity or "
                   "environment-variable content is collected. Audio fields use numeric allowlists."},

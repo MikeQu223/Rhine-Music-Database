@@ -47,6 +47,7 @@
 namespace {
 constexpr qint64 ArchiveHoldMs = 800;
 constexpr qint64 ArchiveHoldHintDelayMs = 95;
+constexpr qint64 ArchiveColumnKeyIntervalMs = 240;
 constexpr int ArchiveSwipePlaybackDelayMs = 160;
 constexpr double ArchiveTrackDragPitch = 52.;
 
@@ -567,7 +568,7 @@ void Engine::recomputeLedgerPeaks() {
     m_textureBytesPeakFrame.store(bestTextureBytesFrame, std::memory_order_relaxed);
 }
 /** 仅在画面变化时通知唯一场景，静止时保留按需休眠。 */
-void Engine::notifySceneRenderers(bool visualChanged) {
+void Engine::notifySceneRenderers(bool visualChanged, bool publishedSnapshot) {
     if (visualChanged) {
         if (!sceneLayerVisible()) {
             m_hiddenSceneDirty = true;
@@ -577,8 +578,7 @@ void Engine::notifySceneRenderers(bool visualChanged) {
         // 重复推同一个值不会造成重复重渲；而信号是没法这么用的——同一个内容变化会被
         // 场景帧、HUD、异步资源到达各触发一次。
         m_sceneRevision.fetch_add(1, std::memory_order_relaxed);
-        if (compactLayout()) {
-            // 首次显示与封面就绪也能在 tick() 之外发布快照。
+        if (publishedSnapshot) {
             m_pacing.publish(sceneRevision(), clock.elapsed());
         }
         emit sceneUpdated();
@@ -592,8 +592,12 @@ void Engine::requestSceneContent() {
         return;
     }
     ++m_sceneRequests;
-    notifySceneRenderers(true);
-    m_pacing.publish(sceneRevision(), clock.elapsed());
+    // Uploads and label fades can request several renders of a single simulation snapshot.
+    notifySceneRenderers(true, false);
+}
+
+void Engine::startupScenePrepared() {
+    app->setStartupScenePrepared();
 }
 /**
  * C04：渲染线程在 synchronize() 里调用。只写原子序号，再排一次队列回调；不在渲染线程
@@ -615,7 +619,8 @@ void Engine::noteSceneConsumed(quint64 revision) {
     }
 }
 void Engine::sceneConsumed() {
-    m_pacing.consume(m_sceneConsumed.load(std::memory_order_relaxed));
+    // A rendered resource revision may be newer than the last simulation snapshot.
+    m_pacing.consume(std::min(m_sceneConsumed.load(std::memory_order_relaxed), m_pacing.published()));
     if (compactLayout()) {
         // 消费确认只恢复正在等待的动画，不唤醒已经休眠的竖屏页面。
         if (m_waitingForScene && !m_pacing.awaitingConsumption()) {
@@ -628,7 +633,7 @@ void Engine::sceneConsumed() {
     }
     // 渲染线程已经取走上一份，待办动画／输入需要下一拍；不该靠 1ms 轮询自己撞上。
     if (m_started && m_visible && !timer.isActive()) {
-        m_lastTick = clock.elapsed();
+        m_lastTickNs = clock.nsecsElapsed();
         timer.start(0);
     }
 }
@@ -640,9 +645,9 @@ void Engine::wake(WakeSource source) {
     switch (source) {
     case WakeSource::Input:
     case WakeSource::HudInput:
-    case WakeSource::ArchiveDrag:
+    case WakeSource::ArchiveMotion:
         ++m_wakesInput;
-        if (source != WakeSource::ArchiveDrag) {
+        if (source != WakeSource::ArchiveMotion) {
             m_inputPending = true;
         }
         break;
@@ -659,7 +664,7 @@ void Engine::wake(WakeSource source) {
     ++m_wakes;
     const bool wasSleeping = m_sleeping;
     const auto now = clock.elapsed();
-    if (source == WakeSource::Input || source == WakeSource::HudInput || source == WakeSource::ArchiveDrag) {
+    if (source == WakeSource::Input || source == WakeSource::HudInput || source == WakeSource::ArchiveMotion) {
         m_lastInput = now;
     }
     if (source == WakeSource::Input) {
@@ -685,11 +690,11 @@ void Engine::wake(WakeSource source) {
     }
     if (m_started && m_visible && !timer.isActive()) {
         // 恢复时接续视觉时钟，不能把整段待机时间推进到弹簧和拖动惯性中。
-        m_lastTick = now;
+        m_lastTickNs = clock.nsecsElapsed();
         const int resumeMs = frameIntervalMs();
         timer.start(resumeMs > 0 ? resumeMs : 0);
     }
-    if (source != WakeSource::ArchiveDrag && m_waitingForScene && timer.isActive()) {
+    if (source != WakeSource::ArchiveMotion && m_waitingForScene && timer.isActive()) {
         m_waitingForScene = false;
         timer.start(0);
     }
@@ -990,13 +995,19 @@ void Engine::tick() {
     // 引擎也可能直接休眠，HUD 的命令流就停在这一帧。
     const bool scenePaused = compactScenePaused();
     const bool hudTransition = !scenePaused && (now < m_hudTransitionUntilMs || m_detailGrace);
+#ifdef Q_OS_WIN
+    // The boot timeline advances at display cadence even when the scene has an outstanding revision.
+    const bool bootPlaying = scene.mode() == "boot";
+#else
+    const bool bootPlaying = false;
+#endif
     const bool sceneWork =
         !scenePaused && (scene.changed() || !m_sceneSleeping || m_frame.value("pendingAnimations").toBool());
     const bool workPending = inputPending || m_pressed || m_archivePress || m_archiveOverview ||
                              m_archiveWheelEnd >= 0 || sceneWork || m_discRotating ||
                              app->hud.animating(m_animationTime) || hudTransition ||
                              m_temporalFramesRemaining > 0 || m_frame.value("mode") == "boot";
-    if (!inputPending && !hudTransition && !scenePaused) {
+    if (!inputPending && !hudTransition && !scenePaused && !bootPlaying) {
         const auto decision = m_pacing.decide(workPending, false, now);
         if (decision.action == RhineRender::FramePacingPolicy::Action::Skip) {
             m_pacing.noteStep(true);
@@ -1014,7 +1025,7 @@ void Engine::tick() {
     }
 #ifdef Q_OS_MACOS
     // 毫秒时钟尚未前进时不重算同一动画状态；输入与时域收敛帧仍立即处理。
-    if (!inputPending && now == m_lastTick && !scene.changed() && m_temporalFramesRemaining == 0) {
+    if (!inputPending && now == m_lastTickNs / 1'000'000 && !scene.changed() && m_temporalFramesRemaining == 0) {
         m_pacing.noteStep(true);
         ++m_stepsSkipped;
         ++m_paceTicks;
@@ -1022,8 +1033,10 @@ void Engine::tick() {
         return;
     }
 #endif
-    m_animationTime += qMin<qint64>(now - m_lastTick, 50) / 1000.;
-    m_lastTick = now;
+    const qint64 simulationNowNs = clock.nsecsElapsed();
+    const qint64 elapsedNs = qMax<qint64>(0, simulationNowNs - m_lastTickNs);
+    m_animationTime += (bootPlaying ? elapsedNs : qMin<qint64>(elapsedNs, 50'000'000)) / 1e9;
+    m_lastTickNs = simulationNowNs;
     flushPointer();
     // 鼠标滚轮一格的连续距离按帧衰减送出；列表行数仍按格立即推进。
     if (m_wheelRemainingDistance != 0) {
@@ -1054,10 +1067,6 @@ void Engine::tick() {
     m_paceStepSum += stepNs;
     m_paceStepMax = qMax(m_paceStepMax, stepNs);
     ++m_paceTicks;
-    // 横屏在 step 后登记内容版本；竖屏的异步资源也可独立发布。
-    if (!compact) {
-        m_pacing.publish(sceneRevision(), clock.elapsed());
-    }
     m_pacing.noteStep(false);
     m_inputPending = false;
     // 动态帧间隔：不设固定周期常数，帧率上限完全交给呈现侧（垂直同步/缓冲回收）。
@@ -1079,7 +1088,7 @@ void Engine::tick() {
     // C04：节奏只由"上一份快照有没有被消费"决定。tick() 内部量到的 frameNs-stepNs
     // 测不到呈现阻塞（呈现工作在别的回调里），原来用它推断节流只会恒定落到 1ms。
     int intervalMs = m_pacing.awaitingConsumption() ? 1 : 0;
-    if ((compact && hudTransition) || (limitHudTicks && sceneRevision() == previousSceneRevision)) {
+    if ((compact && hudTransition) || (limitHudTicks && (bootPlaying || sceneRevision() == previousSceneRevision))) {
         // HUD 动画没有场景消费回调。按显示周期扣除本次工作耗时，避免无变化时连轴转。
         const qint64 remainingNs = displayPeriodNs - (clock.nsecsElapsed() - enterNs);
         intervalMs = int(qMax<qint64>(1, remainingNs / 1000000));
@@ -1415,14 +1424,24 @@ void Engine::query(QString value) {
     wake();
 }
 void Engine::key(QString value, bool command) {
-    if (m_archiveOverview && archiveInputAvailable()) {
+    const bool archiveInput = archiveInputAvailable();
+    const bool columnKey = value == "ArrowLeft" || value == "ArrowRight";
+    if (!command && columnKey && archiveInput) {
+        const qint64 now = clock.elapsed();
+        // Accept the first key immediately. Ignore events inside the interval so
+        // releasing the key never leaves a backlog of rack changes.
+        if (m_archiveColumnKeyAt >= 0 && now - m_archiveColumnKeyAt < ArchiveColumnKeyIntervalMs) {
+            return;
+        }
+        m_archiveColumnKeyAt = now;
+    }
+    if (m_archiveOverview && archiveInput) {
         if (!command) {
             if (value == "Enter") {
                 confirmArchiveOverview();
             } else if (value == "Escape") {
                 cancelArchiveInput();
-            } else if (value == "ArrowUp" || value == "ArrowDown" || value == "ArrowLeft" ||
-                       value == "ArrowRight") {
+            } else if (value == "ArrowUp" || value == "ArrowDown" || columnKey) {
                 releaseArchiveGesture();
                 const int direction = value == "ArrowUp" || value == "ArrowRight" ? -1 : 1;
                 previewArchiveOverview(m_archiveOverview->selected + direction);
@@ -1432,31 +1451,24 @@ void Engine::key(QString value, bool command) {
         return;
     }
     cancelArchiveInput();
-    if (archiveInputAvailable() && scene.hasArchiveTracks() && !command) {
+    if (archiveInput && scene.hasArchiveTracks() && !command) {
         auto &music = app->music;
-        const auto count = music.libraryItems().size();
         int step = 0;
         if (value == "ArrowUp" || value == "ArrowDown") {
             step = value == "ArrowUp" ? -1 : 1;
         } else if (value == "PageUp" || value == "PageDown") {
             step = value == "PageUp" ? -8 : 8;
         }
-        if (count > 1 && step != 0 && (!music.archiveTrackHasMore() || music.archiveTrackIndex() + step < count)) {
-            scene.setArchiveCommitOffset(0, step);
-            m_archiveDirty = true;
-        } else if (value == "ArrowLeft" || value == "ArrowRight") {
-            const auto columns = music.archiveColumns();
-            const int current = music.archiveColumnPosition();
-            const auto found = std::find_if(columns.cbegin(), columns.cend(), [current](const auto &column) {
-                return column.position == current;
-            });
-            if (columns.size() > 1 && found != columns.cend()) {
-                const int count = int(columns.size());
-                const int pitch = columns.back().position - columns.front().position + 1;
-                // 3D 架位沿 -X 向左递增，左键切向左侧一排（编号递增），右键切向右侧一排（编号递减）。
-                const int target = int(found - columns.cbegin()) + (value == "ArrowLeft" ? 1 : -1);
-                const int wrapped = (target + count) % count;
-                const int offset = -(columns.at(wrapped).position - current + (target - wrapped) / count * pitch);
+        if (step != 0) {
+            const auto count = music.libraryItems().size();
+            if (count > 1 && (!music.archiveTrackHasMore() || music.archiveTrackIndex() + step < count)) {
+                scene.setArchiveCommitOffset(0, step);
+                m_archiveDirty = true;
+            }
+        } else if (columnKey) {
+            // Left follows the next rack in archive order, even across sparse positions.
+            const int offset = music.archiveColumnStepOffset(value == "ArrowLeft");
+            if (offset != 0) {
                 scene.setArchiveCommitOffset(offset, 0);
                 m_archiveDirty = true;
             }
@@ -1514,7 +1526,7 @@ void Engine::pointer(QString type, double x, double y) {
         m_pointerX = x;
         m_pointerY = y;
         if (!std::exchange(m_pointerPending, true)) {
-            wake(WakeSource::ArchiveDrag);
+            wake(WakeSource::ArchiveMotion);
         }
         return;
     }
@@ -1600,7 +1612,21 @@ void Engine::syncArchiveScene() {
     if (m_archiveScene && !m_archiveDirty && m_archivePlayingKey == playingKey) {
         return;
     }
+    const auto contentRevision = music.archiveContentRevision();
+    const int position = music.archiveColumnPosition();
+    const int track = music.archiveTrackIndex();
+    if (m_archiveScene && !m_archiveOverview && m_archiveContentRevision == contentRevision &&
+        m_archivePlayingKey == playingKey && scene.trySelectArchiveCell(position, track)) {
+        m_archiveDirty = false;
+        return;
+    }
+    m_archiveContentRevision = contentRevision;
     m_archivePlayingKey = playingKey;
+    static const bool traceArchive = qEnvironmentVariableIntValue("RHINE_ARCHIVE_LOAD_TRACE") == 1;
+    QElapsedTimer archiveClock;
+    if (traceArchive) {
+        archiveClock.start();
+    }
     const auto archiveColumns = music.archiveColumns();
     QJsonArray columns;
     for (const auto &column : archiveColumns) {
@@ -1614,8 +1640,12 @@ void Engine::syncArchiveScene() {
                                    {"total", column.total},
                                    {"songs", column.songs}});
     }
-    scene.setArchiveColumns(std::move(columns), app->music.archiveColumnPosition(),
-                            app->music.archiveTrackIndex());
+    scene.setArchiveColumns(std::move(columns), position, track);
+    if (traceArchive) {
+        qInfo("archive_playlist_probe event=scene epoch=%lld request=0 songs=%lld current=1 elapsed_us=%lld",
+              QDateTime::currentMSecsSinceEpoch(), static_cast<long long>(music.libraryItems().size()),
+              archiveClock.nsecsElapsed() / 1000);
+    }
     if (!scene.hasArchiveTracks()) {
         cancelArchiveInput();
     } else if (m_archiveOverview) {
@@ -1664,6 +1694,7 @@ void Engine::releaseArchiveGesture() {
 void Engine::cancelArchiveInput() {
     cancelArchiveSwipePlayback();
     if (m_archiveOverview) {
+        m_archiveColumnKeyAt = -1;
         scene.setArchiveOverviewPositions(std::nullopt);
         app->music.archiveOverviewActive = false;
         m_archiveOverview.reset();
@@ -1889,6 +1920,7 @@ void Engine::advanceArchiveInput(qint64 now) {
     }
     if (!compactLayout() && m_archivePress && !m_archivePress->moving && now - m_archivePress->started >= ArchiveHoldMs) {
         cancelArchiveSwipePlayback();
+        m_archiveColumnKeyAt = -1;
         m_archiveOverview.emplace();
         app->music.archiveOverviewActive = true;
         syncArchiveOverview(music.archiveColumns());
@@ -2072,7 +2104,8 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
         }
         return true;
     }
-    if (phase == Qt::ScrollBegin || m_archiveWheelEnd < 0) {
+    const bool starting = phase == Qt::ScrollBegin || m_archiveWheelEnd < 0;
+    if (starting) {
         m_archiveWheelTrack = music.archiveTrackIndex();
         m_archiveWheelColumn = music.archiveColumnPosition();
         m_archiveWheelDistance = 0;
@@ -2091,6 +2124,13 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
         scene.setArchiveGesture(false, 0, preview);
     }
     advanceArchiveInput(now);
+#ifdef Q_OS_WIN
+    if (!starting && m_archiveWheelEnd >= 0) {
+        // Only the first packet and the final selection need to bypass the frame-consumption gate.
+        wake(WakeSource::ArchiveMotion);
+        return true;
+    }
+#endif
     wake();
     return true;
 }
@@ -2287,7 +2327,14 @@ void Engine::step(double time) {
     const bool scenePaused = compactScenePaused();
     const bool keepFrozen = compact && canReuseFrozenScene();
     const bool mustRefreshLayer = sceneLayer() != SceneLayer::Live && !scenePaused;
+    QElapsedTimer applicationTimer;
+    if (frameTimer.isValid()) {
+        applicationTimer.start();
+    }
     syncArchiveScene();
+    if (applicationTimer.isValid()) {
+        scene.timings.archiveSyncMs = applicationTimer.nsecsElapsed() / 1e6;
+    }
     const bool archiveChanged = m_archiveScene && scene.changed();
     const bool reuse =
         scenePaused || (!mustRefreshLayer && m_sceneSleeping && !scene.changed() && !hudTransition);
@@ -2317,7 +2364,13 @@ void Engine::step(double time) {
     }
 #endif
     app->hud.glassBackend = glassBackend;
+    if (applicationTimer.isValid()) {
+        applicationTimer.restart();
+    }
     const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged, m_width);
+    if (applicationTimer.isValid()) {
+        scene.timings.applicationMs = applicationTimer.nsecsElapsed() / 1e6;
+    }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double stepAppMs = stepProbe ? double(stepAppTimer.nsecsElapsed()) / 1e6 : 0.0;
 #endif
@@ -3029,7 +3082,15 @@ int Engine::selfTest() {
         music.skipDetailOnSwitch = previousSkip;
         music.player.current = previousTrack;
         music.player.queue.syncSnapshot(previousQueue, previousRow);
-        // Each distinct key press advances a rack.
+        key("ArrowLeft", false);
+        const auto overviewLeft = m_archiveOverview ? m_archiveOverview->position() : keySelection;
+        key("ArrowRight", false);
+        held = held && m_archiveOverview && overviewLeft != keySelection &&
+               m_archiveOverview->position() == overviewLeft;
+        m_archiveColumnKeyAt = clock.elapsed() - ArchiveColumnKeyIntervalMs;
+        key("ArrowRight", false);
+        held = held && m_archiveOverview && m_archiveOverview->position() == keySelection;
+        // Up and down remain available for stepping through the overview.
         key("ArrowDown", false);
         held = held && m_archiveOverview && m_archiveOverview->position() != keySelection;
         key("ArrowUp", false);
@@ -3060,6 +3121,14 @@ int Engine::selfTest() {
         action("archive:overview:confirm");
         held = held && !m_archiveOverview && app->music.archiveColumnPosition() == keySelection &&
                app->music.archiveTrackIndex() == track;
+        syncArchiveScene();
+        key("ArrowLeft", false);
+        const int archiveLeft = music.archiveColumnPosition();
+        key("ArrowRight", false);
+        held = held && archiveLeft != keySelection && music.archiveColumnPosition() == archiveLeft;
+        m_archiveColumnKeyAt = clock.elapsed() - ArchiveColumnKeyIntervalMs;
+        key("ArrowRight", false);
+        held = held && music.archiveColumnPosition() == keySelection;
         syncArchiveScene();
         m_archivePress = ArchivePress{{}, clock.elapsed() - ArchiveHoldMs, keySelection, track, track};
         advanceArchiveInput(clock.elapsed());
@@ -3104,6 +3173,19 @@ int Engine::selfTest() {
         held = held && music.archiveTrackIndex() == track && music.current["id"] == song["id"] &&
                music.player.current["id"] == nextSong["id"] && !m_archiveSwipePlayback &&
                !m_archiveSwipeTimer.isActive() && scene.mode() == "archive";
+#ifdef Q_OS_WIN
+        host.preferenceChanged("archive-wheel-action", "preview");
+        m_inputPending = false;
+        held = routeArchiveWheel({}, {0, -26}, {}, Qt::ScrollBegin) && held;
+        held = held && m_inputPending && music.archiveTrackIndex() == track;
+        m_inputPending = false;
+        held = routeArchiveWheel({}, {0, -26}, {}, Qt::ScrollUpdate) && held;
+        held = held && !m_inputPending && music.archiveTrackIndex() == track;
+        held = routeArchiveWheel({}, {}, {}, Qt::ScrollEnd) && held;
+        held = held && m_inputPending && m_archiveWheelEnd < 0 && music.archiveTrackIndex() == track + 1;
+        held = routeArchiveWheel({}, {}, {0, 120}, Qt::NoScrollPhase) && held;
+        held = held && music.archiveTrackIndex() == track && music.player.current["id"] == nextSong["id"];
+#endif
         host.preferenceChanged("archive-drag-action", "details");
         drag(track, 1);
         held = held && music.archiveTrackIndex() == track + 1 && music.frame["mode"] == "detail" &&

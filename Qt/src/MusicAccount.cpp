@@ -580,8 +580,13 @@ void MusicLibrary::confirmLogin(quint64 token, bool captcha) {
                 m_cooldowns.remove(provider);
             }
             accountLoading = false;
+            // The new account generation supersedes any earlier personal-library request.
+            personalLoading = false;
+            m_pendingLane = -1;
+            m_loginPlaylistCatalogReady.reset();
             loadMoreSource(2);
             changed();
+            emit pluginLoginSucceeded();
         },
         valid(token, &m_loginGeneration));
 }
