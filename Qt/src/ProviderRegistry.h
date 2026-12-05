@@ -52,6 +52,7 @@ class ProviderRegistry {
     QJsonObject runtimeConfig(const QString &id) const;
     QJsonObject externalPlayback(const QString &id) const;
     QJsonObject mediaPolicy(const QString &id) const;
+    QString mediaUserAgent(const QString &id) const;
     QJsonArray variants(const QString &id) const;
     QString variantPreference(const QString &id) const;
     int diagnosticsOrdinal(const QString &id, int fallback = 0) const;

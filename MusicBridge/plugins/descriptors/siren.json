@@ -116,7 +116,8 @@
             "*.hycdn.cn"
         ],
         "allowHttp": false,
-        "schemePolicy": "https"
+        "schemePolicy": "https",
+        "userAgent": "RhineMusicDatabase/1.0"
     },
     "cache": {
         "version": "siren-1",

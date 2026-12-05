@@ -1140,6 +1140,11 @@
                         "http-or-https"
                     ]
                 },
+                "userAgent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                },
                 "cover": {
                     "type": "object",
                     "additionalProperties": true,

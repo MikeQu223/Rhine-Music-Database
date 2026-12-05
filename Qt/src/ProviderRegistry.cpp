@@ -292,6 +292,11 @@ QJsonObject ProviderRegistry::mediaPolicy(const QString &id) const {
                                          : m_descriptors.value(id)["media"].toObject();
 }
 
+/** 返回插件声明的媒体请求 User-Agent；未声明时为空，由调用方保留原有行为。 */
+QString ProviderRegistry::mediaUserAgent(const QString &id) const {
+    return mediaPolicy(id)["userAgent"].toString().trimmed();
+}
+
 QJsonArray ProviderRegistry::variants(const QString &id) const {
     const auto manifest = m_manifests.value(id);
     const auto credentials = manifest["credentials"].toObject();
