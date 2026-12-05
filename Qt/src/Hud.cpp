@@ -219,6 +219,14 @@ void Hud::paintCommands(QPainter *painter, const QJsonArray &commands) {
 #if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 /** 独立保存静态与动态 HUD 像素，重画并上传发生变化的区域。 */
 QSGNode *Hud::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) {
+#ifdef Q_OS_WIN
+    // Diagnostic A/B keeps input and HUD command generation active while removing rasterization and upload.
+    static const bool skipPaint = qEnvironmentVariableIntValue("RHINE_HUD_SKIP_PAINT") == 1;
+    if (skipPaint) {
+        delete oldNode;
+        return nullptr;
+    }
+#endif
     auto *rhi = window() ? window()->rhi() : nullptr;
     const bool useCustomTexture = hudPartialUpdatesEnabled() && rhi;
     if (useCustomTexture != m_customTextureNode) {

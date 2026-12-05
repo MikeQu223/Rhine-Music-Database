@@ -568,7 +568,7 @@ void Engine::recomputeLedgerPeaks() {
     m_textureBytesPeakFrame.store(bestTextureBytesFrame, std::memory_order_relaxed);
 }
 /** 仅在画面变化时通知唯一场景，静止时保留按需休眠。 */
-void Engine::notifySceneRenderers(bool visualChanged) {
+void Engine::notifySceneRenderers(bool visualChanged, bool publishedSnapshot) {
     if (visualChanged) {
         if (!sceneLayerVisible()) {
             m_hiddenSceneDirty = true;
@@ -578,8 +578,7 @@ void Engine::notifySceneRenderers(bool visualChanged) {
         // 重复推同一个值不会造成重复重渲；而信号是没法这么用的——同一个内容变化会被
         // 场景帧、HUD、异步资源到达各触发一次。
         m_sceneRevision.fetch_add(1, std::memory_order_relaxed);
-        if (compactLayout()) {
-            // 首次显示与封面就绪也能在 tick() 之外发布快照。
+        if (publishedSnapshot) {
             m_pacing.publish(sceneRevision(), clock.elapsed());
         }
         emit sceneUpdated();
@@ -593,8 +592,8 @@ void Engine::requestSceneContent() {
         return;
     }
     ++m_sceneRequests;
-    notifySceneRenderers(true);
-    m_pacing.publish(sceneRevision(), clock.elapsed());
+    // Uploads and label fades can request several renders of a single simulation snapshot.
+    notifySceneRenderers(true, false);
 }
 
 void Engine::startupScenePrepared() {
@@ -620,7 +619,8 @@ void Engine::noteSceneConsumed(quint64 revision) {
     }
 }
 void Engine::sceneConsumed() {
-    m_pacing.consume(m_sceneConsumed.load(std::memory_order_relaxed));
+    // A rendered resource revision may be newer than the last simulation snapshot.
+    m_pacing.consume(std::min(m_sceneConsumed.load(std::memory_order_relaxed), m_pacing.published()));
     if (compactLayout()) {
         // 消费确认只恢复正在等待的动画，不唤醒已经休眠的竖屏页面。
         if (m_waitingForScene && !m_pacing.awaitingConsumption()) {
@@ -1067,10 +1067,6 @@ void Engine::tick() {
     m_paceStepSum += stepNs;
     m_paceStepMax = qMax(m_paceStepMax, stepNs);
     ++m_paceTicks;
-    // 横屏在 step 后登记内容版本；竖屏的异步资源也可独立发布。
-    if (!compact) {
-        m_pacing.publish(sceneRevision(), clock.elapsed());
-    }
     m_pacing.noteStep(false);
     m_inputPending = false;
     // 动态帧间隔：不设固定周期常数，帧率上限完全交给呈现侧（垂直同步/缓冲回收）。

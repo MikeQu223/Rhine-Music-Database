@@ -409,7 +409,7 @@ class Engine : public QObject {
     void updateDetailGrace(qint64 nowMs);
     /// 发布一份新的 HUD 命令流：置位「待呈现」并通知 Hud 标脏。
     void publishHudFrame();
-    void notifySceneRenderers(bool visualChanged);
+    void notifySceneRenderers(bool visualChanged, bool publishedSnapshot = true);
     void gamepadPressed(const QString &button);
     Gamepad m_gamepad;
     quint64 m_geometryRevision = 0;
