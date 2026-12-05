@@ -554,14 +554,12 @@ class NativeHud : public QObject {
     void localPanel(double x, double y, double width);
     void playerBar(double x, double y, double width);
     void playerPanel(double x, double y, double width);
-    QJsonArray providerCardsState() const;
-    QJsonArray providerPlaylistEditors() const;
+    QStringList providerPlaylistEditors() const;
     QRectF pluginMarketViewport(double width) const;
     QRectF pluginInstalledViewport(double width) const;
     double pluginMarketScrollMaximum() const;
     double pluginInstalledScrollMaximum() const;
-    void platformChoices(double x, double y, double width, bool expanded = false);
-    void platformPanel(double x, double y, double width);
+    double paintProviderCards(double x, double y, double width);
     void pluginsPanel(double x, double y, double width);
     void pluginInstallPanel(double x, double y, double width);
     QStringList pluginInstallLines() const;
@@ -600,7 +598,6 @@ class NativeHud : public QObject {
     QHash<QString, QString> m_settingsFocusByCategory;
     double m_settingsStageWidth = 1920;
     bool m_settingsShowCategories = true;
-    bool m_providerFromCompactSettings = false;
     bool m_archiveShortcutSettings = false;
     QList<ResponsiveHudLayout::SettingsMatch> m_settingsMatches;
     QString m_settingsTarget;

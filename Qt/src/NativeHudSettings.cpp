@@ -33,6 +33,21 @@ constexpr double SettingsSidebarWidth = 250.;
 constexpr double SettingsMinWide = 1320.;
 constexpr double SettingsResultHeight = 68.;
 constexpr double SettingsCompactItemHeight = 36.;
+constexpr double ProviderCardHeight = 190.;
+constexpr double ProviderCardGap = 12.;
+
+QStringList availableProviderIds() {
+    auto ids = ProviderRegistry::instance().ids();
+    if (!PlatformFeatures::LocalMusic) {
+        ids.removeAll("local");
+    }
+    return ids;
+}
+
+int providerColumns(int count, double width) {
+    constexpr double minCardWidth = 168.;
+    return std::clamp(int((width + ProviderCardGap) / (minCardWidth + ProviderCardGap)), 1, count);
+}
 
 struct SettingsCategory {
     const char *id;
@@ -131,12 +146,6 @@ QString settingFocusAction(const SettingsCard::RowModel &row, bool compact = fal
     }
 }
 
-// 图标
-constexpr auto AppleMusicIcon =
-    R"(M 23.994 6.124 C 24.002 5.387 23.921 4.652 23.754 3.934 C 23.437 2.624 22.692 1.624 21.574 0.891 C 21.004 0.525 20.365 0.278 19.697 0.165 C 19.18 0.076 18.657 0.026 18.133 0.015 C 18.093 0.012 18.05 0.005 18.009 0.002 L 5.986 0.002 C 5.834 0.012 5.683 0.019 5.531 0.028 C 4.784 0.071 4.041 0.151 3.338 0.428 C 2.002 0.958 1.038 1.88 0.473 3.208 C 0.281 3.656 0.181 4.133 0.11 4.616 C 0.054 5.008 0.022 5.401 0.01 5.796 C 0.01 5.828 0.003 5.858 0 5.889 L 0 18.112 C 0.01 18.252 0.017 18.395 0.027 18.536 C 0.077 19.351 0.181 20.16 0.524 20.909 C 1.174 22.329 2.262 23.262 3.758 23.71 C 4.178 23.837 4.614 23.897 5.051 23.938 C 5.606 23.991 6.161 23.998 6.718 23.998 L 17.748 23.998 C 18.273 23.998 18.797 23.964 19.318 23.898 C 20.14 23.792 20.914 23.548 21.613 23.088 C 22.442 22.552 23.096 21.785 23.493 20.881 C 23.679 20.461 23.786 20.011 23.863 19.557 C 23.976 18.882 24.001 18.199 24 17.517 C 23.998 13.717 24 9.922 23.997 6.124 Z)";
-constexpr auto AppleMusicNote =
-    R"(M 17.571 10.114 L 17.571 15.826 C 17.571 16.243 17.513 16.653 17.327 17.032 C 17.037 17.622 16.567 17.994 15.939 18.172 C 15.589 18.272 15.233 18.329 14.869 18.345 C 13.919 18.39 13.096 17.745 12.926 16.809 C 12.779 15.978 13.204 15.152 13.964 14.787 C 14.287 14.627 14.634 14.537 14.982 14.463 C 15.36 14.381 15.74 14.31 16.116 14.223 C 16.39 14.16 16.573 13.993 16.626 13.707 C 16.64 13.644 16.646 13.579 16.646 13.514 C 16.646 11.699 16.646 9.884 16.644 8.071 C 16.643 8.008 16.635 7.946 16.618 7.886 C 16.578 7.736 16.468 7.643 16.314 7.652 C 16.154 7.662 15.996 7.687 15.839 7.718 C 15.079 7.868 14.319 8.021 13.559 8.174 L 11.234 8.644 L 9.86 8.922 C 9.844 8.925 9.828 8.932 9.812 8.935 C 9.535 9.012 9.435 9.138 9.422 9.425 C 9.42 9.467 9.422 9.511 9.422 9.555 C 9.42 12.157 9.422 14.759 9.419 17.36 C 9.419 17.78 9.372 18.196 9.204 18.587 C 8.926 19.227 8.434 19.627 7.77 19.82 C 7.42 19.92 7.06 19.98 6.695 19.992 C 5.735 20.028 4.94 19.392 4.775 18.448 C 4.635 17.636 5.005 16.763 5.929 16.373 C 6.286 16.223 6.659 16.141 7.037 16.063 C 7.324 16.003 7.612 15.947 7.897 15.886 C 8.28 15.803 8.48 15.563 8.497 15.172 L 8.497 15.022 C 8.497 12.062 8.497 9.1 8.499 6.14 C 8.499 6.017 8.512 5.89 8.541 5.77 C 8.611 5.485 8.814 5.322 9.087 5.252 C 9.342 5.186 9.602 5.14 9.861 5.087 C 10.594 4.937 11.327 4.791 12.061 4.643 L 14.331 4.183 C 15.001 4.049 15.671 3.913 16.341 3.78 C 16.561 3.737 16.783 3.692 17.004 3.674 C 17.314 3.649 17.527 3.844 17.558 4.156 C 17.566 4.229 17.57 4.304 17.57 4.379 C 17.572 6.289 17.572 8.201 17.57 10.111 Z)";
-
 QJsonArray fade(const QJsonArray &color, double alpha) {
     auto value = color;
     value[3] = alpha;
@@ -168,7 +177,13 @@ SettingsCard::Model buildSettingsModel(const SettingsSchema::SettingsContext &co
         }
         SettingsCard::SectionModel sectionModel;
         sectionModel.meta = &section;
-        if (section.customRenderer.isEmpty()) {
+        if (section.customRenderer == "provider-card") {
+            const auto scale = std::max(1., model.textScale);
+            const int count = int(availableProviderIds().size()) + 1;
+            const int columns = providerColumns(count, (viewport.width() - 28.) / scale);
+            const int rows = (count + columns - 1) / columns;
+            sectionModel.customHeight = rows * (ProviderCardHeight + ProviderCardGap) - ProviderCardGap + 154.;
+        } else if (section.customRenderer.isEmpty()) {
             for (const auto &descriptor : SettingsSchema::descriptors()) {
                 if (descriptor.section != section.id || !SettingsSchema::visible(descriptor, context)) {
                     continue;
@@ -274,7 +289,7 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
         fill(rect.right() - 1, rect.top(), 1, rect.height(), color);
     };
     canvas.custom = [this, desktop = model.desktop](QString renderer, const QRectF &body, double scroll) {
-        if (desktop && body.width() < 650.) {
+        if (desktop && body.width() < 650. && renderer != "provider-card") {
             paintNarrowSettingsCustomSection(renderer, body);
         } else {
             paintSettingsCustomSection(renderer, body, scroll);
@@ -416,13 +431,11 @@ SettingsCard::Model NativeHud::categorizedSettingsModel() {
     // 输出状态与插件入口直接复用后端快照和既有动作。
     static const SettingsSchema::SettingsSection output{
         SettingsSchema::SectionId::Audio, 0, 0, QString(), QStringLiteral("音频设备"), "output-status", 82};
-    static const SettingsSchema::SettingsSection plugins{
-        SettingsSchema::SectionId::Provider, 0, 0, QString(), QStringLiteral("插件管理"), "plugins", 64};
     model.sections.prepend(SettingsCard::SectionModel{&output});
-    model.sections.append(SettingsCard::SectionModel{&plugins});
     const bool searching = !m_settingsSearch.trimmed().isEmpty();
     for (auto &section : model.sections) {
-        if (desktop && !searching && !section.meta->customRenderer.isEmpty() && model.viewport.width() < 678.) {
+        if (desktop && !searching && !section.meta->customRenderer.isEmpty() &&
+            section.meta->customRenderer != "provider-card" && model.viewport.width() < 678.) {
             section.customHeight =
                 settingsCustomContent(section.meta->customRenderer, model.viewport.width() - 28.).size() *
                 SettingsCompactItemHeight;
@@ -526,10 +539,6 @@ bool NativeHud::categorizedSettingsAction(const QString &value) {
             return true;
         }
         if (findCategory(id)) {
-            if (compactSettingsOpen() && id == "sources") {
-                openModal("provider");
-                return true;
-            }
             rememberSettingsPage();
             m_settingsCategory = id;
             m_settingsShowCategories = false;
@@ -663,8 +672,11 @@ void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QStr
         const auto items = settingsCustomContent(section.meta->customRenderer, model.viewport.width());
         const auto matchCount = m_settingsMatches.size();
         for (const auto &item : items) {
-            if (!item.action.isEmpty() &&
-                settingsMatch(section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title, terms)) {
+            auto keywords = section.meta->titleZh + ' ' + section.meta->titleEn + ' ' + item.title;
+            if (item.action == "plugins") {
+                keywords += QStringLiteral(" 插件管理 插件市场");
+            }
+            if (!item.action.isEmpty() && settingsMatch(keywords, terms)) {
                 m_settingsMatches.append({settingsCategory(section.meta->id),
                                           item.title,
                                           {},
@@ -673,10 +685,10 @@ void NativeHud::findSettingsMatches(const SettingsCard::Model &model, const QStr
                                           item.action});
             }
         }
-        const bool compactProvider = compactSettingsOpen() && section.meta->customRenderer == "provider-card";
+        const bool providerSection = section.meta->customRenderer == "provider-card";
         auto resultTitle = section.meta->titleZh;
         auto title = section.meta->titleZh + ' ' + section.meta->titleEn;
-        if (compactProvider) {
+        if (providerSection) {
             resultTitle = findCategory("sources")->name;
             title += ' ' + resultTitle;
         }
@@ -863,6 +875,96 @@ void NativeHud::desktopSettingsPanel(bool glass) {
     }
 }
 
+QStringList NativeHud::providerPlaylistEditors() const {
+    QStringList names;
+    const auto &registry = ProviderRegistry::instance();
+    for (const auto &id : registry.ids()) {
+        if (id == "local" || id == "siren") {
+            continue;
+        }
+        const auto methods =
+            registry.descriptor(id)["capabilities"].toObject()["playlistManagement"].toObject();
+        for (auto it = methods.begin(); it != methods.end(); ++it) {
+            if (it.value().toBool()) {
+                names.append(registry.name(id));
+                break;
+            }
+        }
+    }
+    return names;
+}
+
+double NativeHud::paintProviderCards(double x, double y, double width) {
+    const double scale = std::max(1., textScale());
+    const double gap = ProviderCardGap * scale;
+    const double height = ProviderCardHeight * scale;
+    const auto ids = availableProviderIds();
+    const auto &registry = ProviderRegistry::instance();
+    const int cardCount = int(ids.size()) + 1;
+    const int columns = providerColumns(cardCount, width / scale);
+    const auto top = [=](int index) { return y + (index / columns) * (height + gap); };
+    const auto cardWidth = (width - gap * (columns - 1)) / columns;
+    for (int index = 0; index < ids.size(); ++index) {
+        const auto &id = ids.at(index);
+        const auto name = registry.name(id);
+        const auto left = x + (index % columns) * (cardWidth + gap);
+        const auto cardTop = top(index);
+        const auto detail = registry.detail(id);
+        const bool selected = m_music->provider == id;
+        auto note = m_host->hasCredential(id) ? QStringLiteral("本机已保存登录")
+                                                        : QStringLiteral("未登录 / 可选择后扫码");
+        if (id == "local") {
+            note = QStringLiteral("独立本地库 / 无需登录");
+        } else if (id == "siren") {
+            note = QStringLiteral("官网曲库 / 无需登录");
+        }
+        const auto label = registry.label(id);
+        if (m_contentSink) {
+            const auto status = selected && !m_music->uid.isEmpty() && id != "siren" && id != "local"
+                                    ? QStringLiteral("已登录")
+                                    : note;
+            m_contentSink->items.append({.title = name,
+                                         .action = "provider:" + id,
+                                         .card = ResponsiveHudContent::Card{label, detail, status, selected}});
+            continue;
+        }
+        const auto tint = dark ? QJsonArray{0.55, 0.59, 0.46, selected ? 0.3 : 0.12}
+                               : QJsonArray{0.44, 0.49, 0.36, selected ? 0.23 : 0.09};
+        fill(left, cardTop, cardWidth, height, tint);
+        hit(left, cardTop, cardWidth, height, "provider:" + id, name);
+        if (selected) {
+            const auto accent = dark ? QJsonArray{0.7, 0.75, 0.53, 1} : QJsonArray{0.44, 0.49, 0.36, 1};
+            fill(left, cardTop, 3, height, accent);
+        }
+        limited(label + (selected ? " / ACTIVE" : ""),
+                left + 16, cardTop + 10 * scale, 10, cardWidth - 32);
+        limited(name, left + 16, cardTop + 29 * scale, 22, cardWidth - 32, "demibold");
+        const auto lines = m_glyphs->wrap(detail, cardWidth - 32, 14);
+        for (int row = 0; row < std::min(3, int(lines.size())); ++row) {
+            limited(lines.at(row), left + 16, cardTop + (75 + row * 21) * scale, 14, cardWidth - 32);
+        }
+        limited(note, left + 16, cardTop + 150 * scale, 12, cardWidth - 32);
+    }
+    const int pluginIndex = cardCount - 1;
+    const auto cardTop = top(pluginIndex);
+    if (m_contentSink) {
+        m_contentSink->items.append({.title = "第三方平台插件",
+                                     .action = "plugins",
+                                     .card = ResponsiveHudContent::Card{
+                                         .detail = "插件市场 / 安装与管理", .fullWidth = true}});
+    } else {
+        const auto left = x + (pluginIndex % columns) * (cardWidth + gap);
+        const auto tint = dark ? QJsonArray{0.55, 0.59, 0.46, 0.12} : QJsonArray{0.44, 0.49, 0.36, 0.09};
+        fill(left, cardTop, cardWidth, height, tint);
+        hit(left, cardTop, cardWidth, height, "plugins", "第三方平台插件");
+        limited("THIRD-PARTY / PLUGINS", left + 16, cardTop + 10 * scale, 10, cardWidth - 32);
+        centeredText("+", left + cardWidth / 2, cardTop + 84 * scale, 54, "light", true);
+        limited("第三方平台插件", left + 16, cardTop + 118 * scale, 22, cardWidth - 32, "demibold");
+        limited("插件市场 / 安装与启用", left + 16, cardTop + 154 * scale, 12, cardWidth - 32);
+    }
+    return cardTop + height;
+}
+
 void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF &body, double scroll) {
     Q_UNUSED(scroll);
     const auto baseInk = ink();
@@ -870,8 +972,6 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
     const auto muted = fade(baseInk, 0.55);
     const auto line = fade(baseInk, 0.25);
     const auto soft = dark ? QJsonArray{1, 1, 1, 0.05} : QJsonArray{0, 0, 0, 0.04};
-    const auto gold = QJsonArray{0.835, 0.639, 0.282, 1};
-    const auto panel = dark ? QJsonArray{0.15, 0.15, 0.15, 1} : QJsonArray{0.929, 0.922, 0.894, 1};
     const bool compactContent = m_contentSink && compactSettingsOpen();
 
     auto stroke = [this](const QRectF &rect, QJsonArray color) {
@@ -901,12 +1001,6 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
             hit(rect.left(), rect.top(), rect.width(), rect.height(), action, hitLabel);
         }
     };
-
-    if (renderer == "plugins") {
-        actionBlock(QRectF(body.left(), body.top() + 4., std::min(body.width(), 300.), 48.),
-                    QStringLiteral("打开插件管理 ↗"), "plugins", QStringLiteral("安装与管理音乐来源插件"));
-        return;
-    }
 
     if (renderer == "output-status") {
         const auto diagnostics = m_host->playbackSnapshot();
@@ -944,29 +1038,16 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
     }
 
     if (renderer == "provider-card") {
-        const auto card = QRectF(body.left(), body.top() + vertical(4), body.width(), vertical(80));
-        fill(card.left(), card.top(), card.width(), card.height(), soft);
-        fill(card.left(), card.top(), 3, card.height(), gold);
-        const auto mark = QRectF(card.left() + 14, card.top() + vertical(17), 46, 46);
-        // 所有平台统一使用单色 Apple Music 图标，保持卡片配色一致。
-        save();
-        translate(mark.left(), mark.top());
-        scale(mark.width() / 24, mark.height() / 24);
-        op({"fill-path", QString::fromUtf8(AppleMusicIcon), baseInk});
-        op({"fill-path", QString::fromUtf8(AppleMusicNote), panel});
-        restore();
-        if (!compactContent) {
-            text("CURRENT PROVIDER / 当前平台", card.left() + 74, card.top() + vertical(10), 10, "regular", 0.08,
-                 muted);
-        }
-        text(m_music->providerName(), card.left() + 74, card.top() + vertical(24), 20, "demibold", -0.02,
-             baseInk);
-        if (!compactContent) {
-            text(m_music->provider.toUpper(), card.left() + 74, card.top() + vertical(52), 10, "regular", 0.07,
-                 muted);
-        }
-        const auto switchRect = QRectF(card.right() - 126, card.top() + vertical(23), 110, vertical(34));
-        actionBlock(switchRect, QStringLiteral("切换平台 ▾"), "provider", QStringLiteral("切换平台"), true);
+        const auto cardsBottom = paintProviderCards(body.left(), body.top() + vertical(4.), body.width());
+        rule(body.left(), cardsBottom + vertical(20.), body.width(), .2);
+        const auto warning = QStringLiteral("切换平台会停止当前播放，各平台账号与个人音乐独立保存。");
+        text(fit(warning, 15, body.width(), "regular"),
+             body.left(), cardsBottom + vertical(34.), 15);
+        const auto editors = providerPlaylistEditors();
+        const auto editing = editors.isEmpty() ? QStringLiteral("平台能力由插件声明。")
+                                               : QStringLiteral("支持歌单编辑：") + editors.join("、");
+        text(fit(editing, 15, body.width(), "regular"),
+             body.left(), cardsBottom + vertical(60.), 15);
 
         QString accountLabel;
         QString accountAction;
@@ -983,10 +1064,13 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
             accountLabel = QStringLiteral("退出登录 / ") + m_music->nickname;
             accountAction = "music:logout";
         }
-        const auto account = QRectF(body.left(), body.top() + vertical(98), 320, vertical(46));
+        const auto account = QRectF(body.left(), cardsBottom + vertical(92.),
+                                    std::min(body.width(), 320.), vertical(46.));
         if (accountAction.isEmpty()) {
-            text(fit(accountLabel, 15, account.width(), "regular"), account.left() + 2,
+            text(accountLabel, account.left() + 2,
                  account.top() + vertical(15), 15, "regular", 0, baseInk);
+        } else if (m_contentSink) {
+            m_contentSink->action(accountLabel, accountAction);
         } else {
             actionBlock(account, accountLabel, accountAction, accountLabel);
         }
@@ -1001,8 +1085,14 @@ void NativeHud::paintSettingsCustomSection(const QString &renderer, const QRectF
                 : (!m_music->uid.isEmpty() && !vipLabel.isEmpty()
                        ? vipLabel
                        : (accountNote.isEmpty() ? QStringLiteral("各平台账号独立保存") : accountNote));
-        text(fit(note, 15, body.right() - account.right() - 20, "regular"), account.right() + 16,
-             body.top() + vertical(112), 15, "regular", 0, muted);
+        if (m_contentSink) {
+            if (note != QStringLiteral("各平台账号独立保存")) {
+                m_contentSink->text(note);
+            }
+        } else if (body.right() - account.right() > 20.) {
+            text(fit(note, 15, body.right() - account.right() - 20., "regular"), account.right() + 16.,
+                 account.top() + vertical(14.), 15, "regular", 0, muted);
+        }
         return;
     }
 

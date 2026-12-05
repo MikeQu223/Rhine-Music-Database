@@ -806,7 +806,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
                 prepareCompactSettings();
             } else if (modal == "audio-cache") {
                 audioCachePanel(0, 0, width);
-            } else if (!modal.isEmpty() && modal != "search" && modal != "saved" && modal != "provider" &&
+            } else if (!modal.isEmpty() && modal != "search" && modal != "saved" &&
                        modal != "plugins" && modal != "plugin-detail") {
                 m_responsive.setAuxiliary(auxiliaryContent());
             } else if (modal.isEmpty() && frame["mode"] == "detail" && !commentsMode &&
@@ -1047,12 +1047,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         }
         mobile["resultRows"] = entries;
     }
-    // 竖屏布局
-    if (modal == "provider") {
-        mobile["providers"] = providerCardsState();
-        mobile["providerPlaylistEditors"] = providerPlaylistEditors();
-        mobile["providerFromCompactSettings"] = m_providerFromCompactSettings;
-    } else if (modal == "plugins") {
+    if (modal == "plugins") {
         mobile["pluginMarketplace"] = m_host->pluginMarketplaceState();
         mobile["pluginInstalled"] = m_host->pluginManagerState();
         mobile["pluginMessage"] = pluginManagerMessage;

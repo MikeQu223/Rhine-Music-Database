@@ -3229,12 +3229,33 @@ bool checkPortraitSettings(Host &host, Glyphs &glyphs, const QJsonObject &conten
     }
     hud.action("settings:category:sources");
     draw();
-    if (hud.modal != "provider" || !hasAction(hud.hits, "provider:siren") ||
-        !hasAction(hud.hits, "plugins")) {
+    if (hud.modal != "settings" || !hasAction(hud.hits, "provider:siren") ||
+        !hasAction(hud.hits, "settings:index") || hasAction(hud.hits, "settings:category:sources")) {
         qCritical() << "Portrait music sources did not open the combined platform page";
         return false;
     }
-    hud.action("close-modal");
+    const auto siren = getHit(hud.hits, "provider:siren");
+    const auto providers = ProviderRegistry::instance().ids();
+    for (const auto &id : providers) {
+        if (id == "siren" || (id == "local" && !PlatformFeatures::LocalMusic)) {
+            continue;
+        }
+        const auto second = getHit(hud.hits, "provider:" + id);
+        if (siren["y"] != second["y"] || siren["x"].toDouble() >= second["x"].toDouble() ||
+            siren["height"].toDouble() < 44. * unit || siren["width"] != second["width"]) {
+            qCritical() << "Portrait source cards did not form a two-column touch grid";
+            return false;
+        }
+        break;
+    }
+    hud.dragSettings(-1080.);
+    draw();
+    const auto plugins = getHit(hud.hits, "plugins");
+    if (plugins["width"].toDouble() <= siren["width"].toDouble()) {
+        qCritical() << "Portrait music sources lost the full-width plugin card";
+        return false;
+    }
+    hud.action("settings:index");
     draw();
     if (!hasAction(hud.hits, "settings:category:sources")) {
         qCritical() << "The combined source page did not return to the settings index";
@@ -4119,25 +4140,23 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
         qCritical() << "Directory physical lane changed the active source tab";
         return false;
     }
-    // 平台与插件页竖屏布局
-    for (const QString &page : {QString("provider"), QString("plugins")}) {
-        hud.openModal(page);
-        hud.draw(frame, width, 50);
-        if (!validHits()) {
-            qCritical() << "Out-of-bounds mobile provider/plugin target" << page;
-            return false;
-        }
-        capture(page);
-    }
-    hud.openModal("provider");
+    // 音乐来源属于设置，插件管理使用原有独立面板。
+    hud.openModal("settings");
+    hud.action("settings:category:sources");
     hud.draw(frame, width, 50);
-    if (!hasAction(hud.hits, "provider:" + hudTestProvider()) || !hasAction(hud.hits, "plugins") ||
-        !hasAction(hud.hits, "close-modal")) {
-        qCritical() << "Portrait provider page lost provider cards or plugin entry";
+    if (!validHits() || !hasAction(hud.hits, "provider:" + hudTestProvider()) ||
+        !hasAction(hud.hits, "settings:index")) {
+        qCritical() << "Portrait music sources lost provider cards or back";
         return false;
     }
+    capture("provider");
     hud.openModal("plugins");
     hud.draw(frame, width, 50);
+    if (!validHits()) {
+        qCritical() << "Out-of-bounds mobile plugin target";
+        return false;
+    }
+    capture("plugins");
     if (!hasAction(hud.hits, "plugin:refresh") || !hasAction(hud.hits, "close-modal")) {
         qCritical() << "Portrait plugin page lost refresh or back";
         return false;
@@ -6875,14 +6894,39 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             }
 
             // === 测试 6: 其他关键面板存在性检查 ===
-            hud.openModal("provider");
+            hud.openModal("settings");
+            hud.action("settings:category:sources");
             hud.draw(archiveFrame, 1920, 50);
-            if (!hasAction(hud.hits, "provider:siren") ||
+            if (hud.modal != "settings" || !hasAction(hud.hits, "provider:siren") ||
+                !hasAction(hud.hits, "plugins") || hasAction(hud.hits, "provider") ||
                 getHit(hud.hits, "provider:" + provider)["label"].toString() !=
                     ProviderRegistry::instance().name(provider)) {
                 qCritical() << "Provider cards are not descriptor-driven" << provider
                             << (dark ? "dark" : "light");
                 ok = false;
+            }
+            const auto sirenCard = getHit(hud.hits, "provider:siren");
+            const auto pluginsCard = getHit(hud.hits, "plugins");
+            if (desktopSettings && sirenCard["y"] != pluginsCard["y"]) {
+                qCritical() << "Desktop music sources did not place the bundled cards in one row";
+                ok = false;
+            }
+            if (desktopSettings && !music->isSiren() &&
+                !hasAction(hud.hits, music->isLocal() ? "discover"
+                                                     : (music->uid.isEmpty() ? "music:login" : "music:logout"))) {
+                qCritical() << "Desktop music sources lost the current platform action" << provider;
+                ok = false;
+            }
+            if (desktopSettings) {
+                hud.setSettingsSearch(QStringLiteral("插件管理"));
+                hud.draw(archiveFrame, 1920, 50);
+                hud.action("settings:search-submit");
+                hud.draw(archiveFrame, 1920, 50);
+                if (!hasAction(hud.hits, "plugins") ||
+                    !hud.state().value("settingsSearchText").toString().isEmpty()) {
+                    qCritical() << "Plugin search did not reveal the card in music sources";
+                    ok = false;
+                }
             }
             hud.openModal("plugins");
             hud.draw(archiveFrame, 1920, 50);

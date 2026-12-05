@@ -148,7 +148,6 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
                     : modal == "search"         ? "音乐检索"
                     : modal == "saved"          ? "我的音乐"
                     : modal == "discover"       ? "发现音乐"
-                    : modal == "provider"       ? "音乐来源"
                     : modal == "plugins"        ? "插件管理"
                     : modal == "plugin-detail"  ? "插件详情"
                     : modal == "plugin-install" ? "确认安装"
@@ -258,8 +257,6 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             end = queue(c, newScope, source);
         } else if (modal == "audio-cache") {
             end = audioCachePage(c);
-        } else if (modal == "provider") {
-            end = providerPage(c, source);
         } else if (modal == "plugins") {
             end = pluginsPage(c, source);
         } else if (modal == "plugin-detail") {
@@ -313,13 +310,12 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
             c.field("playerBounds", {0, visibleTop, 393, m_height - visibleTop});
         }
     } else {
-        const bool settingsTab = modal == "settings" || source["providerFromCompactSettings"].toBool();
         player(c, immersive,
                home                  ? "home"
                : modal == "discover" ? "discover"
                : modal == "search"   ? "search"
                : modal == "saved"    ? "saved"
-               : settingsTab         ? "settings"
+               : modal == "settings" ? "settings"
                                      : "");
     }
     if (m_songOptionsExpanded && (m_song || m_lyricsPage)) {

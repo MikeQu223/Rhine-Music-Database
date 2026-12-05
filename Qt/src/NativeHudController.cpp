@@ -254,9 +254,6 @@ void NativeHud::openModal(QString kind, bool returning) {
     stopSettingsFlick();
     stopCompactFlick();
     const bool opening = modal != kind || closing;
-    if (kind == "provider" && opening) {
-        m_providerFromCompactSettings = compactSettingsOpen();
-    }
     modal = kind;
     if (lyricsMode) {
         suspendLyricsControls();
@@ -338,11 +335,6 @@ void NativeHud::openModal(QString kind, bool returning) {
 }
 
 void NativeHud::closeModal() {
-    if (modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
-        openModal("settings", true);
-        categorizedSettingsAction("settings:index");
-        return;
-    }
     rememberSettingsPage();
     stopSettingsFlick();
     stopCompactFlick();
@@ -921,10 +913,6 @@ void NativeHud::playerAction(const QStringList &parts) {
 void NativeHud::action(QString value) {
     stopSettingsFlick();
     stopCompactFlick();
-    if (value == "settings" && modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
-        closeModal();
-        return;
-    }
     if (value == "settings" && compactSettingsOpen() && !closing &&
         (!m_settingsShowCategories || !m_settingsSearch.isEmpty())) {
         value = "settings:index";
@@ -1392,10 +1380,6 @@ void NativeHud::action(QString value) {
     }
     if (value.startsWith("comments:expand:")) {
         music.comments.toggleExpanded(value.mid(16));
-        return;
-    }
-    if (value == "provider") {
-        openModal("provider");
         return;
     }
     if (value == "plugins") {

@@ -8,8 +8,7 @@
 
 namespace {
 QString modalTitle(const QString &modal, const MusicLibrary &music) {
-    static const QHash<QString, QString> titles{{"provider", "MUSIC PLATFORM"},
-                                                {"settings", "SYSTEM SETTINGS"},
+    static const QHash<QString, QString> titles{{"settings", "SYSTEM SETTINGS"},
                                                 {"desktop-lyrics", "DESKTOP LYRICS"},
                                                 {"menu-bar-lyrics", "MENU BAR LYRICS"},
                                                 {"shortcuts", "GLOBAL SHORTCUTS"},
@@ -34,8 +33,7 @@ QString modalTitle(const QString &modal, const MusicLibrary &music) {
     return titles.value(modal, "MUSIC INDEX");
 }
 QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
-    static const QHash<QString, QString> subtitles{{"provider", "直接选择音乐平台 / 各平台账号独立保存"},
-                                                   {"settings", "终端偏好设置"},
+    static const QHash<QString, QString> subtitles{{"settings", "终端偏好设置"},
                                                    {"desktop-lyrics", "桌面歌词 / 样式与同步"},
                                                    {"menu-bar-lyrics", "菜单栏歌词 / 显示与布局"},
                                                    {"shortcuts", "全局快捷键 / 后台播放控制"},
@@ -325,8 +323,6 @@ void NativeHud::modalBody(double x, double y, double usable) {
         button("保持关闭", x + 340, y + 480, 180, 48, "disc-rotation:cancel", 16);
     } else if (modal == "quality") {
         qualityPanel(x, y, usable);
-    } else if (modal == "provider") {
-        platformPanel(x, y, usable);
     } else if (modal == "plugins") {
         pluginsPanel(x, y, usable);
     } else if (modal == "plugin-detail") {
@@ -403,125 +399,6 @@ QVector<ResponsiveHudContent::Item> NativeHud::auxiliaryContent() {
         modalBody(0, 0, width);
     }
     return content.items;
-}
-
-QJsonArray NativeHud::providerCardsState() const {
-    QJsonArray values;
-    const auto &registry = ProviderRegistry::instance();
-    for (const auto &id : registry.ids()) {
-        if (id == "local" && !PlatformFeatures::LocalMusic) {
-            continue;
-        }
-        values.append(QJsonObject{{"id", id},
-                                  {"name", registry.name(id)},
-                                  {"label", registry.label(id)},
-                                  {"detail", registry.detail(id)},
-                                  {"selected", m_music->provider == id},
-                                  {"authenticated", m_host->hasCredential(id)}});
-    }
-    return values;
-}
-
-QJsonArray NativeHud::providerPlaylistEditors() const {
-    QJsonArray names;
-    const auto &registry = ProviderRegistry::instance();
-    for (const auto &id : registry.ids()) {
-        if (id == "local" || id == "siren") {
-            continue;
-        }
-        const auto methods =
-            registry.descriptor(id)["capabilities"].toObject()["playlistManagement"].toObject();
-        for (auto it = methods.begin(); it != methods.end(); ++it) {
-            if (it.value().toBool()) {
-                names.append(registry.name(id));
-                break;
-            }
-        }
-    }
-    return names;
-}
-
-void NativeHud::platformChoices(double x, double y, double width, bool expanded) {
-    constexpr double gap = 12;
-    const auto items = providerCardsState();
-    const auto cardCount = items.size() + 1;
-    const auto cardWidth = (width - gap * (cardCount - 1)) / cardCount;
-    for (int index = 0; index < items.size(); ++index) {
-        const auto provider = items.at(index).toObject();
-        const auto id = provider["id"].toString();
-        const auto name = provider["name"].toString();
-        const auto left = x + index * (cardWidth + gap);
-        const bool selected = provider["selected"].toBool();
-        if (m_contentSink) {
-            m_contentSink->action(name + (selected ? " / 当前平台" : ""), "provider:" + id);
-            m_contentSink->text(provider["detail"].toString());
-            continue;
-        }
-        const auto height = expanded ? 190 : 66;
-        const auto tint = dark ? QJsonArray{0.55, 0.59, 0.46, selected ? 0.3 : 0.12}
-                               : QJsonArray{0.44, 0.49, 0.36, selected ? 0.23 : 0.09};
-        fill(left, y, cardWidth, height, tint);
-        hit(left, y, cardWidth, height, "provider:" + id, name);
-        if (selected) {
-            fill(left, y, 3, height, dark ? QJsonArray{0.7, 0.75, 0.53, 1} : QJsonArray{0.44, 0.49, 0.36, 1});
-        }
-        text(provider["label"].toString() + (selected ? " / ACTIVE" : ""), left + 16, y + 10, 10);
-        text(name, left + 16, y + 29, expanded ? 22 : 17, "demibold");
-        if (expanded) {
-            const auto lines = m_glyphs->wrap(provider["detail"].toString(), cardWidth - 32, 14);
-            for (int row = 0; row < std::min(3, int(lines.size())); ++row) {
-                text(lines.at(row), left + 16, y + 75 + row * 21, 14);
-            }
-            const bool authenticated = provider["authenticated"].toBool();
-            const auto note =
-                id == "local" ? QStringLiteral("独立本地库 / 无需登录")
-                              : (id == "siren" ? QStringLiteral("官网曲库 / 无需登录")
-                                               : (authenticated ? QStringLiteral("本机已保存登录")
-                                                                : QStringLiteral("未登录 / 可选择后扫码")));
-            limited(note, left + 16, y + 150, 12, cardWidth - 32);
-        }
-    }
-    const auto left = x + items.size() * (cardWidth + gap);
-    if (m_contentSink) {
-        m_contentSink->action("第三方平台插件", "plugins");
-        m_contentSink->text("插件市场 / 安装与管理第三方平台插件");
-        return;
-    }
-    const auto height = expanded ? 190 : 66;
-    const auto tint = dark ? QJsonArray{0.55, 0.59, 0.46, 0.12} : QJsonArray{0.44, 0.49, 0.36, 0.09};
-    fill(left, y, cardWidth, height, tint);
-    hit(left, y, cardWidth, height, "plugins", "第三方平台插件");
-    text("THIRD-PARTY / PLUGINS", left + 16, y + 10, 10);
-    if (expanded) {
-        centeredText("+", left + cardWidth / 2, y + 84, 54, "light", true);
-        text(fit("第三方平台插件", 22, cardWidth - 32, "demibold"), left + 16, y + 118, 22, "demibold");
-        limited("插件市场 / 安装与启用", left + 16, y + 154, 12, cardWidth - 32);
-    } else {
-        text(fit("第三方平台插件", 17, cardWidth - 32, "demibold"), left + 16, y + 29, 17, "demibold");
-    }
-}
-void NativeHud::platformPanel(double x, double y, double width) {
-    text("PROVIDER ACCESS / 音乐平台", x + 53, y + 222, 13, "demibold");
-    platformChoices(x + 53, y + 258, width - 106, true);
-    rule(x + 53, y + 490, width - 106, 0.2);
-    text("切换平台会停止当前播放，各平台账号与个人音乐独立保存。", x + 53, y + 520, 15);
-    const auto editors = providerPlaylistEditors();
-    QStringList editable;
-    for (const auto &value : editors) {
-        editable.append(value.toString());
-    }
-    const auto &registry = ProviderRegistry::instance();
-    text(editable.isEmpty() ? QStringLiteral("平台能力由插件声明。")
-                            : QStringLiteral("支持歌单编辑：") + editable.join(QStringLiteral("、")),
-         x + 53, y + 558, 15);
-    text(registry.name("siren"), x + 53, y + 590, 15);
-    if (m_music->isLocal()) {
-        button("文件夹管理 ＋", x + 53, y + 660, 330, 48, "discover", 16);
-    } else if (m_music->isSiren()) {
-        text(registry.name("siren") + registry.detail("siren"), x + 53, y + 675, 15);
-    } else {
-        button("账号登录 / " + m_music->providerName(), x + 53, y + 660, 330, 48, "music:login", 16);
-    }
 }
 
 QRectF NativeHud::pluginMarketViewport(double width) const {

@@ -14,12 +14,18 @@ constexpr double NotePitch = 18.;
 constexpr double AudioFaceHeight = 94.;
 constexpr double CategoryPairHeight = 62.;
 constexpr double IndexGap = 12.;
+constexpr double SourceCardGap = 10.;
+constexpr double SourceCardWidth = (Width - SourceCardGap) / 2.;
+constexpr double SourceCardHeight = 146.;
+constexpr double PluginCardHeight = 66.;
 
 using SettingKind = SettingsSchema::SettingKind;
 
 struct SettingsSectionLayout {
     const SettingsCard::SectionModel *section;
     double top;
+    double rowsTop;
+    QVector<QRectF> customBounds;
     QVector<double> heights;
 };
 
@@ -129,6 +135,43 @@ void settingsLink(ResponsiveHudCanvas &c, const QRectF &rect, const QString &tit
     c.text(detail, textLeft, rect.top() + 27., 12., rect.right() - textLeft - 34., "regular", c.muted);
     c.text("›", rect.right() - 20., middle - 11., 18., 16., "regular", c.muted);
     c.hit(rect, route, title);
+}
+
+void sourceCard(ResponsiveHudCanvas &c, const QRectF &rect, const ResponsiveHudContent::Item &item,
+                bool focused) {
+    const auto &card = *item.card;
+    const double left = rect.left() + 13.;
+    const double top = rect.top();
+    c.fill(rect, card.selected ? c.raised : c.surface);
+    c.fill({rect.left(), rect.bottom() - 1., rect.width(), 1.}, c.line);
+    if (focused) {
+        c.border(rect, c.amber);
+    }
+
+    if (card.fullWidth) {
+        const QRectF mark{left, rect.center().y() - 19., 38., 38.};
+        c.fill(mark, c.raised);
+        const auto center = mark.center();
+        c.fill({center.x() - 7., center.y() - 1., 14., 2.}, c.ink);
+        c.fill({center.x() - 1., center.y() - 7., 2., 14.}, c.ink);
+        c.text(item.title, mark.right() + 12., top + 13., 17., rect.width() - 94., "demibold");
+        c.text(card.detail, mark.right() + 12., top + 38., 12., rect.width() - 94., "regular", c.muted);
+        c.icon("right", rect.right() - 27., rect.center().y() - 7., 14., c.ink);
+    } else {
+        const double innerWidth = rect.width() - 26.;
+        if (card.selected) {
+            c.fill({rect.left(), top, 2., rect.height()}, c.amber);
+            c.rightText("当前平台", rect.right() - 13., top + 12., 10., "demibold", c.ink);
+        }
+        c.text(card.eyebrow, left, top + 13., 10., innerWidth - (card.selected ? 46. : 0.),
+               "regular", c.muted);
+        const auto detailTop = c.paragraph(item.title, left, top + 33., 19., innerWidth, c.ink,
+                                           "demibold", 2, 1.12) + 5.;
+        c.paragraph(card.detail, left, detailTop, 12., innerWidth, c.ink, "regular", 2, 1.4);
+        c.fill({left, rect.bottom() - 32., innerWidth, 1.}, c.line);
+        c.text(card.status, left, rect.bottom() - 24., 11., innerWidth, "regular", c.muted);
+    }
+    c.hit(rect, item.action, item.title + (card.selected ? " / 当前平台" : ""));
 }
 
 void settingsControl(ResponsiveHudCanvas &c, const SettingsCard::RowModel &row, const QRectF &control,
@@ -284,23 +327,42 @@ void ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &so
         end += resultHeight * page.matches.size();
     } else {
         for (const auto &section : page.model.sections) {
-            SettingsSectionLayout layout{&section, end, {}};
+            SettingsSectionLayout layout{&section, end, end + SectionHeaderHeight, {}, {}};
             end += SectionHeaderHeight;
             const auto &renderer = section.meta->customRenderer;
             if (!renderer.isEmpty() && renderer == page.targetRenderer) {
                 offset = layout.top - contentTop;
             }
+            bool needsSecondCard = false;
             for (const auto &item : page.custom.value(renderer)) {
+                QRectF bounds;
+                if (item.card && !item.card->fullWidth) {
+                    const double height = std::max(SourceCardHeight, touchSize);
+                    if (needsSecondCard) {
+                        bounds = {Right - SourceCardWidth, end - height - SourceCardGap, SourceCardWidth, height};
+                    } else {
+                        bounds = {Left, end, SourceCardWidth, height};
+                        end += height + SourceCardGap;
+                    }
+                    needsSecondCard = !needsSecondCard;
+                } else {
+                    double height = touchSize;
+                    if (item.card) {
+                        height = std::max(PluginCardHeight, touchSize);
+                    } else if (item.action.isEmpty()) {
+                        height = c.wrap(item.title, Width - 20., 12.).size() * NotePitch + 12.;
+                    }
+                    bounds = {Left, end, Width, height};
+                    end += height + (item.card ? SourceCardGap : 0.);
+                    needsSecondCard = false;
+                }
                 if (!page.targetAction.isEmpty() && renderer == page.targetRenderer &&
                     item.action == page.targetAction) {
-                    offset = end - contentTop;
+                    offset = bounds.top() - contentTop;
                 }
-                const double height = item.action.isEmpty()
-                                          ? c.wrap(item.title, Width - 20., 12.).size() * NotePitch + 12.
-                                          : touchSize;
-                layout.heights.append(height);
-                end += height;
+                layout.customBounds.append(bounds);
             }
+            layout.rowsTop = end;
             for (const auto &row : section.rows) {
                 const auto note = settingNote(*row.descriptor);
                 const double noteHeight = note.isEmpty()
@@ -314,7 +376,8 @@ void ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &so
                         const double visibleHeight = std::min(height + expandedHeight, viewport.height());
                         offset = std::clamp(offset, end + visibleHeight - viewport.bottom(), end - contentTop);
                     } else {
-                        const double targetTop = layout.heights.isEmpty() ? layout.top : end;
+                        const bool firstItem = layout.heights.isEmpty() && layout.customBounds.isEmpty();
+                        const double targetTop = firstItem ? layout.top : end;
                         offset = targetTop - contentTop;
                     }
                 }
@@ -356,24 +419,25 @@ void ResponsiveHudLayout::settings(ResponsiveHudCanvas &c, const QJsonObject &so
     for (const auto &layout : sections) {
         const auto &section = *layout.section;
         const double top = layout.top - offset;
-        double y = top + SectionHeaderHeight;
+        double y = layout.rowsTop - offset;
         c.fill({Left, top + 2., Width, SectionHeaderHeight - 5.}, c.raised);
         c.fill({Left + 9., top + 14., 4., 4.}, c.amber);
         c.text(section.meta->titleZh, Left + 21., top + 7., 15., Width - 29., "demibold");
-        qsizetype index = 0;
+        qsizetype customIndex = 0;
         for (const auto &item : page.custom.value(section.meta->customRenderer)) {
-            const double height = layout.heights.at(index++);
-            if (y + height > contentTop && y < viewport.bottom()) {
-                if (item.action.isEmpty()) {
-                    c.paragraph(item.title, Left + 10., y + 5., 12., Width - 20., c.muted, "regular", 0,
-                                NotePitch / 12.);
+            const auto bounds = layout.customBounds.at(customIndex++).translated(0., -offset);
+            if (bounds.intersects(viewport)) {
+                if (item.card) {
+                    sourceCard(c, bounds, item, page.focus == item.action);
+                } else if (item.action.isEmpty()) {
+                    c.paragraph(item.title, Left + 10., bounds.top() + 5., 12., Width - 20., c.muted,
+                                "regular", 0, NotePitch / 12.);
                 } else {
-                    settingsLink(c, {Left, y, Width, height}, item.title, item.action, {},
-                                 page.focus == item.action);
+                    settingsLink(c, bounds, item.title, item.action, {}, page.focus == item.action);
                 }
             }
-            y += height;
         }
+        qsizetype index = 0;
         for (const auto &row : section.rows) {
             const double height = layout.heights.at(index++);
             if (y + height > contentTop && y < viewport.bottom()) {
