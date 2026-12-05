@@ -11,7 +11,10 @@
 #include <QJsonObject>
 #include <QLinearGradient>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QStringList>
+#include <QSet>
+#include <QtConcurrentRun>
 #include <algorithm>
 #include <QRadialGradient>
 #include <QRegularExpression>
@@ -388,6 +391,44 @@ double Glyphs::widthAtSize(const QString &text, double size, const QString &weig
     }
     return result;
 }
+void Glyphs::prefetch(const QVector<QPair<QString, QString>> &items) {
+    QVector<QPair<QString, QString>> pending;
+    {
+        QMutexLocker lock(&mutex);
+        QSet<QString> seen;
+        pending.reserve(items.size());
+        for (const auto &item : items) {
+            if (item.first.isEmpty() || !needsLayout(item.first, item.second)) {
+                continue;
+            }
+            const auto key = item.second + ':' + QString::number(0., 'g', 17) + ':' + item.first;
+            if (shapedText.contains(key)) {
+                continue;
+            }
+            const auto dedupe = item.second + QChar(0x1f) + item.first;
+            if (seen.contains(dedupe)) {
+                continue;
+            }
+            seen.insert(dedupe);
+            pending.append(item);
+        }
+    }
+    if (pending.isEmpty()) {
+        return;
+    }
+    // Glyphs 跟随场景存活；仍用 QPointer 兜住极端的场景重建路径。
+    QPointer<Glyphs> guard(this);
+    QtConcurrent::run([guard, pending = std::move(pending)]() mutable {
+        for (const auto &item : pending) {
+            if (!guard) {
+                return;
+            }
+            QMutexLocker lock(&guard->mutex);
+            guard->layoutText(item.first, item.second, 0);
+        }
+    });
+}
+
 QVariantMap Glyphs::bounds(QString value, double size, QString weight) {
     return boundsAtSize(value, size * m_textScale, weight);
 }

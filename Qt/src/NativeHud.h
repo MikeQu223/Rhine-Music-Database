@@ -462,6 +462,7 @@ class NativeHud : public QObject {
     double m_lyricsBrowseMaximum = 0;
     std::optional<double> m_lyricsBrowse;
     int m_lyricsLastIndex = -1;
+    int m_lyricsPrefetchIndex = -1;
     int m_lyricsLineUpdates = 0;
     std::optional<double> m_lyricsTarget;
     std::optional<UiMotion::ReelCurve> m_lyricsCurve;

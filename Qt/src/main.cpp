@@ -1301,7 +1301,7 @@ int main(int argc, char **argv) {
         }
         auto poll = new QTimer(backend.get());
         poll->setInterval(200);
-        bool *reviewed = new bool(false);
+        auto reviewed = std::make_shared<bool>(false);
         QObject::connect(poll, &QTimer::timeout, backend.get(), [&, path, captureMode, poll, reviewed] {
             if (!backend->ready()) {
                 return;
@@ -1318,7 +1318,6 @@ int main(int argc, char **argv) {
                 return;
             }
             poll->stop();
-            delete reviewed;
             backend->snapshot(path);
             auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
             if (window) {

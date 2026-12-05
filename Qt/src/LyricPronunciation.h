@@ -106,4 +106,6 @@ QVector<RubyRow> layoutRubyRows(const QString &base, const QJsonArray &annotatio
 
 Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotation, double width,
               bool compact, bool showTranslation = true, double fontScale = 1.);
+/// 把从 first 开始的 count 行的文字交给 Glyphs 后台预排版，滚动到之前就准备好字形。
+void prefetchRows(Glyphs &glyphs, const QVector<Row> &rows, int first, int count);
 }

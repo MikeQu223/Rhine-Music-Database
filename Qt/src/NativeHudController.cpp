@@ -815,7 +815,10 @@ void NativeHud::playerAction(const QStringList &parts) {
                 suspendLyricsControls();
             }
             m_lyricsBrowse.reset();
-            music.followPlayback(player.current);
+            // 歌词入口是“打开当前播放歌曲”，不是“打开当前选中的歌单”。
+            // 先标记歌词跟随，让 followPlayback 在唱片架总览下也愿意落到歌曲详情。
+            music.followPlaybackForLyrics = lyricsMode;
+            music.followPlayback(player.current, lyricsMode);
             m_scene.mode("detail");
             if (lyricsMode != previousLyrics) {
                 playSurfaceSound(lyricsMode);

@@ -425,7 +425,16 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
 #endif
         if (m_gui && m_gui != socket) {
 #ifdef Q_OS_LINUX
-            if (!m_host.offline && !backend.isEmpty() && !m_guiBackend.isEmpty() && backend != m_guiBackend) {
+            if (!m_interfaceSession.state().ready) {
+                // 旧界面还占着单实例入口，却一直没完成启动/渲染初始化。
+                // 再让它“激活”只会继续吞掉新启动；按后端切换同一套流程重建。
+                qInfo().noquote() << "界面已连接但尚未就绪：重建界面进程";
+                m_restartingInterface = true;
+                send(m_gui, {{"event", "restart"}});
+                result["existing"] = true;
+                result["restarted"] = true;
+            } else if (!m_host.offline && !backend.isEmpty() && !m_guiBackend.isEmpty() &&
+                       backend != m_guiBackend) {
                 // 服务不持有外部启动的界面进程句柄，所以改为通知它自行退出，断开后再按新配置
                 // 重新拉起（见 disconnected 分支）。
                 qInfo().noquote() << "图形后端" << m_guiBackend << "->" << backend << "：重建界面进程";

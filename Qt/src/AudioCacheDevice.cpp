@@ -41,7 +41,10 @@ bool AudioCacheDevice::seek(qint64 position) {
     }
     QIODevice::seek(position);
     m_cursor = position;
-    m_session->requestOffset(position);
+    // position == total 表示 EOF：再发 bytes=<total>- 只会得到 416，并被会话当成致命错误。
+    if (position < total) {
+        m_session->requestOffset(position);
+    }
     return true;
 }
 

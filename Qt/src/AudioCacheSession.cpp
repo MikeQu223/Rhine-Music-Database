@@ -1031,6 +1031,10 @@ void AudioCacheSession::requestRange(qint64 start, qint64 end) {
         if (m_state->cancelled || m_state->broken || m_state->complete) {
             return;
         }
+        // 已知道总长度时，越过末尾的读取就是 EOF，不要向源站发 bytes=<total>-。
+        if (m_state->total >= 0 && start >= m_state->total) {
+            return;
+        }
         if (m_state->available(start) > 0) {
             return;
         }

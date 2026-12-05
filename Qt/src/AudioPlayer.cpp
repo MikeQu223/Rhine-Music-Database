@@ -14,6 +14,7 @@
 #include <QMediaFormat>
 #include <QAudioBuffer>
 #include <QRegularExpression>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -40,6 +41,16 @@
 #endif
 
 namespace {
+// 不要在缓存会话自己的信号发射栈里释放它：延长到下一轮事件循环再析构。
+// 这不是“延迟清理”的优化，而是把最后一根 shared_ptr 从 emit 调用栈里摘出来。
+template <typename T>
+void retireAfterSignal(QObject *context, std::shared_ptr<T> doomed) {
+    if (!doomed) {
+        return;
+    }
+    QTimer::singleShot(0, context, [doomed]() mutable { doomed.reset(); });
+}
+
 // CoreAudio/WASAPI 不会在系统采样率变化时通知 Qt，播放中仍需低频兜底重读。
 constexpr qint64 OUTPUT_FORMAT_PROBE_INTERVAL_MS = 5000;
 // 观测值超过一个探测周期加余量后不再可信：期间可能已经 seek、暂停或重建过输出。
@@ -652,7 +663,9 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
                                  player->stop();
                                  player->setSource({});
                              }
+                             auto doomed = cacheSession;
                              releaseAudioCacheSession();
+                             retireAfterSignal(this, std::move(doomed));
                              pendingFailure = false;
                              error.clear();
                              startMediaSource(url, {}, playlist);
@@ -1599,7 +1612,9 @@ QUrl AudioPlayer::startAppleCachedSession(const QUrl &source, const CacheOptions
                          if (applePlayer) {
                              applePlayer.reset();
                          }
+                         auto doomed = s;
                          releaseAudioCacheSession();
+                         retireAfterSignal(&playbackWatchdog, std::move(doomed));
                          startApplePlayback(fallbackSource, pausedNow, {});
                      });
     if (!session->start()) {

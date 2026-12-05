@@ -671,8 +671,11 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
         if (showDetails) {
             directoryInfo = false;
         }
-        const bool detail = !archiveOverviewActive && value["kind"] == "song" &&
-                            (showDetails || (frame["mode"] == "detail" && (!skipDetailOnSwitch || playingFolder)));
+        const bool detail = value["kind"] == "song" &&
+                            ((!archiveOverviewActive &&
+                              (showDetails || (frame["mode"] == "detail" &&
+                                               (!skipDetailOnSwitch || playingFolder)))) ||
+                             (showDetails && followPlaybackForLyrics));
         if (detail) {
             if (selectArchiveSongForDetail(value)) {
                 if (frame["mode"] != "detail") {
@@ -724,6 +727,14 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
         }
         folder->cursor = int(player.queue.size());
         index = player.queue.indexOfId(value["id"].toString());
+        if (index < 0 && value["kind"] == "song") {
+            // 播放队列还没恢复/补齐时，当前歌曲可能不在队列里。
+            // 歌词入口必须仍然能定位到它，否则页面会停在原来的歌单。
+            folder->songs.append(value);
+            folder->ids.append(value["id"]);
+            index = int(folder->songs.size()) - 1;
+            folder->cursor = std::max(folder->cursor, int(folder->songs.size()));
+        }
         folder->index = index;
         const auto row = std::max(0, int(physicalSlots[selectedLane].indexOf(physical)));
         folder->anchor = selectedLane * 8 + row;

@@ -51,12 +51,18 @@ double ResponsiveHudLayout::lyrics(ResponsiveHudCanvas &c, Glyphs &glyphs, const
         }
         m_lyricContentHeight = y;
         m_lyricLastIndex = timed ? source["lyricIndex"].toInt(-1) : -1;
+        m_lyricPrefetchIndex = -1;
         m_lyricLineUpdates = 0;
         m_lyricTarget.reset();
         m_lyricCurve.reset();
         m_lyricScroll = 0;
     }
     const int active = timed ? source["lyricIndex"].toInt(-1) : -1;
+    if (timed && active != m_lyricPrefetchIndex) {
+        m_lyricPrefetchIndex = active;
+        // 手机歌词同样提前 16 行在后台排版，滚动时只做绘制。
+        LyricPronunciation::prefetchRows(glyphs, m_lyricRows, active + 1, 16);
+    }
     if (active != m_lyricLastIndex) {
         m_lyricLastIndex = active;
         if (!m_followLyrics && active >= 0 && ++m_lyricLineUpdates >= 2) {
