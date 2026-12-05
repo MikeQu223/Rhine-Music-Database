@@ -553,6 +553,13 @@ int main(int argc, char **argv) {
         if (directory.isEmpty() || !AppStorage::initializePortable(directory).isEmpty()) {
             return 1;
         }
+        // 关窗用例验证“界面进程退出后服务随之回收”，
+        // 因此在隔离目录内显式选择退出播放器，而不是产品默认的驻留托盘。
+        if (args.contains("--playback-test-close")) {
+            auto settings = AppStorage::settings();
+            settings.setValue("panel/close-behavior", QStringLiteral("quit"));
+            settings.sync();
+        }
     }
     const bool sentryCrashTest = args.contains("--sentry-crash-test");
     const bool sentryPlaybackFailureTest = args.contains("--sentry-playback-failure-test");
