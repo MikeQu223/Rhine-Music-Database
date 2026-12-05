@@ -136,7 +136,8 @@ AppleAudioPlayer::AppleAudioPlayer() : session(std::make_unique<Session>()) {
 
 /** 保留来源选择的码流与 URL 编码，由 AVFoundation 负责解码、缓冲和系统输出。 */
 std::unique_ptr<AppleAudioPlayer>
-AppleAudioPlayer::open(const QUrl &url, std::shared_ptr<const AppleTransitionAudio> transitionAudio) {
+AppleAudioPlayer::open(const QUrl &url, std::shared_ptr<const AppleTransitionAudio> transitionAudio,
+                       const QString &userAgent) {
     NSURL *assetUrl = [NSURL URLWithString:QString::fromLatin1(url.toEncoded()).toNSString()];
     if (!assetUrl) {
         return {};
@@ -144,8 +145,14 @@ AppleAudioPlayer::open(const QUrl &url, std::shared_ptr<const AppleTransitionAud
     auto playback = std::unique_ptr<AppleAudioPlayer>(new AppleAudioPlayer);
     auto &state = *playback->session;
     state.transitionAudio = std::move(transitionAudio);
+    NSDictionary *options = nil;
+    if (@available(macOS 13.0, iOS 16.0, *)) {
+        if (!userAgent.isEmpty()) {
+            options = @{ AVURLAssetHTTPUserAgentKey : userAgent.toNSString() };
+        }
+    }
     AVAsset *source = state.transitionAudio ? state.transitionAudio->sourceAsset()
-                                            : [AVURLAsset URLAssetWithURL:assetUrl options:nil];
+                                            : [AVURLAsset URLAssetWithURL:assetUrl options:options];
     AVAsset *asset = state.transitionAudio ? state.transitionAudio->asset() : source;
     state.item = [AVPlayerItem playerItemWithAsset:asset];
     state.isRemote = !url.isLocalFile();

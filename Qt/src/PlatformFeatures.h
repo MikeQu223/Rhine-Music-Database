@@ -5,9 +5,19 @@
 // 平台特性宏
 namespace PlatformFeatures {
 #ifdef Q_OS_IOS
+bool isIPad();
+inline bool desktopHudAvailable() {
+    return isIPad();
+}
 bool discRotationAvailable();
 bool textScaleAvailable();
 #else
+inline constexpr bool isIPad() {
+    return false;
+}
+inline constexpr bool desktopHudAvailable() {
+    return true;
+}
 inline constexpr bool discRotationAvailable() {
     return true;
 }

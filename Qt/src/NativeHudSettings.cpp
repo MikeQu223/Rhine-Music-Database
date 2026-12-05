@@ -324,11 +324,7 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
 }
 
 bool NativeHud::desktopSettingsOpen() const {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-    return modal == "settings" && !m_responsive.compact();
-#else
-    return false;
-#endif
+    return PlatformFeatures::desktopHudAvailable() && modal == "settings" && !m_responsive.compact();
 }
 
 bool NativeHud::compactSettingsOpen() const {
@@ -1453,7 +1449,7 @@ void NativeHud::restoreSettingsDefaults() {
     m_host->setPreference("auto-update", QString());
     // 调试模式仍是内部诊断偏好，但设置项已隐藏，恢复默认时必须显式关闭。
     m_host->setPreference("debug-mode", "off");
-    if (PlatformFeatures::DesktopWindowControls && shortcuts) {
+    if (PlatformFeatures::desktopHudAvailable() && shortcuts) {
         if (PlatformFeatures::GlobalShortcuts) {
             shortcuts->setEnabled(false);
         }

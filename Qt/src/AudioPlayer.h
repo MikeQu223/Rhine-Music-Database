@@ -114,6 +114,8 @@ class AudioPlayer {
     int sourceSerial = 0;
     int sourceKind = 0;
     int sourceProvider = 0;
+    // 当前音源所属平台，用于按插件声明补齐媒体请求的 User-Agent。
+    QString mediaProvider;
     int errorCode = 0;
     int backendFailureCategory = 0;
     int reportedHttpStatus = 0;
@@ -167,7 +169,8 @@ class AudioPlayer {
     AudioOutputFormat::SystemFormat appleSystemFormat;
     void closeApplePlayback();
 #ifndef Q_OS_WIN
-    QUrl startAppleCachedSession(const QUrl &source, const CacheOptions &cacheOptions, bool forTransition,
+    QUrl startAppleCachedSession(const QUrl &source, const CacheOptions &cacheOptions, const QString &provider,
+                                 bool forTransition,
                                  std::shared_ptr<AudioCacheSession> &outSession, QString &outProxyToken);
 #endif
     bool startApplePlayback(const QUrl &source, bool paused, CacheOptions cacheOptions = {});

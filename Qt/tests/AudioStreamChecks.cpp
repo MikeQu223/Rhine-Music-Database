@@ -48,6 +48,54 @@ QByteArray tone(int seconds = 4) {
 }
 }
 
+/**
+ * 校验媒体请求按插件声明发送 User-Agent，未声明时不注入自定义值。
+ * 使用本地回显服务，不访问音乐平台。
+ */
+bool userAgentHeader() {
+    QTcpServer server;
+    QByteArray lastRequest;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (auto *socket = server.nextPendingConnection()) {
+            auto buffer = std::make_shared<QByteArray>();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, buffer, &lastRequest] {
+                *buffer += socket->readAll();
+                if (!buffer->contains("\r\n\r\n")) {
+                    return;
+                }
+                lastRequest = *buffer;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\n"
+                              "Content-Length: 4\r\nConnection: close\r\n\r\nRIFF");
+                socket->disconnectFromHost();
+            });
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        }
+    });
+    if (!check(server.listen(QHostAddress::LocalHost, 0), "User-Agent 回归服务必须启动")) {
+        return false;
+    }
+    const QUrl url(QStringLiteral("http://127.0.0.1:%1/track.wav").arg(server.serverPort()));
+
+    bool ok = true;
+    {
+        HttpAudioStream stream(url, QStringLiteral("RhineTestAgent/1.0"));
+        ok &= check(stream.start(), "声明 User-Agent 的媒体流必须启动");
+        ok &= check(waitFor([&] { return lastRequest.contains("RhineTestAgent/1.0"); }),
+                    "声明的 User-Agent 必须出现在媒体请求头中");
+        stream.cancel();
+    }
+    lastRequest.clear();
+    {
+        HttpAudioStream stream(url);
+        ok &= check(stream.start(), "未声明 User-Agent 的媒体流必须启动");
+        ok &= check(waitFor([&] { return !lastRequest.isEmpty(); }) &&
+                        !lastRequest.contains("RhineTestAgent/1.0"),
+                    "未声明 User-Agent 时不得注入自定义值");
+        stream.cancel();
+    }
+    return ok;
+}
+
 class AudioPlayerRegression {
   public:
     enum class StopCase { None, HttpStream, CachedStream };
@@ -268,7 +316,8 @@ int main(int argc, char **argv) {
     qputenv("QT_MEDIA_BACKEND", "ffmpeg");
     QCoreApplication app(argc, argv);
     // 只保留核心断流路径：完整流、截断恢复、托管重连、分块流、跳转与取消。
-    bool ok = AudioPlayerRegression::pausedError();
+    bool ok = userAgentHeader();
+    ok &= AudioPlayerRegression::pausedError();
     ok &= AudioPlayerRegression::stream(100, true);
     ok &= AudioPlayerRegression::stream(50, false);
     ok &= AudioPlayerRegression::stream(100, false, true, true);

@@ -20,13 +20,14 @@ Item {
         return "";
     }
 
-    // 非紧凑布局下处理触摸滚动：iOS 只在弹层与详情里接管，桌面触屏全程接管。
+    // iOS 的资料库场景保留指针拖动与长按；列表、弹层与详情使用触摸滚动。
     // 紧凑布局交给下面的专用手势，避免同一拖动触发两次滚轮。
     DragHandler {
         target: null
         acceptedDevices: PointerDevice.TouchScreen
         enabled: !root.stage.compactLayout && !root.backend.state.viewer &&
-            (!root.stage.ios || !!root.backend.state.modal || root.backend.state.mode === "detail")
+            (!root.stage.ios || root.backend.state.archiveTrackList ||
+             !!root.backend.state.modal || root.backend.state.mode === "detail")
         xAxis.enabled: false
         property real previousY: 0
         onActiveChanged: previousY = 0

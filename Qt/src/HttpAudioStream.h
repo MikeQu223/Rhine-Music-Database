@@ -11,7 +11,7 @@
 // HTTP 音频流，支持 Range 续传和断点恢复
 class HttpAudioStream : public QIODevice {
   public:
-    explicit HttpAudioStream(QUrl source, QObject *parent = nullptr);
+    explicit HttpAudioStream(QUrl source, QString userAgent = {}, QObject *parent = nullptr);
     ~HttpAudioStream() override;
     bool start();
     void cancel();
@@ -40,5 +40,6 @@ class HttpAudioStream : public QIODevice {
     QTemporaryFile cache;
     QFile reader;
     QUrl source;
+    QString userAgent;
     qint64 cursor = 0;
 };

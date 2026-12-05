@@ -175,6 +175,10 @@ class HttpAudioStream::Worker : public QObject {
         responseEnd = -1;
         headersAccepted = false;
         QNetworkRequest request(owner->source);
+        // 部分平台 CDN 会拒绝 Qt 默认的 Mozilla/5.0，必须发送插件声明的 User-Agent。
+        if (!owner->userAgent.isEmpty()) {
+            request.setRawHeader("User-Agent", owner->userAgent.toUtf8());
+        }
         request.setRawHeader("Range", "bytes=" + QByteArray::number(offset) + '-');
         request.setRawHeader("Accept-Encoding", "identity");
         if (!validator.isEmpty() && offset > 0) {
@@ -364,9 +368,9 @@ class HttpAudioStream::Worker : public QObject {
     }
 };
 
-HttpAudioStream::HttpAudioStream(QUrl url, QObject *parent)
+HttpAudioStream::HttpAudioStream(QUrl url, QString agent, QObject *parent)
     : QIODevice(parent), state(std::make_unique<State>()), cache(QDir::tempPath() + "/rhine-stream-XXXXXX"),
-      source(std::move(url)) {
+      source(std::move(url)), userAgent(std::move(agent)) {
 }
 
 HttpAudioStream::~HttpAudioStream() {

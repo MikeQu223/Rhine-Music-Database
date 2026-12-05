@@ -27,6 +27,8 @@ class AudioCacheSession : public QObject {
         AudioCacheMeta meta;
         std::shared_ptr<AudioCacheStore> store;
         AllowsUrl allowsUrl;
+        // 插件声明的媒体 User-Agent；为空时保留 Qt 默认值。
+        QString userAgent;
         bool persistToCache = true;
     };
 

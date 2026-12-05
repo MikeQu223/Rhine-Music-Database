@@ -9,6 +9,11 @@
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 
+bool PlatformFeatures::isIPad() {
+    static const bool isPad = [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    return isPad;
+}
+
 bool PlatformFeatures::discRotationAvailable() {
     static const bool available = [UIDevice currentDevice].userInterfaceIdiom != UIUserInterfaceIdiomPhone;
     return available;

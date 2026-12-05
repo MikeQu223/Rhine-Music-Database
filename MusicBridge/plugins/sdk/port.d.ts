@@ -237,6 +237,8 @@ export interface ProviderMedia {
     coverHosts?: string[];
     allowHttp?: boolean;
     schemePolicy?: 'https' | 'http-or-https';
+    /** 媒体请求使用的 User-Agent；缺省时由宿主保留其默认行为。 */
+    userAgent?: string;
     cover?: {
         transform?: 'none' | 'query';
         key?: string;
