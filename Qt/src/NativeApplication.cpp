@@ -145,6 +145,7 @@ void NativeApplication::initialize() {
     }
 #if !RHINE_MOBILE
     music.setDesktopArchiveEnabled(true);
+    music.restoreArchivePlaybackSelection();
     hud.trackListMode = false;
     hud.lyricsMode = false;
     if (!hud.modal.isEmpty()) {

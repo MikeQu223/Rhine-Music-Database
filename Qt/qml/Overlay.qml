@@ -130,22 +130,12 @@ Item {
                 id: pluginPackageDialog
                 objectName: "pluginPackageDialog"
                 title: "导入插件包"
+                fileMode: FileDialog.OpenFile
                 nameFilters: ["莱茵插件包 (*.rhineplugin)"]
                 onVisibleChanged: rhine.playSurfaceSound(visible)
                 onAccepted: {
                     pluginDialogs.closeFallback();
                     rhine.importPluginPackage(selectedFile);
-                }
-                onRejected: pluginDialogs.closeFallback()
-            }
-            FolderDialog {
-                id: pluginFolderDialog
-                objectName: "pluginFolderDialog"
-                title: "导入插件文件夹"
-                onVisibleChanged: rhine.playSurfaceSound(visible)
-                onAccepted: {
-                    pluginDialogs.closeFallback();
-                    rhine.importPluginFolder(selectedFolder);
                 }
                 onRejected: pluginDialogs.closeFallback()
             }
@@ -164,9 +154,6 @@ Item {
                 target: rhine
                 function onPluginPackageRequested() {
                     pluginDialogs.openDialog(pluginPackageDialog);
-                }
-                function onPluginImportRequested() {
-                    pluginDialogs.openDialog(pluginFolderDialog);
                 }
                 function onDownloadDirectoryRequested() {
                     pluginDialogs.openDialog(downloadDirectoryDialog);

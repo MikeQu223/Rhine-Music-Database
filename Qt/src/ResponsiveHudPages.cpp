@@ -971,75 +971,6 @@ double ResponsiveHudLayout::audioCachePage(ResponsiveHudCanvas &c) {
     }
     return y + m_scroll + 24;
 }
-/** 竖屏音乐来源页集中提供平台、插件与账号操作。 */
-double ResponsiveHudLayout::providerPage(ResponsiveHudCanvas &c, const QJsonObject &s) {
-    double y = 158 - m_scroll;
-    auto muted = c.muted;
-    const auto providers = s["providers"].toArray();
-    terminalSection(c, y, "01", "可用平台", "PROVIDER ACCESS");
-    y += 26;
-    if (providers.isEmpty()) {
-        y = c.paragraph("当前没有可用的音乐平台。", 20, y, 12, 353, muted) + 16;
-    }
-    for (const auto &value : providers) {
-        const auto item = value.toObject();
-        const auto id = item["id"].toString();
-        const auto name = item["name"].toString();
-        const bool selected = item["selected"].toBool();
-        constexpr double rowHeight = 64;
-        if (selected) {
-            c.fill({20, y, 353, rowHeight}, c.raised);
-            c.fill({20, y, 2, rowHeight}, c.amber);
-        }
-        c.text(name, 32, y + 10, 15, 208, "demibold");
-        c.rightText(item["label"].toString(), 361, y + 13, 8, "regular", muted);
-        c.text(item["detail"].toString(), 32, y + 34, 10, 240, "regular", muted);
-        c.rightText(selected ? "当前平台" : "切换 →", 361, y + 35, 10, selected ? "demibold" : "regular",
-                    selected ? c.amber : muted);
-        c.fill({20, y + rowHeight - .6, 353, .6}, c.line);
-        c.hit({20, y, 353, rowHeight}, "provider:" + id, "切换到 " + name);
-        y += rowHeight;
-    }
-    y += 18;
-    terminalSection(c, y, "02", "第三方平台插件", "PLUGINS");
-    y += 26;
-    c.indexRow(y, "插件市场", "安装与管理第三方平台插件", "plugins", "database");
-    y += 74;
-    terminalSection(c, y, "03", "账号与歌单", "ACCOUNT");
-    y += 26;
-    if (s["localMusic"].toBool()) {
-        c.text(s["providerName"].toString(), 20, y + 8, 15, 353, "demibold");
-        c.text("本地索引 / 无需账号，文件保留在原目录", 20, y + 30, 10, 353, "regular", muted);
-        y += 50;
-        c.button({20, y, 353, 44}, "文件夹管理 ＋", "discover");
-        y += 58;
-    } else if (s["provider"].toString() == "siren") {
-        c.text(s["providerName"].toString(), 20, y + 8, 15, 353, "demibold");
-        y = c.paragraph("官网曲库 / 无需登录", 20, y + 30, 10, 353, muted) + 14;
-    } else {
-        const bool logged = s["loggedIn"].toBool();
-        c.text(s["providerName"].toString(), 20, y + 8, 15, 240, "demibold");
-        c.rightText(logged ? "已登录" : "未登录", 373, y + 11, 10, "regular", logged ? c.ink : muted);
-        c.text(logged ? s["userName"].toString() : "登录后可同步收藏与歌单", 20, y + 30, 10, 353, "regular",
-               muted);
-        y += 50;
-        c.button({20, y, 353, 44}, logged ? "退出登录" : "账号登录", logged ? "music:logout" : "music:login");
-        y += 58;
-    }
-    const auto editors = s["providerPlaylistEditors"].toArray();
-    if (!editors.isEmpty()) {
-        QStringList names;
-        for (const auto &value : editors) {
-            names.append(value.toString());
-        }
-        y = c.paragraph("支持歌单编辑：" + names.join("、"), 20, y, 10, 353, muted) + 10;
-    } else {
-        y = c.paragraph("平台能力由插件声明。", 20, y, 10, 353, muted) + 10;
-    }
-    y = c.paragraph("切换平台会停止当前播放，各平台账号与个人音乐独立保存。", 20, y, 10, 353, muted) + 16;
-    return y + m_scroll + 20;
-}
-
 /** 竖屏插件页：市场与已安装分组排列，操作按钮保持 44 pt 触摸高度。 */
 double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObject &s) {
     double y = 158 - m_scroll;
@@ -1051,13 +982,6 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
     y += 26;
     if (s["pluginPackageAvailable"].toBool()) {
         c.button({20, y, 172, 44}, "导入插件包", "plugin:import-package");
-        c.button({201, y, 172, 44}, "刷新", "plugin:refresh");
-        if (s["pluginImportAvailable"].toBool()) {
-            c.button({20, y + 50, 172, 44}, "导入文件夹", "plugin:import");
-            y += 50;
-        }
-    } else if (s["pluginImportAvailable"].toBool()) {
-        c.button({20, y, 172, 44}, "导入文件夹", "plugin:import");
         c.button({201, y, 172, 44}, "刷新", "plugin:refresh");
     } else {
         c.button({20, y, 353, 44}, "刷新市场", "plugin:refresh");
@@ -1072,6 +996,10 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
                   " MB/s";
     }
     y = c.paragraph(status, 20, y, 10, 353, muted) + 8;
+    const auto notice = marketplace["compatibilityNotice"].toString();
+    if (!notice.isEmpty()) {
+        y = c.paragraph(notice, 20, y, 10, 353, c.amber) + 8;
+    }
     if (installing) {
         const auto progress = std::clamp(marketplace["installProgress"].toDouble(), 0., 1.);
         c.fill({20, y, 353, 3}, c.line);

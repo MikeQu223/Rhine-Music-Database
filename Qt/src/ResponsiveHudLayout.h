@@ -221,7 +221,6 @@ class ResponsiveHudLayout {
     double queue(ResponsiveHudCanvas &c, bool newScope, const QJsonObject &source);
     double audioCachePage(ResponsiveHudCanvas &c);
     void settings(ResponsiveHudCanvas &c, const QJsonObject &source);
-    double providerPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginsPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginDetailPage(ResponsiveHudCanvas &c, const QJsonObject &source);
     double pluginInstallPage(ResponsiveHudCanvas &c, const QJsonObject &source);

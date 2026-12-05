@@ -65,7 +65,6 @@ class Host : public QObject {
     Q_INVOKABLE QString setPluginEnabled(QString id, bool enabled);
     Q_INVOKABLE QString rollbackPlugin(QString id);
     Q_INVOKABLE QString uninstallPlugin(QString id);
-    QString importPlugin(QString directory);
     QString importPluginPackage(const QUrl &url);
     void confirmPluginInstall();
     void cancelPluginInstall();
@@ -236,6 +235,7 @@ class Host : public QObject {
     std::unique_ptr<QLockFile> m_pluginStageLease;
     QJsonArray marketplacePlugins;
     QString marketplaceStatus;
+    QString marketplaceCompatibilityNotice;
     bool marketplaceLoading = false;
     bool marketplaceInstalling = false;
     QString marketplaceInstallId;
@@ -264,9 +264,9 @@ class Host : public QObject {
     QStringList disabledPlugins() const;
     bool writeDisabledPlugins(const QStringList &disabled);
     QString marketplaceUrl() const;
-    void downloadPluginFile(const QUrl &url, const QString &path, qint64 limit, TextReply done);
-    void downloadPluginFiles(QStringList files, QUrl base, QString directory,
-                             std::function<void(QString)> done);
+    void readMarketplaceJson(const QUrl &url,
+                             std::function<void(const QJsonDocument &, const QString &)> done);
+    void downloadPluginPackage(const QUrl &url, const QString &path, qint64 limit, TextReply done);
     mutable QCache<QString, QImage> images{32 * 1024};
     mutable QCache<QString, QImage> thumbnailImages{8 * 1024};
     qint64 lastStart = 0;

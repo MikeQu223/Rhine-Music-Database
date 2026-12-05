@@ -60,6 +60,7 @@ class MusicLibrary : public QObject {
         int total = -1;
     };
     void setDesktopArchiveEnabled(bool enabled);
+    void restoreArchivePlaybackSelection();
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }
     bool desktopArchiveViewing() const;
     QVector<ArchiveColumn> archiveColumns() const;

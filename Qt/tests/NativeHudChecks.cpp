@@ -1,3 +1,4 @@
+#include "PluginTestPackage.h"
 #include <QEventLoop>
 #include "NativeHud.h"
 #include "DesktopLyricsLayout.h"
@@ -3228,12 +3229,33 @@ bool checkPortraitSettings(Host &host, Glyphs &glyphs, const QJsonObject &conten
     }
     hud.action("settings:category:sources");
     draw();
-    if (hud.modal != "provider" || !hasAction(hud.hits, "provider:siren") ||
-        !hasAction(hud.hits, "plugins")) {
+    if (hud.modal != "settings" || !hasAction(hud.hits, "provider:siren") ||
+        !hasAction(hud.hits, "settings:index") || hasAction(hud.hits, "settings:category:sources")) {
         qCritical() << "Portrait music sources did not open the combined platform page";
         return false;
     }
-    hud.action("close-modal");
+    const auto siren = getHit(hud.hits, "provider:siren");
+    const auto providers = ProviderRegistry::instance().ids();
+    for (const auto &id : providers) {
+        if (id == "siren" || (id == "local" && !PlatformFeatures::LocalMusic)) {
+            continue;
+        }
+        const auto second = getHit(hud.hits, "provider:" + id);
+        if (siren["y"] != second["y"] || siren["x"].toDouble() >= second["x"].toDouble() ||
+            siren["height"].toDouble() < 44. * unit || siren["width"] != second["width"]) {
+            qCritical() << "Portrait source cards did not form a two-column touch grid";
+            return false;
+        }
+        break;
+    }
+    hud.dragSettings(-1080.);
+    draw();
+    const auto plugins = getHit(hud.hits, "plugins");
+    if (plugins["width"].toDouble() <= siren["width"].toDouble()) {
+        qCritical() << "Portrait music sources lost the full-width plugin card";
+        return false;
+    }
+    hud.action("settings:index");
     draw();
     if (!hasAction(hud.hits, "settings:category:sources")) {
         qCritical() << "The combined source page did not return to the settings index";
@@ -4118,25 +4140,23 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
         qCritical() << "Directory physical lane changed the active source tab";
         return false;
     }
-    // 平台与插件页竖屏布局
-    for (const QString &page : {QString("provider"), QString("plugins")}) {
-        hud.openModal(page);
-        hud.draw(frame, width, 50);
-        if (!validHits()) {
-            qCritical() << "Out-of-bounds mobile provider/plugin target" << page;
-            return false;
-        }
-        capture(page);
-    }
-    hud.openModal("provider");
+    // 音乐来源属于设置，插件管理使用原有独立面板。
+    hud.openModal("settings");
+    hud.action("settings:category:sources");
     hud.draw(frame, width, 50);
-    if (!hasAction(hud.hits, "provider:" + hudTestProvider()) || !hasAction(hud.hits, "plugins") ||
-        !hasAction(hud.hits, "close-modal")) {
-        qCritical() << "Portrait provider page lost provider cards or plugin entry";
+    if (!validHits() || !hasAction(hud.hits, "provider:" + hudTestProvider()) ||
+        !hasAction(hud.hits, "settings:index")) {
+        qCritical() << "Portrait music sources lost provider cards or back";
         return false;
     }
+    capture("provider");
     hud.openModal("plugins");
     hud.draw(frame, width, 50);
+    if (!validHits()) {
+        qCritical() << "Out-of-bounds mobile plugin target";
+        return false;
+    }
+    capture("plugins");
     if (!hasAction(hud.hits, "plugin:refresh") || !hasAction(hud.hits, "close-modal")) {
         qCritical() << "Portrait plugin page lost refresh or back";
         return false;
@@ -5243,6 +5263,15 @@ bool checkSkipDetailOnSwitch(const QString &root, Glyphs &glyphs, const QJsonObj
 }
 
 QString importPluginForCheck(Host &host, const QString &directory) {
+    QFile manifest(directory + "/manifest.json");
+    QFile entry(directory + "/plugin.cjs");
+    const auto packagePath = directory + ".rhineplugin";
+    if (!manifest.open(QIODevice::ReadOnly) || !entry.open(QIODevice::ReadOnly) ||
+        !PluginTestPackage::write(packagePath, PluginTestPackage::encode(
+            QJsonDocument::fromJson(manifest.readAll()).object(), entry.readAll()))) {
+        return QStringLiteral("无法创建测试插件包");
+    }
+
     QEventLoop wait;
     QString error;
     const auto confirmation = QObject::connect(&host, &Host::pluginInstallConfirmation,
@@ -5252,7 +5281,7 @@ QString importPluginForCheck(Host &host, const QString &directory) {
         error = problem;
         wait.quit();
     });
-    error = host.importPlugin(directory);
+    error = host.importPluginPackage(QUrl::fromLocalFile(packagePath));
     if (error.isEmpty()) {
         QTimer timeout;
         timeout.setSingleShot(true);
@@ -6148,6 +6177,20 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                  checkUntimedCantoneseHud(root, glyphs, content, 393. * 1080 / 852));
     ok &= record("lyric pronunciation alignment and controls", checkLyricPronunciation(root, glyphs, content));
     ok &= record("Cantonese spelling and track language", checkCantonesePronunciation(root));
+    {
+        MusicLibrary music(&host, content);
+        NativeHud hud(&host, &glyphs, &music, {});
+        hud.openModal("plugins");
+        hud.draw({}, 1920, 50);
+        bool packageRequested = false;
+        QObject::connect(&hud, &NativeHud::pluginPackageRequested, &hud,
+                         [&] { packageRequested = true; });
+        const auto action = getHit(hud.hits, "plugin:import-package")["action"].toString();
+        hud.action(action);
+        ok &= record("plugin package import action",
+                     packageRequested && !hasAction(hud.hits, "plugin:import") &&
+                         hasAction(hud.hits, "plugin:refresh"));
+    }
     ok &= record("plugin reload", checkPluginReload(root, content));
     ok &= record("siren lyrics source and comments", checkSirenLyricsSourceAndComments(root, glyphs, content));
     ok &= record("saved library covers", checkLibraryCovers(root, glyphs, content));
@@ -6851,22 +6894,42 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             }
 
             // === 测试 6: 其他关键面板存在性检查 ===
-            hud.openModal("provider");
+            hud.openModal("settings");
+            hud.action("settings:category:sources");
             hud.draw(archiveFrame, 1920, 50);
-            if (!hasAction(hud.hits, "provider:siren") ||
+            if (hud.modal != "settings" || !hasAction(hud.hits, "provider:siren") ||
+                !hasAction(hud.hits, "plugins") || hasAction(hud.hits, "provider") ||
                 getHit(hud.hits, "provider:" + provider)["label"].toString() !=
                     ProviderRegistry::instance().name(provider)) {
                 qCritical() << "Provider cards are not descriptor-driven" << provider
                             << (dark ? "dark" : "light");
                 ok = false;
             }
-            hud.openModal("plugins");
-            hud.draw(archiveFrame, 1920, 50);
-            if (!hasAction(hud.hits, "plugin:refresh") || !hasAction(hud.hits, "plugin:import")) {
-                qCritical() << "Plugin marketplace refresh/import missing" << provider
-                            << (dark ? "dark" : "light");
+            const auto sirenCard = getHit(hud.hits, "provider:siren");
+            const auto pluginsCard = getHit(hud.hits, "plugins");
+            if (desktopSettings && sirenCard["y"] != pluginsCard["y"]) {
+                qCritical() << "Desktop music sources did not place the bundled cards in one row";
                 ok = false;
             }
+            if (desktopSettings && !music->isSiren() &&
+                !hasAction(hud.hits, music->isLocal() ? "discover"
+                                                     : (music->uid.isEmpty() ? "music:login" : "music:logout"))) {
+                qCritical() << "Desktop music sources lost the current platform action" << provider;
+                ok = false;
+            }
+            if (desktopSettings) {
+                hud.setSettingsSearch(QStringLiteral("插件管理"));
+                hud.draw(archiveFrame, 1920, 50);
+                hud.action("settings:search-submit");
+                hud.draw(archiveFrame, 1920, 50);
+                if (!hasAction(hud.hits, "plugins") ||
+                    !hud.state().value("settingsSearchText").toString().isEmpty()) {
+                    qCritical() << "Plugin search did not reveal the card in music sources";
+                    ok = false;
+                }
+            }
+            hud.openModal("plugins");
+            hud.draw(archiveFrame, 1920, 50);
             const auto pluginBounds = hud.modalBounds(1920);
             const auto pluginUsable = pluginBounds.width() - 106;
             const auto pluginColumn = (pluginUsable - NativeHud::PluginColumnGap) / 2;
@@ -7245,7 +7308,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     }
 
     {
-        // 文件夹导入与卸载走同一套用户插件目录，测试后必须恢复现场。
+        // 插件包导入与卸载走同一套用户插件目录，测试后必须恢复现场。
         QTemporaryDir source;
         const auto id = QStringLiteral("hud-import-fixture");
         const auto directory = source.path() + "/plugin";
@@ -7270,7 +7333,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             const auto importError = importPluginForCheck(host, directory);
             const auto detail = host.pluginDetail(id);
             const auto uninstallError = host.uninstallPlugin(id);
-            ok &= record("plugin folder import and uninstall",
+            ok &= record("plugin package import and uninstall",
                          importError.isEmpty() && detail["installed"].toBool() &&
                              detail["userInstalled"].toBool() && uninstallError.isEmpty() &&
                              !QDir(AppStorage::dataDirectory() + "/plugins/" + id).exists());
