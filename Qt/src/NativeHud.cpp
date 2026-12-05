@@ -1440,8 +1440,16 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
             {"archive-append", "添加到播放队列"},
             {"archive-next", "下一首立刻播放"},
         };
+#ifdef Q_OS_MACOS
+        constexpr auto bindingFormat = QKeySequence::PortableText;
+#else
+        constexpr auto bindingFormat = QKeySequence::NativeText;
+#endif
         for (const auto &[action, label] : playActions) {
-            const auto binding = shortcuts->binding(action);
+            auto binding = shortcuts->binding(action, bindingFormat);
+#ifdef Q_OS_MACOS
+            binding.replace(QStringLiteral("Alt+"), QStringLiteral("Option+"));
+#endif
             if (!binding.isEmpty()) {
                 const bool opensDetails = action == "archive-play" && archiveEnterOpensDetails();
                 const auto displayLabel = opensDetails ? QStringLiteral("打开歌曲详情") : label;

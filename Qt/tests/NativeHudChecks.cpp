@@ -2882,9 +2882,16 @@ bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &co
     const auto play = textY("立刻播放该乐曲");
     const auto append = textY("添加到播放队列");
     const auto next = textY("下一首立刻播放");
+#ifdef Q_OS_MACOS
+    const auto playKey = QStringLiteral("Enter");
+    const auto appendKey = QStringLiteral("Shift+Enter");
+    const auto nextKey = QStringLiteral("Option+Enter");
+    const auto customPlayKey = QStringLiteral("Shift+P");
+#else
     const auto playKey = shortcuts.binding("archive-play");
     const auto appendKey = shortcuts.binding("archive-append");
     const auto nextKey = shortcuts.binding("archive-next");
+#endif
     if (!play || !append || !next || *play >= *append || *append >= *next ||
         playKey.isEmpty() || !textY(playKey) || appendKey.isEmpty() || !textY(appendKey) ||
         nextKey.isEmpty() || !textY(nextKey)) {
@@ -2904,7 +2911,10 @@ bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &co
         return false;
     }
     hud.draw(archive, 1920, 11.);
-    if (!textY("立刻播放该乐曲") || !textY(shortcuts.binding("archive-play")) || textY(playKey) ||
+#ifndef Q_OS_MACOS
+    const auto customPlayKey = shortcuts.binding("archive-play");
+#endif
+    if (!textY("立刻播放该乐曲") || !textY(customPlayKey) || textY(playKey) ||
         textY("添加到播放队列") || textY(appendKey) || !textY("下一首立刻播放") || !textY(nextKey)) {
         qCritical() << "Archive tutorial did not follow changed and cleared shortcuts";
         return false;
