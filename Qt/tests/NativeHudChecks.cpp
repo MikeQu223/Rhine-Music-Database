@@ -86,6 +86,24 @@ bool hasHudText(const NativeHud &hud, const QString &label) {
     return hasHudText(hud.commands, label);
 }
 
+double hudTextOpacity(const QJsonArray &commands, const QString &label) {
+    QVector<double> saved;
+    double opacity = 1.;
+    for (const auto &value : commands) {
+        const auto command = value.toArray();
+        if (command[0] == "save") {
+            saved.append(opacity);
+        } else if (command[0] == "restore" && !saved.isEmpty()) {
+            opacity = saved.takeLast();
+        } else if (command[0] == "alpha") {
+            opacity *= command[1].toDouble();
+        } else if (command[0] == "text" && command[1] == label) {
+            return opacity;
+        }
+    }
+    return -1.;
+}
+
 QStringList settingsInSection(SettingsSchema::SectionId id) {
     QVector<const SettingsSchema::SettingDescriptor *> rows;
     for (const auto &descriptor : SettingsSchema::descriptors()) {
@@ -1416,7 +1434,7 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
             hud.draw(archive, 1920, start + elapsed);
             const auto bounds = hud.modalBounds(1920).translated(0, hud.modalOffset());
             if (hud.glassPageSurface.bounds != bounds || hud.glassPageSurface.cornerRadius != 0. ||
-                hud.glassPageSurface.commands.isEmpty()) {
+                hud.glassPageSurface.commands.isEmpty() || hud.glassPageSurface.opacity != hud.motion.opacity) {
                 return false;
             }
             const auto hasLegacyBackground = [&](const QJsonValue &value) {
@@ -1442,14 +1460,39 @@ bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content
 
     auto detail = archive;
     detail["mode"] = "detail";
-    detail["detail"] = .25;
+    detail["detail"] = 1.;
+    detail["songDetailOpacity"] = .25;
     hud.draw(detail, 1920, 15.);
-    if (hud.glassPageSurface.bounds != hud.detailBounds(1920)) {
+    const QString discMarker = "DRAG TO INSPECT";
+    if (hud.glassPageSurface.bounds != hud.detailBounds(1920) || hud.glassPageSurface.opacity != .25 ||
+        hudTextOpacity(hud.commands, discMarker) != .25) {
         return false;
     }
+    detail["songDetailOpacity"] = 1.;
+    hud.draw(detail, 1920, 15.1);
+    auto returning = archive;
+    returning["songDetailOpacity"] = .65;
+    hud.draw(returning, 1920, 15.2);
+    if (hud.glassPageSurface.opacity != .65 || hudTextOpacity(hud.commands, discMarker) != .65 ||
+        hasAction(hud.hits, "viewer")) {
+        return false;
+    }
+    returning["songDetailOpacity"] = 0.;
+    hud.draw(returning, 1920, 15.4);
+    if (hud.state()["glassPage"].toBool() || hasHudText(hud, discMarker)) {
+        return false;
+    }
+    hud.draw(detail, 1920, 15.6);
     hud.lyricsMode = true;
     hud.draw(detail, 1920, 16.);
-    if (hud.state()["glassPage"].toBool()) {
+    hud.draw(detail, 1920, 16.12);
+    const double lyricsOpacity = hudTextOpacity(hud.commands, "关闭");
+    if (lyricsOpacity <= 0. || lyricsOpacity >= 1. ||
+        std::abs(hud.glassPageSurface.opacity + lyricsOpacity - 1.) > 1e-6) {
+        return false;
+    }
+    hud.draw(detail, 1920, 16.3);
+    if (hud.state()["glassPage"].toBool() || hudTextOpacity(hud.commands, "关闭") != 1.) {
         return false;
     }
     hud.lyricsMode = false;
@@ -2437,6 +2480,36 @@ bool checkDesktopArchiveScene(const QString &root) {
         exitHudOpacity <= 0.05 || exitHudOpacity >= 0.95) {
         qCritical() << "3D overview text/index fade-out check failed" << centerHudFade << edgeHudFade
                     << edgeBadgeFade << fadingEdgeHud << exitHudOpacity;
+        return false;
+    }
+    scene.resize(1920, 1080);
+    scene.reduced(false);
+    scene.setArchiveGesture(false);
+    scene.setArchiveOverviewPositions(std::nullopt);
+    scene.setMode("detail");
+    double opacity = 0.;
+    bool extracting = false;
+    for (int tick = 120; tick <= 230; ++tick) {
+        opacity = scene.sample(tick / 30., true, true)["songDetailOpacity"].toDouble();
+        extracting |= opacity > 0. && opacity < 1.;
+    }
+    if (!extracting || opacity != 1.) {
+        qCritical() << "Landscape detail did not fade in along disc extraction" << opacity;
+        return false;
+    }
+    scene.setMode("archive");
+    bool returning = false;
+    for (int tick = 231; tick <= 290; ++tick) {
+        const auto next = scene.sample(tick / 30.)["songDetailOpacity"].toDouble();
+        if (next > opacity + 1e-6 || (next > 0. && !scene.changed())) {
+            qCritical() << "Landscape detail stopped following the returning disc" << opacity << next;
+            return false;
+        }
+        returning |= next > 0. && next < 1.;
+        opacity = next;
+    }
+    if (!returning || opacity != 0.) {
+        qCritical() << "Landscape detail did not finish fading out with disc return" << opacity;
         return false;
     }
     return true;
@@ -4428,6 +4501,22 @@ bool checkSongComments(const QString &root, Glyphs &glyphs, const QJsonObject &c
         image.save(captureRoot + "/" + name + ".png");
     };
     capture("comments-desktop", 1920, 1080, 1.);
+    hud.reduced = false;
+    const QString discMarker = "DRAG TO INSPECT";
+    hud.action("comments:close");
+    hud.draw(frame, 1920, 53.);
+    hud.draw(frame, 1920, 53.12);
+    require(!hasHudText(hud, "青空来信") && !hasAction(hud.hits, "comments:close"),
+            "closes comment page without a crossfade");
+    require(hudTextOpacity(hud.commands, discMarker) == 1., "keeps song detail visible while closing comments");
+    hud.commentsMode = true;
+    hud.tab = "comments";
+    hud.draw(frame, 1920, 54.);
+    hud.draw(frame, 1920, 54.12);
+    require(hasHudText(hud, "青空来信") && hasAction(hud.hits, "comments:close"),
+            "opens comment page without a crossfade");
+    require(hudTextOpacity(hud.commands, discMarker) == 1., "keeps song detail visible while opening comments");
+    hud.reduced = true;
     hud.draw(frame, 393. * 1080 / 852, 60);
     require(hud.state()["compactLayout"].toBool(), "mobile layout");
     require(hasAction(hud.hits, "music:comments-close"), "mobile close hit");

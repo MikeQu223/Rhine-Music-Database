@@ -224,6 +224,15 @@ void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, Native
     if (!panel.container) {
         createPanel(panel, target);
     }
+#ifdef Q_OS_MACOS
+    if (panel.container.alphaValue != surface.opacity) {
+        panel.container.alphaValue = surface.opacity;
+    }
+#else
+    if (panel.container.alpha != surface.opacity) {
+        panel.container.alpha = surface.opacity;
+    }
+#endif
 
     const QRectF bounds(surface.bounds.topLeft() * scale, surface.bounds.size() * scale);
     const double radius = surface.cornerRadius * scale;

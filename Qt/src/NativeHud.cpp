@@ -7,7 +7,6 @@
 #include "MusicData.h"
 #include "PlayerBar.h"
 #include "ProviderRegistry.h"
-#include <QDateTime>
 #include <QDebug>
 #include <QColor>
 #include <QImage>
@@ -634,6 +633,133 @@ void NativeHud::updateLyricsColors(double time) {
     }
 }
 
+NativeHud::LandscapePage NativeHud::landscapePage() const {
+    if (m_responsive.compact() || !modal.isEmpty() || frame["mode"] == "boot") {
+        return LandscapePage::None;
+    }
+    if (frame["viewer"].toBool()) {
+        return LandscapePage::Viewer;
+    }
+    if (lyricsMode && !m_music->player.current.isEmpty()) {
+        return LandscapePage::Lyrics;
+    }
+    if (frame["mode"] == "detail" && !m_music->current.isEmpty()) {
+        if (m_music->current["kind"] != "song") {
+            return LandscapePage::Collection;
+        }
+        if (commentsMode && m_music->commentsAvailable() &&
+            CommentsController::trackKey(m_music->current) == commentsTrackKey) {
+            return LandscapePage::Comments;
+        }
+        return LandscapePage::Song;
+    }
+    if (trackListMode && m_music->current["kind"] == "song") {
+        return LandscapePage::TrackList;
+    }
+    return LandscapePage::Archive;
+}
+
+void NativeHud::prepareLandscapePage(LandscapePage page, double time) {
+    using Page = LandscapePage;
+    const auto isArchive = [](Page value) { return value == Page::Archive || value == Page::TrackList; };
+    const auto isSong = [](Page value) { return value == Page::Song || value == Page::Comments; };
+    const auto previous = m_landscapePage;
+    const auto collectionKey = page == Page::Collection ? m_music->current["key"].toString() : QString{};
+    const bool pageChanged = page != previous.page || collectionKey != previous.collectionKey;
+    // 评论页与歌曲详情共用同一层，切换时保持原详情页稳定，不做整页交叉淡入淡出。
+    const bool commentsToggle =
+        (previous.page == Page::Song && page == Page::Comments) ||
+        (previous.page == Page::Comments && page == Page::Song);
+    if (reduced || commentsToggle || page == Page::None || previous.page == Page::None ||
+        (isArchive(previous.page) && isSong(page))) {
+        m_landscapeFadeStart = -1.;
+        m_landscapeReturningDisc = false;
+    } else if (pageChanged) {
+        // 只在换页时保留上一帧的共享命令数组，归位过程中复用其中的页面范围。
+        m_outgoingLandscapePage = previous;
+        m_outgoingLandscapeCommands = commands;
+        m_outgoingLandscapeGlass = m_landscapePageGlass;
+        m_landscapeReturningDisc = isSong(previous.page) && isArchive(page);
+        m_landscapeFadeStart = m_landscapeReturningDisc ? -1. : time;
+    }
+    if (m_landscapeFadeStart >= 0. && time - m_landscapeFadeStart >= LandscapeFadeDuration) {
+        m_landscapeFadeStart = -1.;
+    }
+    const auto discOpacity = (isSong(page) || m_landscapeReturningDisc)
+                                 ? frame.value("songDetailOpacity").toDouble(frame["detail"].toDouble())
+                                 : 1.;
+    if ((m_landscapeReturningDisc && discOpacity <= 0.) ||
+        (!m_landscapeReturningDisc && m_landscapeFadeStart < 0.)) {
+        m_outgoingLandscapePage = {};
+        m_outgoingLandscapeCommands = {};
+        m_outgoingLandscapeGlass = {};
+        m_landscapeReturningDisc = false;
+    }
+    m_landscapePage = {page, collectionKey};
+    if (!reduced && isSong(page)) {
+        m_landscapePage.opacity = discOpacity;
+    } else if (m_landscapeReturningDisc) {
+        m_landscapePage.opacity = 1. - discOpacity;
+    }
+    m_landscapePageGlass = {};
+}
+
+void NativeHud::drawLandscapePage(double width) {
+    const auto &outgoing = m_outgoingLandscapePage;
+    const bool timed = m_landscapeFadeStart >= 0.;
+    const double t = timed ? std::clamp((lastTime - m_landscapeFadeStart) / LandscapeFadeDuration, 0., 1.) : 1.;
+    const double progress = t * t * (3. - 2. * t);
+    const double outgoingOpacity = m_landscapeReturningDisc
+                                       ? std::min(outgoing.opacity, 1. - m_landscapePage.opacity)
+                                       : outgoing.opacity * (1. - progress);
+    if (outgoingOpacity > 0. && outgoing.first < outgoing.end) {
+        save();
+        alpha(outgoingOpacity);
+        for (auto index = outgoing.first; index < outgoing.end; ++index) {
+            commands.append(m_outgoingLandscapeCommands.at(index));
+        }
+        restore();
+    }
+
+    auto &page = m_landscapePage;
+    page.opacity *= progress;
+    const bool fading = page.opacity != 1.;
+    if (fading) {
+        save();
+        alpha(page.opacity);
+    }
+    page.first = commands.size();
+    if (frame["viewer"].toBool()) {
+        viewer(width);
+    } else if (frame["mode"] == "detail" || (lyricsMode && !m_music->player.current.isEmpty())) {
+        detail(width, 1.);
+    } else {
+        archive(width);
+    }
+    page.end = commands.size();
+    if (fading) {
+        restore();
+    }
+
+    if (!glassPageSurface.bounds.isEmpty()) {
+        glassPageSurface.opacity = page.opacity;
+        m_landscapePageGlass = glassPageSurface;
+        if (timed && !m_outgoingLandscapeGlass.bounds.isEmpty()) {
+            // 原生玻璃容器在两张页面间交接，透明度变化直接在合成时应用。
+            if (progress < .5) {
+                glassPageSurface = m_outgoingLandscapeGlass;
+                glassPageSurface.opacity = outgoing.opacity * (1. - 2. * progress);
+            } else {
+                glassPageSurface.opacity = page.opacity * (2. * progress - 1.) / progress;
+            }
+        }
+    } else if (outgoingOpacity > 0. && m_glassBackend == GlassBackend::Apple &&
+               !m_outgoingLandscapeGlass.bounds.isEmpty()) {
+        glassPageSurface = m_outgoingLandscapeGlass;
+        glassPageSurface.opacity = outgoingOpacity;
+    }
+}
+
 /** 每帧清空绘制与命中数组，再按原顺序生成；文字动画由原生曲线维护。 */
 void NativeHud::draw(QJsonObject next, double stageWidth, double time, double windowWidth) {
     if (stageWidth != m_settingsStageWidth) {
@@ -710,7 +836,6 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     stageWidth = m_responsive.sourceWidth(stageWidth);
     frame = next;
     glassPlayerSurface = {};
-    glassPageSurface = {};
     glassQueueFeedbackSurface = {};
     m_glassBackend = !compactLayout && actualStageWidth > 1080. && frame["glassCase"].toBool()
                          ? glassBackend
@@ -734,16 +859,16 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     if (lyricsMode) {
         m_lyricDisplay.sync(m_music->player.lyrics.document(), m_music->player.current);
     }
-    // 真实墙钟记录进入详情的时刻。frame["detail"] 来自 m_detail，而 m_detail 挂在
-    // m_animationTime 这个「每帧最多 +50ms、引擎休眠即停」的伪时钟上；一旦引擎在
-    // 淡入中途休眠，alpha(opacity) 就永久停在半透明（按钮命中区照常注册，于是
-    // 「能点但看不见、点一下才出现」）。这里独立计时，不依赖场景推进。
-    const bool inDetail = frame["mode"] == "detail";
-    if (inDetail && m_detailEnterWallMs < 0) {
-        m_detailEnterWallMs = QDateTime::currentMSecsSinceEpoch();
-    } else if (!inDetail) {
-        m_detailEnterWallMs = -1;
+    motion.sample(time);
+    if (closing && motion.finished()) {
+        modal.clear();
+        closing = false;
+        clearPlaylistSearchScope();
     }
+    if (!compactLayout || m_landscapePage.page != LandscapePage::None) {
+        prepareLandscapePage(landscapePage(), time);
+    }
+    glassPageSurface = {};
     if (!m_detailIdDrawn) {
         m_detailIdRaw.clear();
     }
@@ -762,14 +887,8 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         m_trackListCurve.reset();
         m_trackListScope.clear();
     }
-    motion.sample(time);
     m_playerModeMotion.sample(time);
     m_lyricsControlsMotion.sample(time);
-    if (closing && motion.finished()) {
-        modal.clear();
-        closing = false;
-        clearPlaylistSearchScope();
-    }
     if (closing || frame["viewer"].toBool() || frame["mode"] == "boot") {
         stopCompactFlick();
     }
@@ -823,7 +942,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         return;
     }
     if (frame["viewer"].toBool()) {
-        viewer(width);
+        drawLandscapePage(width);
     } else if (frame["mode"] == "boot") {
         if (m_responsive.compact()) {
             // 启动 HUD 沿用原动画，只将 1920 × 1080 画布完整缩放到实际窄舞台中央。
@@ -851,21 +970,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         m_staticCommands = int(commands.size());
 #endif
         if (modal != "search") {
-            if (frame["mode"] == "detail" || (lyricsMode && !m_music->player.current.isEmpty())) {
-                double opacity = lyricsMode ? 1 : frame["detail"].toDouble();
-                if (!lyricsMode && m_detailEnterWallMs >= 0) {
-                    // 500 ms 淡入，与场景曲线同形（smoothstep）。取两者较大值：
-                    // 正常路径完全由 frame["detail"] 主导，只有伪时钟被截断时
-                    // 墙钟才会接管，保证详情内容一定收敛到 alpha=1。
-                    const double wall = std::clamp(
-                        (QDateTime::currentMSecsSinceEpoch() - m_detailEnterWallMs) / 500.0, 0.0, 1.0);
-                    const double eased = wall * wall * (3 - 2 * wall);
-                    opacity = std::max(opacity, eased);
-                }
-                detail(width, opacity);
-            } else {
-                archive(width);
-            }
+            drawLandscapePage(width);
         }
     }
     if (!modal.isEmpty()) {

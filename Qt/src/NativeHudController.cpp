@@ -2199,6 +2199,9 @@ bool NativeHud::animating(double time) const {
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {
         return true;
     }
+    if (m_landscapeFadeStart >= 0.) {
+        return true;
+    }
     const bool lyrics = lyricsMode && modal.isEmpty() && m_lyricsCurve &&
                         time - m_lyricsCurve->start < m_lyricsCurve->duration;
     const bool trackList = trackListMode && frame["mode"] == "archive" && modal.isEmpty() &&

@@ -267,14 +267,11 @@ class NativeHud : public QObject {
         return m_appliedInterfaceScale;
     }
     double playMorph(double time) const;
-    /// 进入 detail 的真实墙钟时刻（QDateTime 毫秒）。HUD 淡入不能只依赖
-    /// frame["detail"]：那个值来自 m_animationTime 伪时钟，引擎休眠时会永久停住。
     QString m_detailIdRaw;
     QStringList m_detailIdCharacters;
     double m_detailIdStart = 0;
     static constexpr double DetailIdStep = .07;
     bool m_detailIdDrawn = false;
-    qint64 m_detailEnterWallMs = -1;
     UiMotion::SurfaceMotion motion;
     UiMotion::SurfaceMotion m_playerModeMotion;
     UiMotion::SurfaceMotion m_lyricsControlsMotion;
@@ -425,6 +422,25 @@ class NativeHud : public QObject {
     double m_resultStart = 0;
     ResponsiveHudLayout m_responsive;
     ResponsiveHudTransition m_mobileTransition;
+    enum class LandscapePage { None, Archive, TrackList, Song, Comments, Lyrics, Collection, Viewer };
+    struct LandscapePageFrame {
+        LandscapePage page = LandscapePage::None;
+        QString collectionKey;
+        qsizetype first = 0;
+        qsizetype end = 0;
+        double opacity = 1.;
+    };
+    LandscapePageFrame m_landscapePage;
+    LandscapePageFrame m_outgoingLandscapePage;
+    QJsonArray m_outgoingLandscapeCommands;
+    HudGlassSurface m_outgoingLandscapeGlass;
+    HudGlassSurface m_landscapePageGlass;
+    static constexpr double LandscapeFadeDuration = .24;
+    double m_landscapeFadeStart = -1.;
+    bool m_landscapeReturningDisc = false;
+    LandscapePage landscapePage() const;
+    void prepareLandscapePage(LandscapePage page, double time);
+    void drawLandscapePage(double width);
     QJsonObject sourceState() const;
     void drawMobile(double time, const QString &scope, double stageWidth);
     ResponsiveHudContent::Model *m_contentSink = nullptr;

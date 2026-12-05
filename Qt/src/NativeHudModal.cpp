@@ -93,6 +93,7 @@ void NativeHud::modalDraw(double width) {
     underlay.swap(commands);
     paintModal(width, true);
     movePageToGlass(bounds, std::move(underlay));
+    glassPageSurface.opacity = motion.opacity;
 }
 
 void NativeHud::paintModalScrim(double width) {
@@ -105,7 +106,9 @@ void NativeHud::paintModalScrim(double width) {
 void NativeHud::paintModal(double width, bool glass) {
     auto &music = *m_music;
     save();
-    alpha(motion.opacity);
+    if (!glass || m_glassBackend != GlassBackend::Apple) {
+        alpha(motion.opacity);
+    }
     if (desktopSettingsOpen()) {
         hits = {};
         desktopSettingsPanel(glass);
