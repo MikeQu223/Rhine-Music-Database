@@ -732,6 +732,7 @@ void MusicLibrary::followPlayback(QJsonObject value, bool showDetails) {
             // 歌词入口必须仍然能定位到它，否则页面会停在原来的歌单。
             folder->songs.append(value);
             folder->ids.append(value["id"]);
+            folder->item["trackCount"] = int(folder->songs.size());
             index = int(folder->songs.size()) - 1;
             folder->cursor = std::max(folder->cursor, int(folder->songs.size()));
         }
