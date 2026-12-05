@@ -385,10 +385,16 @@ void FrameProfiler::collectStep() {
         stream << ',' << layer.totalMs << ',' << layer.beginMs << ',' << layer.syncMs << ',' << layer.recordMs
                << ',' << layer.submitMs;
     }
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     const auto &hudPaint = RhineRender::hudPaintStats();
     stream << ',' << hudPaint.paints.load(std::memory_order_relaxed) << ','
            << hudPaint.dirtyPixels.load(std::memory_order_relaxed) << ','
-           << hudPaint.canvasPixels.load(std::memory_order_relaxed) << '\n';
+           << hudPaint.canvasPixels.load(std::memory_order_relaxed);
+#else
+    // Keep the CSV columns present when the HUD backend has no paint counters.
+    stream << ",,,";
+#endif
+    stream << '\n';
 }
 
 FrameProfiler::~FrameProfiler() {
