@@ -51,7 +51,7 @@ bool allowsCoverEndpoint(const QUrl &url, const QString &provider) {
 DownloadManager::DownloadManager(Host *host, QObject *parent) : QObject(parent), m_host(host) {}
 
 QString DownloadManager::start(const QJsonArray &tracks, QString outputDirectory, QString quality,
-                               QString format) {
+                               QString format, bool includeLyrics) {
     if (tracks.isEmpty()) return {};
     QDir directory(outputDirectory);
     if (outputDirectory.isEmpty()) outputDirectory = QDir::homePath() + "/Downloads/Rhine Music";
@@ -60,6 +60,7 @@ QString DownloadManager::start(const QJsonArray &tracks, QString outputDirectory
     m_outputDirectory = directory.absolutePath();
     m_quality = quality.isEmpty() ? QStringLiteral("auto") : std::move(quality);
     m_format = format.isEmpty() ? QStringLiteral("source") : std::move(format);
+    m_includeLyrics = includeLyrics;
     const auto batch = QUuid::createUuid().toString(QUuid::Id128);
     for (const auto &value : tracks) {
         const auto track = value.toObject();
@@ -210,6 +211,10 @@ void DownloadManager::downloadAudio(const Item &item) {
 }
 
 void DownloadManager::fetchLyrics(const Item &item) {
+    if (!m_includeLyrics) {
+        fetchCover(item);
+        return;
+    }
     setJob(item.jobId, "downloading", 0.8);
     const auto provider = item.track["provider"].toString();
     m_host->requestJson("/native/" + provider + "/lyrics", QJsonObject{{"args", QJsonArray{item.track}}},
@@ -276,9 +281,10 @@ void DownloadManager::finishItem(const Item &item) {
             return;
         }
     }
-    const auto tagged = QStringList{"mp3", "flac", "m4a"}.contains(extension) &&
-                        writeTags(encoded, item.track, m_lyrics, m_cover);
-    if (!tagged && !m_lyrics.isEmpty()) {
+    if (QStringList{"mp3", "flac", "m4a"}.contains(extension)) {
+        writeTags(encoded, item.track, {}, m_cover);
+    }
+    if (m_includeLyrics && !m_lyrics.isEmpty()) {
         QFile lrc(destination + ".lrc");
         if (lrc.open(QIODevice::WriteOnly)) lrc.write(m_lyrics.toUtf8());
     }
@@ -346,6 +352,8 @@ bool DownloadManager::writeTags(const QString &path, const QJsonObject &track, c
         TagLib::StringList values;
         values.append(tagString(lyrics));
         properties.replace("LYRICS", values);
+    } else {
+        properties.erase("LYRICS");
     }
     file.file()->setProperties(properties);
     if (!cover.isEmpty()) {

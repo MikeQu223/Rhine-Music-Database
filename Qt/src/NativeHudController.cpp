@@ -107,9 +107,11 @@ void NativeHud::downloadPanel(double x, double y, double width) {
     button(qualityLabel + QStringLiteral("  ↻"), left, y + 410, settingsWidth, 48, "download:quality", 14);
     text(QStringLiteral("输出格式"), left, y + 492, 14, "regular");
     button(formatLabel + QStringLiteral("  ↻"), left, y + 510, settingsWidth, 48, "download:format", 14);
-    text(QStringLiteral("歌词会优先写入标签；格式不支持时生成同名 .lrc。封面只尝试内嵌。"), left,
-         y + 594, 13, "regular", 0, ink());
-    if (!m_downloadNotice.isEmpty()) text(m_downloadNotice, left, y + 640, 13, "regular", 0, ink());
+    button(QStringLiteral("%1 包含歌词  ↻").arg(m_downloadIncludeLyrics ? QStringLiteral("☑") : QStringLiteral("☐")),
+           left, y + 580, settingsWidth, 48, "download:lyrics", 14);
+    text(QStringLiteral("勾选后统一导出同名 .lrc，便于 IINA 等播放器加载。封面只尝试内嵌。"), left,
+         y + 632, 13, "regular", 0, ink());
+    if (!m_downloadNotice.isEmpty()) text(m_downloadNotice, left, y + 660, 13, "regular", 0, ink());
     button(QStringLiteral("开始下载"), left, y + 700, 180, 48, "download:start", 16, "demibold");
     button(QStringLiteral("取消"), left + 200, y + 700, 140, 48, "download:cancel", 16);
 
@@ -1056,6 +1058,7 @@ void NativeHud::playerAction(const QStringList &parts) {
             m_downloadDirectory.clear();
             m_downloadQuality = QStringLiteral("auto");
             m_downloadFormat = QStringLiteral("source");
+            m_downloadIncludeLyrics = true;
             m_downloadNotice.clear();
             m_downloadQueueOffset = 0;
             openModal("download");
@@ -1067,6 +1070,7 @@ void NativeHud::playerAction(const QStringList &parts) {
             m_downloadDirectory.clear();
             m_downloadQuality = QStringLiteral("auto");
             m_downloadFormat = QStringLiteral("source");
+            m_downloadIncludeLyrics = true;
             m_downloadNotice.clear();
             m_downloadQueueOffset = 0;
             openModal("download");
@@ -1079,6 +1083,7 @@ void NativeHud::playerAction(const QStringList &parts) {
             m_downloadDirectory.clear();
             m_downloadQuality = QStringLiteral("auto");
             m_downloadFormat = QStringLiteral("source");
+            m_downloadIncludeLyrics = true;
             m_downloadNotice.clear();
             m_downloadQueueOffset = 0;
             openModal("download");
@@ -1384,9 +1389,13 @@ void NativeHud::action(QString value) {
             const auto choices = downloadFormatChoices();
             if (!choices.isEmpty()) m_downloadFormat = cycle(choices, m_downloadFormat);
             m_host->invalidate();
+        } else if (name == "lyrics") {
+            m_downloadIncludeLyrics = !m_downloadIncludeLyrics;
+            m_host->invalidate();
         } else if (name == "start") {
             if (!m_downloadTracks.isEmpty()) {
-                m_host->startDownloads(m_downloadTracks, m_downloadDirectory, m_downloadQuality, m_downloadFormat);
+                m_host->startDownloads(m_downloadTracks, m_downloadDirectory, m_downloadQuality, m_downloadFormat,
+                                        m_downloadIncludeLyrics);
                 m_downloadNotice = QStringLiteral("已加入下载队列，可在此查看进度。");
                 m_host->invalidate();
             }

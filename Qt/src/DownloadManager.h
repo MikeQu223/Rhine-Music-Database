@@ -18,7 +18,7 @@ class DownloadManager final : public QObject {
     explicit DownloadManager(Host *host, QObject *parent = nullptr);
 
     QString start(const QJsonArray &tracks, QString outputDirectory, QString quality,
-                  QString format);
+                  QString format, bool includeLyrics = true);
     QJsonArray snapshot() const;
     void cancel(const QString &id = {});
 
@@ -37,6 +37,7 @@ class DownloadManager final : public QObject {
     QString m_outputDirectory;
     QString m_quality;
     QString m_format;
+    bool m_includeLyrics = true;
     QString m_activeId;
     QString m_stagePath;
     std::unique_ptr<QSaveFile> m_stageFile;

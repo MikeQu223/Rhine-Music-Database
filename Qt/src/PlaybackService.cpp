@@ -507,7 +507,8 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         const auto batch = m_downloads.start(arguments["tracks"].toArray(),
                                              arguments["outputDirectory"].toString(),
                                              arguments["quality"].toString("auto"),
-                                             arguments["format"].toString("source"));
+                                             arguments["format"].toString("source"),
+                                             arguments["includeLyrics"].toBool(true));
         result["batch"] = batch;
     } else if (method == "download.cancel") {
         m_downloads.cancel(arguments["id"].toString());

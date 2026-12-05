@@ -812,15 +812,17 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
     });
 }
 
-void Host::startDownloads(QJsonArray tracks, QString outputDirectory, QString quality, QString format) {
+void Host::startDownloads(QJsonArray tracks, QString outputDirectory, QString quality, QString format,
+                          bool includeLyrics) {
     if (remote) {
         remote->request("download.start",
                         {{"tracks", tracks}, {"outputDirectory", outputDirectory},
-                         {"quality", quality}, {"format", format}},
+                         {"quality", quality}, {"format", format}, {"includeLyrics", includeLyrics}},
                         [this](QJsonObject, QString) { emit downloadsChanged(); });
         return;
     }
-    if (m_downloads) m_downloads->start(tracks, std::move(outputDirectory), std::move(quality), std::move(format));
+    if (m_downloads)
+        m_downloads->start(tracks, std::move(outputDirectory), std::move(quality), std::move(format), includeLyrics);
 }
 
 void Host::cancelDownloads(QString id) {

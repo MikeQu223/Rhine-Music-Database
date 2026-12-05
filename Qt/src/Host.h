@@ -87,7 +87,7 @@ class Host : public QObject {
     Q_INVOKABLE bool mediaLoad(QString url, bool alternative = false, double position = 0,
                                bool paused = false);
     void startDownloads(QJsonArray tracks, QString outputDirectory = {}, QString quality = "auto",
-                        QString format = "source");
+                        QString format = "source", bool includeLyrics = true);
     void cancelDownloads(QString id = {});
     QJsonArray downloadJobs() const;
     bool mediaLoadWithCache(QString url, bool alternative, double position, bool paused,

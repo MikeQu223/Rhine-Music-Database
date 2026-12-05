@@ -381,6 +381,7 @@ class NativeHud : public QObject {
     QString m_downloadDirectory;
     QString m_downloadQuality = "auto";
     QString m_downloadFormat = "source";
+    bool m_downloadIncludeLyrics = true;
     QString m_downloadNotice;
     int m_downloadQueueOffset = 0;
     QStringList downloadQualityChoices() const;
