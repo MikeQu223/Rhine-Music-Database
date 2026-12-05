@@ -115,7 +115,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         PlatformFeatures::textScaleAvailable()
             ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
             : 1.;
-    if constexpr (PlatformFeatures::DesktopWindowControls) {
+    if (PlatformFeatures::desktopHudAvailable()) {
         const auto bindTrackAction = [this, host](const QString &key, MusicLibrary::TrackAction &target) {
             const auto *setting = SettingsSchema::find(key);
             const auto apply = [this, setting, &target](const QString &value) {
@@ -161,7 +161,8 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
-    if (PlatformFeatures::DesktopWindowControls && host->preference("archive-track-key-action").isEmpty()) {
+    if (PlatformFeatures::desktopHudAvailable() && !PlatformFeatures::isIPad() &&
+        host->preference("archive-track-key-action").isEmpty()) {
         host->setPreference("archive-track-key-action", skipDetailOnSwitch ? "play" : "preview");
     }
     bool hasMaskStrength = false;
@@ -2175,7 +2176,7 @@ void NativeHud::clickArchiveDisc(int index) {
 
 void NativeHud::scrollArchiveTracks(int step) {
     if (step != 0) {
-        const auto action = !PlatformFeatures::DesktopWindowControls && trackListMode
+        const auto action = !PlatformFeatures::desktopHudAvailable() && trackListMode
                                 ? MusicLibrary::TrackAction::Preview : m_wheelAction;
         m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
     }

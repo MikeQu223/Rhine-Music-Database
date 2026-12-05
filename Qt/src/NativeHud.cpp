@@ -5,6 +5,7 @@
 #include "CollectionDetailCard.h"
 #include "GlassPlayerBar.h"
 #include "MusicData.h"
+#include "PlatformFeatures.h"
 #include "PlayerBar.h"
 #include "ProviderRegistry.h"
 #include <QDebug>
@@ -577,6 +578,7 @@ QJsonObject NativeHud::sourceState() const {
          categorizedSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
         {"archiveMaskStrength", archiveMaskStrength},
         {"trackListMode", trackListMode},
+        {"archiveTrackList", trackListMode && m_music->desktopArchiveViewing() && supportsTrackList()},
         {"detailSort", detailSort},
         {"detailQuery", detailQuery},
         {"searchStatus", m_music->sourceMessage(0)},
@@ -1548,7 +1550,11 @@ void NativeHud::archive(double width) {
         archiveChrome(-42, 64, [&] {
             if (m_showArchiveTutorial && desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
                 !trackListMode && modal.isEmpty()) {
-                archiveShortcutGuide(canReturnToPlaying);
+                if (PlatformFeatures::isIPad()) {
+                    archiveTouchGuide();
+                } else {
+                    archiveShortcutGuide(canReturnToPlaying);
+                }
             }
             text("TRACK / SELECT", 60, 865, 11);
             const auto number = MusicData::pad(music.libraryIndex() + 1);
@@ -1664,27 +1670,77 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     if (canReturnToPlaying) {
         row(playRow, returnLabel, {"Esc"});
     }
-    const double closeSize = 28. * guideScale;
-    const double closeX = guideRight + 8. * guideScale;
-    const double closeY = firstRowY - closeSize / 2.;
-    fill(closeX, closeY, closeSize, closeSize,
+    archiveTutorialClose(guideRight + 8. * guideScale, firstRowY);
+}
+
+void NativeHud::archiveTouchGuide() {
+    struct Row {
+        QString label;
+        QString gesture;
+        QString icon;
+    };
+    static const Row rows[]{
+        {"选择歌曲", "上下左右滑动",
+         "M 12 2 V 22 M 2 12 H 22 M 9 5 L 12 2 L 15 5 M 9 19 L 12 22 L 15 19 "
+         "M 5 9 L 2 12 L 5 15 M 19 9 L 22 12 L 19 15"},
+        {"点选唱片", "点击",
+         "M 16 12 Q 16 8 12 8 Q 8 8 8 12 Q 8 16 12 16 Q 16 16 16 12 Z "
+         "M 12 2 V 5 M 12 19 V 22 M 2 12 H 5 M 19 12 H 22"},
+        {"长按切换专辑", "长按",
+         "M 21 13 Q 21 4 12 4 Q 3 4 3 13 Q 3 22 12 22 Q 21 22 21 13 Z "
+         "M 12 13 V 8 M 9 1 H 15"},
+    };
+    const double unit = textScale();
+    const double rowHeight = 32. * unit;
+    const double firstRowY = 827. - 2. * rowHeight;
+    const double keyX = 60. + m_glyphs->width(rows[2].label, 15., "demibold") + 18.;
+    double guideRight = keyX;
+    double centerY = firstRowY;
+    for (const auto &row : rows) {
+        const double right = shortcutGuideRow(centerY, keyX, row.label, {row.gesture}, false, row.icon);
+        guideRight = std::max(guideRight, right);
+        centerY += rowHeight;
+    }
+    archiveTutorialClose(guideRight + 8. * unit, firstRowY);
+}
+
+void NativeHud::archiveTutorialClose(double x, double centerY) {
+    const double closeSize = 28. * textScale();
+    const double top = centerY - closeSize / 2.;
+    fill(x, top, closeSize, closeSize,
          dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85});
-    centeredText("×", closeX + closeSize / 2., firstRowY, 18., "demibold", true);
-    hit(closeX, closeY, closeSize, closeSize, "setting:archive-tutorial:off", "关闭新手教程");
+    centeredText("×", x + closeSize / 2., centerY, 18., "demibold", true);
+    hit(x, top, closeSize, closeSize, "setting:archive-tutorial:off", "关闭新手教程");
 }
 
 double NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
-                                   bool longPress) {
+                                   bool longPress, const QString &gestureIcon) {
     const double guideScale = textScale();
     const double keyHeight = 23. * guideScale;
     const auto color = ink();
     const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
     const double top = cy - keyHeight / 2.;
     double x = keyX;
+    const auto keyFrame = [&](double width) {
+        fill(x, top, width, keyHeight, backing);
+        const auto outline = QString("M %1 %2 H %3 V %4 H %1 Z")
+                                 .arg(x).arg(top).arg(x + width).arg(top + keyHeight);
+        op({"path", outline, 1., color});
+    };
+    if (!gestureIcon.isEmpty()) {
+        keyFrame(keyHeight);
+        const double inset = 3.5 * guideScale;
+        const double iconScale = (keyHeight - 2. * inset) / 24.;
+        save();
+        translate(x + inset, top + inset);
+        scale(iconScale, iconScale);
+        op({"path", gestureIcon, 1.7, color});
+        restore();
+        x += keyHeight + 4.;
+    }
     for (const auto &key : keys) {
         const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
-        fill(x, top, width, keyHeight, backing);
-        op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
+        keyFrame(width);
         centeredText(key, x + width / 2., cy, 14., "demibold", true);
         x += width + 4.;
     }

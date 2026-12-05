@@ -177,9 +177,7 @@ bool checkSettingsSchema() {
         {SettingsSchema::SectionId::Audio, audio},
         {SettingsSchema::SectionId::Playback,
          {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
              "lyrics-font-scale", "lyrics-blur",
-#endif
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
              "cantonese-spelling",
 #endif
@@ -188,10 +186,8 @@ bool checkSettingsSchema() {
              "menu-bar-lyrics",
 #endif
              "global-shortcuts-settings", "archive-shortcuts-settings", "single-play-mode",
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
              "archive-disc-action", "archive-enter-action", "archive-track-key-action", "archive-column-key-action",
              "archive-wheel-action", "archive-drag-action",
-#endif
              "detail-autoplay", "skip-detail-on-switch"}},
         {SettingsSchema::SectionId::Preferences, preferences},
         {SettingsSchema::SectionId::Rendering,
@@ -3011,6 +3007,23 @@ bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &co
         }
         return std::nullopt;
     };
+    if (PlatformFeatures::isIPad()) {
+        const auto select = textY("选择歌曲");
+        const auto tap = textY("点选唱片");
+        const auto hold = textY("长按切换专辑");
+        const auto swipeHint = textY("上下左右滑动");
+        const auto tapHint = textY("点击");
+        const auto holdHint = textY("长按");
+        if (!select || !tap || !hold || *select >= *tap || *tap >= *hold ||
+            !swipeHint || !tapHint || !holdHint || *swipeHint >= *tapHint || *tapHint >= *holdHint ||
+            textY("上下选曲") || textY("立刻播放该乐曲") ||
+            !hasAction(hud.hits, "setting:archive-tutorial:off")) {
+            return false;
+        }
+        host.preferenceChanged("archive-tutorial", "off");
+        hud.draw(archive, 1920, 10.1);
+        return !textY("选择歌曲") && !hasAction(hud.hits, "setting:archive-tutorial:off");
+    }
     const auto play = textY("立刻播放该乐曲");
     const auto append = textY("添加到播放队列");
     const auto next = textY("下一首立刻播放");
@@ -3233,7 +3246,8 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
         return false;
     }
     hud.draw(frame, 1920, 14.);
-    if (!guideShows("返回正在播放的列表") || !guideShows("Esc")) {
+    const bool showKeyboardGuide = !PlatformFeatures::isIPad();
+    if (guideShows("返回正在播放的列表") != showKeyboardGuide || guideShows("Esc") != showKeyboardGuide) {
         return false;
     }
     hud.key("Escape", false);
@@ -6346,6 +6360,54 @@ static bool checkLibraryCovers(const QString &root, Glyphs &glyphs, const QJsonO
     return checkLists();
 }
 
+static bool checkDesktopHudRouting(Host &host, Glyphs &glyphs, const QString &root,
+                                   const QJsonObject &content) {
+    const bool desktopHud = PlatformFeatures::desktopHudAvailable();
+    const bool iPad = PlatformFeatures::isIPad();
+    const QPair<const char *, const char *> defaults[]{
+        {"archive-disc-action", iPad ? "preview" : "play"},
+        {"archive-enter-action", iPad ? "details" : "play"},
+        {"archive-track-key-action", "preview"},
+        {"archive-column-key-action", "preview"},
+        {"archive-wheel-action", iPad ? "preview" : "play"},
+        {"archive-drag-action", iPad ? "preview" : "play"},
+    };
+    for (const auto &[id, expected] : defaults) {
+        const auto *setting = SettingsSchema::find(id);
+        if (!setting || SettingsSchema::resolvedDefault(*setting, {}) != expected ||
+            SettingsSchema::normalize(*setting, {}, {}) != expected ||
+            SettingsSchema::normalize(*setting, {}, "play") != "play") {
+            return false;
+        }
+    }
+    for (const auto *id : {"archive-disc-action", "archive-drag-action", "archive-shortcuts-settings",
+                           "archive-tutorial", "lyrics-font-scale", "lyrics-blur"}) {
+        const auto *setting = SettingsSchema::find(id);
+        if (!setting || !setting->visible || setting->visible({}) != desktopHud) {
+            return false;
+        }
+    }
+
+    NativeScene scene(root);
+    NativeApplication app(&host, &glyphs, &scene, content);
+    app.initialize();
+    if (app.music.desktopArchiveEnabled() != desktopHud) {
+        return false;
+    }
+
+    const QJsonObject frame{{"mode", "archive"}};
+    app.hud.reduced = true;
+    app.hud.openModal("settings");
+    // 4:3 平板的横竖屏共用桌面宽度断点。
+    app.hud.draw(frame, 1440., 1.);
+    if (app.hud.compactLayout() ||
+        app.hud.state()["settingsSearchRect"].isObject() != desktopHud) {
+        return false;
+    }
+    app.hud.draw(frame, 810., 2.);
+    return app.hud.compactLayout() && app.hud.state()["settingsScrollRect"].isObject();
+}
+
 bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     Host host(root, true);
     const bool settingsSchemaOk = checkSettingsSchema();
@@ -6358,6 +6420,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
         return passed;
     };
     bool ok = settingsSchemaOk;
+    ok &= record("desktop HUD routing", checkDesktopHudRouting(host, glyphs, root, content));
     ok &= record("desktop archive label atlas", checkArchiveHudAtlas());
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
     ok &= record("settings floating dropdown", checkSettingsDropdown(host, glyphs, content));

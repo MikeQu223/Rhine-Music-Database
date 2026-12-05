@@ -1,6 +1,7 @@
 #include <QtGlobal>
 #include "NativeApplication.h"
 #include "MobileTarget.h"
+#include "PlatformFeatures.h"
 #include "render/HotPathProbe.h"
 #include "AppStorage.h"
 #include <QFile>
@@ -143,18 +144,18 @@ void NativeApplication::initialize() {
             restoreSessionState(QJsonDocument::fromJson(file.readAll()).object());
         }
     }
-#if !RHINE_MOBILE
-    music.setDesktopArchiveEnabled(true);
-    music.restoreArchivePlaybackSelection();
-    hud.trackListMode = false;
-    hud.lyricsMode = false;
-    if (!hud.modal.isEmpty()) {
-        hud.action("close-modal");
+    if (PlatformFeatures::desktopHudAvailable()) {
+        music.setDesktopArchiveEnabled(true);
+        music.restoreArchivePlaybackSelection();
+        hud.trackListMode = false;
+        hud.lyricsMode = false;
+        if (!hud.modal.isEmpty()) {
+            hud.action("close-modal");
+        }
+        if (!firstLaunch && !hud.startupAnimation) {
+            finishDesktopStartup();
+        }
     }
-    if (!firstLaunch && !hud.startupAnimation) {
-        finishDesktopStartup();
-    }
-#endif
     // 会话先恢复浏览与播放状态，再决定是否展示初始化页，避免旧场景模式覆盖开关。
     if (firstLaunch || hud.startupAnimation) {
         hud.action("replay");

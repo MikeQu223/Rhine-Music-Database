@@ -1356,7 +1356,8 @@ bool Engine::keyEventImpl(int keyCode, int modifiers, QString text, bool autoRep
 }
 bool Engine::handleArchiveShortcut(QKeyCombination combination, bool autoRepeat) {
     auto &music = app->music;
-    if (!music.desktopArchiveEnabled() || compactLayout() || scene.mode() != "archive" || scene.viewerOpen() ||
+    if (!music.desktopArchiveEnabled() || (compactLayout() && !PlatformFeatures::isIPad()) ||
+        scene.mode() != "archive" || scene.viewerOpen() ||
         m_archiveOverview || !app->hud.modal.isEmpty() || app->hud.lyricsMode || app->hud.commentsMode ||
         music.current["kind"] != "song") {
         return false;
@@ -2027,8 +2028,8 @@ bool Engine::routeArchivePointer(const QString &type, QPointF point) {
                     scene.setArchiveCommitOffset(0, done.target - done.track);
                     m_archiveDirty = true;
                 }
-                const auto dragAction = compactLayout() ? MusicLibrary::TrackAction::Play
-                                                        : app->hud.archiveDragAction();
+                const bool useCompactPlay = compactLayout() && !PlatformFeatures::isIPad();
+                const auto dragAction = useCompactPlay ? MusicLibrary::TrackAction::Play : app->hud.archiveDragAction();
                 if (dragAction == MusicLibrary::TrackAction::Play) {
                     queueArchiveSwipePlayback(done.track, done.target);
                 } else {
@@ -2051,7 +2052,7 @@ bool Engine::routeArchiveWheel(QPointF point, QPoint pixel, QPoint angle, Qt::Sc
     if (m_archiveOverview && archiveInputAvailable()) {
         return true;
     }
-    if (!archiveInputAvailable(PlatformFeatures::DesktopWindowControls) ||
+    if (!archiveInputAvailable(PlatformFeatures::desktopHudAvailable()) ||
         (!m_archivePress && archiveInputHit(point) && m_archiveWheelEnd < 0)) {
         return false;
     }
