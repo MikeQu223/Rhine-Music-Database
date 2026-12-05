@@ -83,7 +83,7 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
         std::abs(m_rail.value - targetRailZ) > 0.002 || std::abs(m_rail.velocity) > 0.002;
     const bool archiveMoving =
         archiveLayout() && m_mode == "archive" && !m_sceneFreeze &&
-        (m_archiveOverviewTarget || std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
+        (m_archiveOverviewTarget || std::max(m_archiveOverview, m_archiveOverviewCamera) > 0.002 ||
          m_archiveRacksDropping || !m_archivePreviewLifts.isEmpty() || archiveColumnMoving ||
          std::abs(m_actor.lift.velocity) > 0.002 || time - m_lastInteraction < 1.0);
     const bool landscapeDiscReturning = m_mode == "archive" && !m_sceneFreeze &&
@@ -311,8 +311,12 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     };
     if (archiveLayout()) {
         // 以连续弹簧相机当前所在列为中心维护 7 排文字与编号窗口，配合边缘距离淡出消除切行时的突兀消失。
-        const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
-        emitArchiveMetadata(archiveOverviewLanes(3, cameraCenterLane), spineActors, drawRackSpines);
+        QVector<int> labelLanes;
+        if (m_archiveOverviewTarget || m_archiveOverview > .01) {
+            const int cameraCenterLane = nearestArchiveLane(m_columnCamera.value / 5.2 + 2.0);
+            labelLanes = archiveOverviewLanes(3, cameraCenterLane);
+        }
+        emitArchiveMetadata(labelLanes, spineActors, drawRackSpines);
     } else if (drawRackSpines || drawDetailSpine) {
         emitArchiveMetadata({}, spineActors, drawRackSpines);
     } else {
@@ -350,6 +354,18 @@ void NativeScene::emitFrame(double time, bool songDetail) {
                     {"clearance", m_clearance},
                     {"coordinateOrigin", cell(m_origin)},
                     {"holdingArchive", m_holding}};
+    static const bool traceCameraTail = qEnvironmentVariableIntValue("RHINE_CAMERA_TAIL_TRACE") == 1;
+    if (traceCameraTail || m_profileFrames) {
+        auto stats = frame["stats"].toObject();
+        stats["cameraTail"] = QJsonArray{m_columnCamera.value + 5.2 * m_origin.lane, m_fov,
+                                         m_rail.value - .62 * m_origin.row, m_archiveOverview, m_clock,
+                                         std::abs(m_columnCamera.velocity) > .002 ||
+                                         std::abs(m_rail.velocity) > .002 ||
+                                         std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > .002 ||
+                                         std::abs(m_archiveOverviewCamera - double(m_archiveOverviewTarget)) > .002,
+                                         m_archiveRackOffsets.size(), m_drawnCells.size()};
+        frame["stats"] = stats;
+    }
 }
 void NativeScene::emitArchiveMetadata(const QVector<int> &overviewLanes,
                                       const QList<const Actor *> &visibleActors, bool drawRackSpines) {

@@ -43,6 +43,58 @@ bool checkArchiveTextReveal() {
     return true;
 }
 
+bool checkArchiveCameraTail(const QString &root) {
+    NativeScene scene(root);
+    if (!scene.ready()) {
+        return false;
+    }
+    scene.resize(1920, 1080);
+    scene.setMode("archive");
+    scene.profileFrames(true);
+    const QJsonArray songs{QJsonObject{{"kind", "song"}, {"key", "song:track"}, {"title", "Track"}}};
+    QJsonArray columns;
+    for (int position = 0; position < 16; ++position) {
+        columns.append(QJsonObject{{"position", position}, {"key", QString::number(position)}, {"songs", songs}});
+    }
+    scene.setArchiveColumns(columns, 7, 0);
+    const auto initial = scene.sample(1.);
+    scene.setArchiveGesture(true);
+    const auto repeated = scene.sample(1.);
+    if (initial["view"] != repeated["view"] || initial["projection"] != repeated["projection"] ||
+        repeated["archiveOverview"].toDouble() != 0.) {
+        qCritical() << "A repeated camera timestamp advanced the overview";
+        return false;
+    }
+    const auto advanced = scene.sample(1.006);
+    if (advanced["archiveOverview"].toDouble() <= 0. || advanced["projection"] == repeated["projection"]) {
+        qCritical() << "The overview did not move after a positive elapsed interval";
+        return false;
+    }
+    for (int frame = 1; frame <= 150; ++frame) {
+        scene.sample(1.006 + frame * .01);
+    }
+    scene.setArchiveGesture(false);
+    QJsonObject closing;
+    for (int frame = 1; frame <= 48; ++frame) {
+        closing = scene.sample(2.506 + frame * .01);
+    }
+    const auto racks = [](const QJsonObject &value) {
+        return value["stats"].toObject()["cameraTail"].toArray().at(6).toInt();
+    };
+    if (closing["archiveOverview"].toDouble() >= .01 || racks(closing) == 0) {
+        qCritical() << "The rack window closed before the displayed overview camera settled";
+        return false;
+    }
+    for (int frame = 49; frame <= 180; ++frame) {
+        closing = scene.sample(2.506 + frame * .01);
+    }
+    if (racks(closing) != 0) {
+        qCritical() << "The settled camera did not restore the normal rack window";
+        return false;
+    }
+    return true;
+}
+
 bool checkColdRackLift(const QString &root) {
     NativeScene scene(root);
     if (!scene.ready()) {
@@ -371,8 +423,8 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    if (!checkArchiveTextReveal() || !checkColdRackLift(root.absolutePath()) ||
-        !checkArchiveLabelNeighbors(root.absolutePath()) ||
+    if (!checkArchiveTextReveal() || !checkArchiveCameraTail(root.absolutePath()) ||
+        !checkColdRackLift(root.absolutePath()) || !checkArchiveLabelNeighbors(root.absolutePath()) ||
         !checkAdjacentArchiveRacks(root.absolutePath())) {
         return 1;
     }

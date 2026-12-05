@@ -10,6 +10,7 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QJsonArray>
 #include <QVariantMap>
 #include <QElapsedTimer>
 #include <QHash>
@@ -198,6 +199,10 @@ class PresentationShell : public QObject {
     quint64 m_interpolatedFrames = 0;
     // 场景真实重渲的帧数（不是呈现帧数）：面板里的"渲染 FPS"用它。
     quint64 m_renderedFrames = 0;
+    quint64 m_cameraTraceScene = 0;
+    quint64 m_cameraTraceRevision = 0;
+    QJsonArray m_cameraTracePose;
+    QByteArray m_cameraTrace;
     QString m_error;
 
     // —— 性能面板用的运行时统计 ——

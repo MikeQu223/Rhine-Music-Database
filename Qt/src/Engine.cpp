@@ -629,7 +629,7 @@ void Engine::sceneConsumed() {
     }
     // 渲染线程已经取走上一份，待办动画／输入需要下一拍；不该靠 1ms 轮询自己撞上。
     if (m_started && m_visible && !timer.isActive()) {
-        m_lastTick = clock.elapsed();
+        m_lastTickNs = clock.nsecsElapsed();
         timer.start(0);
     }
 }
@@ -686,7 +686,7 @@ void Engine::wake(WakeSource source) {
     }
     if (m_started && m_visible && !timer.isActive()) {
         // 恢复时接续视觉时钟，不能把整段待机时间推进到弹簧和拖动惯性中。
-        m_lastTick = now;
+        m_lastTickNs = clock.nsecsElapsed();
         const int resumeMs = frameIntervalMs();
         timer.start(resumeMs > 0 ? resumeMs : 0);
     }
@@ -1015,7 +1015,7 @@ void Engine::tick() {
     }
 #ifdef Q_OS_MACOS
     // 毫秒时钟尚未前进时不重算同一动画状态；输入与时域收敛帧仍立即处理。
-    if (!inputPending && now == m_lastTick && !scene.changed() && m_temporalFramesRemaining == 0) {
+    if (!inputPending && now == m_lastTickNs / 1'000'000 && !scene.changed() && m_temporalFramesRemaining == 0) {
         m_pacing.noteStep(true);
         ++m_stepsSkipped;
         ++m_paceTicks;
@@ -1023,8 +1023,9 @@ void Engine::tick() {
         return;
     }
 #endif
-    m_animationTime += qMin<qint64>(now - m_lastTick, 50) / 1000.;
-    m_lastTick = now;
+    const qint64 simulationNowNs = clock.nsecsElapsed();
+    m_animationTime += std::clamp<qint64>(simulationNowNs - m_lastTickNs, 0, 50'000'000) / 1e9;
+    m_lastTickNs = simulationNowNs;
     flushPointer();
     // 鼠标滚轮一格的连续距离按帧衰减送出；列表行数仍按格立即推进。
     if (m_wheelRemainingDistance != 0) {

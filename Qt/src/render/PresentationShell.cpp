@@ -117,6 +117,10 @@ void PresentationShell::shutdown() {
         return;
     }
     m_stopped = true;
+    if (!m_cameraTrace.isEmpty()) {
+        qInfo().noquote() << m_cameraTrace;
+        m_cameraTrace.clear();
+    }
     if (m_timer) {
         m_timer->stop();
     }
@@ -784,6 +788,26 @@ bool PresentationShell::presentOne(const RhineRender::PresentationBackend::Frame
         return false;
     }
     ++m_presentedFrames;
+    static const bool traceCameraTail = qEnvironmentVariableIntValue("RHINE_CAMERA_TAIL_TRACE") == 1;
+    if (traceCameraTail && m_cameraTrace.size() < 4 * 1024 * 1024) {
+        const auto serial = m_host->sceneRenderCount();
+        if (serial != m_cameraTraceScene) {
+            m_cameraTraceScene = serial;
+            m_cameraTraceRevision = m_backend->geometryRevision();
+            m_cameraTracePose = m_backend->frame()["stats"].toObject()["cameraTail"].toArray();
+        }
+        if (!m_cameraTracePose.isEmpty()) {
+            m_cameraTrace += QString::asprintf(
+                "camera_tail_probe event=sample epoch=%lld camera_rev=%llu serial=%llu "
+                "x=%.8f y=%.8f z=%.8f overview=%.8f simulated=%.8f moving=%d real=%d slot_ms=%.3f racks=%d cards=%d\n",
+                QDateTime::currentMSecsSinceEpoch(), static_cast<unsigned long long>(m_cameraTraceRevision),
+                static_cast<unsigned long long>(serial), m_cameraTracePose.at(0).toDouble(),
+                m_cameraTracePose.at(1).toDouble(), m_cameraTracePose.at(2).toDouble(),
+                m_cameraTracePose.at(3).toDouble(), m_cameraTracePose.at(4).toDouble(),
+                m_cameraTracePose.at(5).toBool(), !interpolated, m_stats.slotWaitMs,
+                m_cameraTracePose.at(6).toInt(), m_cameraTracePose.at(7).toInt()).toUtf8();
+        }
+    }
     if (interpolated) {
         ++m_interpolatedFrames;
     }

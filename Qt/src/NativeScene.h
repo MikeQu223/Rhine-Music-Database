@@ -225,6 +225,7 @@ class NativeScene {
     double m_archiveLaneOffset = 0;
     double m_archiveRowOffset = 0;
     double m_archiveOverview = 0;
+    double m_archiveOverviewCamera = 0;
     bool m_archiveLaneDirect = false;
     bool m_archiveEnabled = false;
     bool m_archiveHasTracks = false;
@@ -278,7 +279,7 @@ class NativeScene {
     double m_focus = 1;
     double m_aperture = 0;
     double m_clock = 0;
-    double m_last = 0;
+    double m_last = -1.;
     double m_bootStart = -1.76;
     double m_reveal = 0;
     double m_targetReveal = 0;

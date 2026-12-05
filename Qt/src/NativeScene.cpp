@@ -468,6 +468,7 @@ void NativeScene::setArchiveColumns(QJsonArray columns, int position, int track)
         m_archiveIndexHits.clear();
         m_overviewLightInitialized = false;
         m_archiveOverview = 0;
+        m_archiveOverviewCamera = 0;
         setArchiveGesture(false);
     }
     m_archiveInitialized = m_archiveHasTracks;
@@ -549,6 +550,7 @@ void NativeScene::clearArchiveColumns() {
     m_archiveFirstLane = 2;
     m_archiveLanePeriod = 1;
     m_archiveOverview = 0;
+    m_archiveOverviewCamera = 0;
     setArchiveGesture(false);
     m_origin = {};
     m_actor.cell = fileLocation(m_selected);
@@ -648,7 +650,9 @@ int NativeScene::nearestArchiveLane(double lane) const {
 }
 
 QVector<int> NativeScene::archiveOverviewLanes(int racksPerSide, std::optional<int> centerLane) const {
-    if (!archiveLayout() || m_mode != "archive" || (!m_archiveOverviewTarget && m_archiveOverview <= 0.01)) {
+    // Follow the displayed camera. Its additional smoothing outlives the raw overview weight.
+    if (!archiveLayout() || m_mode != "archive" ||
+        (!m_archiveOverviewTarget && std::max(m_archiveOverview, m_archiveOverviewCamera) <= 0.01)) {
         return {};
     }
     const int preview = centerLane.value_or(m_archivePreviewCell.lane);
@@ -810,8 +814,9 @@ void NativeScene::trimMemory() {
     m_picking.trimMemory();
 }
 bool NativeScene::review(QString mode) {
-    m_last = 0;
+    m_last = -1.;
     m_clock = 0;
+    m_archiveOverviewCamera = 0;
     m_actor = {};
     m_actor.position = cellPosition(m_actor.cell);
     m_returning.clear();
