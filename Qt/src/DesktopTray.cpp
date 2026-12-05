@@ -11,7 +11,9 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
+#ifdef Q_OS_LINUX
 #include <QDebug>
+#endif
 #include <QSignalBlocker>
 #include <QWindow>
 
@@ -51,13 +53,15 @@ DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
             restoreWindow();
         }
     });
-    if (residentAvailable()) {
-        m_icon.show();
-    } else if (closesToTray()) {
+    // Qt 会在托盘服务稍后出现时重新添加已经标记为可见的图标。
+    m_icon.show();
+#ifdef Q_OS_LINUX
+    if (!residentAvailable() && closesToTray()) {
         // 配置要求驻留但当前桌面没有托盘（例如未装 AppIndicator 的 GNOME）：
         // 明确退化为关闭即退出，避免用户以为窗口被隐藏到某个看不见的地方。
         qWarning().noquote() << "系统托盘不可用，close-behavior=tray 将按退出处理";
     }
+#endif
 #endif
 #ifdef Q_OS_MACOS
     m_menuBar = new MacMenuBarController(
@@ -73,6 +77,8 @@ DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
 bool DesktopTray::residentAvailable() const {
 #ifdef Q_OS_MACOS
     return m_menuBar && m_menuBar->available();
+#elif defined(Q_OS_LINUX)
+    return m_icon.isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
 #else
     return QSystemTrayIcon::isSystemTrayAvailable();
 #endif

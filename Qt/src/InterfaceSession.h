@@ -32,6 +32,7 @@ class InterfaceSession : public QObject {
     /// 配置与一次性覆盖（RHINE_GRAPHICS / QSG_RHI_BACKEND）两条路径都在这里收敛，
     /// 否则新界面会重新解析回旧值，反复触发重建。
     void overrideBackend(const QString &backend);
+    void restart();
 #endif
     const InterfaceState &state() const;
 
@@ -45,6 +46,9 @@ class InterfaceSession : public QObject {
     QProcess m_process;
     bool m_activateNext = false;
     bool m_awaitingAttach = false;
+#ifdef Q_OS_LINUX
+    bool m_restartAfterExit = false;
+#endif
     bool m_stopping = false;
     quint64 m_launchGeneration = 0;
     void launch();

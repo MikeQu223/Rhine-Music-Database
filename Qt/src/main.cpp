@@ -553,6 +553,7 @@ int main(int argc, char **argv) {
         if (directory.isEmpty() || !AppStorage::initializePortable(directory).isEmpty()) {
             return 1;
         }
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
         // 关窗用例验证“界面进程退出后服务随之回收”，
         // 因此在隔离目录内显式选择退出播放器，而不是产品默认的驻留托盘。
         if (args.contains("--playback-test-close")) {
@@ -560,6 +561,7 @@ int main(int argc, char **argv) {
             settings.setValue("panel/close-behavior", QStringLiteral("quit"));
             settings.sync();
         }
+#endif
     }
     const bool sentryCrashTest = args.contains("--sentry-crash-test");
     const bool sentryPlaybackFailureTest = args.contains("--sentry-playback-failure-test");
@@ -1308,7 +1310,11 @@ int main(int argc, char **argv) {
         }
         auto poll = new QTimer(backend.get());
         poll->setInterval(200);
+#ifdef Q_OS_LINUX
         auto reviewed = std::make_shared<bool>(false);
+#else
+        bool *reviewed = new bool(false);
+#endif
         QObject::connect(poll, &QTimer::timeout, backend.get(), [&, path, captureMode, poll, reviewed] {
             if (!backend->ready()) {
                 return;
@@ -1325,6 +1331,9 @@ int main(int argc, char **argv) {
                 return;
             }
             poll->stop();
+#ifndef Q_OS_LINUX
+            delete reviewed;
+#endif
             backend->snapshot(path);
             auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
             if (window) {
