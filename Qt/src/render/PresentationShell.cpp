@@ -16,6 +16,7 @@
 #include "../Engine.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -835,7 +836,7 @@ void PresentationShell::step() {
     if (!m_window->isVisible() || !m_window->isExposed() || m_window->visibility() == QWindow::Minimized) {
         return;
     }
-    const bool idle = m_backend->performance().value(QStringLiteral("idle")).toBool();
+    const bool idle = m_backend->idle();
 #ifndef Q_OS_WIN
     const bool engineDriven = m_backendName != QLatin1String("metal");
 #endif
@@ -879,18 +880,15 @@ void PresentationShell::step() {
     }
 
 #ifdef Q_OS_LINUX
-    const auto engineSteps =
-        m_backend ? m_backend->performance().value(QStringLiteral("steps")).toULongLong() : 0;
+    const auto engineSteps = m_backend->steps();
     // 内容代次精细化：引擎"步进"不等于"画面变了"。m_steps 每拍都涨，但 HUD 命令
     // 列表与场景内容只在真正变化时才涨 hudUpdates/sceneUpdates。用这两个代次判断
     // 是否需要上屏，才能既不丢帧也不做无内容变化的重复上屏。
     // RHINE_PRESENT_CONTENT_ONLY=1 启用（默认仍用旧的 engineAdvanced 判据）。
     static const bool contentOnly =
         qEnvironmentVariableIntValue("RHINE_PRESENT_CONTENT_ONLY") == 1;
-    const auto engineHud =
-        m_backend ? m_backend->performance().value(QStringLiteral("hudUpdates")).toULongLong() : 0;
-    const auto engineScene =
-        m_backend ? m_backend->performance().value(QStringLiteral("sceneUpdates")).toULongLong() : 0;
+    const auto engineHud = m_backend->hudUpdates();
+    const auto engineScene = m_backend->sceneUpdates();
     const bool contentAdvanced = contentOnly
                                      ? (engineHud != m_lastEngineHud || engineScene != m_lastEngineScene)
                                      : (engineSteps != m_lastEngineSteps);
@@ -907,7 +905,7 @@ void PresentationShell::step() {
 #elif defined(Q_OS_WIN)
     if (!m_host->contentDirty() && !m_forcePresent && !m_pendingRealFrame) {
 #else
-    const auto engineSteps = m_backend->performance().value(QStringLiteral("steps")).toULongLong();
+    const auto engineSteps = m_backend->steps();
     const bool engineAdvanced = engineDriven && engineSteps != m_lastEngineSteps;
     if (!m_host->contentDirty() && !engineAdvanced && !m_forcePresent && !m_pendingRealFrame) {
 #endif
@@ -1008,6 +1006,10 @@ void PresentationShell::step() {
     const auto previousSceneFrames = m_host->sceneRenderCount();
     const auto previousOverlayFrames = m_host->overlayRenderCount();
     const auto previousInputSerial = currentFrameInputs().serial;
+#ifdef Q_OS_WIN
+    const bool profileLayers = m_backend->profilingFrames();
+    m_host->profileLayers(profileLayers);
+#endif
     const bool sceneRendered = m_host->renderFrame();
     m_stats.sceneMs = blend(m_stats.sceneMs, tookMs());
     // QML 场景层/UI 层每次真正渲染都是一次 QQuickRenderControl 的 beginFrame/endFrame。
@@ -1037,6 +1039,13 @@ void PresentationShell::step() {
         scheduleNext();
         return;
     }
+#ifdef Q_OS_WIN
+    if (profileLayers) {
+        m_stats.lastProfiledPresentMs = QDateTime::currentMSecsSinceEpoch();
+        m_stats.sceneLayerTiming = m_host->sceneTimings();
+        m_stats.overlayLayerTiming = m_host->overlayTimings();
+    }
+#endif
 
     // 插值帧已经上屏，同一帧的真实版本留到下一步再上屏（见上面的 pendingRealFrame）。
     m_pendingRealFrame = interpolated;

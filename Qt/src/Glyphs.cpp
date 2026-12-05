@@ -765,6 +765,33 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
             if (!rasterized) {
                 text(c, a[1].toString(), n(2), n(3), n(4), a[5].toString(), n(6), color(a[7]));
             }
+        } else if (op == "rolling-text") {
+            const QRectF clip(n(2), n(3), n(4), n(5));
+            if (outside(clip)) {
+                ++culled;
+                continue;
+            }
+            const double left = n(6);
+            const double size = n(7);
+            const auto weight = a[8].toString();
+            const double tracking = n(9);
+            const auto ink = color(a[10]);
+            c.save();
+            c.setOpacity(c.opacity() * n(1));
+            c.setClipRect(clip, Qt::IntersectClip);
+            const auto rows = a[11].toArray();
+            for (const auto &entry : rows) {
+                const auto row = entry.toArray();
+                const auto label = row.at(0).toString();
+                const double top = row.at(1).toDouble();
+#ifdef Q_OS_DARWIN
+                if (cacheText && drawRasterCommand(c, {"text", label, left, top, size, weight, tracking, a[10]})) {
+                    continue;
+                }
+#endif
+                text(c, label, left, top, size, weight, tracking, ink);
+            }
+            c.restore();
         } else if (op == "blur-text") {
             const double radius = a.size() > 8 ? n(8) : 1.6;
             const double cullMargin = radius * 3. + 2.;

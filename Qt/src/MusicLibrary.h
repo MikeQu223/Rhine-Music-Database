@@ -63,9 +63,11 @@ class MusicLibrary : public QObject {
     void restoreArchivePlaybackSelection();
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }
     bool desktopArchiveViewing() const;
+    quint64 archiveContentRevision() const { return m_archiveContentRevision; }
     QVector<ArchiveColumn> archiveColumns() const;
     QHash<int, QJsonObject> archiveSlotSpines() const;
     int archiveColumnPosition() const;
+    int archiveColumnStepOffset(bool forward) const;
     QString archivePlaybackKey() const;
     bool archiveSelectionIsPlaybackSource() const;
     bool archiveCanReturnToPlaybackSource() const;
@@ -310,6 +312,10 @@ class MusicLibrary : public QObject {
     void archiveCollectionCacheCleared();
 
   private:
+    enum class Change { General, ArchiveSelection };
+    void changed(Change change);
+    void publishChange(Change change);
+    void choose(QJsonObject value, bool containerDetails, std::optional<bool> showDetails, Change change);
     static constexpr int ArchiveCollectionCacheLimit = 16;
     static constexpr int ArchiveCollectionCachedSongs = 600;
     static constexpr int ArchiveCollectionCachedIds = 20000;
@@ -330,6 +336,7 @@ class MusicLibrary : public QObject {
     };
     bool m_desktopArchiveEnabled = false;
     bool m_archiveRefreshScheduled = false;
+    quint64 m_archiveContentRevision = 0;
     quint64 m_archiveAccountGeneration = 0;
     quint64 m_archiveRequest = 0;
     quint64 m_archiveDetailRequest = 0;
@@ -374,7 +381,8 @@ class MusicLibrary : public QObject {
     void scheduleArchiveRevalidation();
     void advanceArchiveLoads();
     void archivePlaylistEdited(const QString &id, bool tracksChanged);
-    void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false);
+    void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false,
+                               Change change = Change::General);
     bool openArchiveCollectionColumn(QJsonObject item, bool play, const QString &temporaryKey);
     bool selectArchiveSongForDetail(const QJsonObject &song);
     void loadArchiveColumn(const QString &key, bool refresh = false);

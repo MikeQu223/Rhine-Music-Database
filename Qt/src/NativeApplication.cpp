@@ -3,6 +3,7 @@
 #include "MobileTarget.h"
 #include "render/HotPathProbe.h"
 #include "AppStorage.h"
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -226,12 +227,22 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
     }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double nacObserveEnd = double(nacTimer.nsecsElapsed()) / 1e6;
-    QElapsedTimer nacDrawClock;
-    nacDrawClock.start();
+#endif
+    QElapsedTimer drawClock;
+    if (m_scene->isProfiling()) {
+        drawClock.start();
+    }
+#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+    if (nacProbe && !drawClock.isValid()) {
+        drawClock.start();
+    }
 #endif
     hud.draw(frame, width, time, windowWidth);
+    const double drawMs = drawClock.isValid() ? drawClock.nsecsElapsed() / 1e6 : 0;
+    if (m_scene->isProfiling()) {
+        m_scene->timings.hudDrawMs = drawMs;
+    }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-    const double nacDrawMs = double(nacDrawClock.nsecsElapsed()) / 1e6;
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
     RhineRender::hotPathWindow().frames.fetch_add(1);
 
@@ -246,11 +257,11 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
         const double nacObserveMs = nacObserveEnd - nacSampleMs;
         nacSampleSum += nacSampleMs;
         nacObserveSum += nacObserveMs;
-        nacDrawSum += nacDrawMs;
+        nacDrawSum += drawMs;
         nacRestSum += nacTotal - nacDrawEnd;
         nacSampleMax = std::max(nacSampleMax, nacSampleMs);
         nacObserveMax = std::max(nacObserveMax, nacObserveMs);
-        nacDrawMax = std::max(nacDrawMax, nacDrawMs);
+        nacDrawMax = std::max(nacDrawMax, drawMs);
         nacRestMax = std::max(nacRestMax, nacTotal - nacDrawEnd);
         if (++nacFrames >= 60) {
             const double n = nacFrames;

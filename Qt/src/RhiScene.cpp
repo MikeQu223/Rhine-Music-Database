@@ -34,9 +34,11 @@
 #include "fg/FgCapability.h"
 #include <cstdio>
 #include "DiscGeometry.h"
+#include "ArchiveTextureWorker.h"
 #include "DiscLabelCache.h"
 #include "Engine.h"
 #include "Glyphs.h"
+#include <QDateTime>
 #include <QFile>
 #include <QJsonDocument>
 #include <QMatrix4x4>
@@ -46,7 +48,6 @@
 #include <QQueue>
 #include <QRunnable>
 #include <QThreadPool>
-#include <QTextBoundaryFinder>
 #include <QtConcurrentRun>
 // Qt 6.8+ 的 qrhi.h 已提供各后端初始化参数，无需引用不存在的后端头文件。
 #include <rhi/qrhi.h>
@@ -143,8 +144,8 @@ static QVector3D vector(QJsonValue a) {
     auto at = [&v](int i) { return i < v.size() ? float(v.at(i).toDouble()) : 0.f; };
     return {at(0), at(1), at(2)};
 }
-static float n(QJsonObject o, const char *k) {
-    return float(o[k].toDouble());
+static float n(const QJsonObject &object, const char *key) {
+    return float(object.value(QLatin1StringView(key)).toDouble());
 }
 static QVector4D v4(QVector3D v, float w = 0) {
     return {v, w};
@@ -356,8 +357,8 @@ class Renderer {
                 *placeholderCover = nullptr, *letteringTextureFront = nullptr,
                 *letteringTextureSpine = nullptr;
     // Keep the tile size in sync with the atlas lookup in the optical fragment shaders.
-    static constexpr int SpineWidth = 24;
-    static constexpr int SpineHeight = 256;
+    static constexpr int SpineWidth = ArchiveTextureWorker::SpineWidth;
+    static constexpr int SpineHeight = ArchiveTextureWorker::SpineHeight;
     static constexpr int SpineColumns = 64;
     static constexpr int SpineRows = 8;
     static constexpr qint64 SpineTileBytes = SpineWidth * SpineHeight * 4;
@@ -534,7 +535,7 @@ class Renderer {
      *
      * 逐 draw／逐批次各建一个 Dynamic VertexBuffer 时，一帧几十个小 buffer，每个都要一次
      * updateDynamicBuffer；这里把它们放进同一张大 buffer，draw 只记 arena + 字节偏移。
-     * 上传仍走 updateDynamicBuffer（差分路径保留），偏移按 4 字节对齐。
+     * 偏移按 4 字节对齐。Windows Vulkan 直写本次绘制的帧槽，其余路径保留差分上传。
      */
     struct InstancePoolMirror {
         quint64 offset = 0;
@@ -563,6 +564,16 @@ class Renderer {
         : true;
     bool instancePoolEnabled = instancePoolRequested;
     QString poolFallback;
+    bool directInstanceWrites = [] {
+        if (qEnvironmentVariableIsSet("RHINE_VK_INSTANCE_DIRECT_WRITE")) {
+            return qEnvironmentVariableIntValue("RHINE_VK_INSTANCE_DIRECT_WRITE") != 0;
+        }
+#ifdef Q_OS_WIN
+        return true;
+#else
+        return false;
+#endif
+    }();
     /// D03 第二步：材质 arena 的整块直写实验（RHINE_VK_DIRECT_WRITE=1）。
     const bool directWriteRequested = qEnvironmentVariableIntValue("RHINE_VK_DIRECT_WRITE") == 1;
     bool directWrite = directWriteRequested;
@@ -628,6 +639,8 @@ class Renderer {
     quint64 labelGenerations = 0;   // 标签生成次数
     quint64 labelCacheHits = 0;
     quint64 labelFallbacks = 0;
+    quint64 archiveSpineWorkerUploads = 0;
+    quint64 archiveHudWorkerUploads = 0;
     qint64 labelNanos = 0;          // 标签在渲染线程上的准备和上传提交耗时
     QHash<QString, qint64> admittedFrame;  // key → 首次以"已准入"出现的帧号（等换绑）
     QVector<int> rebindLatency;     // 准入→封面换绑的帧差样本（上限 COVER_LATENCY_SAMPLES）
@@ -638,6 +651,8 @@ class Renderer {
     QSize size;
     QSize viewSize;
     std::unique_ptr<Glyphs> glyphs;
+    std::unique_ptr<ArchiveTextureWorker> archiveTextureWorker;
+    const bool archiveTextureWorkerEnabled = qEnvironmentVariable("RHINE_ARCHIVE_TEXTURE_ASYNC") != "0";
     std::unique_ptr<DiscLabelCache> labelCache;
     QJsonObject lastLabelItem;
     QList<QJsonObject> lastLabelNeighbors;
@@ -1151,6 +1166,16 @@ class Renderer {
         }
     }
 
+    ArchiveTextureWorker *startArchiveTextureWorker() {
+        if (referenceRender || !archiveTextureWorkerEnabled) {
+            return nullptr;
+        }
+        if (!archiveTextureWorker) {
+            archiveTextureWorker = std::make_unique<ArchiveTextureWorker>(*glyphs, glassSpineMesh >= 0);
+        }
+        return archiveTextureWorker.get();
+    }
+
     void updateArchiveHud(const QJsonArray &labels) {
         if (labels == archiveHudContents && !archiveHudPending) {
             return;
@@ -1159,6 +1184,9 @@ class Renderer {
         archiveHudPending = false;
         archiveHudSlots.clear();
         if (labels.isEmpty()) {
+            if (archiveTextureWorker) {
+                archiveTextureWorker->prefetchHud({});
+            }
             return;
         }
         ensureArchiveHudPlane();
@@ -1174,9 +1202,33 @@ class Renderer {
             contents.append({title.isEmpty() ? QStringLiteral("未命名歌单") : title, row["total"].toInt(-1),
                              row["position"].toInt(), row["kind"].toString(), row["playing"].toBool()});
         }
+        auto *worker = startArchiveTextureWorker();
+        QList<QList<QImage>> preparedImages;
+        QBitArray prepared;
+        if (worker) {
+            preparedImages.resize(contents.size());
+            prepared.resize(contents.size());
+            QList<ArchiveHudLabel::Content> requests;
+            for (qsizetype i = 0; i < contents.size(); ++i) {
+                const auto &content = contents.at(i);
+                const bool resident = std::any_of(archiveHudTiles.cbegin(), archiveHudTiles.cend(),
+                                                  [&](const ArchiveHudLabel::Tile &tile) {
+                                                      return tile.lastUsed && tile.content == content;
+                                                  });
+                if (!resident) {
+                    preparedImages[i] = worker->hud(content);
+                    if (preparedImages.at(i).isEmpty()) {
+                        requests.append(content);
+                    } else {
+                        prepared.setBit(i);
+                    }
+                }
+            }
+            worker->prefetchHud(requests);
+        }
         // Spread the first overview's expensive text masks and mip uploads across frames.
         const auto assignments = ArchiveHudLabel::assignTiles(
-            archiveHudTiles, contents, generation, referenceRender ? ArchiveHudLabel::TileCount : 1);
+            archiveHudTiles, contents, generation, referenceRender ? ArchiveHudLabel::TileCount : 1, prepared);
         QList<QRhiTextureUploadEntry> entries;
         for (qsizetype i = 0; i < assignments.size(); ++i) {
             const auto &assignment = assignments.at(i);
@@ -1190,18 +1242,16 @@ class Renderer {
             if (!assignment.upload) {
                 continue;
             }
-            const auto &row = contents.at(i);
-            auto coverage = ArchiveHudLabel::rasterize(row.title, row.count, row.position, row.kind, row.playing);
+            const auto levels = worker ? preparedImages.at(i) : ArchiveTextureWorker::paintHud(contents.at(i));
+            archiveHudWorkerUploads += worker != nullptr;
             // 只初始化已经分配的图块。着色器读取的 0–6 层在图块可见前全部上传。
-            for (int level = 0; level <= ArchiveHudLabel::MaxMipLevel; ++level) {
+            for (int level = 0; level < levels.size(); ++level) {
+                const auto &coverage = levels.at(level);
                 const QByteArray pixels(reinterpret_cast<const char *>(coverage.constBits()), coverage.sizeInBytes());
                 QRhiTextureSubresourceUploadDescription upload(pixels);
                 upload.setSourceSize(coverage.size());
                 upload.setDestinationTopLeft({0, assignment.slot * coverage.height()});
                 entries.append(QRhiTextureUploadEntry(0, level, upload));
-                if (level < ArchiveHudLabel::MaxMipLevel) {
-                    coverage = ArchiveHudLabel::nextMip(coverage);
-                }
             }
         }
         if (!entries.isEmpty()) {
@@ -1217,7 +1267,7 @@ class Renderer {
         }
         archiveSpineAtlas = texture({SpineWidth * SpineColumns, SpineHeight * SpineRows}, QRhiTexture::RGBA8);
         archiveSpineTiles.resize(SpineColumns * SpineRows);
-        const auto paper = paintArchiveSpine({}, defaultSpineColor);
+        const auto paper = ArchiveTextureWorker::paintSpine(*glyphs, glassSpineMesh >= 0, {{}, defaultSpineColor});
         const QRhiTextureSubresourceUploadDescription paperUpload(paper);
         updates->uploadTexture(archiveSpineAtlas, QRhiTextureUploadDescription({0, 0, paperUpload}));
         archiveSpineClock.start();
@@ -1235,107 +1285,6 @@ class Renderer {
         };
         archiveSpinePlane = buffer(QByteArray(reinterpret_cast<const char *>(vertices), sizeof(vertices)),
                                    QRhiBuffer::VertexBuffer);
-    }
-
-    QImage paintArchiveSpine(const QString &title, QColor paperColor) {
-        QImage image(SpineWidth, SpineHeight, QImage::Format_RGBA8888);
-        image.fill(paperColor);
-        QPainter painter(&image);
-        painter.setRenderHint(QPainter::Antialiasing);
-        // 原版盒脊两侧有透明轨反光边；透明主题封条底端保留莱茵建筑橙(#DF7106)/太阳金(#F2AC29)刻度标。
-        if (glassSpineMesh < 0) {
-            painter.fillRect(0, 0, 2, SpineHeight, paperColor.lighter(155));
-            painter.fillRect(2, 0, 1, SpineHeight, paperColor.darker(140));
-            painter.fillRect(SpineWidth - 3, 0, 1, SpineHeight, paperColor.lighter(135));
-            painter.fillRect(SpineWidth - 2, 0, 2, SpineHeight, paperColor.darker(115));
-            painter.fillRect(3, 3, SpineWidth - 6, 1, paperColor.lighter(140));
-            painter.fillRect(3, SpineHeight - 4, SpineWidth - 6, 1, paperColor.darker(135));
-        } else {
-            const bool lightPaper = qGray(paperColor.rgb()) > 145;
-            painter.fillRect(5, SpineHeight - 10, SpineWidth - 10, 2,
-                             lightPaper ? QColor(0xDF, 0x71, 0x06) : QColor(0xF2, 0xAC, 0x29));
-        }
-
-        constexpr int inset = 11;
-        constexpr int gap = 4;
-        constexpr int size = 15;
-        constexpr auto weight = "bold";
-        const QColor ink = glassSpineMesh < 0
-                               ? QColor("#eae3d0")
-                               : (qGray(paperColor.rgb()) > 145 ? QColor("#121314") : QColor("#f2f1ec"));
-        QString roman;
-        int offset = inset;
-        const auto drawRun = [&](QString run, bool upright, bool last = false) {
-            if (run.isEmpty() || offset + size > SpineHeight - inset) {
-                return;
-            }
-            const auto available = SpineHeight - inset - offset - (last ? 0 : size);
-            bool truncated = false;
-            double advance = upright ? size : glyphs->widthAtSize(run, size, weight);
-            if (advance > available) {
-                if (upright) {
-                    offset = SpineHeight - inset - size;
-                    run = QStringLiteral("…");
-                } else {
-                    QString prefix;
-                    QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, run);
-                    for (auto end = boundaries.toNextBoundary(); end > 0; end = boundaries.toNextBoundary()) {
-                        const auto candidate = run.left(end) + QStringLiteral("…");
-                        if (glyphs->widthAtSize(candidate, size, weight) > available) {
-                            break;
-                        }
-                        prefix = run.left(end);
-                    }
-                    run = prefix + QStringLiteral("…");
-                }
-                truncated = true;
-                advance = glyphs->widthAtSize(run, size, weight);
-            }
-            const auto draw = [&](double x, double y) {
-                if (glassSpineMesh < 0) {
-                    glyphs->text(painter, run, x + 0.5, y + 0.8, size, weight, 0, QColor(32, 23, 18, 240));
-                }
-                glyphs->text(painter, run, x, y, size, weight, 0, ink);
-            };
-            // Center the ink, including the glyph renderer's baseline offset, inside the spine.
-            const auto bounds = glyphs->boundsAtSize(run, size, weight);
-            const auto centerX = bounds.value(QStringLiteral("x")).toDouble() +
-                                 bounds.value(QStringLiteral("width")).toDouble() / 2;
-            const auto centerY = bounds.value(QStringLiteral("y")).toDouble() +
-                                 bounds.value(QStringLiteral("height")).toDouble() / 2;
-            if (upright) {
-                draw(SpineWidth / 2. - centerX, offset + size / 2. - centerY);
-            } else {
-                painter.save();
-                painter.translate(SpineWidth / 2., offset);
-                painter.rotate(90);
-                draw(0, -centerY);
-                painter.restore();
-            }
-            offset = truncated ? SpineHeight : offset + int(std::ceil(advance)) + gap;
-        };
-        const auto text = title.simplified();
-        QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, text);
-        qsizetype start = 0;
-        for (auto end = graphemes.toNextBoundary(); end > 0 && offset < SpineHeight;
-             end = graphemes.toNextBoundary()) {
-            const auto grapheme = text.mid(start, end - start);
-            start = end;
-            const auto script = QChar::script(grapheme.at(0).isHighSurrogate() && grapheme.size() > 1
-                                                  ? QChar::surrogateToUcs4(grapheme.at(0), grapheme.at(1))
-                                                  : grapheme.at(0).unicode());
-            const bool upright = script == QChar::Script_Han || script == QChar::Script_Hiragana ||
-                                 script == QChar::Script_Katakana || script == QChar::Script_Hangul;
-            if (upright) {
-                drawRun(roman, false);
-                roman.clear();
-                drawRun(grapheme, true, end == text.size());
-            } else {
-                roman += grapheme;
-            }
-        }
-        drawRun(roman, false, true);
-        return image;
     }
 
     void cacheArchiveSpineEntries(const QJsonArray &tracks) {
@@ -1378,6 +1327,9 @@ class Renderer {
             archiveSpinePaletteContents.clear();
             archiveSpineFadeUntil = 0;
             archiveSpinePending = false;
+            if (archiveTextureWorker) {
+                archiveTextureWorker->prefetchSpines({});
+            }
             return;
         }
         initializeArchiveSpines();
@@ -1440,6 +1392,8 @@ class Renderer {
                                        : SpineUploadLimit;
         archiveSpineSlots.fill(0, archiveSpineEntries.size());
         QList<QRhiTextureUploadEntry> uploads;
+        QList<ArchiveTextureWorker::SpineRequest> requests;
+        constexpr qsizetype maxQueuedSpines = 16;
         QElapsedTimer preparation;
         for (const auto slot : std::as_const(archiveSpinePaintOrder)) {
             const auto &entry = archiveSpineEntries.at(slot);
@@ -1471,14 +1425,31 @@ class Renderer {
                 archiveSpineSlots[slot] = index;
                 continue;
             }
-            if (uploads.isEmpty()) {
-                preparation.start();
+            auto *worker = startArchiveTextureWorker();
+            const ArchiveTextureWorker::SpineRequest request{entry.title, color};
+            QImage pixels;
+            if (worker) {
+                if (requests.size() < maxQueuedSpines) {
+                    pixels = worker->spine(request);
+                    if (pixels.isNull() && !requests.contains(request)) {
+                        requests.append(request);
+                    }
+                }
+            } else {
+                if (uploads.isEmpty()) {
+                    preparation.start();
+                }
+                pixels = ArchiveTextureWorker::paintSpine(*glyphs, glassSpineMesh >= 0, request);
             }
-            auto pixels = paintArchiveSpine(entry.title, color);
             if (pixels.isNull()) {
                 archiveSpineSlots[slot] = index;
+                archiveSpinePending |= worker != nullptr;
                 continue;
             }
+            if (worker && uploads.isEmpty()) {
+                preparation.start();
+            }
+            archiveSpineWorkerUploads += worker != nullptr;
             const int fadeFrom = recoloring ? index : 0;
             if (index == 0 || recoloring) {
                 const auto oldest = std::min_element(
@@ -1505,6 +1476,9 @@ class Renderer {
             archiveSpineTiles[index] = {entry.key, color, generation, fadeStart, fadeFrom, 0, packSealRgb(color)};
             archiveSpineFadeUntil = std::max(archiveSpineFadeUntil, fadeStart + SpineFadeDurationMs);
             archiveSpineSlots[slot] = index;
+        }
+        if (archiveTextureWorker) {
+            archiveTextureWorker->prefetchSpines(requests);
         }
         if (!uploads.isEmpty()) {
             QRhiTextureUploadDescription upload;
@@ -2574,6 +2548,8 @@ class Renderer {
                           << "| 标签" << labelGenerations
                           << QStringLiteral("(%1 ms)").arg(double(labelNanos) / 1e6, 0, 'f', 2)
                           << "| labelCacheHits" << labelCacheHits << "labelFallbacks" << labelFallbacks
+                          << "| archiveSpineWorkerUploads" << archiveSpineWorkerUploads
+                          << "archiveHudWorkerUploads" << archiveHudWorkerUploads
                           << "| 换绑"
                           << QStringLiteral("%1 帧/最大 %2 样本 %3")
                                  .arg(rebindAverage, 0, 'f', 2)
@@ -2583,6 +2559,7 @@ class Renderer {
         // 新字段按窗口清零；prepCompleted/dropped/在途峰值保持累计，便于对照总量。
         texturesCreated = uploadedBytes = cancelledDemands = gatedUpdates = 0;
         labelGenerations = labelCacheHits = labelFallbacks = 0;
+        archiveSpineWorkerUploads = archiveHudWorkerUploads = 0;
         labelNanos = 0;
     }
     /**
@@ -3083,11 +3060,7 @@ class Renderer {
         return layoutBuffer;
     }
     /** 保留独立的共享字节快照；调用方可传入 state.bytes，扩容清空镜像不能连同输入一起清空。 */
-#ifdef Q_OS_DARWIN
     QRhiBuffer *dynamicBuffer(BufferState &state, const QByteArray bytes, QRhiBuffer::UsageFlags usage) {
-#else
-    QRhiBuffer *dynamicBuffer(BufferState &state, const QByteArray &bytes, QRhiBuffer::UsageFlags usage) {
-#endif
         if (!state.buffer || state.buffer->size() < bytes.size()) {
             retire(state.buffer);
             const int capacity = qMax(256, int(bytes.size()) * 2);
@@ -3205,9 +3178,9 @@ class Renderer {
     }
 #endif
 
-    QRhiBuffer *instance(QJsonObject draw) {
+    QRhiBuffer *instance(const QJsonObject &draw) {
 #ifdef Q_OS_DARWIN
-        return instanceMetal(std::move(draw));
+        return instanceMetal(draw);
 #else
         RhineRender::HotPathTimer packTimer(RhineRender::hotPathWindow().packNs);
         auto &state = instances[draw["id"].toInt()];
@@ -3250,6 +3223,11 @@ class Renderer {
         }
 #endif
         const auto themes = draw["themes"].toArray();
+        const float baseTheme = n(draw, "theme");
+        const float baseQuality = n(draw, "quality");
+        const float baseClarity = n(draw, "clarity");
+        const float detailFade = float(draw.value("rhineDetailFade").toDouble(
+            isFocusedSceneCard(draw, detailMode, viewerMode) ? 1. : 0.));
         std::vector<Instance> values;
         values.reserve(count);
         for (int i = 0; i < count; ++i) {
@@ -3257,7 +3235,7 @@ class Renderer {
             if ((i + 1) * 64 <= matrices.size()) {
                 memcpy(value.model.elements, matrices.constData() + i * 64, 64);
             }
-            float theme = n(draw, "theme");
+            float theme = baseTheme;
             if ((i + 1) * 4 <= native.themes.size()) {
                 memcpy(&theme, native.themes.constData() + i * 4, 4);
             } else if (i < themes.size()) {
@@ -3266,10 +3244,8 @@ class Renderer {
             // state.w 标记"被聚焦的主体"：详情页与查看封面页只有焦点唱片用玻璃壳与主光。
             // 详情页背景卡与焦点卡一样是非实例化 draw，再按 musicSelected 收一次；
             // 查看封面页只有一张卡，viewer 打开时直接放行。
-            const float detailFade = float(draw.value("rhineDetailFade").toDouble(
-                isFocusedSceneCard(draw, detailMode, viewerMode) ? 1. : 0.));
-            const float quality = instanceQuality(drawId, i, n(draw, "quality"));
-            const float clarity = instanceClarity(drawId, i, n(draw, "clarity"));
+            const float quality = instanceQuality(drawId, i, baseQuality);
+            const float clarity = instanceClarity(drawId, i, baseClarity);
             value.state = {quality, clarity, instanceTheme(drawId, i, theme),
                            instanceMode(drawId, theme, detailFade)};
 #ifdef Q_OS_LINUX
@@ -3660,12 +3636,17 @@ class Renderer {
             instancePool.cursor = 0;
             return;
         }
-        if (!ensureInstancePool(planned)) {
+        const auto useSeparateBuffers = [&] {
             for (auto &slice : slices) {
-                slice.draw->instances = dynamicBuffer(*slice.state, slice.state->bytes, QRhiBuffer::VertexBuffer);
+                // In pool mode, state.bytes describes the new draw, not the contents of a separate buffer.
+                const auto bytes = std::exchange(slice.state->bytes, QByteArray{});
+                slice.draw->instances = dynamicBuffer(*slice.state, bytes, QRhiBuffer::VertexBuffer);
                 slice.draw->instanceOffset = 0;
             }
             instancePool.cursor = 0;
+        };
+        if (!ensureInstancePool(planned)) {
+            useSeparateBuffers();
             return;
         }
         // 规划与实际分配用同一套对齐公式；万一仍然放不下（容量在中间被拒），整帧回退。
@@ -3681,19 +3662,41 @@ class Renderer {
             cursor = offset + quint64(slice.state->bytes.size());
         }
         if (!fits) {
-            for (auto &slice : slices) {
-                slice.draw->instances = dynamicBuffer(*slice.state, slice.state->bytes, QRhiBuffer::VertexBuffer);
-                slice.draw->instanceOffset = 0;
-            }
-            instancePool.cursor = 0;
+            useSeparateBuffers();
             return;
+        }
+        char *mapped = nullptr;
+        if (directInstanceWrites && rhi->backend() == QRhi::Vulkan) {
+            // The scene can keep using one QRhi slot while the UI is clean. Queuing
+            // partial updates would build a history in the other slot until the UI redraws.
+            mapped = instancePool.buffer->beginFullDynamicBufferUpdateForCurrentFrame();
+            if (!mapped) {
+                directInstanceWrites = false;
+                // Start the fallback on a fresh buffer so the two update APIs never mix.
+                retire(instancePool.buffer);
+                instancePool.buffer = nullptr;
+                if (!ensureInstancePool(planned)) {
+                    useSeparateBuffers();
+                    return;
+                }
+            }
         }
         quint64 compareBytes = 0, uploadBytes = 0, uploads = 0;
         QHash<RhineRender::PoolKey, InstancePoolMirror> next;
-        next.reserve(slices.size());
+        if (!mapped) {
+            next.reserve(slices.size());
+        }
         for (int i = 0; i < slices.size(); ++i) {
             auto &slice = slices[i];
             const quint64 offset = offsets[i];
+            slice.draw->instances = instancePool.buffer;
+            slice.draw->instanceOffset = int(offset);
+            if (mapped) {
+                // Each region referenced by a draw is written before recording the pass.
+                std::memcpy(mapped + offset, slice.state->bytes.constData(), slice.state->bytes.size());
+                uploadBytes += quint64(slice.state->bytes.size());
+                continue;
+            }
             const auto previous = instancePool.mirror.constFind(slice.key);
             const bool same = previous != instancePool.mirror.constEnd() && previous->bytes == slice.state->bytes;
             const quint64 previousOffset = previous != instancePool.mirror.constEnd() ? previous->offset : ~quint64(0);
@@ -3709,10 +3712,17 @@ class Renderer {
                 }
             }
             next.insert(slice.key, InstancePoolMirror{offset, slice.state->bytes});
-            slice.draw->instances = instancePool.buffer;
-            slice.draw->instanceOffset = int(offset);
         }
-        instancePool.mirror = next;
+        if (mapped) {
+            instancePool.buffer->endFullDynamicBufferUpdateForCurrentFrame();
+            uploads = 1;
+            if (vkProbe) {
+                ++vkWindow.dynamicBufferUpdates;
+                vkWindow.dynamicBufferBytes += uploadBytes;
+            }
+        } else {
+            instancePool.mirror = std::move(next);
+        }
         instancePool.cursor = cursor;
         auto &poolProbe = RhineRender::hotPathWindow();
         poolProbe.poolCompareBytes.fetch_add(compareBytes);
@@ -3720,6 +3730,19 @@ class Renderer {
         poolProbe.poolUploads.fetch_add(uploads);
     }
     void geometry(QRhiCommandBuffer *cb, const QList<Draw> &draws, QRhiRenderPassDescriptor *passDescriptor) {
+        static const bool traceGeometry = qEnvironmentVariableIntValue("RHINE_SCENE_CPU_TRACE") > 1;
+        QElapsedTimer traceClock;
+        qint64 traceLast = 0;
+        if (traceGeometry) {
+            traceClock.start();
+        }
+        const auto mark = [&] {
+            if (!traceGeometry) {
+                return 0.;
+            }
+            const auto now = traceClock.nsecsElapsed();
+            return double(now - std::exchange(traceLast, now)) / 1e6;
+        };
         // 所有后端共用同一条「先去重再提交」的路径：先把每个 draw 的 pipeline 算出来
         // （纯函数、无副作用），再按状态分组，避免每 draw 重复绑定同一套状态。
         // 原来这条路径只在 Linux 上生效，其余后端仍逐 draw 无条件绑定三样状态。
@@ -3771,6 +3794,7 @@ class Renderer {
             return reinterpret_cast<quintptr>(a.pass) < reinterpret_cast<quintptr>(b.pass);
 #endif
         });
+        const double orderingMs = mark();
         const QRhiViewport viewport{0, 0, float(size.width()), float(size.height())};
         bool viewportSet = false;
         QRhiGraphicsPipeline *boundPass = nullptr;
@@ -3779,6 +3803,7 @@ class Renderer {
         quint32 boundOffset = 0;
         bool boundDynamic = false;
         int pipelineBinds = 0, bindingsBinds = 0, viewportSets = 0;
+        double pipelineMs = 0., bindingsMs = 0., inputsMs = 0., drawsMs = 0.;
         for (const auto &item : items) {
             const auto &draw = *item.draw;
             const auto &data = draw.data;
@@ -3803,6 +3828,7 @@ class Renderer {
                 ++viewportSets;
                 viewportSet = true;
             }
+            pipelineMs += mark();
             if (draw.bindings != boundBindings || draw.dynamicOffset != boundDynamic ||
                 (draw.dynamicOffset && draw.materialOffset != boundOffset)) {
                 if (draw.dynamicOffset) {
@@ -3816,16 +3842,24 @@ class Renderer {
                 boundDynamic = draw.dynamicOffset;
                 boundOffset = draw.materialOffset;
             }
+            bindingsMs += mark();
             // 实例数据来自 arena 时用 offset 寻址；否则回落到 draw 自带的 buffer。
             const QRhiCommandBuffer::VertexInput inputs[] = {{draw.vertices, 0},
                                                              {draw.instances, quint32(draw.instanceOffset)}};
             cb->setVertexInput(0, 2, inputs, draw.indices, 0, QRhiCommandBuffer::IndexUInt32);
+            inputsMs += mark();
             if (draw.indices) {
                 cb->drawIndexed(draw.count, data["count"].toInt(), draw.start);
             } else {
                 cb->draw(draw.count, data["count"].toInt(), draw.start);
             }
             ++drawCalls;
+            drawsMs += mark();
+        }
+        if (traceGeometry && traceLast >= 3'000'000) {
+            qInfo("scene_geometry frame=%d order=%.3f pipeline=%.3f bindings=%.3f vertex=%.3f draw=%.3f count=%lld",
+                  frameIndex, orderingMs, pipelineMs, bindingsMs, inputsMs, drawsMs,
+                  static_cast<long long>(items.size()));
         }
         if (vkProbe) {
             vkWindow.srbBinds += quint64(bindingsBinds);
@@ -4083,6 +4117,21 @@ class Renderer {
      */
     void render(QRhiCommandBuffer *cb, QJsonObject frame, QSize dimensions, QJsonObject item, QImage cover,
                 QRhiRenderTarget *finalTarget = nullptr, const Engine::MusicTextures &musicTextures = {}) {
+        static const bool traceCpu = qEnvironmentVariableIntValue("RHINE_SCENE_CPU_TRACE") > 0;
+        QElapsedTimer traceClock;
+        qint64 traceLast = 0;
+        if (traceCpu) {
+            traceClock.start();
+        }
+        const auto markCpu = [&] {
+            if (!traceCpu) {
+                return 0.;
+            }
+            const auto now = traceClock.nsecsElapsed();
+            return double(now - std::exchange(traceLast, now)) / 1e6;
+        };
+        const auto initialPipelines = pipelinesLive;
+        const auto initialPool = instancePool.buffer;
         transient.clear();
 #ifdef Q_OS_DARWIN
         temporalFrame = frame;
@@ -4138,6 +4187,7 @@ class Renderer {
             // 原莱茵主题保持原有全局 UBO 提交时机不变。
             updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
         }
+        const double setupMs = markCpu();
         ++generation;
         // 帧号先递增：updateMusic 里的"准入→换绑"样本靠它算帧差。成品回收则移到需求
         // 更新之后（见下），否则本帧会先绑一张随即被撤销的封面，下一帧再换回去。
@@ -4172,6 +4222,7 @@ class Renderer {
         updateMusic(item, cover, musicTextures.value(currentMusicKey).admitted);
         pruneCoverDemands();
         drainCoverPrep();
+        const double coversMs = markCpu();
 #ifdef Q_OS_LINUX
         const double dbgTexMs = double(dbgPre.nsecsElapsed()) / 1e6;
         dbgPre.restart();
@@ -4184,7 +4235,9 @@ class Renderer {
                                   !frame["mobileHud"].toBool();
         updateArchiveIndex(frame["archiveIndexItems"].toArray(), archiveScene);
         updateArchiveHud(frame["archiveHudLabels"].toArray());
+        const double archiveLabelsMs = markCpu();
         updateArchiveSpines(frame["archiveSpines"].toArray(), frame["archiveSpineReducedMotion"].toBool());
+        const double archiveSpinesMs = markCpu();
         if (glassAtlas) {
             updateGlassLighting(g, frame);
             updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
@@ -4213,6 +4266,7 @@ class Renderer {
         // E03：直写映射的生命周期收进 prepare()——容量规划→开始映射→写满→收尾，
         // 不再由调用方在 prepare 外面包一层（那层包在 ensureMaterialArena 之前）。
         auto data = prepare(draws, mode == "detail" || mode == "boot");
+        const double prepareMs = markCpu();
 #ifdef Q_OS_LINUX
         const double dbgListMs = double(dbgPre.nsecsElapsed()) / 1e6;
         int dbgInstances = 0;
@@ -4318,6 +4372,7 @@ class Renderer {
         }
         // E03：两个列表一起规划、一次扩容、一次提交镜像；游标每帧归零，偏移不与上一帧复用。
         poolInstances(opaque, transparent);
+        const double batchMs = markCpu();
 #ifdef Q_OS_LINUX
         const QRhiBuffer *arenaBuffer = nullptr;
 #endif
@@ -4357,6 +4412,7 @@ class Renderer {
         QElapsedTimer dbgRecordClock;
         dbgRecordClock.start();
 #endif
+        const double beginPassMs = markCpu();
         geometry(cb, opaque, color.rp);
         geometry(cb, transparent, color.rp);
 #ifdef Q_OS_LINUX
@@ -4387,7 +4443,9 @@ class Renderer {
             dbgFrames = 0;
         }
 #endif
+        const double geometryMs = markCpu();
         cb->endPass();
+        const double endPassMs = markCpu();
         if (memoryProbe && ++memoryFrames >= 20) {
             memoryFrames = 0;
             qInfo().noquote() << RhineRender::formatMemoryLine(memorySample());
@@ -4470,6 +4528,18 @@ class Renderer {
         velocityPass(cb, data, frame, jitter);
 #endif
         composite(cb, finalTarget ? finalTarget : target.rt);
+        const double compositeMs = markCpu();
+        if (traceCpu && traceLast >= 7'000'000) {
+            qInfo("scene_cpu epoch=%lld frame=%d total=%.3f setup=%.3f covers=%.3f labels=%.3f "
+                  "spines=%.3f prepare=%.3f batch=%.3f begin=%.3f geometry=%.3f end=%.3f composite=%.3f "
+                  "pipelines=%lld poolChanged=%d draws=%lld overview=%.4f",
+                  static_cast<long long>(QDateTime::currentMSecsSinceEpoch()), frameIndex, traceLast / 1e6,
+                  setupMs, coversMs, archiveLabelsMs, archiveSpinesMs, prepareMs, batchMs, beginPassMs,
+                  geometryMs, endPassMs, compositeMs, static_cast<long long>(pipelinesLive) -
+                      static_cast<long long>(initialPipelines),
+                  int(initialPool != instancePool.buffer), static_cast<long long>(data.size()),
+                  frame["archiveOverview"].toDouble());
+        }
     }
 };
 class ItemRenderer : public QQuickRhiItemRenderer {

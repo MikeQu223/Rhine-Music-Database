@@ -150,6 +150,11 @@ class Engine : public QObject {
     Q_INVOKABLE void snapshot(QString path);
     void step(double time);
     QVariantMap performance() const;
+    bool profilingFrames() const { return scene.isProfiling(); }
+    bool idle() const { return m_sleeping; }
+    quint64 steps() const { return m_steps; }
+    quint64 sceneUpdates() const { return m_sceneUpdates; }
+    quint64 hudUpdates() const { return m_hudUpdates; }
     SceneDrawBuffers drawBuffers() const {
         return scene.drawBuffers;
     }
@@ -224,7 +229,7 @@ class Engine : public QObject {
                                      bool available, bool wanted, bool active, bool depthReady,
                                      bool motionReady, QSize renderSize, QSize displaySize);
 #endif
-    enum class WakeSource { Input, HudInput, ArchiveDrag, Host, Media, Other };
+    enum class WakeSource { Input, HudInput, ArchiveMotion, Host, Media, Other };
     void wake(bool input = true);
     void wake(WakeSource source);
     void start();
@@ -357,6 +362,7 @@ class Engine : public QObject {
     };
     std::optional<ArchivePress> m_archivePress;
     std::optional<ArchiveOverview> m_archiveOverview;
+    qint64 m_archiveColumnKeyAt = -1;
     struct ArchiveSwipePlayback {
         std::weak_ptr<MusicDirectory> folder;
         int origin;
@@ -368,6 +374,7 @@ class Engine : public QObject {
     bool m_archivePointerSequence = false;
     bool m_archiveScene = false;
     bool m_archiveDirty = true;
+    quint64 m_archiveContentRevision = 0;
     QTimer m_archiveSpineTimer;
     qint64 m_archiveSpineDownloadAfter = 0;
     QJsonArray m_archiveSpineTracks;

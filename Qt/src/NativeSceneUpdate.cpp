@@ -194,9 +194,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             m_archivePreviewCell.lane = nearestArchiveLane(previewLane);
         }
         m_archivePreviewCell.row = int(std::round(previewRow));
-        if (!m_glassCase) {
-            updateArchiveLabelNeighbors();
-        }
         if (m_archiveOverviewTarget && !m_archiveLaneDirect &&
             m_archivePreviewCell.lane != previousPreviewLane) {
             pulse(m_archivePreviewCell);
@@ -239,6 +236,7 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     } else {
         m_archivePreviewLifts.clear();
     }
+    updateArchiveLabelNeighbors(archive);
     m_shoulder.damp(previewRow, m_reduced ? 35 : 5, seconds);
     m_laneFocus.damp(previewLane, m_reduced ? 35 : 4, seconds);
     const double detailColumnX = chosen.x;
@@ -328,8 +326,14 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     const bool waitingToExtract = archive && songDetail && !m_reduced &&
         (returningFocusId >= 0 || std::abs(m_columnCamera.value - detailColumnX) > 0.9 ||
          std::abs(m_rail.value - detailRailZ) > 0.45);
+    const bool activeCard = activeActorVisible(songDetail);
     if (!cinema) {
-        if (m_actor.returnY && m_rotation != 0) {
+        if (archive && m_mode == "archive" && !activeCard) {
+            // An unloaded rack still displays a flat placeholder at the focus.
+            // Keep the hidden actor at that height until the track arrives.
+            m_actor.lift = {};
+            m_actor.returnY.reset();
+        } else if (m_actor.returnY && m_rotation != 0) {
             m_actor.lift = {*m_actor.returnY - selectedBase, 0};
         } else {
             m_actor.returnY.reset();
@@ -479,7 +483,6 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     candidateProjection.values[0] /= 1.18;
     candidateProjection.values[5] /= 1.18;
     const SceneMath::Frustum candidates(candidateProjection * m_view);
-    const bool activeCard = activeActorVisible(songDetail);
     struct VisibleCell {
         Cell cell;
         Vector position;
