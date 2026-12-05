@@ -596,6 +596,8 @@ export interface PluginHost {
     delay(milliseconds: number, callback: () => void): void;
     authenticated(): boolean;
     env(): Record<string, string>;
+    /** Windows 桌面宿主按目标 HTTP(S) URL 查询系统代理。直连返回空串，代理返回 http、https 或 socks5h URL，查询失败时拒绝。 */
+    resolveSystemProxy?(url: string): Promise<string>;
     request(
         route: string,
         params: Record<string, unknown>,

@@ -371,6 +371,7 @@ class Engine : public QObject {
     bool m_archiveScene = false;
     bool m_archiveDirty = true;
     QTimer m_archiveSpineTimer;
+    qint64 m_archiveSpineDownloadAfter = 0;
     QJsonArray m_archiveSpineTracks;
     QStringList m_archiveSpineCovers;
     QSet<QString> m_archiveSpineCacheLoads;

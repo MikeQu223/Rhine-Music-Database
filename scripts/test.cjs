@@ -44,6 +44,7 @@ run(process.execPath, ['scripts/check-music-upstream.cjs']);
 run(process.execPath, ['--test', 'scripts/test-ffmpeg-decoders.cjs']);
 run(process.execPath, ['--test', 'scripts/test-ios-bridge-plugin.cjs']);
 run(process.execPath, ['--test', 'scripts/test-plugin-registry.cjs']);
+run(process.execPath, ['--test', 'scripts/test-system-proxy.cjs']);
 run(process.execPath, ['--test', 'scripts/test-plugin-package.cjs']);
 
 run(
@@ -54,7 +55,7 @@ run(
               'output/qt-build',
               '--output-on-failure',
               '-R',
-              '^qt_(offline|storage_regression|playback_queue_regression|transition_analysis_regression|apple_transition_regression|windows_transition_regression|windows_playback_transition_regression|global_shortcut_regression|mac_menu_bar_regression)$',
+              '^qt_(offline|storage_regression|playback_queue_regression|transition_analysis_regression|apple_transition_regression|windows_transition_regression|windows_playback_transition_regression|windows_bridge_proxy_regression|global_shortcut_regression|mac_menu_bar_regression)$',
           ]
         : ['--test-dir', 'output/qt-build', '--output-on-failure'],
 );

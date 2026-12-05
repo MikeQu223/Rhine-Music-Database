@@ -1308,6 +1308,11 @@ bool Engine::keyEventImpl(int keyCode, int modifiers, QString text, bool autoRep
             break;
         }
 #endif
+        if (autoRepeat && modifiers == Qt::NoModifier && archiveInputAvailable() &&
+            scene.hasArchiveTracks() && !app->music.isLocal()) {
+            // Let the visible window settle before fetching cold thumbnails for passing rows.
+            m_archiveSpineDownloadAfter = clock.elapsed() + 120;
+        }
         text = up ? "ArrowUp" : "ArrowDown";
         break;
     }
@@ -2171,7 +2176,7 @@ void Engine::updateArchiveSpineCovers(const QJsonArray &tracks) {
     m_archiveSpineColors.removeIf([&visible](auto it) { return !visible.contains(it.key()); });
     m_archiveSpineCacheMisses.intersect(visible);
     if (!m_archiveSpineTimer.isActive()) {
-        m_archiveSpineTimer.start();
+        m_archiveSpineTimer.start(0);
     }
 }
 
@@ -2180,6 +2185,8 @@ void Engine::loadArchiveSpineCovers() {
     constexpr int maxCacheReads = 4;
     constexpr int maxDownloads = 4;
     const auto generation = m_archiveSpineGeneration;
+    const auto downloadDelay = m_archiveSpineDownloadAfter - clock.elapsed();
+    bool deferredDownload = false;
     for (const auto &url : std::as_const(m_archiveSpineCovers)) {
         if (m_archiveSpineColors.contains(url) || m_archiveSpineLoads.contains(url)) {
             continue;
@@ -2197,9 +2204,13 @@ void Engine::loadArchiveSpineCovers() {
                     } else if (m_archiveSpineCovers.contains(url)) {
                         m_archiveSpineCacheMisses.insert(url);
                     }
-                    m_archiveSpineTimer.start();
+                    m_archiveSpineTimer.start(0);
                 });
             }
+            continue;
+        }
+        if (downloadDelay > 0) {
+            deferredDownload = true;
             continue;
         }
         if (m_archiveSpineLoads.size() >= maxDownloads) {
@@ -2213,8 +2224,11 @@ void Engine::loadArchiveSpineCovers() {
             m_archiveSpineLoads.remove(url);
             m_archiveSpineCacheMisses.remove(url);
             acceptArchiveSpineColor(url, color);
-            m_archiveSpineTimer.start();
+            m_archiveSpineTimer.start(0);
         });
+    }
+    if (deferredDownload && !m_archiveSpineTimer.isActive()) {
+        m_archiveSpineTimer.start(int(downloadDelay));
     }
     if (std::exchange(m_archiveSpineChanged, false)) {
         requestSceneContent();
