@@ -298,6 +298,7 @@ set(RHINE_APP_SOURCES
     Qt/src/render/PresentationShell.h
     Qt/src/ArchiveTextureWorker.cpp
     Qt/src/ArchiveTextureWorker.h
+    Qt/src/render/ArchiveTextReveal.h
     Qt/src/DiscLabelCache.cpp
     Qt/src/DiscLabelCache.h
     Qt/src/Glyphs.cpp

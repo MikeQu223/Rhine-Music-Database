@@ -2,6 +2,7 @@
 #include "DiscLabelCache.h"
 #include "Glyphs.h"
 #include "NativeScene.h"
+#include "render/ArchiveTextReveal.h"
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
@@ -10,6 +11,38 @@
 #include <QThread>
 
 namespace {
+bool checkArchiveTextReveal() {
+    using RhineRender::ArchiveTextReveal;
+    ArchiveTextReveal reveal;
+    const QString title = QStringLiteral("Same title");
+    const QString different = QStringLiteral("Different title");
+    const auto blank = ArchiveTextReveal::SpineBlankMs;
+    const auto fade = ArchiveTextReveal::FadeMs;
+    int budget = 1;
+    const bool startsBlank = reveal.update(7, title, 1, 0, blank, true, budget) == 0.f &&
+                             reveal.update(8, title, 1, 0, blank, false, budget) == 0.f && budget == 1;
+    reveal.finishFrame(1);
+    const bool warmWaits = reveal.update(7, title, 2, blank - 1, blank, true, budget) == 0.f && budget == 1;
+    const bool warmStarts = reveal.update(7, title, 2, blank, blank, true, budget) == 0.f && budget == 0;
+    const bool nextWaits = reveal.update(8, title, 2, blank, blank, true, budget) == 0.f;
+    reveal.finishFrame(2);
+    budget = 1;
+    const auto midpoint = blank + fade / 2;
+    const bool independent = reveal.update(7, title, 3, midpoint, blank, true, budget) == .5f &&
+                             reveal.update(8, title, 3, midpoint, blank, true, budget) == 0.f && budget == 0 &&
+                             reveal.update(7, different, 3, midpoint, blank, true, budget) == 0.f;
+    reveal.finishFrame(3);
+    reveal.finishFrame(4);
+    budget = 1;
+    const bool reentryStartsBlank = reveal.update(7, title, 5, midpoint + fade, blank, true, budget) == 0.f &&
+                                    budget == 1;
+    if (!(startsBlank && warmWaits && warmStarts && nextWaits && independent && reentryStartsBlank)) {
+        qCritical() << "Archive text did not wait and fade independently of the cached atlas tile";
+        return false;
+    }
+    return true;
+}
+
 bool checkColdRackLift(const QString &root) {
     NativeScene scene(root);
     if (!scene.ready()) {
@@ -338,7 +371,8 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    if (!checkColdRackLift(root.absolutePath()) || !checkArchiveLabelNeighbors(root.absolutePath()) ||
+    if (!checkArchiveTextReveal() || !checkColdRackLift(root.absolutePath()) ||
+        !checkArchiveLabelNeighbors(root.absolutePath()) ||
         !checkAdjacentArchiveRacks(root.absolutePath())) {
         return 1;
     }
