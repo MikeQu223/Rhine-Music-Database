@@ -41,10 +41,17 @@ QJsonObject marketAsset(const QString &name, const QByteArray &bytes) {
 
 bool checkMarketReleaseCompatibility() {
     using namespace PluginMarketRelease;
-    const QJsonObject latest{{"tag", "v2.0.0"},
+    const QJsonArray assets{QJsonObject{{"name", "fixture-1.0.0.rhineplugin"}}};
+    const QJsonObject latest{{"tag_name", "v2.0.0"}, {"assets", assets},
                              {"body", "Minimum client version: v2.0.0\r\n\r\nSDK commit: fixture"}};
-    const auto historical = [](const QString &tag, const QString &body) {
-        return QJsonObject{{"tag_name", tag}, {"body", body}, {"assets", QJsonArray{QJsonObject{}}}};
+    const QJsonObject proxyLatest{{"tag", "v2.0.0"}, {"files", assets}, {"body", latest["body"]}};
+    const auto historical = [&assets](const QString &tag, const QString &body) {
+        return QJsonObject{{"tag_name", tag}, {"body", body}, {"assets", assets}};
+    };
+    auto withoutPackage = historical("v1.15.0", "Minimum client version: v1.3.25");
+    withoutPackage["assets"] = QJsonArray{QJsonObject{{"name", "index.json"}}};
+    const auto hasPackage = [&assets](const QJsonObject &release) {
+        return release["assets"].toArray() == assets;
     };
     auto draft = historical("v1.12.0", "Minimum client version: v1.3.25");
     draft["draft"] = true;
@@ -58,17 +65,20 @@ bool checkMarketReleaseCompatibility() {
         historical("v3.0.0", "Minimum client version: v1.4.0"),
         prerelease,
         draft,
+        withoutPackage,
     };
     const auto v140 = version("1.4.0");
-    const auto latestTag = version(latest["tag"].toString());
+    const auto latestRelease = version(latestTag(latest));
     const QJsonObject firstRelease{{"tag", "v1.0.0"}, {"body", "SDK commit: fixture"}};
-    const bool ok = canUseLatest(latest, version("2.0.1"), true) &&
+    const bool ok = latestTag(latest) == "v2.0.0" && latestTag(proxyLatest) == "v2.0.0" &&
+                    latestAssets(latest).toArray() == assets && latestAssets(proxyLatest).toArray() == assets &&
+                    canUseLatest(latest, version("2.0.1"), true) &&
                     canUseLatest(latest, version("2.0.0"), true) &&
                     !canUseLatest(latest, v140, true) &&
                     canUseLatest(latest, version("1.4.0-dev"), true) &&
                     canUseLatest(latest, version({}), true) &&
-                    newestCompatible(history, v140, latestTag, true)["tag_name"] == "v1.10.0" &&
-                    newestCompatible(history, version("1.3.24"), latestTag, true).isEmpty() &&
+                    newestCompatible(history, v140, latestRelease, true, hasPackage)["tag_name"] == "v1.10.0" &&
+                    newestCompatible(history, version("1.3.24"), latestRelease, true, hasPackage).isEmpty() &&
                     canUseLatest(firstRelease, version("1.3.25"), true) &&
                     !canUseLatest(firstRelease, version("1.3.24"), true) &&
                     !canUseLatest(firstRelease, version("1.3.25"), false);
