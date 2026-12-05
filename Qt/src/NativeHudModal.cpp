@@ -22,7 +22,7 @@ QString modalTitle(const QString &modal, const MusicLibrary &music) {
                                                 {"plugins", "PLUGIN MANAGER"},
                                                 {"plugin-install", "PLUGIN INSTALLATION"},
                                                 {"plugin-detail", "PLUGIN DETAIL"},
-                                                {"confirm", "CONFIRM DELETE"}};
+                                                {"confirm", "CONFIRM ACTION"}};
     if (modal == "local") {
         return "LOCAL MUSIC LIBRARY";
     }
@@ -46,7 +46,7 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
                                                    {"plugins", "插件市场 / 下载与启用"},
                                                    {"plugin-install", "确认安装插件"},
                                                    {"plugin-detail", "插件详情 / 版本与能力"},
-                                                   {"confirm", "删除确认"}};
+                                                   {"confirm", "操作确认"}};
     if (modal == "local") {
         return "文件夹管理 / 导入与索引";
     }

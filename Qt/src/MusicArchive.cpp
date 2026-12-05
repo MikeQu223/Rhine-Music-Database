@@ -257,6 +257,34 @@ void MusicLibrary::prefetchArchiveOverview(std::optional<int> position) {
     startArchiveDwell();
 }
 
+void MusicLibrary::preloadPluginArchive() {
+    m_startupArchiveAccount = m_accountGeneration;
+    m_startupArchiveTracksReady.reset();
+    m_startupArchiveKey.clear();
+    scheduleArchiveRefresh();
+}
+
+MusicLibrary::PluginArchivePreload MusicLibrary::pluginArchivePreloadStage() const {
+    if (m_startupArchiveAccount != m_accountGeneration) {
+        return PluginArchivePreload::Deferred;
+    }
+    if (!m_loginPlaylistCatalogReady.has_value()) {
+        return PluginArchivePreload::Catalog;
+    }
+    if (!*m_loginPlaylistCatalogReady) {
+        return PluginArchivePreload::Deferred;
+    }
+    if (!m_startupArchiveTracksReady.has_value()) {
+        return PluginArchivePreload::Tracks;
+    }
+    return *m_startupArchiveTracksReady ? PluginArchivePreload::Ready : PluginArchivePreload::Deferred;
+}
+
+void MusicLibrary::finishPluginArchivePreload() {
+    m_startupArchiveAccount.reset();
+    m_startupArchiveKey.clear();
+}
+
 void MusicLibrary::startArchiveDwell() {
     if (!m_archiveOverviewTimer) {
         m_archiveOverviewTimer = new QTimer(this);
@@ -319,7 +347,7 @@ void MusicLibrary::advanceArchiveLoads() {
         }
         return;
     }
-    if (directoryInfo || (m_archiveOverviewKey.isEmpty() && directory && !directory->songs.isEmpty())) {
+    if (directoryInfo) {
         return;
     }
     const auto canLoad = [this](const QString &key) {
@@ -327,6 +355,24 @@ void MusicLibrary::advanceArchiveLoads() {
         return entry != m_archiveEntries.cend() && !entry->loaded && entry->request == 0;
     };
     if (m_archiveOverviewKey.isEmpty()) {
+        if (pluginArchivePreloadStage() == PluginArchivePreload::Tracks && m_startupArchiveKey.isEmpty()) {
+            // 个人库目录按现有队列加载；开场额外预取一张真实歌单的首批曲目。
+            const auto available = std::find_if(
+                m_archiveOrder.cbegin(), m_archiveOrder.cend(), [&](const auto &key) {
+                    const auto &entry = m_archiveEntries.constFind(key).value();
+                    return canLoad(key) && isOnlineArchivePlaylist(entry.item) &&
+                           entry.item["trackCount"].toInt(-1) != 0;
+                });
+            if (available != m_archiveOrder.cend()) {
+                m_startupArchiveKey = *available;
+                loadArchiveColumn(m_startupArchiveKey);
+                return;
+            }
+            m_startupArchiveTracksReady = true;
+        }
+        if (directory && !directory->songs.isEmpty()) {
+            return;
+        }
         const bool hasTracks = std::any_of(m_archiveEntries.cbegin(), m_archiveEntries.cend(),
                                            [](const auto &entry) {
                                                return entry.folder && !entry.folder->songs.isEmpty();
@@ -568,6 +614,9 @@ void MusicLibrary::refreshDesktopArchive() {
     }
     advanceArchiveTrackPage();
     advanceArchiveLoads();
+    if (m_archiveKey.isEmpty() && pluginArchivePreloadStage() == PluginArchivePreload::Tracks) {
+        m_startupArchiveTracksReady = true;
+    }
 }
 
 void MusicLibrary::activateArchiveColumn(const QString &key, bool play, bool preserveDetail, Change change) {
@@ -803,6 +852,9 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     const bool invalidDetail = onlinePlaylist && reply.ok() &&
         (archiveItemKey(detail) != archiveItemKey(entry->item) ||
          !result.at(1).isArray() || !result.at(2).isArray());
+    if (m_startupArchiveAccount == m_accountGeneration && key == m_startupArchiveKey) {
+        m_startupArchiveTracksReady = reply.ok() && !invalidDetail;
+    }
     if (!reply.ok() || invalidDetail) {
         const bool authExpired = reply.failure["authExpired"].toBool();
         const auto code = reply.failure["code"].toInt();

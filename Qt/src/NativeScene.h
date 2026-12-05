@@ -28,6 +28,7 @@ class NativeScene {
     bool bootFinishedAt(double time) const {
         return m_mode == "boot" && m_freeze.value_or(time - m_bootStart) >= 35.;
     }
+    void syncBootClock(double time) { m_bootStart = time - BootStartOffset; }
     void setMode(QString mode);
     void select(int index, QJsonObject navigation = {});
     void navigate(QString axis, int direction);
@@ -280,7 +281,8 @@ class NativeScene {
     double m_aperture = 0;
     double m_clock = 0;
     double m_last = -1.;
-    double m_bootStart = -1.76;
+    static constexpr double BootStartOffset = 1.76;
+    double m_bootStart = -BootStartOffset;
     double m_reveal = 0;
     double m_targetReveal = 0;
     double m_detail = 0;

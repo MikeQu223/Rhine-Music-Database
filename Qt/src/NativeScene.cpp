@@ -216,7 +216,7 @@ void NativeScene::setMode(QString mode) {
     }
     if (mode == "boot") {
         m_decryption.select();
-        m_bootStart = m_clock - 1.76;
+        syncBootClock(m_clock);
     }
     m_looping = mode != "boot";
     if (!m_looping) {

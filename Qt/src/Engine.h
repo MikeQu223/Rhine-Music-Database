@@ -246,6 +246,8 @@ class Engine : public QObject {
     /// 回到主线程调用这里。这类变化在场景帧字段里看不出来，notifySceneRenderers 的
     /// 自然触发点（帧签名比较）捕捉不到，只能由发现者自己上报一次。
     Q_INVOKABLE void requestSceneContent();
+    /// The scene window submitted its first frame containing the static scene resources.
+    void startupScenePrepared();
     /// C01：渲染线程在 synchronize() 里量到的"自定义快照同步"耗时。它不是 Qt Quick 的
     /// sync 总时长，只是我们自己那一段，单独记才能分清钱花在哪。
     void recordSceneSync(double ms) {

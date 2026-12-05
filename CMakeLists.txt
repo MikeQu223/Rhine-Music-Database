@@ -1145,12 +1145,18 @@ endif()
 qt_add_executable(RhineNativeHudRegression Qt/tests/NativeHudChecks.cpp)
 target_compile_definitions(RhineNativeHudRegression PRIVATE RHINE_HUD_REGRESSION_TEST_MAIN)
 target_link_libraries(RhineNativeHudRegression PRIVATE RhineCore)
+qt_add_resources(RhineNativeHudRegression "rhine_hud_test_animation" PREFIX "/animation"
+                 BASE "Assets/animation" FILES Assets/animation/boot-tracks.json)
 if(MSVC)
     target_compile_options(RhineNativeHudRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_native_hud_regression COMMAND RhineNativeHudRegression
                                                "${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
 set_tests_properties(qt_native_hud_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_test(NAME qt_plugin_initialization_regression COMMAND RhineNativeHudRegression
+                                                         "${CMAKE_CURRENT_SOURCE_DIR}/output/resources"
+                                                         --plugin-initialization)
+set_tests_properties(qt_plugin_initialization_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(RhineUpdaterRegression Qt/tests/AppUpdaterChecks.cpp)
 target_link_libraries(RhineUpdaterRegression PRIVATE RhineCore)

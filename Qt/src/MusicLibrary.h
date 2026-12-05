@@ -78,6 +78,10 @@ class MusicLibrary : public QObject {
     int archiveTrackIndex() const;
     int archiveSourceLane() const;
     void prefetchArchiveOverview(std::optional<int> position);
+    enum class PluginArchivePreload { Catalog, Tracks, Ready, Deferred };
+    void preloadPluginArchive();
+    PluginArchivePreload pluginArchivePreloadStage() const;
+    void finishPluginArchivePreload();
     bool archiveMoveColumn(int step, bool fromDetail = false, bool play = false);
     bool archiveSelectColumnAtPosition(int position);
     bool archiveMoveTrack(int step, bool play);
@@ -311,6 +315,7 @@ class MusicLibrary : public QObject {
     void musicIdentityRequested(QString key);
     void musicClearRequested();
     void archiveCollectionCacheCleared();
+    void pluginLoginSucceeded();
 
   private:
     enum class Change { General, ArchiveSelection };
@@ -339,6 +344,10 @@ class MusicLibrary : public QObject {
     bool m_archiveRefreshScheduled = false;
     quint64 m_archiveContentRevision = 0;
     quint64 m_archiveAccountGeneration = 0;
+    std::optional<quint64> m_startupArchiveAccount;
+    std::optional<bool> m_loginPlaylistCatalogReady;
+    std::optional<bool> m_startupArchiveTracksReady;
+    QString m_startupArchiveKey;
     quint64 m_archiveRequest = 0;
     quint64 m_archiveDetailRequest = 0;
     quint64 m_archiveCacheGeneration = 0;

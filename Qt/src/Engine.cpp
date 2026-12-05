@@ -596,6 +596,10 @@ void Engine::requestSceneContent() {
     notifySceneRenderers(true);
     m_pacing.publish(sceneRevision(), clock.elapsed());
 }
+
+void Engine::startupScenePrepared() {
+    app->setStartupScenePrepared();
+}
 /**
  * C04：渲染线程在 synchronize() 里调用。只写原子序号，再排一次队列回调；不在渲染线程
  * 等 GUI，也不做任何可能阻塞的分配。
@@ -991,13 +995,19 @@ void Engine::tick() {
     // 引擎也可能直接休眠，HUD 的命令流就停在这一帧。
     const bool scenePaused = compactScenePaused();
     const bool hudTransition = !scenePaused && (now < m_hudTransitionUntilMs || m_detailGrace);
+#ifdef Q_OS_WIN
+    // The boot timeline advances at display cadence even when the scene has an outstanding revision.
+    const bool bootPlaying = scene.mode() == "boot";
+#else
+    const bool bootPlaying = false;
+#endif
     const bool sceneWork =
         !scenePaused && (scene.changed() || !m_sceneSleeping || m_frame.value("pendingAnimations").toBool());
     const bool workPending = inputPending || m_pressed || m_archivePress || m_archiveOverview ||
                              m_archiveWheelEnd >= 0 || sceneWork || m_discRotating ||
                              app->hud.animating(m_animationTime) || hudTransition ||
                              m_temporalFramesRemaining > 0 || m_frame.value("mode") == "boot";
-    if (!inputPending && !hudTransition && !scenePaused) {
+    if (!inputPending && !hudTransition && !scenePaused && !bootPlaying) {
         const auto decision = m_pacing.decide(workPending, false, now);
         if (decision.action == RhineRender::FramePacingPolicy::Action::Skip) {
             m_pacing.noteStep(true);
@@ -1024,7 +1034,8 @@ void Engine::tick() {
     }
 #endif
     const qint64 simulationNowNs = clock.nsecsElapsed();
-    m_animationTime += std::clamp<qint64>(simulationNowNs - m_lastTickNs, 0, 50'000'000) / 1e9;
+    const qint64 elapsedNs = qMax<qint64>(0, simulationNowNs - m_lastTickNs);
+    m_animationTime += (bootPlaying ? elapsedNs : qMin<qint64>(elapsedNs, 50'000'000)) / 1e9;
     m_lastTickNs = simulationNowNs;
     flushPointer();
     // 鼠标滚轮一格的连续距离按帧衰减送出；列表行数仍按格立即推进。
@@ -1081,7 +1092,7 @@ void Engine::tick() {
     // C04：节奏只由"上一份快照有没有被消费"决定。tick() 内部量到的 frameNs-stepNs
     // 测不到呈现阻塞（呈现工作在别的回调里），原来用它推断节流只会恒定落到 1ms。
     int intervalMs = m_pacing.awaitingConsumption() ? 1 : 0;
-    if ((compact && hudTransition) || (limitHudTicks && sceneRevision() == previousSceneRevision)) {
+    if ((compact && hudTransition) || (limitHudTicks && (bootPlaying || sceneRevision() == previousSceneRevision))) {
         // HUD 动画没有场景消费回调。按显示周期扣除本次工作耗时，避免无变化时连轴转。
         const qint64 remainingNs = displayPeriodNs - (clock.nsecsElapsed() - enterNs);
         intervalMs = int(qMax<qint64>(1, remainingNs / 1000000));

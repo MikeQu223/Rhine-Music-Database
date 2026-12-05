@@ -1436,6 +1436,7 @@ void MusicLibrary::completePersonal(int lane, QString error) {
     personalLoading = false;
     m_sourceErrors[lane] = error;
     if (lane == 2 || lane == 3) {
+        m_loginPlaylistCatalogReady = error.isEmpty();
         m_sourceErrors[2] = error;
         m_sourceErrors[3] = error;
     }

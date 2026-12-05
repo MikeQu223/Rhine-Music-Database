@@ -1584,6 +1584,11 @@ class Renderer {
             updates->release();
         }
     }
+    void submitResourceUpdates(QRhiCommandBuffer *cb) {
+        if (updates) {
+            cb->resourceUpdate(std::exchange(updates, nullptr));
+        }
+    }
     QRhiBuffer *plane(float x0, float y0, float x1, float y1, float z, float ux, float uy, float uw,
                       float uh) {
         std::vector<float> vertices;
@@ -4476,8 +4481,7 @@ class Renderer {
 #ifdef Q_OS_LINUX
         const QRhiBuffer *arenaBuffer = nullptr;
 #endif
-        cb->resourceUpdate(updates);
-        updates = nullptr;
+        submitResourceUpdates(cb);
         const auto background = vector(frame["background"]);
         if (vkProbe) {
             ++vkWindow.passes;
@@ -4644,9 +4648,14 @@ class Renderer {
 };
 class ItemRenderer : public QQuickRhiItemRenderer {
     Engine *backend = nullptr;
+    QQuickWindow *sceneWindow = nullptr;
+    bool startupSceneReported = false;
     bool synchronizedFrozen = false;
     RhineRender::SceneSyncSignature renderedSync;
     QRhiRenderTarget *renderedTarget = nullptr;
+#ifdef Q_OS_WIN
+    bool bootWarmupDeferred = false;
+#endif
     QSize renderedSize;
 #ifdef Q_OS_MACOS
     QRhi *capabilityDevice = nullptr;
@@ -4677,6 +4686,16 @@ class ItemRenderer : public QQuickRhiItemRenderer {
     /// 把同一份场景快照再拷一遍、再 detach 两次。
     RhineRender::SceneSyncSignature cachedSync;
 
+    void reportStartupSceneAfterSubmission() {
+        if (startupSceneReported || !sceneWindow || renderer->updates) {
+            return;
+        }
+        // This signal also fires for the offscreen scene used by the custom present loop.
+        startupSceneReported = true;
+        QObject::connect(sceneWindow, &QQuickWindow::afterFrameEnd, backend, &Engine::startupScenePrepared,
+                         Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+    }
+
   public:
     ~ItemRenderer() override {
         if (backend) {
@@ -4697,6 +4716,10 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         }
 #endif
         const bool engineChanged = backend != engine;
+        if (engineChanged || sceneWindow != scene->window()) {
+            sceneWindow = scene->window();
+            startupSceneReported = false;
+        }
 #ifdef Q_OS_WIN
         if (engineChanged) {
             renderedTarget = nullptr;
@@ -4826,7 +4849,9 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         const bool cameraReady = frame.value("projection").toArray().size() == 16 &&
                                  frame.value("aoProjection").toArray().size() == 16 &&
                                  frame.value("view").toArray().size() == 16;
-        if (!cameraReady || (frame.value("mode") == "boot" && frame.value("time").toDouble() < 21.9)) {
+        const bool waitingForBootGeometry =
+            frame.value("mode") == "boot" && frame.value("time").toDouble() < 21.9;
+        const auto clearTarget = [&] {
             cb->beginPass(renderTarget(), Qt::transparent, {1, 0});
             cb->endPass();
 #ifdef Q_OS_WIN
@@ -4834,8 +4859,25 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             renderedTarget = renderTarget();
             renderedSize = renderedTarget->pixelSize();
 #endif
+        };
+        if (!cameraReady) {
+            clearTarget();
             return;
         }
+#ifdef Q_OS_WIN
+        if (waitingForBootGeometry && !renderer && !bootWarmupDeferred) {
+            // Present the initial HUD frame before the render thread loads the static scene assets.
+            bootWarmupDeferred = true;
+            clearTarget();
+            QMetaObject::invokeMethod(backend, "requestSceneContent", Qt::QueuedConnection);
+            return;
+        }
+#else
+        if (waitingForBootGeometry) {
+            clearTarget();
+            return;
+        }
+#endif
         const bool glassCase = frame["glassCase"].toBool();
         if (renderer && (renderer->glassSpineMesh >= 0) != glassCase) {
 #ifdef Q_OS_MACOS
@@ -4851,7 +4893,9 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
             renderer.reset();
         }
-        if (!renderer) {
+        const bool creatingRenderer = !renderer;
+        if (creatingRenderer) {
+            CrashRenderScope resourceScope("scene.resources.create");
             renderer = std::make_unique<Renderer>(root, rhi(), glassCase);
 #ifdef Q_OS_WIN
             renderer->setCoverCompletionReceiver(backend);
@@ -4861,6 +4905,20 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             }
 #endif
         }
+#ifdef Q_OS_WIN
+        if (waitingForBootGeometry) {
+            // Upload immutable meshes and textures on the same QRhi before the boot camera starts.
+            // Keep the boot scene transparent and leave graph and temporal state to the first draw.
+            CrashRenderScope uploadScope("scene.boot.upload");
+            renderer->submitResourceUpdates(cb);
+            if (creatingRenderer && qEnvironmentVariableIntValue("RHINE_STARTUP_TRACE") > 0) {
+                qInfo("startup_render event=prepared boot_time=%.3f", frame.value("time").toDouble());
+            }
+            clearTarget();
+            reportStartupSceneAfterSubmission();
+            return;
+        }
+#endif
 #ifdef Q_OS_MACOS
         backend->renderConfiguration.setNativeInterpolationAvailable(presentation &&
                                                                      presentation->supported());
@@ -4969,6 +5027,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
         backend->recordGeometryFrame(cachedSync.geometryRevision);
 #endif
 #endif
+        reportStartupSceneAfterSubmission();
         // Request labels for the next frame after ready textures have been uploaded.
         renderer->prefetchLabels(item, labelNeighbors);
         // 待上传的数字图集和唱片脊需要重新标记 3D 层，确保引擎休眠时也能显示成品。
