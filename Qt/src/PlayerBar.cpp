@@ -312,6 +312,11 @@ void paintControls(Painter &paint, const State &state, const QRectF &row, double
     favorite(paint, state, favoriteX, centerY);
     paint.controls(state, center, centerY);
     lyrics(paint, state, row.right() - (state.musicVideo ? 490 : 470), centerY);
+    const auto downloadX = row.right() - (state.musicVideo ? 545 : 525);
+    if (state.downloadAvailable) paint.centeredLabel("↓", {downloadX, centerY}, 20, "regular");
+    if (state.downloadAvailable && state.hasTrack) {
+        paint.hit({downloadX - 24, centerY - 24, 48, 48}, "player:download", "下载当前歌曲");
+    }
     if (state.musicVideo) {
         const auto mvX = row.right() - 435;
         paint.centeredLabel("MV", {mvX, centerY}, 15, "regular");

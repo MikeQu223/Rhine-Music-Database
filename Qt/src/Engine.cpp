@@ -113,6 +113,7 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&host, &Host::coverCacheCleared, this, resetSpineCovers);
     connect(&host, &Host::pluginsReloaded, this, resetSpineCovers);
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
+    connect(&app->hud, &NativeHud::downloadDirectoryRequested, this, &Engine::downloadDirectoryRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
 #if QT_CONFIG(accessibility)
     connect(&app->hud, &NativeHud::queueFeedbackShown, this, [this](const QString &message) {
@@ -3530,6 +3531,13 @@ void Engine::importLocal(QList<QUrl> urls) {
     }
     app->music.importLocal(paths);
     wake();
+}
+
+void Engine::setDownloadDirectory(QUrl url) {
+    if (url.isLocalFile()) {
+        app->hud.setDownloadDirectory(url.toLocalFile());
+        wake();
+    }
 }
 
 void Engine::importPluginPackage(QUrl url) {

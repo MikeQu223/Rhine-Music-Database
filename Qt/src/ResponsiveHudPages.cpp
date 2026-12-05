@@ -1,6 +1,7 @@
 #include "ResponsiveHudLayout.h"
 #include "MusicData.h"
 #include "ProviderRegistry.h"
+#include "PlatformFeatures.h"
 #include <algorithm>
 #include <cmath>
 #include <QHash>
@@ -790,6 +791,9 @@ double ResponsiveHudLayout::queue(ResponsiveHudCanvas &c, bool newScope, const Q
     c.section(y, "播放队列  " + QString::number(m_queue.tracks.size()));
     c.text("清空队列", 310, y + 4, 12, 63, "regular", c.muted);
     c.hit({291, y - 5, 82, 44}, "player:clear", "清空队列");
+    if (PlatformFeatures::DesktopWindowControls && !m_queue.tracks.isEmpty()) {
+        c.button({20, y + 18, 140, 36}, "下载队列", "player:download-queue");
+    }
     y += 45;
     const auto [first, last] = c.visibleRows(y, 68, int(m_queue.tracks.size()));
     for (int index = first; index < last; ++index) {

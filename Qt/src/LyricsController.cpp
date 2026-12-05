@@ -890,8 +890,9 @@ void LyricsController::loadLocal(const QJsonObject &track, const Pending &pendin
     const auto content = track["localLyrics"].toString();
     QByteArray sidecarBytes;
     const auto basename = audio.absolutePath() + '/' + audio.completeBaseName();
-    for (const auto &suffix : {".lrc", ".LRC"}) {
-        QFile file(basename + suffix);
+    const QStringList sidecars{basename + ".lrc", basename + ".LRC"};
+    for (const auto &path : sidecars) {
+        QFile file(path);
         if (file.open(QIODevice::ReadOnly) && file.size() <= 1000000) {
             const auto sidecar = file.readAll();
             if (!sidecar.trimmed().isEmpty()) {

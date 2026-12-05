@@ -165,6 +165,8 @@ set(RHINE_APP_SOURCES
     Qt/src/MusicPlayer.h
     Qt/src/PlaybackQueue.cpp
     Qt/src/PlaybackQueue.h
+    Qt/src/DownloadManager.cpp
+    Qt/src/DownloadManager.h
     Qt/src/storage/StorageCoordinator.cpp
     Qt/src/storage/StorageCoordinator.h
     Qt/src/storage/AudioCacheStore.cpp
@@ -347,7 +349,7 @@ if(NOT RHINE_MOBILE_PLATFORM)
         RHINE_PLAYBACK_SOURCES
         INCLUDE
         REGEX
-        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|AudioCacheSession|AudioCacheDevice|LocalAudioCacheProxy|PlaybackDiagnostics|PlaybackConnection|Host|HostPlugins|MusicApi|MusicPlayer|PlaybackQueue|LyricsController|Platform|ProviderRegistry|PluginInstaller)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator|AudioCacheStore)\\.(cpp|h)$|/qrcodegen\\.cpp$"
+        "/(AppUpdater|AppStorage|AudioPlayer|AudioSpectrum|HttpAudioStream|AudioCacheSession|AudioCacheDevice|LocalAudioCacheProxy|PlaybackDiagnostics|PlaybackConnection|Host|HostPlugins|MusicApi|MusicPlayer|PlaybackQueue|DownloadManager|LyricsController|Platform|ProviderRegistry|PluginInstaller)\\.(cpp|h)$|/storage/(CacheDatabase|CacheManager|StorageCoordinator|AudioCacheStore)\\.(cpp|h)$|/qrcodegen\\.cpp$"
     )
     list(REMOVE_ITEM RHINE_CORE_SOURCES ${RHINE_PLAYBACK_SOURCES})
     add_library(RhinePlaybackCore STATIC ${RHINE_PLAYBACK_SOURCES})
@@ -362,7 +364,10 @@ if(NOT RHINE_MOBILE_PLATFORM)
     target_link_libraries(
         RhinePlaybackCore
         PUBLIC RhineAudioOutput Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Qt6::Multimedia
-        PRIVATE Qt6::MultimediaPrivate)
+        PRIVATE Qt6::MultimediaPrivate tag)
+    target_include_directories(
+        RhinePlaybackCore
+        PRIVATE "${taglib_SOURCE_DIR}/taglib" "${taglib_SOURCE_DIR}/taglib/toolkit" "${taglib_BINARY_DIR}")
     if(MSVC)
         target_compile_options(RhinePlaybackCore PRIVATE /utf-8)
     endif()

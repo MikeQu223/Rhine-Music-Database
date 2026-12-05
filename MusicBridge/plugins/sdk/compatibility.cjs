@@ -38,6 +38,7 @@ const HOST_FEATURES = Object.freeze({
         'trackPage',
         'catalog',
         'playback',
+        'downloadSource',
         'preview',
         'lyrics',
         'account',

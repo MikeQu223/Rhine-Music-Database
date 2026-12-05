@@ -103,8 +103,9 @@ void paint(const Model &model, const Canvas &canvas) {
         label(song.value("artist").toString(), x + 82, top + 32, 11, width - 213, true);
         label(MusicData::time(song), x + width - 100, top + 18, 12, 55, true);
         // 曲目与移除按钮使用独立命中区域，避免点击移除时触发播放。
-        canvas.hit(x + 5, top, width - 50, 55, "player:queue:" + QString::number(index),
+        canvas.hit(x + 5, top, width - 90, 55, "player:queue:" + QString::number(index),
                    "播放 " + song.value("title").toString());
+        action({x + width - 84, top + 6, 42, 42}, "↓", "player:download-track:" + QString::number(index));
         if (!current) {
             action({x + width - 38, top + 6, 38, 42}, "×", "player:remove:" + QString::number(index));
         }
@@ -114,11 +115,14 @@ void paint(const Model &model, const Canvas &canvas) {
         label("播放队列为空", x + 30, y + 476, 24, width - 60, false, "demibold");
         label("从音乐资料库添加歌曲，开启下一段音乐。", x + 30, y + 523, 15, width - 60, true);
     }
-    label("清空仅移除待播歌曲，当前歌曲继续播放。", x, y + 768, 11, width * 0.65, true);
+    label("清空仅移除待播歌曲，当前歌曲继续播放。", x, y + 748, 11, width * 0.65, true);
+    if (!model.tracks.isEmpty()) {
+        action({x + width - 160, y + 760, 160, 40}, "下载队列", "player:download-queue");
+    }
     label(QString::number(offset + (model.tracks.isEmpty() ? 0 : 1)) + "–" +
               QString::number(std::min(offset + VisibleRows, int(model.tracks.size()))) + " / " +
               QString::number(model.tracks.size()) + "  · 滚轮浏览",
-          x + width * 0.68, y + 768, 11, width * 0.32, true);
-    label(model.status, x, y + 800, 11, width, true);
+          x + width * 0.68, y + 748, 11, width * 0.32, true);
+    label(model.status, x, y + 812, 11, width, true);
 }
 }

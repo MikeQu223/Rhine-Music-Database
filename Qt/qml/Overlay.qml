@@ -139,10 +139,24 @@ Item {
                 }
                 onRejected: pluginDialogs.closeFallback()
             }
+            FolderDialog {
+                id: downloadDirectoryDialog
+                objectName: "downloadDirectoryDialog"
+                title: "选择音乐下载目录"
+                onVisibleChanged: rhine.playSurfaceSound(visible)
+                onAccepted: {
+                    pluginDialogs.closeFallback();
+                    rhine.setDownloadDirectory(selectedFolder);
+                }
+                onRejected: pluginDialogs.closeFallback()
+            }
             Connections {
                 target: rhine
                 function onPluginPackageRequested() {
                     pluginDialogs.openDialog(pluginPackageDialog);
+                }
+                function onDownloadDirectoryRequested() {
+                    pluginDialogs.openDialog(downloadDirectoryDialog);
                 }
             }
         }

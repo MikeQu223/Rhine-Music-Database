@@ -86,6 +86,7 @@ class NativeHud : public QObject {
     void playSurfaceSound(bool opened);
     void playStartupSound();
     void setQuery(QString value, bool submit = false);
+    void setDownloadDirectory(QString path);
     // ！？ 325 ？！
     void openHiddenVideo();
     void pageResults(int direction);
@@ -285,6 +286,7 @@ class NativeHud : public QObject {
   signals:
     void localImportRequested(bool folder);
     void pluginPackageRequested();
+    void downloadDirectoryRequested();
     void mvRequested();
     void queueFeedbackShown(const QString &message);
 
@@ -377,6 +379,15 @@ class NativeHud : public QObject {
     QString m_playlistFeedbackKey;
     QHash<QString, QString> m_playlistFeedback;
     QHash<QString, QTimer *> m_playlistFeedbackTimers;
+    QJsonArray m_downloadTracks;
+    QString m_downloadDirectory;
+    QString m_downloadQuality = "auto";
+    QString m_downloadFormat = "source";
+    bool m_downloadIncludeLyrics = true;
+    QString m_downloadNotice;
+    int m_downloadQueueOffset = 0;
+    QStringList downloadQualityChoices() const;
+    QStringList downloadFormatChoices() const;
     QTimer m_lyricsControlsTimer;
     QString m_sortContainerKey;
     QJsonArray m_sortTracks;
@@ -579,6 +590,7 @@ class NativeHud : public QObject {
     void localPanel(double x, double y, double width);
     void playerBar(double x, double y, double width);
     void playerPanel(double x, double y, double width);
+    void downloadPanel(double x, double y, double width);
     QStringList providerPlaylistEditors() const;
     QRectF pluginMarketViewport(double width) const;
     QRectF pluginInstalledViewport(double width) const;

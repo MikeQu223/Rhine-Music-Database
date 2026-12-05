@@ -151,6 +151,7 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
                     : modal == "plugins"        ? "插件管理"
                     : modal == "plugin-detail"  ? "插件详情"
                     : modal == "plugin-install" ? "确认安装"
+                    : modal == "download"        ? "下载与导出"
                     : lyric                     ? "歌词"
                     : comments                  ? "歌曲评论"
                     : m_song                    ? "歌曲档案"

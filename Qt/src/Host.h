@@ -12,6 +12,7 @@
 #include <QObject>
 #include "BridgeProcess.h"
 #include "PlaybackConnection.h"
+#include "DownloadManager.h"
 #include "storage/StorageCoordinator.h"
 #include "storage/CacheManager.h"
 #include <QQueue>
@@ -85,6 +86,10 @@ class Host : public QObject {
                                    const QString &coverUrl = {});
     Q_INVOKABLE bool mediaLoad(QString url, bool alternative = false, double position = 0,
                                bool paused = false);
+    void startDownloads(QJsonArray tracks, QString outputDirectory = {}, QString quality = "auto",
+                        QString format = "source", bool includeLyrics = true);
+    void cancelDownloads(QString id = {});
+    QJsonArray downloadJobs() const;
     bool mediaLoadWithCache(QString url, bool alternative, double position, bool paused,
                             AudioPlayer::CacheOptions cacheOptions);
     bool isStreamingAudioCacheActive() const;
@@ -166,6 +171,7 @@ class Host : public QObject {
     void invalidated();
     void coverCacheCleared();
     void pluginsReloaded();
+    void downloadsChanged();
     void pluginInstallConfirmation(QJsonObject details);
     void pluginInstallFinished(QString error);
     void pluginRuntimeFailed(QString id, QString reason);
@@ -223,6 +229,7 @@ class Host : public QObject {
     QNetworkAccessManager network;
     QJsonObject m_pluginCatalog;
     QJsonObject m_pluginRuntimeProblems;
+    std::unique_ptr<DownloadManager> m_downloads;
     QJsonObject m_marketComparisons;
     QJsonObject m_preparedPlugin;
     std::unique_ptr<QTemporaryDir> m_pluginStaging;

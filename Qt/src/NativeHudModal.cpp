@@ -22,7 +22,8 @@ QString modalTitle(const QString &modal, const MusicLibrary &music) {
                                                 {"plugins", "PLUGIN MANAGER"},
                                                 {"plugin-install", "PLUGIN INSTALLATION"},
                                                 {"plugin-detail", "PLUGIN DETAIL"},
-                                                {"confirm", "CONFIRM ACTION"}};
+                                                {"confirm", "CONFIRM DELETE"},
+                                                {"download", "DOWNLOAD / EXPORT"}};
     if (modal == "local") {
         return "LOCAL MUSIC LIBRARY";
     }
@@ -46,7 +47,8 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
                                                    {"plugins", "插件市场 / 下载与启用"},
                                                    {"plugin-install", "确认安装插件"},
                                                    {"plugin-detail", "插件详情 / 版本与能力"},
-                                                   {"confirm", "操作确认"}};
+                                                   {"confirm", "删除确认"},
+                                                   {"download", "左侧选择导出方式，右侧查看下载队列"}};
     if (modal == "local") {
         return "文件夹管理 / 导入与索引";
     }
@@ -282,6 +284,8 @@ void NativeHud::paintModal(double width, bool glass) {
         category = "AUDIO TERMINAL";
     } else if (modal == "quality") {
         category = "AUDIO SPECIFICATION";
+    } else if (modal == "download") {
+        category = "DOWNLOAD / EXPORT";
     } else if (modal == "plugins" || modal == "plugin-detail" || modal == "plugin-install") {
         category = "PLUGIN MANAGEMENT";
     }
@@ -326,6 +330,8 @@ void NativeHud::modalBody(double x, double y, double usable) {
         button("保持关闭", x + 340, y + 480, 180, 48, "disc-rotation:cancel", 16);
     } else if (modal == "quality") {
         qualityPanel(x, y, usable);
+    } else if (modal == "download") {
+        downloadPanel(x, y, usable);
     } else if (modal == "plugins") {
         pluginsPanel(x, y, usable);
     } else if (modal == "plugin-detail") {
