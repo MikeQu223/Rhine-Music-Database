@@ -111,7 +111,6 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&host, &Host::coverCacheCleared, this, resetSpineCovers);
     connect(&host, &Host::pluginsReloaded, this, resetSpineCovers);
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
-    connect(&app->hud, &NativeHud::pluginImportRequested, this, &Engine::pluginImportRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
     connect(&host, &Host::pluginInstallFinished, this, [this] {
         QTimer::singleShot(0, this, &Engine::startNextPluginImport);
@@ -3437,16 +3436,6 @@ void Engine::importLocal(QList<QUrl> urls) {
         }
     }
     app->music.importLocal(paths);
-    wake();
-}
-
-void Engine::importPluginFolder(QUrl url) {
-    if (!url.isLocalFile()) {
-        return;
-    }
-    const auto error = host.importPlugin(url.toLocalFile());
-    app->hud.pluginManagerMessage = error;
-    host.invalidate();
     wake();
 }
 

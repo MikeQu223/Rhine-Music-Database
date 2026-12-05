@@ -1409,10 +1409,6 @@ void NativeHud::action(QString value) {
         m_host->refreshPluginMarketplace();
         return;
     }
-    if (value == "plugin:import") {
-        emit pluginImportRequested();
-        return;
-    }
     if (value == "plugin:import-package") {
         emit pluginPackageRequested();
         return;

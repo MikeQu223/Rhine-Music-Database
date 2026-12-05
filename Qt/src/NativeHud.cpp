@@ -1056,7 +1056,6 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["pluginMarketplace"] = m_host->pluginMarketplaceState();
         mobile["pluginInstalled"] = m_host->pluginManagerState();
         mobile["pluginMessage"] = pluginManagerMessage;
-        mobile["pluginImportAvailable"] = !RHINE_MOBILE;
         mobile["pluginPackageAvailable"] = true;
     } else if (modal == "plugin-detail") {
         mobile["pluginDetail"] = m_host->pluginDetail(pluginDetailId);

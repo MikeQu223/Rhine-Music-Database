@@ -283,7 +283,6 @@ class NativeHud : public QObject {
 
   signals:
     void localImportRequested(bool folder);
-    void pluginImportRequested();
     void pluginPackageRequested();
     void mvRequested();
 

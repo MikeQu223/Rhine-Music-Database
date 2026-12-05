@@ -117,7 +117,6 @@ class Engine : public QObject {
         return host.root;
     }
     Q_INVOKABLE void importLocal(QList<QUrl> urls);
-    Q_INVOKABLE void importPluginFolder(QUrl url);
     Q_INVOKABLE void importPluginPackage(QUrl url);
     Q_INVOKABLE void resize(double width, double height);
     Q_INVOKABLE void action(QString action);
@@ -294,7 +293,6 @@ class Engine : public QObject {
     void clearCredentials();
     void performanceRequested();
     void localImportRequested(bool folder);
-    void pluginImportRequested();
     void pluginPackageRequested();
     void mvRequested();
 

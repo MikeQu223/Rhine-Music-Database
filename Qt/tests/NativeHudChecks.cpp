@@ -1,3 +1,4 @@
+#include "PluginTestPackage.h"
 #include <QEventLoop>
 #include "NativeHud.h"
 #include "DesktopLyricsLayout.h"
@@ -5243,6 +5244,15 @@ bool checkSkipDetailOnSwitch(const QString &root, Glyphs &glyphs, const QJsonObj
 }
 
 QString importPluginForCheck(Host &host, const QString &directory) {
+    QFile manifest(directory + "/manifest.json");
+    QFile entry(directory + "/plugin.cjs");
+    const auto packagePath = directory + ".rhineplugin";
+    if (!manifest.open(QIODevice::ReadOnly) || !entry.open(QIODevice::ReadOnly) ||
+        !PluginTestPackage::write(packagePath, PluginTestPackage::encode(
+            QJsonDocument::fromJson(manifest.readAll()).object(), entry.readAll()))) {
+        return QStringLiteral("无法创建测试插件包");
+    }
+
     QEventLoop wait;
     QString error;
     const auto confirmation = QObject::connect(&host, &Host::pluginInstallConfirmation,
@@ -5252,7 +5262,7 @@ QString importPluginForCheck(Host &host, const QString &directory) {
         error = problem;
         wait.quit();
     });
-    error = host.importPlugin(directory);
+    error = host.importPluginPackage(QUrl::fromLocalFile(packagePath));
     if (error.isEmpty()) {
         QTimer timeout;
         timeout.setSingleShot(true);
@@ -6148,6 +6158,20 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                  checkUntimedCantoneseHud(root, glyphs, content, 393. * 1080 / 852));
     ok &= record("lyric pronunciation alignment and controls", checkLyricPronunciation(root, glyphs, content));
     ok &= record("Cantonese spelling and track language", checkCantonesePronunciation(root));
+    {
+        MusicLibrary music(&host, content);
+        NativeHud hud(&host, &glyphs, &music, {});
+        hud.openModal("plugins");
+        hud.draw({}, 1920, 50);
+        bool packageRequested = false;
+        QObject::connect(&hud, &NativeHud::pluginPackageRequested, &hud,
+                         [&] { packageRequested = true; });
+        const auto action = getHit(hud.hits, "plugin:import-package")["action"].toString();
+        hud.action(action);
+        ok &= record("plugin package import action",
+                     packageRequested && !hasAction(hud.hits, "plugin:import") &&
+                         hasAction(hud.hits, "plugin:refresh"));
+    }
     ok &= record("plugin reload", checkPluginReload(root, content));
     ok &= record("siren lyrics source and comments", checkSirenLyricsSourceAndComments(root, glyphs, content));
     ok &= record("saved library covers", checkLibraryCovers(root, glyphs, content));
@@ -6862,11 +6886,6 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             }
             hud.openModal("plugins");
             hud.draw(archiveFrame, 1920, 50);
-            if (!hasAction(hud.hits, "plugin:refresh") || !hasAction(hud.hits, "plugin:import")) {
-                qCritical() << "Plugin marketplace refresh/import missing" << provider
-                            << (dark ? "dark" : "light");
-                ok = false;
-            }
             const auto pluginBounds = hud.modalBounds(1920);
             const auto pluginUsable = pluginBounds.width() - 106;
             const auto pluginColumn = (pluginUsable - NativeHud::PluginColumnGap) / 2;
@@ -7245,7 +7264,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     }
 
     {
-        // 文件夹导入与卸载走同一套用户插件目录，测试后必须恢复现场。
+        // 插件包导入与卸载走同一套用户插件目录，测试后必须恢复现场。
         QTemporaryDir source;
         const auto id = QStringLiteral("hud-import-fixture");
         const auto directory = source.path() + "/plugin";
@@ -7270,7 +7289,7 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             const auto importError = importPluginForCheck(host, directory);
             const auto detail = host.pluginDetail(id);
             const auto uninstallError = host.uninstallPlugin(id);
-            ok &= record("plugin folder import and uninstall",
+            ok &= record("plugin package import and uninstall",
                          importError.isEmpty() && detail["installed"].toBool() &&
                              detail["userInstalled"].toBool() && uninstallError.isEmpty() &&
                              !QDir(AppStorage::dataDirectory() + "/plugins/" + id).exists());

@@ -567,9 +567,6 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
     const auto market = marketplace["plugins"].toArray();
     const auto installed = m_host->pluginManagerState();
     text("插件市场 / MARKETPLACE", left, y + 196, 15, "demibold", 0.6);
-#if !RHINE_MOBILE
-    pluginButton("导入文件夹", marketRight - 335, y + 188, 116, 38, "plugin:import", 13);
-#endif
     pluginButton("导入插件包", marketRight - 211, y + 188, 118, 38, "plugin:import-package", 13);
     pluginButton("刷新", marketRight - 84, y + 188, 84, 38, "plugin:refresh", 13);
     const auto installing = marketplace["installing"].toBool();
@@ -581,12 +578,17 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
                   " MB/s";
     }
     text(fit(status, 13, columnWidth - 20), left, y + 234, 13, "regular", 0, muted);
+    const auto notice = marketplace["compatibilityNotice"].toString();
+    if (!notice.isEmpty()) {
+        text(fit(notice, 13, columnWidth - 20), left, y + 250, 13, "regular", 0, accentText);
+    }
     if (installing) {
         auto track = ink();
         track[3] = 0.15;
         const auto progress = qBound(0.0, marketplace["installProgress"].toDouble(), 1.0);
-        fill(left, y + 254, columnWidth - 18, 4, track);
-        fill(left, y + 254, (columnWidth - 18) * progress, 4, accent);
+        const auto progressY = y + (notice.isEmpty() ? 254 : 262);
+        fill(left, progressY, columnWidth - 18, 4, track);
+        fill(left, progressY, (columnWidth - 18) * progress, 4, accent);
     }
     fill(left, y + 266, columnWidth - 18, 2, structure);
     text("已安装 / INSTALLED", installedLeft, y + 196, 15, "demibold", 0.6);

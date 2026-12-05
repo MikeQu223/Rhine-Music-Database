@@ -1048,13 +1048,6 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
     if (s["pluginPackageAvailable"].toBool()) {
         c.button({20, y, 172, 44}, "导入插件包", "plugin:import-package");
         c.button({201, y, 172, 44}, "刷新", "plugin:refresh");
-        if (s["pluginImportAvailable"].toBool()) {
-            c.button({20, y + 50, 172, 44}, "导入文件夹", "plugin:import");
-            y += 50;
-        }
-    } else if (s["pluginImportAvailable"].toBool()) {
-        c.button({20, y, 172, 44}, "导入文件夹", "plugin:import");
-        c.button({201, y, 172, 44}, "刷新", "plugin:refresh");
     } else {
         c.button({20, y, 353, 44}, "刷新市场", "plugin:refresh");
     }
@@ -1068,6 +1061,10 @@ double ResponsiveHudLayout::pluginsPage(ResponsiveHudCanvas &c, const QJsonObjec
                   " MB/s";
     }
     y = c.paragraph(status, 20, y, 10, 353, muted) + 8;
+    const auto notice = marketplace["compatibilityNotice"].toString();
+    if (!notice.isEmpty()) {
+        y = c.paragraph(notice, 20, y, 10, 353, c.amber) + 8;
+    }
     if (installing) {
         const auto progress = std::clamp(marketplace["installProgress"].toDouble(), 0., 1.);
         c.fill({20, y, 353, 3}, c.line);
