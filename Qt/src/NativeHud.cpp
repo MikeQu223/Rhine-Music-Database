@@ -1449,8 +1449,10 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
         for (const auto &[action, label] : playActions) {
             const auto binding = shortcuts->binding(action);
             if (!binding.isEmpty()) {
-                playBindings.append({label, binding});
-                labelWidth = std::max(labelWidth, m_glyphs->width(label, 15., "demibold"));
+                const bool opensDetails = action == "archive-play" && archiveEnterOpensDetails();
+                const auto displayLabel = opensDetails ? QStringLiteral("打开歌曲详情") : label;
+                playBindings.append({displayLabel, binding});
+                labelWidth = std::max(labelWidth, m_glyphs->width(displayLabel, 15., "demibold"));
             }
         }
     }

@@ -158,7 +158,7 @@ bool checkSettingsSchema() {
 #endif
              "global-shortcuts-settings", "archive-shortcuts-settings", "single-play-mode",
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
-             "archive-disc-action", "archive-track-key-action", "archive-column-key-action",
+             "archive-disc-action", "archive-enter-action", "archive-track-key-action", "archive-column-key-action",
              "archive-wheel-action", "archive-drag-action",
 #endif
              "detail-autoplay", "skip-detail-on-switch"}},
@@ -2888,6 +2888,13 @@ bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &co
         playKey.isEmpty() || !textY(playKey) || appendKey.isEmpty() || !textY(appendKey) ||
         nextKey.isEmpty() || !textY(nextKey)) {
         qCritical() << "Archive playback shortcuts did not appear on separate tutorial rows";
+        return false;
+    }
+
+    host.preferenceChanged("archive-enter-action", "details");
+    hud.draw(archive, 1920, 10.5);
+    if (!textY("打开歌曲详情") || textY("立刻播放该乐曲") || !textY(playKey)) {
+        qCritical() << "Archive tutorial did not follow Enter action";
         return false;
     }
 

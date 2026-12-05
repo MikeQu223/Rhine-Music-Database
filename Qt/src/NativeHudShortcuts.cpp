@@ -27,23 +27,25 @@ void NativeHud::shortcutsPanel(double x, double y, double width) {
         }
         const double row = rowsTop + index * 62;
         const bool recording = shortcuts->recording() == action.id;
+        const auto binding = shortcuts->binding(action.id);
+        const bool opensDetails = action.id == "archive-play" && archiveEnterOpensDetails();
+        const auto actionLabel = opensDetails ? QStringLiteral("打开歌曲详情") : action.label;
         ++index;
         text(QString::number(index).rightJustified(2, '0'), left, row + 16, 11, "regular", 0.04, muted);
-        text(action.label, left + 30, row + 12, 16, "demibold", 0, ink());
+        text(actionLabel, left + 30, row + 12, 16, "demibold", 0, ink());
         const auto error = shortcuts->error(action.id);
         if (!error.isEmpty()) {
             text(fit(error, 11, keyLeft - left - 40, "regular"), left + 30, row + 35, 11, "regular", 0, gold);
         }
         fill(keyLeft, row + 2, clearLeft - keyLeft - 10, 44, soft);
         fill(keyLeft, row + 2, 3, 44, recording ? gold : line);
-        const auto binding = shortcuts->binding(action.id);
         const auto label = recording           ? QStringLiteral("请按下快捷键…")
                            : binding.isEmpty() ? QStringLiteral("未设置 · 点击录入")
                                                : binding;
         text(fit(label, 16, clearLeft - keyLeft - 36, "regular"), keyLeft + 14, row + 15, 16, "regular", 0,
              recording ? gold : ink());
         hit(keyLeft, row + 2, clearLeft - keyLeft - 10, 44, "shortcuts:record:" + action.id,
-            action.label + "快捷键");
+            actionLabel + "快捷键");
         button("清除", clearLeft, row + 2, 64, 44, "shortcuts:clear:" + action.id, 13);
         fill(left, row + 55, right - left, 1, line);
     }

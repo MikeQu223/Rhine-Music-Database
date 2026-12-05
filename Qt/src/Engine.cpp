@@ -1349,15 +1349,20 @@ bool Engine::handleArchiveShortcut(QKeyCombination combination, bool autoRepeat)
         return false;
     }
     const auto shortcut = app->shortcuts.localAction(combination);
+    const bool enter = combination.key() == Qt::Key_Return || combination.key() == Qt::Key_Enter;
     if (shortcut.isEmpty()) {
-        // A cleared or rebound Enter must not fall through to the legacy play/details behavior.
-        return combination.key() == Qt::Key_Return || combination.key() == Qt::Key_Enter;
+        // 清除或改绑后，Enter 不应落入旧的播放或详情操作。
+        return enter;
     }
     if (autoRepeat) {
         return true;
     }
     cancelArchiveInput();
     if (shortcut == "archive-play") {
+        if (app->hud.archiveEnterOpensDetails()) {
+            action("open");
+            return true;
+        }
         music.playSelectedArchiveTrack();
     } else if (shortcut == "archive-append") {
         music.appendSelectedArchiveTrack();
@@ -3110,7 +3115,15 @@ int Engine::selfTest() {
             music.player.current["id"] != song["id"]) {
             return false;
         }
+        host.preferenceChanged("archive-enter-action", "details");
+        const bool opened = keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}, true) &&
+                            scene.mode() == "archive" &&
+                            keyEventImpl(Qt::Key_Enter, Qt::KeypadModifier, {}) &&
+                            scene.mode() == "detail" && music.current["id"] == nextSong["id"] &&
+                            music.player.current["id"] == song["id"];
+        scene.setMode("archive");
         if (!app->shortcuts.setBinding("archive-play", "P")) {
+            host.preferenceChanged("archive-enter-action", "play");
             return false;
         }
         const bool played = keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}) &&
@@ -3120,7 +3133,10 @@ int Engine::selfTest() {
                             keyEventImpl(Qt::Key_P, Qt::NoModifier, {}) &&
                             music.player.current["id"] == nextSong["id"] && scene.mode() == "archive";
         app->shortcuts.restoreDefaults(true);
-        return played;
+        host.preferenceChanged("archive-enter-action", "play");
+        music.player.current = song;
+        return opened && played && keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}) &&
+               music.player.current["id"] == nextSong["id"] && scene.mode() == "archive";
     };
     const bool archiveShortcuts = checkArchiveShortcuts();
     if (!archiveShortcuts) {

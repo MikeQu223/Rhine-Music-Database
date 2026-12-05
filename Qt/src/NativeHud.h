@@ -69,6 +69,7 @@ class NativeHud : public QObject {
         return m_responsive.compact();
     }
     void action(QString action);
+    bool archiveEnterOpensDetails() const;
     GlobalShortcuts *shortcuts = nullptr;
     void shortcutsPanel(double x, double y, double width);
     void applyShortcutAction(const QString &value);
@@ -571,6 +572,7 @@ class NativeHud : public QObject {
     bool compactSettingsOpen() const;
     bool categorizedSettingsOpen() const;
     MusicLibrary::TrackAction m_discClickAction = MusicLibrary::TrackAction::Play;
+    MusicLibrary::TrackAction m_enterAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_wheelAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_dragAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_trackKeyAction = MusicLibrary::TrackAction::Preview;

@@ -179,6 +179,9 @@ QString GlobalShortcuts::binding(const QString &id) const {
     return QKeySequence::fromString(m_bindings.value(id), QKeySequence::PortableText)
         .toString(QKeySequence::NativeText);
 }
+bool GlobalShortcuts::archivePlayUsesEnter() const {
+    return m_bindings.value("archive-play") == "Enter";
+}
 QString GlobalShortcuts::localAction(QKeyCombination combination) const {
     if (!m_recording.isEmpty() || m_waitingRelease) {
         return {};

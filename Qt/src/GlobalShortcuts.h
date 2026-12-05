@@ -34,6 +34,7 @@ class GlobalShortcuts : public QObject {
         return m_enabled;
     }
     QString binding(const QString &id) const;
+    bool archivePlayUsesEnter() const;
     QString localAction(QKeyCombination combination) const;
     QString error(const QString &id) const {
         return m_errors.value(id);

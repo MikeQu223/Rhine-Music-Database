@@ -127,6 +127,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
         };
         bindTrackAction("archive-disc-action", m_discClickAction);
+        bindTrackAction("archive-enter-action", m_enterAction);
         bindTrackAction("archive-track-key-action", m_trackKeyAction);
         bindTrackAction("archive-wheel-action", m_wheelAction);
         bindTrackAction("archive-drag-action", m_dragAction);
@@ -2189,6 +2190,10 @@ void NativeHud::scrollArchiveTracks(int step) {
                                 ? MusicLibrary::TrackAction::Preview : m_wheelAction;
         m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
     }
+}
+
+bool NativeHud::archiveEnterOpensDetails() const {
+    return m_enterAction == MusicLibrary::TrackAction::Details && shortcuts && shortcuts->archivePlayUsesEnter();
 }
 
 bool NativeHud::enterPlaysSelection() const {
