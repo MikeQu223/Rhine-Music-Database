@@ -6,6 +6,7 @@
 #include "AppStorage.h"
 #include "ProviderRegistry.h"
 #include <QDir>
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QUrl>
@@ -665,7 +666,9 @@ void AudioPlayer::startMediaSource(const QUrl &url, const CacheOptions &cacheOpt
                              }
                              auto doomed = cacheSession;
                              releaseAudioCacheSession();
-                             retireAfterSignal(this, std::move(doomed));
+                             QObject *retireContext = player ? static_cast<QObject *>(player.get())
+                                                             : QCoreApplication::instance();
+                             retireAfterSignal(retireContext, std::move(doomed));
                              pendingFailure = false;
                              error.clear();
                              startMediaSource(url, {}, playlist);
