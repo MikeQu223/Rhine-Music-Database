@@ -71,7 +71,9 @@ void NativeHud::modalDraw(double width) {
         paintModal(width, false);
         return;
     }
-    const bool floatingMenu = modal == "lyrics-offset" || modal == "detail-sort" || modal == "lyrics-source";
+    const bool floatingMenu =
+        modal == "lyrics-offset" || modal == "detail-sort" || modal == "lyrics-source" ||
+        modal == "sleep-timer";
     const bool frosted = m_glassBackend == GlassBackend::Frosted;
     if (!floatingMenu || frosted) {
         // 磨砂底板与遮罩和前景共用原有入场曲线。
@@ -112,6 +114,110 @@ void NativeHud::paintModal(double width, bool glass) {
     if (desktopSettingsOpen()) {
         hits = {};
         desktopSettingsPanel(glass);
+        restore();
+        return;
+    }
+    if (modal == "sleep-timer") {
+        const auto bounds = modalBounds(width);
+        const auto x = bounds.x() + 18;
+        const auto y = bounds.y();
+        const auto innerWidth = bounds.width() - 36;
+        translate(0, motion.offset);
+        hits = {};
+        m_modalControls = true;
+        // 菜单之外的点击收起弹窗。
+        hit(0, -motion.offset, width, 1080, "close-modal", "关闭定时停止菜单");
+        if (!glass) {
+            fill(bounds.x(), y, bounds.width(), bounds.height(),
+                 dark ? QJsonArray{0.15, 0.15, 0.15, 1, "calibratedWhite"}
+                      : QJsonArray{0.929, 0.922, 0.894, 1});
+            auto border = ink();
+            border[3] = dark ? 0.24 : 0.18;
+            fill(bounds.x(), y, bounds.width(), 1, border);
+            fill(bounds.x(), y + bounds.height() - 1, bounds.width(), 1, border);
+            fill(bounds.x(), y, 1, bounds.height(), border);
+            fill(bounds.x() + bounds.width() - 1, y, 1, bounds.height(), border);
+        }
+        // 拦截弹窗内部空白区域点击，防止穿透到外部关闭热区。
+        hit(bounds.x(), y, bounds.width(), bounds.height(), "noop", "");
+        auto muted = ink();
+        muted[3] = dark ? 0.65 : 0.58;
+        const QJsonArray amber{0.863, 0.651, 0.227, 1};
+        text("定时停止播放", x, y + 18, 17, "demibold");
+        QString summary;
+        if (m_sleepTimer.mode() == SleepTimerController::Mode::Countdown) {
+            summary = QStringLiteral("剩余 %1 后停止播放").arg(m_sleepTimer.badgeText());
+        } else if (m_sleepTimer.mode() == SleepTimerController::Mode::AfterTrack) {
+            summary = QStringLiteral("当前歌曲播完后停止播放");
+        } else if (!m_sleepTimer.statusMessage().isEmpty()) {
+            summary = m_sleepTimer.statusMessage();
+        } else {
+            summary = QStringLiteral("未开启定时停止");
+        }
+        text(fit(summary, 13, m_sleepTimer.active() ? innerWidth - 94 : innerWidth), x, y + 56, 13,
+             m_sleepTimer.active() ? "demibold" : "regular", 0, m_sleepTimer.active() ? amber : muted);
+        if (m_sleepTimer.active()) {
+            button("取消定时", x + innerWidth - 86, y + 46, 86, 32, "player:sleep-cancel", 12);
+        }
+        // 预设档位（先选中，点确定后再开始计时）
+        const int displayMinutes = m_sleepCustomInput.isEmpty()
+                                       ? m_sleepCustomMinutes
+                                       : std::clamp(m_sleepCustomInput.toInt(),
+                                                    SleepTimerController::MinMinutes,
+                                                    SleepTimerController::MaxMinutes);
+        static constexpr int presets[4] = {15, 30, 45, 60};
+        const double presetGap = 8.;
+        const double presetW = (innerWidth - presetGap * 3) / 4.;
+        for (int i = 0; i < 4; ++i) {
+            const bool selected = displayMinutes == presets[i];
+            const auto label = (selected ? QStringLiteral("✓ ") : QString()) +
+                               QString::number(presets[i]) + QStringLiteral("分");
+            button(label, x + i * (presetW + presetGap), y + 90, presetW, 38,
+                   "player:sleep-preset:" + QString::number(presets[i]), 13);
+        }
+        // 自定义分钟数（按钮步进 + 键盘直接数字输入）
+        text("自定义时长（可直接键入数字，点击确定开始）", x, y + 142, 12, "regular", 0, muted);
+        const double stepY = y + 168;
+        button("−5", x, stepY, 46, 38, "player:sleep-custom:-5", 13);
+        button("−1", x + 52, stepY, 42, 38, "player:sleep-custom:-1", 13);
+        const double valueX = x + 100;
+        const double valueW = innerWidth - 200;
+        auto boxFill = ink();
+        boxFill[3] = dark ? 0.1 : 0.06;
+        fill(valueX, stepY, valueW, 38, boxFill);
+        text(QString::number(displayMinutes) + QStringLiteral(" 分钟"), valueX + 12, stepY + 11, 13,
+             "demibold");
+        button("+1", valueX + valueW + 6, stepY, 42, 38, "player:sleep-custom:+1", 13);
+        button("+5", valueX + valueW + 54, stepY, 46, 38, "player:sleep-custom:+5", 13);
+        // 复选开关：到点时若正在播放则播完当前歌曲再停止
+        const auto finishTrackLabel =
+            (m_sleepDraftAfterTrack ? QStringLiteral("☑ ") : QStringLiteral("☐ ")) +
+            QStringLiteral("定时结束后播完当前歌曲再停止");
+        button(finishTrackLabel, x, y + 220, innerWidth, 40, "player:sleep-after-track", 13);
+        // 底部左右对半按钮：左侧取消（关闭弹窗），右侧确定（开始计时并关闭弹窗）。
+        const double confirmY = y + 276;
+        const double halfW = (innerWidth - 12.) / 2.;
+        auto cancelFill = ink();
+        cancelFill[3] = dark ? 0.14 : 0.1;
+        fill(x, confirmY, halfW, 42, cancelFill);
+        const QString cancelText = QStringLiteral("取消");
+        const auto cancelBounds = m_glyphs->bounds(cancelText, 14, "regular");
+        text(cancelText, x + (halfW - cancelBounds["width"].toDouble()) / 2. - cancelBounds["x"].toDouble(),
+             confirmY + (42. - cancelBounds["height"].toDouble()) / 2. - cancelBounds["y"].toDouble(), 14,
+             "regular");
+        hit(x, confirmY, halfW, 42, "close-modal", cancelText);
+        const double confirmX = x + halfW + 12.;
+        fill(confirmX, confirmY, halfW, 42, amber);
+        const QJsonArray confirmInk{0.141, 0.161, 0.145, 1};
+        const QString confirmText = QStringLiteral("确定");
+        const auto confirmBounds = m_glyphs->bounds(confirmText, 14, "demibold");
+        text(confirmText,
+             confirmX + (halfW - confirmBounds["width"].toDouble()) / 2. - confirmBounds["x"].toDouble(),
+             confirmY + (42. - confirmBounds["height"].toDouble()) / 2. - confirmBounds["y"].toDouble(), 14,
+             "demibold", 0, confirmInk);
+        hit(confirmX, confirmY, halfW, 42, "player:sleep-confirm",
+            QStringLiteral("确定（%1 分钟后停止）").arg(displayMinutes));
+        m_modalControls = false;
         restore();
         return;
     }
@@ -396,7 +502,7 @@ void NativeHud::modalBody(double x, double y, double usable) {
 QVector<ResponsiveHudContent::Item> NativeHud::auxiliaryContent() {
     ResponsiveHudContent::Model content;
     QScopedValueRollback<ResponsiveHudContent::Model *> sink(m_contentSink, &content);
-    if (QStringList{"lyrics-offset", "lyrics-source", "detail-sort"}.contains(modal)) {
+    if (QStringList{"lyrics-offset", "lyrics-source", "detail-sort", "sleep-timer"}.contains(modal)) {
         modalDraw(width);
     } else {
         modalBody(0, 0, width);

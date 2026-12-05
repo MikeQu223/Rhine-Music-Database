@@ -211,6 +211,8 @@ set(RHINE_APP_SOURCES
     Qt/src/SongDetailCard.cpp
     Qt/src/CollectionDetailCard.cpp
     Qt/src/NativeHudPlayer.cpp
+    Qt/src/SleepTimerController.h
+    Qt/src/SleepTimerController.cpp
     Qt/src/PlayerBar.h
     Qt/src/PlaybackQueueCard.h
     Qt/src/PlaybackQueueCard.cpp
@@ -1181,6 +1183,14 @@ if(MSVC)
     target_compile_options(RhinePlaybackQueueRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_playback_queue_regression COMMAND RhinePlaybackQueueRegression)
+
+qt_add_executable(RhineSleepTimerRegression Qt/tests/SleepTimerChecks.cpp)
+target_include_directories(RhineSleepTimerRegression PRIVATE Qt/src)
+target_link_libraries(RhineSleepTimerRegression PRIVATE RhineCore)
+if(MSVC)
+    target_compile_options(RhineSleepTimerRegression PRIVATE /utf-8)
+endif()
+add_test(NAME qt_sleep_timer_regression COMMAND RhineSleepTimerRegression)
 
 qt_add_executable(RhineMvRegression Qt/tests/MvChecks.cpp Qt/src/MvController.cpp Qt/src/MvController.h
                   Qt/src/DesktopWallpaper.cpp Qt/src/DesktopWallpaper.h)

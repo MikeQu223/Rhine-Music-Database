@@ -448,6 +448,15 @@ QRectF NativeHud::modalBounds(double width) const {
         const double extra = m_lyricDisplay.canSetCantonese() ? 52. : 0.;
         return {width * 0.56, 690 - extra, 320, 216 + extra};
     }
+    if (modal == "sleep-timer") {
+        constexpr double menuWidth = 356.;
+        constexpr double menuHeight = 338.;
+        const double lyricsX = width - (PlatformFeatures::MusicVideo ? 490. : 470.);
+        const double anchorX = lyricsX - 58.;
+        const double left = std::clamp(anchorX - menuWidth / 2., 24., std::max(24., width - menuWidth - 24.));
+        const double top = std::max(24., 1080. - PlayerBar::RowHeight - 16. - menuHeight);
+        return {left, top, menuWidth, menuHeight};
+    }
     double modalWidth = std::min(1260.0, width - 100);
     if (modal == "search") {
         modalWidth = std::min(width - 100, std::max(760.0, std::min(1000.0, width * 0.5 - 59)));

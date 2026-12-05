@@ -45,6 +45,8 @@ void NativeHud::playerBar(double x, double y, double width) {
     state.seekable = player.state["seekable"].toBool();
     state.applicationVolume = PlatformFeatures::ApplicationVolume;
     state.musicVideo = PlatformFeatures::MusicVideo;
+    state.sleepTimerActive = m_sleepTimer.active();
+    state.sleepTimerLabel = m_sleepTimer.badgeText();
     if (m_responsive.compact()) {
         m_responsive.setPlayer(state);
         return;
