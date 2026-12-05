@@ -1778,8 +1778,9 @@ void NativeHud::action(QString value) {
         const bool enabled = m_host->preference("skip-detail-on-switch") == "on";
         applySettingValue("skip-detail-on-switch", enabled ? "off" : "on");
     } else if (value == "close-behavior") {
-        // 关闭行为在点击窗口关闭按钮时读取
-        const bool toTray = m_host->preference("close-behavior") == "tray";
+        // 关闭行为在点击窗口关闭按钮时读取；未保存过时按新的默认值“最小化到托盘”处理。
+        const auto current = m_host->preference("close-behavior");
+        const bool toTray = current.isEmpty() || current == "tray";
         m_host->setPreference("close-behavior", toTray ? "quit" : "tray");
     } else if (value == "debug-mode") {
 #if RHINE_SENTRY

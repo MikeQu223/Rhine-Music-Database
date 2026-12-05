@@ -502,7 +502,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 130,
              .titleEn = "CLOSE WINDOW",
              .titleZh = "点击关闭窗口",
-             .defaultValue = "quit",
+             .defaultValue = "tray",
              .choices = trayQuitChoices(),
              .visible = closeVisible});
         add({.id = "theme",
