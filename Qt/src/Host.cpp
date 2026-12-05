@@ -2242,6 +2242,7 @@ const QStringList &preferenceKeys() {
         "theme",
         "motion",
         "startup-animation",
+        "archive-tutorial",
         "detail-autoplay",
         "skip-detail-on-switch",
         "archive-disc-action",

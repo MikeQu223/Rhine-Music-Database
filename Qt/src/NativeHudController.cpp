@@ -132,9 +132,13 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         bindTrackAction("archive-wheel-action", m_wheelAction);
         bindTrackAction("archive-drag-action", m_dragAction);
         m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
+        m_showArchiveTutorial = host->preference("archive-tutorial") != "off";
         connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
             if (key == "archive-column-key-action") {
                 m_columnKeyPlays = value == "play";
+            } else if (key == "archive-tutorial") {
+                m_showArchiveTutorial = value != "off";
+                m_host->invalidate();
             }
         });
     }

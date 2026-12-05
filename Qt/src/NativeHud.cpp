@@ -1364,7 +1364,7 @@ void NativeHud::archive(double width) {
             }
         });
         archiveChrome(-42, 64, [&] {
-            if (desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
+            if (m_showArchiveTutorial && desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
                 !trackListMode && modal.isEmpty()) {
                 archiveShortcutGuide(canReturnToPlaying);
             }
@@ -1460,8 +1460,11 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     }
     const double keyX = 60. + labelWidth + 18.;
     const int lastRow = 4 + int(playBindings.size()) + (canReturnToPlaying ? 1 : 0);
+    const double firstRowY = 827. - lastRow * rowHeight;
+    double guideRight = keyX;
     const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
-        shortcutGuideRow(827. - (lastRow - index) * rowHeight, keyX, label, keys, longPress);
+        const double right = shortcutGuideRow(firstRowY + index * rowHeight, keyX, label, keys, longPress);
+        guideRight = std::max(guideRight, right);
     };
     row(0, "上下选曲", {"↑", "↓"});
     row(1, "切换歌单 / 专辑", {"←", "→"});
@@ -1479,10 +1482,17 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     if (canReturnToPlaying) {
         row(playRow, returnLabel, {"Esc"});
     }
+    const double closeSize = 28. * guideScale;
+    const double closeX = guideRight + 8. * guideScale;
+    const double closeY = firstRowY - closeSize / 2.;
+    fill(closeX, closeY, closeSize, closeSize,
+         dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85});
+    centeredText("×", closeX + closeSize / 2., firstRowY, 18., "demibold", true);
+    hit(closeX, closeY, closeSize, closeSize, "setting:archive-tutorial:off", "关闭新手教程");
 }
 
-void NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
-                                 bool longPress) {
+double NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                                   bool longPress) {
     const double guideScale = textScale();
     const double keyHeight = 23. * guideScale;
     const auto color = ink();
@@ -1511,6 +1521,7 @@ void NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, c
     }
     fill(55., top, keyX - 62., keyHeight, backing);
     centeredText(label, 60., cy, 15., "demibold");
+    return keys.isEmpty() ? keyX + (longPress ? 54. : 19.) * guideScale : x - 4.;
 }
 
 /** Tab 按钮 */

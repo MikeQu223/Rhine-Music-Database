@@ -142,7 +142,8 @@ bool checkSettingsSchema() {
     if constexpr (PlatformFeatures::InterfaceSounds) {
         preferences.append("ui-sounds");
     }
-    preferences.append({"window", "close-behavior", "startup-animation", "replay", "official-player"});
+    preferences.append({"archive-tutorial", "window", "close-behavior", "startup-animation", "replay",
+                        "official-player"});
     const QVector<QPair<SettingsSchema::SectionId, QStringList>> expectedRows{
         {SettingsSchema::SectionId::Audio, audio},
         {SettingsSchema::SectionId::Playback,
@@ -2896,6 +2897,26 @@ bool checkArchiveShortcutGuide(Host &host, Glyphs &glyphs, const QJsonObject &co
         playKey.isEmpty() || !textY(playKey) || appendKey.isEmpty() || !textY(appendKey) ||
         nextKey.isEmpty() || !textY(nextKey)) {
         qCritical() << "Archive playback shortcuts did not appear on separate tutorial rows";
+        return false;
+    }
+
+    const auto *tutorial = SettingsSchema::find("archive-tutorial");
+    if (!tutorial || SettingsSchema::resolvedDefault(*tutorial, {}) != "on" ||
+        !hasAction(hud.hits, tutorial->binding.actionPrefix + "off")) {
+        qCritical() << "Archive tutorial did not expose its default close action";
+        return false;
+    }
+    // 离线 Host 不写入偏好，直接送达设置变更通知。
+    host.preferenceChanged(tutorial->binding.preferenceKey, "off");
+    hud.draw(archive, 1920, 10.1);
+    if (textY("上下选曲") || hasAction(hud.hits, tutorial->binding.actionPrefix + "off")) {
+        qCritical() << "Archive tutorial remained visible after being hidden";
+        return false;
+    }
+    host.preferenceChanged(tutorial->binding.preferenceKey, "on");
+    hud.draw(archive, 1920, 10.2);
+    if (!textY("上下选曲") || !hasAction(hud.hits, tutorial->binding.actionPrefix + "off")) {
+        qCritical() << "Archive tutorial did not return after being enabled";
         return false;
     }
 

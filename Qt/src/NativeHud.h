@@ -496,8 +496,8 @@ class NativeHud : public QObject {
     void empty(double width);
     void archive(double width);
     void archiveShortcutGuide(bool canReturnToPlaying);
-    void shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
-                          bool longPress = false);
+    double shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                            bool longPress = false);
     void cornerChoice(double x, double y, const QString &label, const QString &action, bool checked);
     QString detailIdLabel(const QString &raw);
     void archiveTabButton(double width);
@@ -574,6 +574,7 @@ class NativeHud : public QObject {
     MusicLibrary::TrackAction m_dragAction = MusicLibrary::TrackAction::Play;
     MusicLibrary::TrackAction m_trackKeyAction = MusicLibrary::TrackAction::Preview;
     bool m_columnKeyPlays = false;
+    bool m_showArchiveTutorial = true;
     bool desktopSettingsWide() const;
     QRectF desktopSettingsViewport() const;
     QRectF desktopSettingsSearchRect() const;
