@@ -144,6 +144,21 @@ void NativeHud::wheel(double x, double y, double delta, std::optional<int> steps
         return;
     }
     auto &music = *m_music;
+    if (modal == "download") {
+        const auto bounds = modalBounds(width);
+        const auto usable = bounds.width() - 106;
+        const auto settingsWidth = std::max(560., usable * 0.57);
+        const auto queueLeft = bounds.x() + 53 + settingsWidth + 36;
+        const auto queueRight = bounds.right() - 53;
+        const auto localY = y - motion.offset;
+        if (!closing && x >= queueLeft && x <= queueRight && localY >= bounds.top() + 210 &&
+            localY <= bounds.top() + 776) {
+            const int queueCount = int(m_downloadTracks.size());
+            m_downloadQueueOffset = std::clamp(m_downloadQueueOffset + step, 0, std::max(0, queueCount - 8));
+            m_host->invalidate();
+        }
+        return;
+    }
     if (modal == "settings") {
         const auto bounds = modalBounds(width);
         const auto localY = y - motion.offset;

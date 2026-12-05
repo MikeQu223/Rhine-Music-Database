@@ -50,7 +50,7 @@ QString modalSubtitle(const QString &modal, const MusicLibrary &music) {
                                                    {"plugin-install", "确认安装插件"},
                                                    {"plugin-detail", "插件详情 / 版本与能力"},
                                                    {"confirm", "删除确认"},
-                                                   {"download", "保存音频、歌词和封面"}};
+                                                   {"download", "左侧选择导出方式，右侧查看下载队列"}};
     if (modal == "local") {
         return "文件夹管理 / 导入与索引";
     }
