@@ -3,6 +3,7 @@
 #include "PlaybackQueue.h"
 #include "ProviderRegistry.h"
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <algorithm>
 #include <utility>
@@ -15,6 +16,13 @@ const QString AlbumKey = QStringLiteral("archive:album");
 const QStringList TemporaryColumns{DiscoverKey, SearchKey, PlaybackQueueKey, AlbumKey};
 constexpr int TemporaryColumnGap = 2;
 constexpr int ArchiveOverviewDwellMs = 300;
+constexpr int ArchiveFirstPlaylistPage = 48;
+constexpr int ArchivePlaylistPageLookahead = 12;
+
+bool traceArchiveLoad() {
+    static const bool enabled = qEnvironmentVariableIntValue("RHINE_ARCHIVE_LOAD_TRACE") == 1;
+    return enabled;
+}
 
 int cyclicIndex(qint64 index, int count) {
     return int((index % count + count) % count);
@@ -750,8 +758,18 @@ void MusicLibrary::loadArchiveColumn(const QString &key, bool refresh) {
             alive);
         return;
     }
+    if (traceArchiveLoad() && isOnlineArchivePlaylist(item)) {
+        qInfo("archive_playlist_probe event=request epoch=%lld request=%llu current=%d songs=%lld",
+              QDateTime::currentMSecsSinceEpoch(), static_cast<unsigned long long>(request), key == m_archiveKey,
+              static_cast<long long>(entry->folder->songs.size()));
+    }
+    auto requestItem = item;
+    if (!entry->loaded && api.provider == "netease" && isOnlineArchivePlaylist(item)) {
+        // Older plugins ignore the hint. The ID list still describes the full playlist.
+        requestItem["archiveTrackLimit"] = ArchiveFirstPlaylistPage;
+    }
     api.call(
-        "detail", {item},
+        "detail", {requestItem},
         [this, key, request](MusicReply reply) { finishArchiveLoad(key, request, std::move(reply)); },
         alive, refresh);
 }
@@ -774,6 +792,14 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     }
     const auto result = reply.value.toArray();
     const auto detail = result.at(0).toObject();
+    QElapsedTimer trace;
+    if (onlinePlaylist && traceArchiveLoad()) {
+        trace.start();
+        qInfo("archive_playlist_probe event=reply epoch=%lld request=%llu songs=%lld ids=%lld current=%d cache=%d ok=%d",
+              QDateTime::currentMSecsSinceEpoch(), static_cast<unsigned long long>(request),
+              static_cast<long long>(result.at(1).toArray().size()),
+              static_cast<long long>(result.at(2).toArray().size()), currentColumn, reply.fromCache, reply.ok());
+    }
     const bool invalidDetail = onlinePlaylist && reply.ok() &&
         (archiveItemKey(detail) != archiveItemKey(entry->item) ||
          !result.at(1).isArray() || !result.at(2).isArray());
@@ -826,6 +852,9 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     const auto ids = result.at(2).toArray();
     const bool sameOrder = ids == folder.ids;
     const int previousCursor = sameOrder ? folder.cursor : 0;
+    if (!sameOrder) {
+        folder.prefetchedCursor = -1;
+    }
     if (!ids.isEmpty() && sameOrder && !folder.songs.isEmpty()) {
         // 曲目顺序未变时保留已经补齐的页，首批元数据仍以新响应为准。
         songs = MusicData::ordered(ids, MusicData::unique(songs, folder.songs));
@@ -844,6 +873,12 @@ void MusicLibrary::finishArchiveLoad(const QString &key, quint64 request, MusicR
     folder.item["trackCount"] =
         std::max({folder.item["trackCount"].toInt(), int(folder.ids.size()), int(folder.songs.size())});
     entry->loaded = true;
+    if (trace.isValid()) {
+        qInfo("archive_playlist_probe event=publish epoch=%lld request=%llu songs=%lld ids=%lld current=%d elapsed_us=%lld",
+              QDateTime::currentMSecsSinceEpoch(), static_cast<unsigned long long>(request),
+              static_cast<long long>(folder.songs.size()), static_cast<long long>(folder.ids.size()),
+              currentColumn, trace.nsecsElapsed() / 1000);
+    }
     if (entry->cacheGeneration == m_archiveCacheGeneration) {
         entry->fetchedMs = onlinePlaylist && reply.fromCache
                                ? ArchiveCollectionUnknownFetchMs
@@ -1152,7 +1187,7 @@ bool MusicLibrary::selectArchiveTrack(qint64 index, TrackAction action, bool cyc
 }
 
 void MusicLibrary::advanceArchiveTrackPage() {
-    if (!m_archivePendingTrack || m_archivePendingTrack->key != m_archiveKey || !desktopArchiveViewing()) {
+    if (!directory || !desktopArchiveViewing()) {
         return;
     }
     const auto entry = m_archiveEntries.constFind(m_archiveKey);
@@ -1160,7 +1195,26 @@ void MusicLibrary::advanceArchiveTrackPage() {
         return;
     }
     const int lane = entry->lane;
-    if (lane > 0 && sourceLoading()) {
+    if (!m_archivePendingTrack) {
+        // Request one page ahead while the existing rows can still be browsed.
+        if (lane == 0 && !host->offline && api.provider == "netease" &&
+            frame["mode"] == "archive" && !directoryInfo && !archiveOverviewActive &&
+            isOnlineArchivePlaylist(entry->item) && directory->sortField == "none" &&
+            !directory->sortDescending && !directory->songs.isEmpty() &&
+            directory->index + ArchivePlaylistPageLookahead >= directory->songs.size() &&
+            directory->cursor < directory->ids.size() &&
+            directory->prefetchedCursor != directory->cursor) {
+            directory->prefetchedCursor = directory->cursor;
+            if (traceArchiveLoad()) {
+                qInfo("archive_playlist_probe event=prefetch epoch=%lld request=0 songs=%lld cursor=%d current=1",
+                      QDateTime::currentMSecsSinceEpoch(), static_cast<long long>(directory->songs.size()),
+                      directory->cursor);
+            }
+            loadDirectoryPage();
+        }
+        return;
+    }
+    if (m_archivePendingTrack->key != m_archiveKey || (lane > 0 && sourceLoading())) {
         return;
     }
     auto &pending = *m_archivePendingTrack;

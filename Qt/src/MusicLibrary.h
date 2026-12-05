@@ -29,6 +29,7 @@ struct MusicDirectory {
     QJsonArray ids;
     QJsonArray albums;
     int cursor = 0;
+    int prefetchedCursor = -1;
     int index = 0;
     int anchor = 0;
     int page = 0;

@@ -1613,6 +1613,11 @@ void Engine::syncArchiveScene() {
     }
     m_archiveContentRevision = contentRevision;
     m_archivePlayingKey = playingKey;
+    static const bool traceArchive = qEnvironmentVariableIntValue("RHINE_ARCHIVE_LOAD_TRACE") == 1;
+    QElapsedTimer archiveClock;
+    if (traceArchive) {
+        archiveClock.start();
+    }
     const auto archiveColumns = music.archiveColumns();
     QJsonArray columns;
     for (const auto &column : archiveColumns) {
@@ -1627,6 +1632,11 @@ void Engine::syncArchiveScene() {
                                    {"songs", column.songs}});
     }
     scene.setArchiveColumns(std::move(columns), position, track);
+    if (traceArchive) {
+        qInfo("archive_playlist_probe event=scene epoch=%lld request=0 songs=%lld current=1 elapsed_us=%lld",
+              QDateTime::currentMSecsSinceEpoch(), static_cast<long long>(music.libraryItems().size()),
+              archiveClock.nsecsElapsed() / 1000);
+    }
     if (!scene.hasArchiveTracks()) {
         cancelArchiveInput();
     } else if (m_archiveOverview) {
