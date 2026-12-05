@@ -398,11 +398,12 @@ void Glyphs::prefetch(const QVector<QPair<QString, QString>> &items) {
         QSet<QString> seen;
         pending.reserve(items.size());
         for (const auto &item : items) {
-            if (item.first.isEmpty() || !needsLayout(item.first, item.second)) {
+            if (item.first.isEmpty()) {
                 continue;
             }
+            const bool layout = needsLayout(item.first, item.second);
             const auto key = item.second + ':' + QString::number(0., 'g', 17) + ':' + item.first;
-            if (shapedText.contains(key)) {
+            if (layout && shapedText.contains(key)) {
                 continue;
             }
             const auto dedupe = item.second + QChar(0x1f) + item.first;
@@ -424,7 +425,13 @@ void Glyphs::prefetch(const QVector<QPair<QString, QString>> &items) {
                 return;
             }
             QMutexLocker lock(&guard->mutex);
-            guard->layoutText(item.first, item.second, 0);
+            if (guard->needsLayout(item.first, item.second)) {
+                guard->layoutText(item.first, item.second, 0);
+            } else {
+                for (const auto ch : item.first) {
+                    guard->glyph(QString(ch), item.second);
+                }
+            }
         }
     });
 }
