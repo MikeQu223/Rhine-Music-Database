@@ -41,7 +41,7 @@ void MusicLibrary::setDesktopArchiveEnabled(bool enabled) {
     m_desktopArchiveEnabled = enabled;
     prefetchArchiveOverview(std::nullopt);
     if (enabled) {
-        // The desktop starts in the archive. The separately persisted player session still owns playback.
+        // 重建桌面资料库，播放状态由独立会话管理。
         directory.reset();
         directoryLoading = directoryInfo = false;
         ++m_directoryGeneration;
@@ -49,6 +49,13 @@ void MusicLibrary::setDesktopArchiveEnabled(bool enabled) {
         refreshDesktopArchive();
     }
     scheduleArchiveRefresh();
+}
+
+void MusicLibrary::restoreArchivePlaybackSelection() {
+    if (m_desktopArchiveEnabled) {
+        // 首次播放快照只恢复状态，不触发普通切歌通知。
+        selectArchiveSongForDetail(player.current);
+    }
 }
 
 QString MusicLibrary::archiveItemKey(const QJsonObject &item) const {
