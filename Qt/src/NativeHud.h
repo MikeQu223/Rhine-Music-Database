@@ -8,6 +8,7 @@
 #include "ResponsiveHudLayout.h"
 #include "MusicLibrary.h"
 #include "SettingsSchema.h"
+#include "SleepTimerController.h"
 #include "UiMotion.h"
 #include "fg/FgConfig.h"
 #include <QCache>
@@ -58,6 +59,9 @@ class NativeHud : public QObject {
               QObject *parent = nullptr);
     LyricPronunciation::Display &lyricDisplay() {
         return m_lyricDisplay;
+    }
+    SleepTimerController &sleepTimer() {
+        return m_sleepTimer;
     }
     void draw(QJsonObject frame, double width, double time, double windowWidth = 393.);
     bool setGlassSeekExpanded(bool expanded);
@@ -394,6 +398,10 @@ class NativeHud : public QObject {
     QVector<int> m_playlistSearchOrder;
     QString m_playlistSearchQuery;
     QString m_playlistSearchStatus;
+    SleepTimerController m_sleepTimer;
+    int m_sleepCustomMinutes = 30;
+    QString m_sleepCustomInput;
+    bool m_sleepDraftAfterTrack = false;
     int m_playlistSearchRequestedCursor = -1;
     int m_playlistSearchLoaded = 0;
     int m_playlistSearchTotal = 0;

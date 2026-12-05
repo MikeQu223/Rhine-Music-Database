@@ -48,6 +48,25 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         m_lyricsWidth = 0;
         m_host->invalidate();
     });
+    m_sleepTimer.setPauseCallback([this] { m_music->player.setPaused(true); });
+    connect(&m_sleepTimer, &SleepTimerController::changed, this, [this] { m_host->invalidate(); });
+    const auto observeSleepTrack = [this] {
+        const auto &player = m_music->player;
+        const bool hasTrack = !player.current.isEmpty();
+        const bool playing = player.state["playing"].toBool();
+        const double duration = player.state["duration"].toDouble();
+        const double position = player.state["position"].toDouble();
+        const double remaining = hasTrack && duration > 0. ? std::max(0., duration - position) : -1.;
+        m_sleepTimer.observePlayback(hasTrack, playing, player.state["ended"].toInteger(), remaining);
+    };
+    connect(&music->player, &MusicPlayer::changed, this, observeSleepTrack);
+    music->player.onEnd = [this, observeSleepTrack] {
+        if (m_sleepTimer.mode() == SleepTimerController::Mode::AfterTrack) {
+            observeSleepTrack();
+            return;
+        }
+        m_music->player.next(1, true);
+    };
     if constexpr (PlatformFeatures::InterfaceSounds) {
         if (!host->offline) {
             m_uiSounds = new UiSoundFeedback(host, &music->player, this);
@@ -270,6 +289,10 @@ void NativeHud::openModal(QString kind, bool returning) {
     if (kind == "player") {
         // 仅唤起时定位当前音轨；后续绘制不抢回用户手动滚动的位置。
         queueOffset = std::max(0, m_music->player.queue.indexOf(m_music->player.current));
+    }
+    if (kind == "sleep-timer") {
+        m_sleepCustomInput.clear();
+        m_sleepDraftAfterTrack = m_sleepTimer.finishCurrentTrack();
     }
     closing = false;
     lyricsSourceNotice.clear();
@@ -799,6 +822,44 @@ void NativeHud::playerAction(const QStringList &parts) {
     const auto index = int(value);
     if (name == "mv" && PlatformFeatures::MusicVideo) {
         emit mvRequested();
+    } else if (name == "sleep-timer") {
+        if (modal == "sleep-timer" && !closing) {
+            closeModal();
+        } else {
+            openModal("sleep-timer");
+        }
+    } else if (name == "sleep-preset") {
+        m_sleepCustomInput.clear();
+        m_sleepCustomMinutes = std::clamp(int(value), SleepTimerController::MinMinutes,
+                                          SleepTimerController::MaxMinutes);
+    } else if (name == "sleep-after-track") {
+        m_sleepDraftAfterTrack = !m_sleepDraftAfterTrack;
+    } else if (name == "sleep-custom") {
+        if (!m_sleepCustomInput.isEmpty()) {
+            m_sleepCustomMinutes = std::clamp(m_sleepCustomInput.toInt(), SleepTimerController::MinMinutes,
+                                              SleepTimerController::MaxMinutes);
+            m_sleepCustomInput.clear();
+        }
+        m_sleepCustomMinutes = std::clamp(m_sleepCustomMinutes + int(value),
+                                          SleepTimerController::MinMinutes,
+                                          SleepTimerController::MaxMinutes);
+    } else if (name == "sleep-confirm" || name == "sleep-custom-start") {
+        if (!m_sleepCustomInput.isEmpty()) {
+            m_sleepCustomMinutes = std::clamp(m_sleepCustomInput.toInt(), SleepTimerController::MinMinutes,
+                                              SleepTimerController::MaxMinutes);
+            m_sleepCustomInput.clear();
+        }
+        const bool hasTrack = !player.current.isEmpty();
+        const bool playing = player.state["playing"].toBool();
+        const double duration = player.state["duration"].toDouble();
+        const double position = player.state["position"].toDouble();
+        const double remaining = hasTrack && duration > 0. ? std::max(0., duration - position) : -1.;
+        m_sleepTimer.setFinishCurrentTrack(m_sleepDraftAfterTrack);
+        m_sleepTimer.observePlayback(hasTrack, playing, player.state["ended"].toInteger(), remaining);
+        m_sleepTimer.startMinutes(m_sleepCustomMinutes);
+        closeModal();
+    } else if (name == "sleep-cancel") {
+        m_sleepTimer.cancel();
     } else if (name == "lyrics" || name == "detail") {
         if (!player.current.isEmpty()) {
             const bool surfaceWasOpen = !modal.isEmpty() && !closing;
@@ -920,6 +981,9 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    if (value == "noop") {
+        return;
+    }
     stopSettingsFlick();
     stopCompactFlick();
     if (value == "settings" && compactSettingsOpen() && !closing &&
@@ -2036,6 +2100,34 @@ void NativeHud::key(QString value, bool command) {
     if (!command && value == "Enter" && frame["mode"] == "boot") {
         action("skip");
         return;
+    }
+    if (modal == "sleep-timer" && !closing && !command) {
+        if (value.size() == 1 && value.at(0).isDigit()) {
+            if (m_sleepCustomInput.size() < 3) {
+                m_sleepCustomInput.append(value);
+                const int parsed = m_sleepCustomInput.toInt();
+                if (parsed >= SleepTimerController::MinMinutes) {
+                    m_sleepCustomMinutes = std::clamp(parsed, SleepTimerController::MinMinutes,
+                                                      SleepTimerController::MaxMinutes);
+                }
+            }
+            return;
+        }
+        if (value == "Backspace") {
+            if (!m_sleepCustomInput.isEmpty()) {
+                m_sleepCustomInput.chop(1);
+                if (!m_sleepCustomInput.isEmpty()) {
+                    m_sleepCustomMinutes = std::clamp(m_sleepCustomInput.toInt(),
+                                                      SleepTimerController::MinMinutes,
+                                                      SleepTimerController::MaxMinutes);
+                }
+            }
+            return;
+        }
+        if (value == "Enter") {
+            action("player:sleep-confirm");
+            return;
+        }
     }
     // ！？ 325 ？！
     if (!m_responsive.compact() && !command && value.size() == 1 && value.at(0).isDigit()) {
