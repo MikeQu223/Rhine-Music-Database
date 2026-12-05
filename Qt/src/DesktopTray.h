@@ -30,7 +30,7 @@ class DesktopTray : public QObject {
     void quitApplication();
     QWindow *m_window;
     QMenu m_menu;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     QSystemTrayIcon m_icon;
 #endif
 #ifdef Q_OS_MACOS

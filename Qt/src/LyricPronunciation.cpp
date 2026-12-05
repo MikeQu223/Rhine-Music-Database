@@ -4,6 +4,7 @@
 #include "LyricsController.h"
 
 #include <QJsonDocument>
+#include <QPair>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QTextBoundaryFinder>
@@ -574,5 +575,25 @@ Row layoutRow(Glyphs &glyphs, const QJsonObject &line, const QJsonValue &annotat
                Role::Translation);
     }
     return row;
+}
+
+void prefetchRows(Glyphs &glyphs, const QVector<Row> &rows, int first, int count) {
+    if (rows.isEmpty() || count <= 0) {
+        return;
+    }
+    const int begin = std::clamp(first, 0, int(rows.size()));
+    const int end = std::min(int(rows.size()), begin + count);
+    QVector<QPair<QString, QString>> items;
+    for (int index = begin; index < end; ++index) {
+        for (const auto &run : rows.at(index).runs) {
+            if (run.text.isEmpty()) {
+                continue;
+            }
+            items.append({run.text, (run.role == Role::Original || run.role == Role::Translation)
+                                         ? QStringLiteral("bold")
+                                         : QStringLiteral("regular")});
+        }
+    }
+    glyphs.prefetch(items);
 }
 }

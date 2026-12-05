@@ -62,7 +62,7 @@ find_package(
                Concurrent
                ShaderTools
                Multimedia)
-if(WIN32 OR (APPLE AND NOT IOS))
+if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 endif()
 if(NOT TARGET Qt6::GuiPrivate)
@@ -622,7 +622,7 @@ target_link_libraries(
 if(NOT RHINE_MOBILE_PLATFORM)
     target_sources(RhineMusicDatabase PRIVATE Qt/tests/PlaybackServiceChecks.cpp
                                               Qt/tests/WindowTransitionChecks.cpp)
-    if(WIN32 OR (APPLE AND NOT IOS))
+    if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
         target_sources(RhineMusicDatabase PRIVATE Qt/src/DesktopTray.cpp Qt/src/DesktopTray.h)
         target_link_libraries(RhineMusicDatabase PRIVATE Qt6::Widgets)

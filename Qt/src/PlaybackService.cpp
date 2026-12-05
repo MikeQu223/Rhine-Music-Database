@@ -19,6 +19,10 @@
 #include <utility>
 
 namespace {
+#ifdef Q_OS_LINUX
+constexpr int InterfaceReadyGraceMs = 3000;
+#endif
+
 InterfaceLaunch interfaceLaunch(const QString &root, const QString &executable, bool offline) {
     InterfaceLaunch launch;
     launch.executable = executable;
@@ -138,6 +142,16 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
     connect(&m_interfaceSession, &InterfaceSession::activationRequested, this,
             [this] { send(m_gui, {{"event", "activate"}}); });
     connect(&m_interfaceSession, &InterfaceSession::stateChanged, this, &PlaybackService::publish);
+#ifdef Q_OS_LINUX
+    m_interfaceReadyDeadline.setSingleShot(true);
+    m_interfaceReadyDeadline.setInterval(InterfaceReadyGraceMs);
+    connect(&m_interfaceReadyDeadline, &QTimer::timeout, this, [this] {
+        if (m_gui && !m_stopping && !m_interfaceSession.state().ready) {
+            qInfo().noquote() << "界面就绪超时：重建界面进程";
+            restartInterface();
+        }
+    });
+#endif
     auto provider = m_host.preference("provider");
     if (!ProviderRegistry::instance().contains(provider)) {
         provider = ProviderRegistry::instance().defaultId();
@@ -191,21 +205,22 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
             connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
                 const bool guiDisconnected = m_gui == socket;
 #ifdef Q_OS_LINUX
-                const bool restarting = m_gui == socket && m_restartingInterface;
+                // 等待就绪期间旧界面若直接断开，也要接续另一个启动请求。
+                const bool restarting =
+                    guiDisconnected && (m_restartingInterface || m_interfaceReadyDeadline.isActive());
 #endif
                 if (guiDisconnected) {
                     m_gui.clear();
 #ifdef Q_OS_LINUX
                     m_guiBackend.clear();
+                    m_interfaceReadyDeadline.stop();
 #endif
                     m_interfaceSession.detach();
                 }
 #ifdef Q_OS_LINUX
                 if (restarting) {
-                    // 旧界面退出是切换后端触发的：立刻按新配置拉起新界面，
-                    // 否则用户只会看到窗口消失，比后端没换更糟。
-                    // 要等到新界面 attach（那时才说明重建成功）再解除。
-                    m_interfaceSession.show();
+                    // 旧界面可能由服务拉起，等它真正退出后才能复用进程对象。
+                    m_interfaceSession.restart();
                 }
 #endif
                 m_clients.remove(socket);
@@ -333,6 +348,14 @@ void PlaybackService::deliverPluginPackages() {
     }
 }
 
+#ifdef Q_OS_LINUX
+void PlaybackService::restartInterface() {
+    m_interfaceReadyDeadline.stop();
+    m_restartingInterface = true;
+    send(m_gui, {{"event", "restart"}});
+}
+#endif
+
 void PlaybackService::read(QLocalSocket *socket) {
     m_clients[socket].buffer += socket->readAll();
     if (m_clients[socket].buffer.size() > 64 * 1024 * 1024) {
@@ -425,18 +448,21 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
 #endif
         if (m_gui && m_gui != socket) {
 #ifdef Q_OS_LINUX
-            if (!m_host.offline && !backend.isEmpty() && !m_guiBackend.isEmpty() && backend != m_guiBackend) {
-                // 服务不持有外部启动的界面进程句柄，所以改为通知它自行退出，断开后再按新配置
-                // 重新拉起（见 disconnected 分支）。
+            result["existing"] = true;
+            if (m_restartingInterface) {
+                result["restarted"] = true;
+            } else if (!m_host.offline && !backend.isEmpty() && !m_guiBackend.isEmpty() &&
+                       backend != m_guiBackend) {
                 qInfo().noquote() << "图形后端" << m_guiBackend << "->" << backend << "：重建界面进程";
-                m_restartingInterface = true;
                 m_interfaceSession.overrideBackend(backend);
-                send(m_gui, {{"event", "restart"}});
-                result["existing"] = true;
+                restartInterface();
                 result["restarted"] = true;
             } else {
+                if (!m_interfaceSession.state().ready && !m_interfaceReadyDeadline.isActive()) {
+                    m_interfaceReadyDeadline.start();
+                }
+                // 旧界面及时就绪时正常激活，并把待处理的插件包交给它。
                 m_interfaceSession.show();
-                result["existing"] = true;
             }
 #else
             m_interfaceSession.show();
@@ -449,6 +475,7 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
 #endif
 #ifdef Q_OS_LINUX
             m_guiBackend = backend;
+            m_interfaceReadyDeadline.stop();
             m_restartingInterface = false;
 #endif
             m_interfaceSession.attach(arguments["pid"].toInteger());
@@ -456,8 +483,16 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         }
         deliverPluginPackages();
     } else if (method == "interface.ready" && m_gui == socket) {
-        m_interfaceSession.ready();
-        deliverPluginPackages();
+#ifdef Q_OS_LINUX
+        m_interfaceReadyDeadline.stop();
+        // restart 一旦发出，旧进程已经安排退出，不能再把它标为可用。
+        if (!m_restartingInterface) {
+#endif
+            m_interfaceSession.ready();
+            deliverPluginPackages();
+#ifdef Q_OS_LINUX
+        }
+#endif
     } else if (method == "quit") {
         QTimer::singleShot(0, this, &PlaybackService::shutdown);
     } else if (method == "show") {

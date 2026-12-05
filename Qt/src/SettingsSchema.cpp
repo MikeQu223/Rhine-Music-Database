@@ -95,7 +95,7 @@ bool desktopLyricsVisible(const SettingsContext &) {
 }
 
 bool closeVisible(const SettingsContext &) {
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     return true;
 #else
     return false;
@@ -514,7 +514,11 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 130,
              .titleEn = "CLOSE WINDOW",
              .titleZh = "点击关闭窗口",
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+             .defaultValue = "tray",
+#else
              .defaultValue = "quit",
+#endif
              .choices = trayQuitChoices(),
              .visible = closeVisible});
         add({.id = "theme",

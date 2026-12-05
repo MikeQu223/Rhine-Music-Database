@@ -831,6 +831,11 @@ void NativeHud::playerAction(const QStringList &parts) {
                 suspendLyricsControls();
             }
             m_lyricsBrowse.reset();
+#ifdef Q_OS_LINUX
+            // 歌词与详情入口都应打开当前播放歌曲；歌词额外标记跟随，
+            // 让 followPlayback 在唱片架总览下也愿意落到歌曲详情。
+            music.followPlaybackForLyrics = lyricsMode;
+#endif
             music.followPlayback(player.current);
             m_scene.mode("detail");
             if (lyricsMode != previousLyrics) {
@@ -1794,8 +1799,13 @@ void NativeHud::action(QString value) {
         const bool enabled = m_host->preference("skip-detail-on-switch") == "on";
         applySettingValue("skip-detail-on-switch", enabled ? "off" : "on");
     } else if (value == "close-behavior") {
-        // 关闭行为在点击窗口关闭按钮时读取
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+        // 桌面未保存关闭行为时默认驻留托盘。
+        const auto current = m_host->preference("close-behavior");
+        const bool toTray = current.isEmpty() || current == "tray";
+#else
         const bool toTray = m_host->preference("close-behavior") == "tray";
+#endif
         m_host->setPreference("close-behavior", toTray ? "quit" : "tray");
     } else if (value == "debug-mode") {
 #if RHINE_SENTRY

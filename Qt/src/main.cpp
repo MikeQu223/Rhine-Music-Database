@@ -52,7 +52,7 @@
 #endif
 #include <QFontDatabase>
 #include <QGuiApplication>
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #include "DesktopTray.h"
 #include <QApplication>
 #endif
@@ -530,7 +530,8 @@ int main(int argc, char **argv) {
     // ProMotion 的 plist 只放开上限；Qt 的 DisplayLink 还要显式请求 80–120Hz。
     configureIOSDisplayLinkFrameRate();
 #endif
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    // 托盘实现依赖 QtWidgets（QSystemTrayIcon/QMenu），因此 Linux 也使用 QApplication。
     QApplication application(argc, argv);
 #else
     QGuiApplication application(argc, argv);
@@ -552,6 +553,15 @@ int main(int argc, char **argv) {
         if (directory.isEmpty() || !AppStorage::initializePortable(directory).isEmpty()) {
             return 1;
         }
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+        // 关窗用例验证“界面进程退出后服务随之回收”，
+        // 因此在隔离目录内显式选择退出播放器，而不是产品默认的驻留托盘。
+        if (args.contains("--playback-test-close")) {
+            auto settings = AppStorage::settings();
+            settings.setValue("panel/close-behavior", QStringLiteral("quit"));
+            settings.sync();
+        }
+#endif
     }
     const bool sentryCrashTest = args.contains("--sentry-crash-test");
     const bool sentryPlaybackFailureTest = args.contains("--sentry-playback-failure-test");
@@ -1162,12 +1172,14 @@ int main(int argc, char **argv) {
                 WindowsWindowSize::track(shell->window());
             }
 #endif
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
             std::unique_ptr<DesktopTray> tray;
             tray = std::make_unique<DesktopTray>(shell->window(), backend.get(), &application);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
             if (tray && desktopLyricsSettings) {
                 tray->attachDesktopLyrics(desktopLyricsSettings.get());
             }
+#endif
 #endif
             QObject::connect(&application, &QCoreApplication::aboutToQuit, shell.get(),
                              [raw = shell.get()] { raw->shutdown(); });
@@ -1228,12 +1240,14 @@ int main(int argc, char **argv) {
     applyWindowsRoundedCorners(window);
 #endif
     backend->setWindow(window);
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     std::unique_ptr<DesktopTray> tray;
     tray = std::make_unique<DesktopTray>(window, backend.get(), &application);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     if (tray && desktopLyricsSettings) {
         tray->attachDesktopLyrics(desktopLyricsSettings.get());
     }
+#endif
 #endif
 #ifdef Q_OS_IOS
     configureIOSWindow(window, backend.get());
@@ -1296,7 +1310,11 @@ int main(int argc, char **argv) {
         }
         auto poll = new QTimer(backend.get());
         poll->setInterval(200);
+#ifdef Q_OS_LINUX
+        auto reviewed = std::make_shared<bool>(false);
+#else
         bool *reviewed = new bool(false);
+#endif
         QObject::connect(poll, &QTimer::timeout, backend.get(), [&, path, captureMode, poll, reviewed] {
             if (!backend->ready()) {
                 return;
@@ -1313,7 +1331,9 @@ int main(int argc, char **argv) {
                 return;
             }
             poll->stop();
+#ifndef Q_OS_LINUX
             delete reviewed;
+#endif
             backend->snapshot(path);
             auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
             if (window) {

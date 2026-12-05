@@ -41,7 +41,14 @@ bool AudioCacheDevice::seek(qint64 position) {
     }
     QIODevice::seek(position);
     m_cursor = position;
+#ifdef Q_OS_LINUX
+    // position == total 表示 EOF，不能再向源站请求这个偏移。
+    if (position < total) {
+        m_session->requestOffset(position);
+    }
+#else
     m_session->requestOffset(position);
+#endif
     return true;
 }
 

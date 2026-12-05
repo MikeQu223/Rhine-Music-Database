@@ -436,6 +436,7 @@ void NativeHud::lyricsPanel(double x, double width) {
         m_lyricsBrowseMaximum = timed ? last.top : std::max(0., last.top + last.height + 64 - (bottom - top));
         m_lyricsBrowse.reset();
         m_lyricsLastIndex = timed ? lyrics.index : -1;
+        m_lyricsPrefetchIndex = -1;
         m_lyricsLineUpdates = 0;
         m_lyricsPlainOffset = 0;
         m_lyricsTarget.reset();
@@ -452,6 +453,11 @@ void NativeHud::lyricsPanel(double x, double width) {
         }
     }
     const auto active = std::clamp(m_lyricsLastIndex, 0, int(m_lyricsLayout.size()) - 1);
+    if (timed && active != m_lyricsPrefetchIndex) {
+        m_lyricsPrefetchIndex = active;
+        // 并发预排版接下来的 16 行：滚动到它们时不再临时做复杂文字的字形布局。
+        LyricPronunciation::prefetchRows(*m_glyphs, m_lyricsLayout, active + 1, 16);
+    }
     const bool browsing = m_lyricsBrowse.has_value();
     const auto target = m_lyricsBrowse.value_or(m_lyricsLayout.at(active).top);
     const auto sample =
