@@ -23,6 +23,7 @@
 #include "render/HudDirtyRect.h"
 #include "render/HudLayers.h"
 #endif
+#include <QAccessible>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -111,8 +112,15 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&host, &Host::coverCacheCleared, this, resetSpineCovers);
     connect(&host, &Host::pluginsReloaded, this, resetSpineCovers);
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
-    connect(&app->hud, &NativeHud::pluginImportRequested, this, &Engine::pluginImportRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
+#if QT_CONFIG(accessibility)
+    connect(&app->hud, &NativeHud::queueFeedbackShown, this, [this](const QString &message) {
+        if (m_window && QAccessible::isActive()) {
+            QAccessibleAnnouncementEvent announcement(m_window.data(), message);
+            QAccessible::updateAccessibility(&announcement);
+        }
+    });
+#endif
     connect(&host, &Host::pluginInstallFinished, this, [this] {
         QTimer::singleShot(0, this, &Engine::startNextPluginImport);
     });
@@ -1104,9 +1112,9 @@ void Engine::resize(double width, double height) {
     m_height = height;
 #ifdef Q_OS_DARWIN
     // 先移除原生视图，避免竖屏首帧仍被上一布局的玻璃覆盖。
-    if (width <= height && app->hud.nativeGlassAvailable && m_appleHudGlass) {
+    if (width <= height && app->hud.glassBackend == NativeHud::GlassBackend::Apple && m_appleHudGlass) {
         m_appleHudGlass->clear();
-        app->hud.nativeGlassAvailable = false;
+        app->hud.glassBackend = NativeHud::GlassBackend::None;
     }
 #endif
     m_sceneViewportDirty = true;
@@ -1186,13 +1194,14 @@ void Engine::submitForm(QString account, QString captcha) {
     app->hud.form(values);
     wake();
 }
-void Engine::setWindow(QWindow *window) {
+void Engine::setWindow(QWindow *window, QQuickWindow *renderWindow) {
 #ifdef Q_OS_DARWIN
     if (m_window != window || !m_appleHudGlass) {
         m_appleHudGlass = window ? std::make_unique<AppleHudGlass>() : nullptr;
     }
 #endif
     m_window = window;
+    m_renderWindow = renderWindow ? renderWindow : qobject_cast<QQuickWindow *>(window);
 }
 int Engine::frameIntervalMs() const {
     // 返回 >0 表示「人为覆盖帧间隔」；返回 -1 表示交给 tick() 里的动态自适应。
@@ -1307,6 +1316,11 @@ bool Engine::keyEventImpl(int keyCode, int modifiers, QString text, bool autoRep
             break;
         }
 #endif
+        if (autoRepeat && modifiers == Qt::NoModifier && archiveInputAvailable() &&
+            scene.hasArchiveTracks() && !app->music.isLocal()) {
+            // Let the visible window settle before fetching cold thumbnails for passing rows.
+            m_archiveSpineDownloadAfter = clock.elapsed() + 120;
+        }
         text = up ? "ArrowUp" : "ArrowDown";
         break;
     }
@@ -1348,20 +1362,25 @@ bool Engine::handleArchiveShortcut(QKeyCombination combination, bool autoRepeat)
         return false;
     }
     const auto shortcut = app->shortcuts.localAction(combination);
+    const bool enter = combination.key() == Qt::Key_Return || combination.key() == Qt::Key_Enter;
     if (shortcut.isEmpty()) {
-        // A cleared or rebound Enter must not fall through to the legacy play/details behavior.
-        return combination.key() == Qt::Key_Return || combination.key() == Qt::Key_Enter;
+        // 清除或改绑后，Enter 不应落入旧的播放或详情操作。
+        return enter;
     }
     if (autoRepeat) {
         return true;
     }
     cancelArchiveInput();
     if (shortcut == "archive-play") {
+        if (app->hud.archiveEnterOpensDetails()) {
+            action("open");
+            return true;
+        }
         music.playSelectedArchiveTrack();
     } else if (shortcut == "archive-append") {
-        music.appendSelectedArchiveTrack();
+        app->hud.showQueueFeedback(false, music.appendSelectedArchiveTrack());
     } else if (shortcut == "archive-next") {
-        music.queueSelectedArchiveTrackNext();
+        app->hud.showQueueFeedback(true, music.queueSelectedArchiveTrackNext());
     }
     wake();
     return true;
@@ -2165,7 +2184,7 @@ void Engine::updateArchiveSpineCovers(const QJsonArray &tracks) {
     m_archiveSpineColors.removeIf([&visible](auto it) { return !visible.contains(it.key()); });
     m_archiveSpineCacheMisses.intersect(visible);
     if (!m_archiveSpineTimer.isActive()) {
-        m_archiveSpineTimer.start();
+        m_archiveSpineTimer.start(0);
     }
 }
 
@@ -2174,6 +2193,8 @@ void Engine::loadArchiveSpineCovers() {
     constexpr int maxCacheReads = 4;
     constexpr int maxDownloads = 4;
     const auto generation = m_archiveSpineGeneration;
+    const auto downloadDelay = m_archiveSpineDownloadAfter - clock.elapsed();
+    bool deferredDownload = false;
     for (const auto &url : std::as_const(m_archiveSpineCovers)) {
         if (m_archiveSpineColors.contains(url) || m_archiveSpineLoads.contains(url)) {
             continue;
@@ -2191,9 +2212,13 @@ void Engine::loadArchiveSpineCovers() {
                     } else if (m_archiveSpineCovers.contains(url)) {
                         m_archiveSpineCacheMisses.insert(url);
                     }
-                    m_archiveSpineTimer.start();
+                    m_archiveSpineTimer.start(0);
                 });
             }
+            continue;
+        }
+        if (downloadDelay > 0) {
+            deferredDownload = true;
             continue;
         }
         if (m_archiveSpineLoads.size() >= maxDownloads) {
@@ -2207,8 +2232,11 @@ void Engine::loadArchiveSpineCovers() {
             m_archiveSpineLoads.remove(url);
             m_archiveSpineCacheMisses.remove(url);
             acceptArchiveSpineColor(url, color);
-            m_archiveSpineTimer.start();
+            m_archiveSpineTimer.start(0);
         });
+    }
+    if (deferredDownload && !m_archiveSpineTimer.isActive()) {
+        m_archiveSpineTimer.start(int(downloadDelay));
     }
     if (std::exchange(m_archiveSpineChanged, false)) {
         requestSceneContent();
@@ -2267,17 +2295,27 @@ void Engine::step(double time) {
         m_sceneDark = app->hud.dark;
     }
     updateArchiveGestureHint(clock.elapsed());
+    auto glassBackend = NativeHud::GlassBackend::None;
+    if (m_width > m_height && scene.glassCase() && m_renderWindow) {
+        const auto api = m_renderWindow->rendererInterface()->graphicsApi();
+        if (api != QSGRendererInterface::Metal && api != QSGRendererInterface::Unknown &&
+            api != QSGRendererInterface::Null) {
+            glassBackend = NativeHud::GlassBackend::Frosted;
+        }
 #ifdef Q_OS_DARWIN
-    const bool hadGlass = app->hud.nativeGlassAvailable;
-    auto *quickWindow = qobject_cast<QQuickWindow *>(m_window.data());
-    app->hud.nativeGlassAvailable =
-        m_width > m_height && scene.glassCase() && m_appleHudGlass && quickWindow &&
-        quickWindow->rendererInterface()->graphicsApi() == QSGRendererInterface::Metal &&
-        m_appleHudGlass->prepare(quickWindow);
-    if (hadGlass && !app->hud.nativeGlassAvailable && m_appleHudGlass) {
+        if (api == QSGRendererInterface::Metal && m_appleHudGlass && m_renderWindow.data() == m_window.data() &&
+            m_appleHudGlass->prepare(m_window)) {
+            glassBackend = NativeHud::GlassBackend::Apple;
+        }
+#endif
+    }
+#ifdef Q_OS_DARWIN
+    if (app->hud.glassBackend == NativeHud::GlassBackend::Apple &&
+        glassBackend != NativeHud::GlassBackend::Apple && m_appleHudGlass) {
         m_appleHudGlass->clear();
     }
 #endif
+    app->hud.glassBackend = glassBackend;
     const auto object = app->step(time, m_width / (m_height / 1080), reuse && !archiveChanged, m_width);
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double stepAppMs = stepProbe ? double(stepAppTimer.nsecsElapsed()) / 1e6 : 0.0;
@@ -2286,9 +2324,10 @@ void Engine::step(double time) {
         return;
     }
 #ifdef Q_OS_DARWIN
-    if (app->hud.nativeGlassAvailable) {
+    if (app->hud.glassBackend == NativeHud::GlassBackend::Apple) {
         m_appleHudGlass->update(app->hud.glassPageSurface, app->hud.glassPlayerSurface,
-                               object["state"].toObject(), m_glyphs, host);
+                                app->hud.glassQueueFeedbackSurface, object["state"].toObject(), m_glyphs,
+                                host);
     }
 #endif
     const auto previousDiscAngle = m_frame.value("discAngle").toDouble();
@@ -3099,7 +3138,15 @@ int Engine::selfTest() {
             music.player.current["id"] != song["id"]) {
             return false;
         }
+        host.preferenceChanged("archive-enter-action", "details");
+        const bool opened = keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}, true) &&
+                            scene.mode() == "archive" &&
+                            keyEventImpl(Qt::Key_Enter, Qt::KeypadModifier, {}) &&
+                            scene.mode() == "detail" && music.current["id"] == nextSong["id"] &&
+                            music.player.current["id"] == song["id"];
+        scene.setMode("archive");
         if (!app->shortcuts.setBinding("archive-play", "P")) {
+            host.preferenceChanged("archive-enter-action", "play");
             return false;
         }
         const bool played = keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}) &&
@@ -3109,7 +3156,10 @@ int Engine::selfTest() {
                             keyEventImpl(Qt::Key_P, Qt::NoModifier, {}) &&
                             music.player.current["id"] == nextSong["id"] && scene.mode() == "archive";
         app->shortcuts.restoreDefaults(true);
-        return played;
+        host.preferenceChanged("archive-enter-action", "play");
+        music.player.current = song;
+        return opened && played && keyEventImpl(Qt::Key_Return, Qt::NoModifier, {}) &&
+               music.player.current["id"] == nextSong["id"] && scene.mode() == "archive";
     };
     const bool archiveShortcuts = checkArchiveShortcuts();
     if (!archiveShortcuts) {
@@ -3396,16 +3446,6 @@ void Engine::importLocal(QList<QUrl> urls) {
         }
     }
     app->music.importLocal(paths);
-    wake();
-}
-
-void Engine::importPluginFolder(QUrl url) {
-    if (!url.isLocalFile()) {
-        return;
-    }
-    const auto error = host.importPlugin(url.toLocalFile());
-    app->hud.pluginManagerMessage = error;
-    host.invalidate();
     wake();
 }
 

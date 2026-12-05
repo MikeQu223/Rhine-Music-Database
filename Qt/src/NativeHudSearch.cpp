@@ -171,17 +171,25 @@ void NativeHud::searchResultList(double x, double y, double width) {
 }
 
 void NativeHud::resultListRow(const Row &entry, double x, double y, double width, const QString &query,
-                              int lane) {
+                              int lane, const QString &coverKey) {
     const auto left = x + SearchInset;
     const auto usable = width - SearchInset * 2;
-    const auto titleWidth = width - 308;
     const auto muted = mutedInk(ink());
     const auto &value = entry.value;
     const auto title = value["title"].toString();
+    const bool showCover = lane > 0;
+    const auto coverX = left + SearchTitleX;
+    const auto titleX = coverX + (showCover ? LibraryCoverColumn : 0.);
+    const auto titleWidth = width - 308 - (titleX - coverX);
 
     rule(left, y + ResultRowHeight - 1, usable, 0.16);
     text(fit(value["id"].toString(), 10, 92, "regular"), left, y + 20, 10, "regular", 0, muted);
-    searchTitle(title, query, left + SearchTitleX, y + 11, 18, titleWidth);
+    if (showCover && value["kind"] != "group") {
+        const auto coverY = y + (ResultRowHeight - LibraryCoverSize) / 2;
+        fill(coverX, coverY, LibraryCoverSize, LibraryCoverSize, searchTagFill(dark));
+        image(coverKey, coverX, coverY, LibraryCoverSize, LibraryCoverSize);
+    }
+    searchTitle(title, query, titleX, y + 11, 18, titleWidth);
 
     auto kind = value["kind"].toString().toUpper();
     if (kind.isEmpty()) {
@@ -196,10 +204,10 @@ void NativeHud::resultListRow(const Row &entry, double x, double y, double width
     }
     const auto detailY = y + std::max(40., 11. + 18. * textScale() + 4.);
     const auto tagWidth = m_glyphs->width(kind, 8, "regular") + 10;
-    fill(left + SearchTitleX, detailY, tagWidth, 14, searchTagFill(dark));
-    text(kind, left + SearchTitleX + 5, detailY + 1, 8, "regular", 0.06, muted);
+    fill(titleX, detailY, tagWidth, 14, searchTagFill(dark));
+    text(kind, titleX + 5, detailY + 1, 8, "regular", 0.06, muted);
     text(fit(detail, 10, titleWidth - tagWidth - 8, "regular"),
-         left + SearchTitleX + tagWidth + 8, detailY, 10, "regular", 0, muted);
+         titleX + tagWidth + 8, detailY, 10, "regular", 0, muted);
     const bool playFromSearch = lane == 0 && m_music->desktopArchiveEnabled() &&
                                 value["kind"] == "song" && entry.index >= 0;
     const auto actionX = x + width - SearchActionWidth;

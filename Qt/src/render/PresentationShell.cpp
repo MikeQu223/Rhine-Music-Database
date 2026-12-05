@@ -1504,7 +1504,7 @@ bool PresentationShell::start(QSize initialSize, std::optional<QPoint> position)
     }
 
     if (m_backend) {
-        m_backend->setWindow(m_window);
+        m_backend->setWindow(m_window, m_host->sceneWindow());
         m_window->installEventFilter(m_backend);
     }
     m_started = true;

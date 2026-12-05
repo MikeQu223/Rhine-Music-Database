@@ -296,6 +296,8 @@ set(RHINE_APP_SOURCES
     Qt/src/render/RhiPresentationBackend.cpp
     Qt/src/render/PresentationShell.cpp
     Qt/src/render/PresentationShell.h
+    Qt/src/DiscLabelCache.cpp
+    Qt/src/DiscLabelCache.h
     Qt/src/Glyphs.cpp
     Qt/src/Glyphs.h
     vendor/qrcodegen/qrcodegen.cpp)
@@ -866,6 +868,10 @@ if(RHINE_SQL_CACHE)
 endif()
 if(WIN32)
     target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformWindows.cpp)
+    qt_add_executable(RhineWindowsBridgeProxyRegression Qt/tests/WindowsBridgeProxyChecks.cpp)
+    target_include_directories(RhineWindowsBridgeProxyRegression PRIVATE Qt/src)
+    target_link_libraries(RhineWindowsBridgeProxyRegression PRIVATE Qt6::Network)
+    add_test(NAME qt_windows_bridge_proxy_regression COMMAND RhineWindowsBridgeProxyRegression)
     target_link_libraries(
         RhinePlatformRegression
         PRIVATE Qt6::Qml
@@ -1115,17 +1121,22 @@ set_tests_properties(
         "QT_QPA_PLATFORM=${RHINE_OFFLINE_QPA};RHINE_RESOURCES=${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
 
 qt_add_executable(RhineGlyphsRegression Qt/tests/GlyphsChecks.cpp)
+qt_add_executable(RhineDiscLabelCacheRegression Qt/tests/DiscLabelCacheChecks.cpp)
+target_link_libraries(RhineDiscLabelCacheRegression PRIVATE RhineCore)
 target_link_libraries(RhineGlyphsRegression PRIVATE RhineCore)
 if(MSVC)
+    target_compile_options(RhineDiscLabelCacheRegression PRIVATE /utf-8)
     target_compile_options(RhineGlyphsRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_glyphs_regression COMMAND RhineGlyphsRegression
                                            "${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
+add_test(NAME qt_disc_label_cache_regression COMMAND RhineDiscLabelCacheRegression
+                                                     "${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
 if(WIN32)
     # offscreen 插件不使用 Windows 字体库，缺字回退需要原生平台插件；测试本身不创建窗口。
-    set_tests_properties(qt_glyphs_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    set_tests_properties(qt_glyphs_regression qt_disc_label_cache_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
 else()
-    set_tests_properties(qt_glyphs_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(qt_glyphs_regression qt_disc_label_cache_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 qt_add_executable(RhineNativeHudRegression Qt/tests/NativeHudChecks.cpp)

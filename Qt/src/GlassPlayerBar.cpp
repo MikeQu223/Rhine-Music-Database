@@ -25,13 +25,15 @@ QString roundedRect(const QRectF &rect, double radius) {
 
 /** 玻璃播放栏共用已定位的控件，进度条的外观和命中区独立于经典播放栏。 */
 PlayerBar::Drawing GlassPlayerBar::render(const PlayerBar::State &state, const QRectF &row, bool dark,
-                                          Glyphs &glyphs, HudGlassSurface *nativeSurface, double focus) {
+                                          Glyphs &glyphs, HudGlassSurface *nativeSurface, double focus,
+                                          bool frosted) {
     const auto muted = dark ? QJsonArray{.83, .86, .80, 1} : QJsonArray{.23, .26, .24, 1};
     const auto line = dark ? QJsonArray{.60, .63, .57, 1} : QJsonArray{.31, .35, .31, 1};
-    auto drawing = nativeSurface
+    const bool glass = nativeSurface || frosted;
+    auto drawing = glass
                        ? PlayerBar::renderControls(state, row, dark, glyphs, CornerRadius, muted, line)
                        : PlayerBar::renderControls(state, row, dark, glyphs, CornerRadius);
-    if (!nativeSurface) {
+    if (!glass) {
         const auto paper = dark ? QJsonArray{.133, .161, .137, 1} : QJsonArray{.933, .937, .894, 1};
         drawing.commands.prepend(QJsonArray{"fill-path", roundedRect(row, CornerRadius), paper});
     }

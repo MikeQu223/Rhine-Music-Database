@@ -65,13 +65,18 @@ void NativeHud::playerBar(double x, double y, double width) {
         bounds.adjust(inset, 0, -inset, 0);
     }
     m_glassSeekMotion.sample(lastTime);
+    const bool appleGlass = m_glassPlayerActive && m_glassBackend == GlassBackend::Apple;
+    const bool frosted = m_glassPlayerActive && m_glassBackend == GlassBackend::Frosted;
     const auto drawing = m_glassPlayerActive
                              ? GlassPlayerBar::render(state, bounds, dark, *m_glyphs,
-                                                      m_useGlass ? &glassPlayerSurface : nullptr,
-                                                      m_glassSeekMotion.opacity)
+                                                      appleGlass ? &glassPlayerSurface : nullptr,
+                                                      m_glassSeekMotion.opacity, frosted)
                              : PlayerBar::render(state, bounds, dark, *m_glyphs);
     m_playerAlbumMarqueeActive = drawing.albumScrolling;
-    if (!m_useGlass) {
+    if (frosted) {
+        paintFrostedPanel(bounds, GlassPlayerBar::CornerRadius, GlassPlayerBar::FrostedOpacity);
+    }
+    if (!appleGlass) {
         for (const auto &command : drawing.commands) {
             commands.append(command);
         }

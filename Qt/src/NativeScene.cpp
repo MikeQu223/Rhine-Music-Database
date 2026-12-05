@@ -487,6 +487,8 @@ void NativeScene::clearArchiveColumns() {
     }
     m_archiveEnabled = m_archiveInitialized = m_archiveHasTracks = false;
     m_archiveColumns.clear();
+    m_archiveLabelCenter.reset();
+    m_archiveLabelNeighbors.clear();
     m_archiveLaneOrder.clear();
     m_archiveLift.clear();
     m_archivePreviewLifts.clear();
@@ -553,6 +555,8 @@ bool NativeScene::archiveActorInSlot(int lane) const {
 }
 
 void NativeScene::rebuildArchiveLaneOrder() {
+    m_archiveLabelCenter.reset();
+    m_archiveLabelNeighbors.clear();
     m_archiveLaneOrder = m_archiveColumns.keys();
     if (m_archiveOverviewPositions) {
         m_archiveLaneOrder.removeIf([this](int key) { return !m_archiveOverviewPositions->contains(2 - key); });
@@ -630,6 +634,28 @@ QJsonObject NativeScene::archiveSong(Cell cell, bool sourceLane) const {
         return {};
     }
     return column->songs.at(wrap(cell.row - column->firstRow, int(column->songs.size()))).toObject();
+}
+
+void NativeScene::updateArchiveLabelNeighbors() {
+    const Cell center{displayArchiveLane(m_archivePreviewCell.lane), m_archivePreviewCell.row};
+    if (m_archiveLabelCenter == center) {
+        return;
+    }
+    m_archiveLabelCenter = center;
+    m_archiveLabelNeighbors.clear();
+    const auto column = m_archiveColumns.constFind(center.lane);
+    if (column == m_archiveColumns.cend() || m_archiveLaneOrder.isEmpty()) {
+        return;
+    }
+    // Follow the preview during a drag, before the new track is committed on release.
+    const int count = int(column->songs.size());
+    for (const int offset : {0, 1, -1, 2, -2}) {
+        if (m_archiveLabelNeighbors.size() == count) {
+            break;
+        }
+        const auto index = wrap(center.row - column->firstRow + offset, count);
+        m_archiveLabelNeighbors.append(column->songs.at(index).toObject());
+    }
 }
 
 NativeScene::Cell NativeScene::archiveStableCell(Cell cell) const {

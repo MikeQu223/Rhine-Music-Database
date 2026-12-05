@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QThread>
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -198,6 +199,48 @@ bool runNativeSessionChecks(const QString &root, const QString &audioURL) {
             restarted.hud.openModal("settings");
             restarted.hud.action("startup-animation");
             restarted.saveSession();
+        }
+        QFile::remove(AppStorage::dataDirectory() + "/session.json");
+        AppStorage::settings().clear();
+    }
+    if (PlatformFeatures::LocalMusic) {
+        Host startupHost(root, true);
+        startupHost.offline = false;
+        startupHost.setPreference("provider", "local");
+        NativeScene savedScene(root);
+        NativeApplication savedApp(&startupHost, &glyphs, &savedScene, content);
+        const auto first = MusicData::item("song", "archive-first", "首张唱片", {}, "local");
+        auto playing = MusicData::item("song", "archive-playing", "上次播放", {}, "local");
+        playing["url"] = audioURL;
+        const QJsonArray queue{first, playing};
+        savedApp.music.current = first;
+        savedApp.music.player.current = playing;
+        savedApp.music.player.queue.restore(queue, 1, false);
+        for (const bool inLibrary : {true, false}) {
+            // 同一首曲目先从已载入的歌单恢复，再覆盖仅在播放队列中的情况。
+            savedApp.music.lists[1] = inLibrary ? queue : QJsonArray{first};
+            savedApp.saveSession();
+            startupHost.setPreference("startup-animation", inLibrary ? "off" : "on");
+            NativeScene restartedScene(root);
+            NativeApplication restarted(&startupHost, &glyphs, &restartedScene, content);
+            restarted.initialize();
+            if (!inLibrary) {
+                ok &= check(restartedScene.mode() == "boot", "playback selection preserves startup animation");
+                restarted.hud.action("skip");
+            }
+            const auto columns = restarted.music.archiveColumns();
+            const auto active = std::find_if(columns.cbegin(), columns.cend(), [&restarted](const auto &column) {
+                return column.position == restarted.music.archiveColumnPosition();
+            });
+            ok &= check(restarted.music.current["id"] == playing["id"] &&
+                            restarted.music.player.current["id"] == playing["id"] &&
+                            restarted.music.player.queue.items() == queue &&
+                            restarted.music.archiveTrackIndex() == 1 &&
+                            active != columns.cend() &&
+                            active->key == (inLibrary ? "archive:source:1" : "playback:queue") &&
+                            !startupHost.mediaState()["requested"].toBool(),
+                        "desktop startup selects the paused track at its archive or queue position");
+            restarted.music.player.stop();
         }
         QFile::remove(AppStorage::dataDirectory() + "/session.json");
         AppStorage::settings().clear();

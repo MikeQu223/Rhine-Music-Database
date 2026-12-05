@@ -117,18 +117,22 @@ void NativeHud::detail(double width, double opacity) {
     constexpr double gap = 12;
     const auto buttonWidth = (usable - gap * 2) / 3;
     const auto bounds = detailBounds(width);
-    const bool glass = m_useGlass && !lyricsMode && modal.isEmpty() && !bounds.isEmpty();
+    const bool useGlass = !lyricsMode && modal.isEmpty() && !bounds.isEmpty();
+    const bool appleGlass = useGlass && m_glassBackend == GlassBackend::Apple;
+    const bool frosted = useGlass && m_glassBackend == GlassBackend::Frosted;
     QJsonArray underlay;
     const auto finishCard = [&] {
         restore();
-        if (glass) {
+        if (appleGlass) {
             movePageToGlass(bounds, std::move(underlay));
         }
     };
     if (!m_responsive.compact()) {
         save();
         alpha(opacity);
-        if (!lyricsMode && !glass) {
+        if (frosted) {
+            paintFrostedPage(bounds);
+        } else if (!lyricsMode && !appleGlass) {
             fill(bounds.x(), bounds.y(), bounds.width(), bounds.height(),
                  dark ? QJsonArray{0.08, 0.095, 0.09, 0.96} : QJsonArray{0.973, 0.969, 0.933, 0.96});
         }
@@ -144,7 +148,7 @@ void NativeHud::detail(double width, double opacity) {
             restore();
             return;
         }
-        if (glass) {
+        if (appleGlass) {
             restore();
             underlay.swap(commands);
             save();
@@ -233,14 +237,9 @@ void NativeHud::detail(double width, double opacity) {
         }
         card.primaryActions[2] = {addLabel, "music:add-to-playlist"};
     }
-    const bool hasPlaybackFeedback = m_songQueueFeedbackKey == music.uid + ":" + PlaybackQueue::identity(item);
     card.secondaryActions = {{}, {}, {}, {}};
-    const auto enqueueLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("enqueue", "＋ 加入队列")
-                                                : QStringLiteral("＋ 加入队列");
-    card.secondaryActions[0] = {enqueueLabel, "music:enqueue"};
-    const auto nextLabel = hasPlaybackFeedback ? m_songQueueFeedback.value("play-next", "▷ 下一首播放")
-                                               : QStringLiteral("▷ 下一首播放");
-    card.secondaryActions[1] = {nextLabel, "music:play-next"};
+    card.secondaryActions[0] = {"＋ 加入队列", "music:enqueue"};
+    card.secondaryActions[1] = {"▷ 下一首播放", "music:play-next"};
     const bool hasArtist = !item["artists"].toArray().isEmpty();
     const bool hasAlbum = !item["albumID"].toString().isEmpty();
     if (hasArtist) {
@@ -821,18 +820,22 @@ void NativeHud::container(double width, double opacity) {
     if (!card.returnToPlayback.action.isEmpty()) {
         button(card.returnToPlayback.label, layout.x, 211, 252, 54, card.returnToPlayback.action, 16);
     }
-    const bool glass = m_useGlass && !card.bounds.isEmpty() && modal.isEmpty();
-    card.drawBackground = !glass;
+    const bool useGlass = !card.bounds.isEmpty() && modal.isEmpty();
+    const bool appleGlass = useGlass && m_glassBackend == GlassBackend::Apple;
+    const bool frosted = useGlass && m_glassBackend == GlassBackend::Frosted;
+    card.drawBackground = !appleGlass && !frosted;
     QJsonArray underlay;
-    if (glass) {
+    if (appleGlass) {
         restore();
         underlay.swap(commands);
         save();
         alpha(opacity);
+    } else if (frosted) {
+        paintFrostedPage(card.bounds);
     }
     CollectionDetailCard::paint(card, canvas);
     restore();
-    if (glass) {
+    if (appleGlass) {
         movePageToGlass(card.bounds, std::move(underlay));
     }
 }

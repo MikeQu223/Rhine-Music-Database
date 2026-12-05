@@ -1,10 +1,11 @@
 #include "Host.h"
 #include "AppStorage.h"
-#include "ProviderRegistry.h"
 #include "PluginInstaller.h"
+#include "PluginMarketRelease.h"
+#include "PluginTestPackage.h"
+#include "ProviderRegistry.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -28,43 +29,53 @@ bool waitFor(const std::function<bool()> &ready) {
     }
     return ready();
 }
-quint32 zipCrc(const QByteArray &bytes) {
-    quint32 crc = 0xffffffff;
-    for (const auto byte : bytes) {
-        crc ^= quint8(byte);
-        for (int index = 0; index < 8; ++index) {
-            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-        }
-    }
-    return ~crc;
+QJsonObject marketAsset(const QString &name, const QByteArray &bytes) {
+    const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+    QUrl download;
+    download.setPath(name);
+    return {{"name", name},
+            {"size", bytes.size()},
+            {"digest", "sha256:" + QString::fromLatin1(digest)},
+            {"download_url", download.toString(QUrl::FullyEncoded)}};
 }
 
-QByteArray storedPluginZip(const QByteArray &manifest, const QByteArray &javascript) {
-    const QList<QPair<QByteArray, QByteArray>> files{{"manifest.json", manifest}, {"plugin.cjs", javascript}};
-    QByteArray contents;
-    QByteArray central;
-    QDataStream local(&contents, QIODevice::WriteOnly);
-    QDataStream directory(&central, QIODevice::WriteOnly);
-    local.setByteOrder(QDataStream::LittleEndian);
-    directory.setByteOrder(QDataStream::LittleEndian);
-    for (const auto &[name, data] : files) {
-        const auto offset = quint32(contents.size());
-        const auto size = quint32(data.size());
-        const auto crc = zipCrc(data);
-        local << quint32(0x04034b50) << quint16(20) << quint16(0) << quint16(0) << quint16(0)
-              << quint16(0) << crc << size << size << quint16(name.size()) << quint16(0);
-        local.writeRawData(name.constData(), name.size());
-        local.writeRawData(data.constData(), data.size());
-        directory << quint32(0x02014b50) << quint16(20) << quint16(20) << quint16(0) << quint16(0)
-                  << quint16(0) << quint16(0) << crc << size << size << quint16(name.size())
-                  << quint16(0) << quint16(0) << quint16(0) << quint16(0) << quint32(0) << offset;
-        directory.writeRawData(name.constData(), name.size());
+bool checkMarketReleaseCompatibility() {
+    using namespace PluginMarketRelease;
+    const QJsonObject latest{{"tag", "v2.0.0"},
+                             {"body", "Minimum client version: v2.0.0\r\n\r\nSDK commit: fixture"}};
+    const auto historical = [](const QString &tag, const QString &body) {
+        return QJsonObject{{"tag_name", tag}, {"body", body}, {"assets", QJsonArray{QJsonObject{}}}};
+    };
+    auto draft = historical("v1.12.0", "Minimum client version: v1.3.25");
+    draft["draft"] = true;
+    auto prerelease = historical("v1.11.0", "Minimum client version: v1.3.25");
+    prerelease["prerelease"] = true;
+    const QJsonArray history{
+        historical("v1.9.0", "Minimum client version: v1.3.25"),
+        historical("v1.13.0", "Unrecognized release note"),
+        historical("v1.14.0", "Minimum client version: v1.4.1"),
+        historical("v1.10.0", "Client version: v1.4.0"),
+        historical("v3.0.0", "Minimum client version: v1.4.0"),
+        prerelease,
+        draft,
+    };
+    const auto v140 = version("1.4.0");
+    const auto latestTag = version(latest["tag"].toString());
+    const QJsonObject firstRelease{{"tag", "v1.0.0"}, {"body", "SDK commit: fixture"}};
+    const bool ok = canUseLatest(latest, version("2.0.1"), true) &&
+                    canUseLatest(latest, version("2.0.0"), true) &&
+                    !canUseLatest(latest, v140, true) &&
+                    canUseLatest(latest, version("1.4.0-dev"), true) &&
+                    canUseLatest(latest, version({}), true) &&
+                    newestCompatible(history, v140, latestTag, true)["tag_name"] == "v1.10.0" &&
+                    newestCompatible(history, version("1.3.24"), latestTag, true).isEmpty() &&
+                    canUseLatest(firstRelease, version("1.3.25"), true) &&
+                    !canUseLatest(firstRelease, version("1.3.24"), true) &&
+                    !canUseLatest(firstRelease, version("1.3.25"), false);
+    if (!ok) {
+        qCritical() << "Marketplace release compatibility selection failed";
     }
-    const auto start = quint32(contents.size());
-    local.writeRawData(central.constData(), central.size());
-    local << quint32(0x06054b50) << quint16(0) << quint16(0) << quint16(files.size())
-          << quint16(files.size()) << quint32(central.size()) << start << quint16(0);
-    return contents;
+    return ok;
 }
 
 bool checkLocalPluginPackage(Host &host) {
@@ -74,7 +85,7 @@ bool checkLocalPluginPackage(Host &host) {
     }
     const auto id = QStringLiteral("native-zip-fixture");
     const auto directory = AppStorage::dataDirectory() + "/plugins/" + id;
-    const auto packagePath = temporary.filePath("local test.rhineplugin");
+    const auto packagePath = temporary.filePath(id + "-1.0.0.rhineplugin");
     const QByteArray javascript = "module.exports = { create() { return { dispatchNative() {} }; } };\n";
     QJsonObject manifest{{"schemaVersion", 2},
                          {"apiVersion", "2.0"},
@@ -82,18 +93,10 @@ bool checkLocalPluginPackage(Host &host) {
                          {"version", "1.0.0"},
                          {"requiresHost", ">=9999.0.0"},
                          {"requiresClient", "=9999.0.0"},
-                         {"entry", QJsonObject{
-                              {"file", "plugin.cjs"},
-                              {"size", javascript.size()},
-                              {"sha256", QString::fromLatin1(
-                                  QCryptographicHash::hash(javascript, QCryptographicHash::Sha256).toHex())},
-                          }},
                          {"display", QJsonObject{{"name", "Offline ZIP"}, {"label", "ZIP"}, {"detail", ""}}},
                          {"capabilities", QJsonObject{{"search", true}}}};
     const auto write = [&] {
-        QFile package(packagePath);
-        const auto bytes = storedPluginZip(QJsonDocument(manifest).toJson(QJsonDocument::Compact), javascript);
-        return package.open(QIODevice::WriteOnly | QIODevice::Truncate) && package.write(bytes) == bytes.size();
+        return PluginTestPackage::write(packagePath, PluginTestPackage::encode(manifest, javascript));
     };
     QString failure;
     QJsonObject preview;
@@ -102,6 +105,16 @@ bool checkLocalPluginPackage(Host &host) {
                      [&](QJsonObject prepared) { preview = std::move(prepared); });
     QObject::connect(&host, &Host::pluginInstallFinished, &notifier,
                      [&](const QString &error) { failure = error; });
+    const auto folder = temporary.filePath("folder");
+    const auto folderWithPackageSuffix = temporary.filePath("folder.rhineplugin");
+    if (!QDir().mkpath(folder) || !QDir().mkpath(folderWithPackageSuffix) ||
+        host.importPluginPackage(QUrl::fromLocalFile(folder)).isEmpty() ||
+        host.importPluginPackage(QUrl::fromLocalFile(folderWithPackageSuffix)).isEmpty() ||
+        host.pluginInstallPending()) {
+        qCritical() << "Local plugin import did not reject directories";
+        return false;
+    }
+
     const auto url = QUrl::fromLocalFile(packagePath);
     if (!write() || !host.importPluginPackage(url).isEmpty() ||
         !waitFor([&] { return !failure.isEmpty(); }) || !failure.contains("9999.0.0") ||
@@ -137,17 +150,10 @@ bool checkLocalPluginPackage(Host &host) {
     };
     const auto localBytes = read(localManifest);
     const auto archive = read(packagePath);
-    const auto digest = QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex());
-    const QJsonObject listing{{"id", id}, {"name", "Offline ZIP"}, {"path", "plugins/native-zip-fixture"},
-                              {"version", manifest["version"]}, {"entry", manifest["entry"]},
-                              {"package", QJsonObject{{"url", QUrl::fromLocalFile(packagePath).toString()},
-                                                      {"size", archive.size()}, {"sha256", digest}}}};
-    const auto indexPath = temporary.filePath("index.json");
-    QFile index(indexPath);
-    ok &= index.open(QIODevice::WriteOnly) &&
-          index.write(QJsonDocument(QJsonObject{{"schemaVersion", 1}, {"plugins", QJsonArray{listing}}})
-                          .toJson()) > 0;
-    index.close();
+    const auto listing = marketAsset(QFileInfo(packagePath).fileName(), archive);
+    const auto indexPath = temporary.filePath("files.json");
+    ok &= PluginTestPackage::write(
+        indexPath, QJsonDocument(QJsonObject{{"body", "Minimum client version: v0.0.0"}, {"files", QJsonArray{listing}}}).toJson());
     ok &= host.uninstallPlugin(id).isEmpty();
     preview = {};
     qputenv("RHINE_PLUGIN_MARKETPLACE_URL", QUrl::fromLocalFile(indexPath).toString().toUtf8());
@@ -170,6 +176,7 @@ bool checkLocalPluginPackage(Host &host) {
     ok &= PluginInstaller::recover(pluginRoot.path()).isEmpty() &&
           !journal.exists() && javascript == read(directory + "/plugin.cjs");
     QFile installed(localManifest);
+    manifest = QJsonDocument::fromJson(localBytes).object();
     manifest["requiresHost"] = ">=9999.0.0";
     ok &= installed.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
           installed.write(QJsonDocument(manifest).toJson()) > 0;
@@ -195,7 +202,7 @@ bool runNativeHostChecks(const QString &root) {
         return QJsonObject{{"body", QJsonObject{{"code", 200}, {"query", parameters["keywords"]}}}};
     };
     int replies = 0;
-    bool ok = true;
+    bool ok = checkMarketReleaseCompatibility();
     // descriptor 在桥启动前加载；core-only 时仍保留 siren/local。
     const auto &registry = ProviderRegistry::instance();
     ok &= registry.contains("siren") && registry.contains("local");
@@ -224,44 +231,30 @@ bool runNativeHostChecks(const QString &root) {
     // 插件市场：本地 file:// 索引、下载、安装与启用/禁用。
     QTemporaryDir market;
     ok &= market.isValid();
-    QDir().mkpath(market.path() + "/plugins/fixture");
     const QJsonObject fixtureManifest{
         {"schemaVersion", 2},
         {"apiVersion", "2.0"},
         {"id", "fixture"},
-        {"version", "1.0.0"},
-        {"entry", QJsonObject{{"file", "plugin.cjs"}}},
         {"display", QJsonObject{{"name", "Fixture"}}},
         {"capabilities", QJsonObject{{"search", true}}},
     };
-    {
-        QFile file(market.path() + "/plugins/fixture/manifest.json");
-        ok &= file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= file.write(QJsonDocument(fixtureManifest).toJson()) > 0;
-    }
-    {
-        QFile file(market.path() + "/plugins/fixture/plugin.cjs");
-        ok &= file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= file.write("module.exports = { create() { return { dispatchNative() {} }; } };\n") > 0;
-    }
-    {
-        const QJsonObject index{
-            {"schemaVersion", 1},
-            {"plugins", QJsonArray{QJsonObject{
-                            {"id", "fixture"},
-                            {"name", "Fixture"},
-                            {"version", "1.0.0"},
-                            {"path", "plugins/fixture"},
-                            {"entry", QJsonObject{{"file", "plugin.cjs"}}},
-                            {"files", QJsonArray{"plugin.cjs"}},
-                        }}},
-        };
-        QFile file(market.path() + "/index.json");
-        ok &= file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= file.write(QJsonDocument(index).toJson()) > 0;
-    }
-    qputenv("RHINE_PLUGIN_MARKETPLACE_URL",
-            QUrl::fromLocalFile(market.path() + "/index.json").toString().toUtf8());
+    const QByteArray javascript = "module.exports = { create() { return { dispatchNative() {} }; } };\n";
+    const auto indexPath = market.filePath("files.json");
+    const auto writeMarket = [&](const QString &version, const QByteArray &script, bool badDigest = false) {
+        auto manifest = fixtureManifest;
+        manifest["version"] = version;
+        const auto name = "fixture-" + version + ".rhineplugin";
+        const auto bytes = PluginTestPackage::encode(manifest, script);
+        auto listing = marketAsset(name, bytes);
+        if (badDigest) {
+            listing["digest"] = "sha256:" + QString(64, '0');
+        }
+        const QJsonArray files{listing, QJsonObject{{"name", "index.json"}}};
+        return PluginTestPackage::write(market.filePath(name), bytes) &&
+               PluginTestPackage::write(indexPath, QJsonDocument(QJsonObject{{"body", "Minimum client version: v0.0.0"}, {"files", files}}).toJson());
+    };
+    ok &= writeMarket("1.0.0", javascript);
+    qputenv("RHINE_PLUGIN_MARKETPLACE_URL", QUrl::fromLocalFile(indexPath).toString().toUtf8());
     Host marketplaceHost(root, true);
     int pluginReloads = 0;
     QString marketInstallError;
@@ -295,29 +288,7 @@ bool runNativeHostChecks(const QString &root) {
     ok &= !ProviderRegistry::instance().contains("fixture");
     marketplaceHost.setPluginEnabled("fixture", true);
     ok &= ProviderRegistry::instance().contains("fixture");
-    {
-        auto updatedManifest = fixtureManifest;
-        updatedManifest["version"] = "2.0.0";
-        QFile file(market.path() + "/plugins/fixture/manifest.json");
-        ok &= file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= file.write(QJsonDocument(updatedManifest).toJson()) > 0;
-    }
-    {
-        const QJsonObject index{
-            {"schemaVersion", 1},
-            {"plugins", QJsonArray{QJsonObject{
-                            {"id", "fixture"},
-                            {"name", "Fixture"},
-                            {"version", "2.0.0"},
-                            {"path", "plugins/fixture"},
-                            {"entry", QJsonObject{{"file", "plugin.cjs"}}},
-                            {"files", QJsonArray{"plugin.cjs"}},
-                        }}},
-        };
-        QFile file(market.path() + "/index.json");
-        ok &= file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= file.write(QJsonDocument(index).toJson()) > 0;
-    }
+    ok &= writeMarket("2.0.0", javascript);
     marketplaceHost.checkPluginUpdates();
     ok &= waitFor([&] { return !marketplaceHost.pluginMarketplaceState()["loading"].toBool(); });
     const auto beforeUpdate = marketplaceHost.pluginMarketplaceState();
@@ -348,10 +319,17 @@ bool runNativeHostChecks(const QString &root) {
         ok = false;
     }
     {
-        QFile entry(market.path() + "/plugins/fixture/plugin.cjs");
-        ok &= entry.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        ok &= entry.write("module.exports = { create() { throw Error('fixture failure'); } };\n") > 0;
-        entry.close();
+        ok &= writeMarket("2.0.0", javascript, true);
+        marketplaceHost.refreshPluginMarketplace();
+        installPreview = {};
+        marketInstallError.clear();
+        ok &= marketplaceHost.installMarketplacePlugin("fixture").isEmpty();
+        ok &= waitFor([&] { return !marketInstallError.isEmpty(); });
+        ok &= marketInstallError.contains("SHA-256") && installPreview.isEmpty();
+        ok &= ProviderRegistry::instance().manifest("fixture")["version"] == "2.0.0";
+
+        ok &= writeMarket("2.0.0", "module.exports = { create() { throw Error('fixture failure'); } };\n");
+        marketplaceHost.refreshPluginMarketplace();
         installPreview = {};
         ok &= marketplaceHost.installMarketplacePlugin("fixture").isEmpty();
         ok &= waitFor([&] { return !installPreview.isEmpty(); });

@@ -112,14 +112,28 @@ QRawFont Glyphs::loadFont(const QString &filename) {
     return QRawFont(filename, 1000, QFont::PreferNoHinting);
 }
 
-Glyphs::Glyphs(const QString &root) {
+Glyphs::RegisteredFonts Glyphs::registeredFonts() const {
+    return {resourceRoot, layoutFamilies};
+}
+
+Glyphs::Glyphs(const QString &root) : Glyphs(root, nullptr) {
+}
+
+Glyphs::Glyphs(const RegisteredFonts &registered) : Glyphs(registered.root, &registered.families) {
+}
+
+Glyphs::Glyphs(const QString &root, const QHash<QString, QString> *registeredFamilies) : resourceRoot(root) {
+    if (registeredFamilies) {
+        layoutFamilies = *registeredFamilies;
+    }
     for (auto weight : {"light", "regular", "demibold", "bold"}) {
         const auto file = root + "/RhineMiSans-" + weight + ".otf";
         fonts[weight] = QRawFont(file, 1000, QFont::PreferNoHinting);
-        const int id = QFontDatabase::addApplicationFont(file);
-        applicationFonts.append(id);
-        const auto families = QFontDatabase::applicationFontFamilies(id);
-        layoutFamilies[weight] = families.value(0);
+        if (!registeredFamilies) {
+            const int id = QFontDatabase::addApplicationFont(file);
+            applicationFonts.append(id);
+            layoutFamilies[weight] = QFontDatabase::applicationFontFamilies(id).value(0);
+        }
     }
     fonts["symbols"] = loadFont(root + "/NotoSansSymbols2-Regular.ttf");
     const auto data = load(root + "/misans-glyphs.json");
@@ -139,6 +153,9 @@ Glyphs::Glyphs(const QString &root) {
     }
 }
 Glyphs::~Glyphs() {
+    if (applicationFonts.isEmpty()) {
+        return;
+    }
     const auto removeFonts = [ids = applicationFonts] {
         for (int id : ids) {
             if (id >= 0) {
@@ -808,6 +825,26 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
             c.setPen(QPen(color(a[7]), n(6), Qt::SolidLine, Qt::RoundCap));
             c.setBrush(Qt::NoBrush);
             c.drawPath(p);
+        } else if (op == "frosted-panel") {
+            const QRectF rect(n(2), n(3), n(4), n(5));
+            if (outside(rect)) {
+                ++culled;
+                continue;
+            }
+            // 在现有 HUD 内柔化背景反差，沿上缘保留轻微的受光变化。
+            const auto tint = color(a[1]);
+            QLinearGradient face(rect.topLeft(), rect.bottomLeft());
+            face.setColorAt(0., tint.lighter(116));
+            face.setColorAt(1., tint.darker(106));
+            auto edge = qGray(tint.rgb()) < 128 ? tint.lighter(158) : tint.darker(123);
+            edge.setAlphaF(tint.alphaF() * .58);
+            constexpr double edgeWidth = 1.;
+            c.save();
+            c.setPen(QPen(edge, edgeWidth));
+            c.setBrush(face);
+            const double radius = std::max(0., n(6) - edgeWidth / 2.);
+            c.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius, radius);
+            c.restore();
         } else if (op == "vertical-mask") {
             const QRectF rect(n(2), n(3), n(4), n(5));
             if (outside(rect)) {
@@ -921,6 +958,12 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
         opMs.clear();
     }
 }
+QStringList Glyphs::labelLines(const QJsonObject &value) {
+    const auto artist = value["artist"].toString();
+    return {value["title"].toString("音乐资料库"), artist.isEmpty() ? QStringLiteral("暂无歌手") : artist,
+            value["kind"].toString("MUSIC").toUpper() + " ID " + value["id"].toString("—")};
+}
+
 QImage Glyphs::label(const QJsonObject &value) {
     QMutexLocker lock(&mutex);
     QImage img(1024, 440, QImage::Format_RGBA8888_Premultiplied);
@@ -944,10 +987,10 @@ QImage Glyphs::label(const QJsonObject &value) {
         }
         text(c, shown, 30, y, size, weight, 0, ink);
     };
-    fit(value["title"].toString("音乐资料库"), 40, 125, "bold");
-    auto artist = value["artist"].toString();
-    fit(artist.isEmpty() ? "暂无歌手" : artist, 210, 78, "demibold");
-    fit(value["kind"].toString("MUSIC").toUpper() + " ID " + value["id"].toString("—"), 340, 40, "regular");
+    const auto lines = labelLines(value);
+    fit(lines.at(0), 40, 125, "bold");
+    fit(lines.at(1), 210, 78, "demibold");
+    fit(lines.at(2), 340, 40, "regular");
     return img;
 }
 void saveImageNative(const QImage &image, const QString &path) {

@@ -60,6 +60,7 @@ class MusicLibrary : public QObject {
         int total = -1;
     };
     void setDesktopArchiveEnabled(bool enabled);
+    void restoreArchivePlaybackSelection();
     bool desktopArchiveEnabled() const { return m_desktopArchiveEnabled; }
     bool desktopArchiveViewing() const;
     QVector<ArchiveColumn> archiveColumns() const;
@@ -105,6 +106,7 @@ class MusicLibrary : public QObject {
     void refreshLocal();
     void loadSirenSource(int lane);
     void loadSirenCatalog();
+    void refreshSirenPlaylists();
     void searchSirenLocal(QString query, QString kind, int start, bool more);
     bool openSirenAllSongs();
     void clearCaches(StorageCoordinator::Completion done);

@@ -16,8 +16,8 @@ class AppleHudGlass {
 
     bool prepare(QWindow *window);
     void clear();
-    void update(const HudGlassSurface &page, const HudGlassSurface &player, const QJsonObject &state,
-                Glyphs &glyphs, Host &host);
+    void update(const HudGlassSurface &page, const HudGlassSurface &player, const HudGlassSurface &feedback,
+                const QJsonObject &state, Glyphs &glyphs, Host &host);
 
   private:
     struct State;

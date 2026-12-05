@@ -260,8 +260,6 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         if (!collections) {
             collections = std::make_unique<LocalCollections>(provider, QString(), this);
         }
-        // 必须在恢复 likedCursor 之后重建：本地列表从磁盘重建，旧游标不能沿用。
-        reloadSirenCollections();
         if (!sirenSongs.isEmpty()) {
             lists[3] = sirenSongs;
             lists[4] = sirenAlbums;
@@ -270,6 +268,8 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
             hasMore[3] = false;
             hasMore[4] = false;
         }
+        // 本地列表从磁盘重建，旧收藏游标不能沿用；歌单封面依赖已恢复的曲库。
+        reloadSirenCollections();
         for (int lane = 3; lane <= 4; ++lane) {
             sirenOffsets[lane] = int(lists[lane].size());
         }

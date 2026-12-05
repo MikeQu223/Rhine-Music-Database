@@ -86,7 +86,9 @@ QJsonObject NativeScene::sample(double time, bool advance, bool songDetail) {
         (m_archiveOverviewTarget || std::abs(m_archiveOverview - double(m_archiveOverviewTarget)) > 0.002 ||
          m_archiveRacksDropping || !m_archivePreviewLifts.isEmpty() || archiveColumnMoving ||
          time - m_lastInteraction < 1.0);
-    m_changed = detailFading || archiveMoving;
+    const bool landscapeDiscReturning = m_mode == "archive" && !m_sceneFreeze &&
+                                        frame.value("songDetailOpacity").toDouble() > 0.;
+    m_changed = detailFading || archiveMoving || landscapeDiscReturning;
     return frame;
 }
 
@@ -167,6 +169,11 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     const double detail = archiveLayout() && songDetail && m_mode == "detail" && !m_reduced
                               ? std::min(m_detail, SceneMotion::smooth((m_actor.lift.value - 0.8) / 2.4))
                               : m_detail;
+    constexpr double detailFadeEndLift = DetailLift - .25;
+    const double previewLift = archiveLayout() ? ArchivePreviewLift : LegacyPreviewLift;
+    const auto discFade = [previewLift](double lift) {
+        return SceneMotion::smooth((lift - previewLift) / (detailFadeEndLift - previewLift));
+    };
     const auto lightBackground = SceneAppearance::color("#eae5e1");
     const auto fogColor = SceneAppearance::blend(
         lightBackground, SceneAppearance::color(m_glassCase ? "#182132" : "#263136"), theme);
@@ -208,6 +215,10 @@ void NativeScene::emitFrame(double time, bool songDetail) {
              {"boot", m_boot.sample(time)},
              {"focus", m_focus},
              {"aperture", m_aperture}};
+    if (m_width >= m_height && !m_reduced && m_mode != "boot") {
+        const double opacity = discFade(m_actor.lift.value);
+        frame["songDetailOpacity"] = opacity < .001 ? 0. : opacity;
+    }
 
     QJsonArray actors;
     QByteArray actorBytes;
@@ -219,7 +230,6 @@ void NativeScene::emitFrame(double time, bool songDetail) {
     const auto lightView = Matrix::camera({-6, 14, -5}, {}).inverse();
     int culled = 0;
     int shadowOnly = 0;
-    const double previewLift = archiveLayout() ? ArchivePreviewLift : LegacyPreviewLift;
     const auto add = [&](const Actor &actor, bool selected) {
         if (!m_archiveRackOffsets.isEmpty() && !m_archiveRackOffsets.contains(actor.cell.lane)) {
             return;
@@ -257,9 +267,7 @@ void NativeScene::emitFrame(double time, bool songDetail) {
         } else if (m_mode != "boot") {
             // 归位时仍用该唱片自己的抬升高度，避免焦点转移时提前切回架上材质。
             // 在弹簧尾段前收束至原材质，避免稳定画面继续采样两套材质。
-            constexpr double DetailFadeEndLift = DetailLift - .25;
-            const double fade = SceneMotion::smooth((actor.lift.value - previewLift) /
-                                                    (DetailFadeEndLift - previewLift));
+            const double fade = discFade(actor.lift.value);
             const double rackOpacity = 1. - .38 * SceneMotion::smooth(actor.lift.value / previewLift);
             actorEntry["rhineDetailFade"] = fade;
             actorEntry["rhineShellOpacity"] = std::lerp(rackOpacity, .20, fade);

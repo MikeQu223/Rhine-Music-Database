@@ -33,7 +33,8 @@ class GlobalShortcuts : public QObject {
     bool enabled() const {
         return m_enabled;
     }
-    QString binding(const QString &id) const;
+    QString binding(const QString &id, QKeySequence::SequenceFormat format = QKeySequence::NativeText) const;
+    bool archivePlayUsesEnter() const;
     QString localAction(QKeyCombination combination) const;
     QString error(const QString &id) const {
         return m_errors.value(id);

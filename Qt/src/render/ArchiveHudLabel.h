@@ -36,7 +36,7 @@ struct Assignment {
 };
 
 inline QList<Assignment> assignTiles(std::array<Tile, TileCount> &tiles, const QList<Content> &labels,
-                                    quint64 generation) {
+                                    quint64 generation, int uploadBudget = TileCount) {
     // 先保护本帧仍可见的图块，优先用空槽，其次淘汰最早离开视野的标签。
     for (auto &tile : tiles) {
         if (tile.lastUsed && labels.contains(tile.content)) {
@@ -56,10 +56,11 @@ inline QList<Assignment> assignTiles(std::array<Tile, TileCount> &tiles, const Q
         tile = std::min_element(tiles.begin(), tiles.end(), [](const Tile &left, const Tile &right) {
             return left.lastUsed < right.lastUsed;
         });
-        if (tile->lastUsed == generation) {
+        if (tile->lastUsed == generation || uploadBudget == 0) {
             assignments.append(Assignment{});
             continue;
         }
+        --uploadBudget;
         *tile = {label, generation};
         assignments.append({int(tile - tiles.begin()), true});
     }

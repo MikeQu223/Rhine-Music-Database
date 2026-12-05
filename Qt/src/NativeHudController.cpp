@@ -39,6 +39,11 @@ QString decode(const QString &value) {
 NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene, QObject *parent)
     : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)),
       m_lyricDisplay(host) {
+    m_queueFeedbackTimer.setSingleShot(true);
+    connect(&m_queueFeedbackTimer, &QTimer::timeout, this, [this] {
+        m_queueFeedback.clear();
+        m_host->invalidate();
+    });
     connect(&m_lyricDisplay, &LyricPronunciation::Display::changed, this, [this] {
         m_lyricsWidth = 0;
         m_host->invalidate();
@@ -127,13 +132,18 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
         };
         bindTrackAction("archive-disc-action", m_discClickAction);
+        bindTrackAction("archive-enter-action", m_enterAction);
         bindTrackAction("archive-track-key-action", m_trackKeyAction);
         bindTrackAction("archive-wheel-action", m_wheelAction);
         bindTrackAction("archive-drag-action", m_dragAction);
         m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
+        m_showArchiveTutorial = host->preference("archive-tutorial") != "off";
         connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
             if (key == "archive-column-key-action") {
                 m_columnKeyPlays = value == "play";
+            } else if (key == "archive-tutorial") {
+                m_showArchiveTutorial = value != "off";
+                m_host->invalidate();
             }
         });
     }
@@ -253,9 +263,6 @@ void NativeHud::openModal(QString kind, bool returning) {
     stopSettingsFlick();
     stopCompactFlick();
     const bool opening = modal != kind || closing;
-    if (kind == "provider" && opening) {
-        m_providerFromCompactSettings = compactSettingsOpen();
-    }
     modal = kind;
     if (lyricsMode) {
         suspendLyricsControls();
@@ -337,11 +344,6 @@ void NativeHud::openModal(QString kind, bool returning) {
 }
 
 void NativeHud::closeModal() {
-    if (modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
-        openModal("settings", true);
-        categorizedSettingsAction("settings:index");
-        return;
-    }
     rememberSettingsPage();
     stopSettingsFlick();
     stopCompactFlick();
@@ -920,10 +922,6 @@ void NativeHud::playerAction(const QStringList &parts) {
 void NativeHud::action(QString value) {
     stopSettingsFlick();
     stopCompactFlick();
-    if (value == "settings" && modal == "provider" && m_responsive.compact() && m_providerFromCompactSettings) {
-        closeModal();
-        return;
-    }
     if (value == "settings" && compactSettingsOpen() && !closing &&
         (!m_settingsShowCategories || !m_settingsSearch.isEmpty())) {
         value = "settings:index";
@@ -1393,10 +1391,6 @@ void NativeHud::action(QString value) {
         music.comments.toggleExpanded(value.mid(16));
         return;
     }
-    if (value == "provider") {
-        openModal("provider");
-        return;
-    }
     if (value == "plugins") {
         pluginManagerMessage.clear();
         openModal("plugins", modal == "plugin-detail");
@@ -1406,10 +1400,6 @@ void NativeHud::action(QString value) {
     }
     if (value == "plugin:refresh") {
         m_host->refreshPluginMarketplace();
-        return;
-    }
-    if (value == "plugin:import") {
-        emit pluginImportRequested();
         return;
     }
     if (value == "plugin:import-package") {
@@ -2191,6 +2181,10 @@ void NativeHud::scrollArchiveTracks(int step) {
     }
 }
 
+bool NativeHud::archiveEnterOpensDetails() const {
+    return m_enterAction == MusicLibrary::TrackAction::Details && shortcuts && shortcuts->archivePlayUsesEnter();
+}
+
 bool NativeHud::enterPlaysSelection() const {
     return skipDetailOnSwitch && frame["mode"] == "archive" && m_music->current.value("kind") == "song";
 }
@@ -2203,6 +2197,9 @@ bool NativeHud::animating(double time) const {
         return true;
     }
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {
+        return true;
+    }
+    if (m_landscapeFadeStart >= 0.) {
         return true;
     }
     const bool lyrics = lyricsMode && modal.isEmpty() && m_lyricsCurve &&

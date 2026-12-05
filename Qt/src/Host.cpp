@@ -6,6 +6,9 @@
 #include "ProviderRegistry.h"
 #include "PluginInstaller.h"
 #include "AppStorage.h"
+#ifdef Q_OS_WIN
+#include "WindowsBridgeProxy.h"
+#endif
 #ifdef Q_OS_MACOS
 #include "MacMenuBarSettings.h"
 #endif
@@ -715,6 +718,9 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this] { emit invalidated(); });
     connect(&child, &BridgeProcess::started, this, [this] {
+#ifdef Q_OS_WIN
+        ++m_bridgeGeneration;
+#endif
         const auto keys = pending.values();
         pending.clear();
         for (const auto &key : keys) {
@@ -743,6 +749,12 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
             const auto line = buffer.left(end);
             buffer.remove(0, end + 1);
             const auto response = QJsonDocument::fromJson(line).object();
+#ifdef Q_OS_WIN
+            if (response["control"] == QLatin1String("systemProxy.resolve")) {
+                resolveBridgeProxy(response);
+                continue;
+            }
+#endif
             const auto id = response["id"].toString();
             if (pending.contains(id)) {
                 finish(pending.take(id), response);
@@ -988,6 +1000,30 @@ void Host::requestJson(QString route, QJsonObject values, JsonReply callback) {
     dispatchRequest(key);
 }
 
+#ifdef Q_OS_WIN
+void Host::resolveBridgeProxy(const QJsonObject &message) {
+    const auto id = message["proxyRequestId"].toInteger(-1);
+    if (id < 0) {
+        return;
+    }
+    // A PAC lookup can take seconds. Keep both GUI and playback IPC responsive while Windows resolves it.
+    auto *watcher = new QFutureWatcher<QJsonObject>(this);
+    connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
+            [this, watcher, id, generation = m_bridgeGeneration] {
+                watcher->deleteLater();
+                if (generation != m_bridgeGeneration || child.state() != QProcess::Running) {
+                    return;
+                }
+                auto reply = watcher->result();
+                reply.insert("control", QStringLiteral("systemProxy.resolved"));
+                reply.insert("proxyRequestId", id);
+                child.write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+            });
+    watcher->setFuture(QtConcurrent::run(WindowsBridgeProxy::resolve,
+                                         QUrl(message["url"].toString(), QUrl::StrictMode)));
+}
+#endif
+
 void Host::dispatchRequest(const QString &key) {
     const auto route = flights.value(key).route;
     const auto operation = route.section('/', 3, 3);
@@ -1067,6 +1103,7 @@ void Host::send(QString key) {
         }
         env.insert("PATH", system.value("SystemRoot") + "/System32");
         // 上游运行时的用户目录和临时目录也限定在绿色版目录，不继承旧版缓存位置。
+        env.insert("RHINE_WINDOWS_SYSTEM_PROXY", "1");
         env.insert("USERPROFILE", AppStorage::dataDirectory());
         env.insert("APPDATA", AppStorage::dataDirectory());
         env.insert("LOCALAPPDATA", AppStorage::dataDirectory());
@@ -2205,9 +2242,11 @@ const QStringList &preferenceKeys() {
         "theme",
         "motion",
         "startup-animation",
+        "archive-tutorial",
         "detail-autoplay",
         "skip-detail-on-switch",
         "archive-disc-action",
+        "archive-enter-action",
         "archive-track-key-action",
         "archive-wheel-action",
         "archive-drag-action",

@@ -14,7 +14,7 @@ function attachCompatibility(host, manifest, context, result) {
  * 通用插件 Host：把 worker 的 callback 风格 request 适配成插件 API。
  * 不包含平台语义；cookie/secretState 按请求透传。
  */
-function createHost(message, request, recordDiagnostic) {
+function createHost(message, request, recordDiagnostic, resolveSystemProxy) {
     const cookies = { ...(message.cookies || {}) };
     const env = { ...(message.env || {}) };
     const receivedCookies = [];
@@ -41,6 +41,7 @@ function createHost(message, request, recordDiagnostic) {
         delay: (milliseconds, callback) => setTimeout(callback, milliseconds),
         authenticated: () => message.authenticated !== false,
         env: () => ({ ...env }),
+        ...(resolveSystemProxy && { resolveSystemProxy }),
         acceptCookies,
         request(route, params, callback) {
             Promise.resolve(request({ ...message, route, params, cookies: { ...cookies } })).then(

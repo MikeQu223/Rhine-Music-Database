@@ -117,7 +117,6 @@ class Engine : public QObject {
         return host.root;
     }
     Q_INVOKABLE void importLocal(QList<QUrl> urls);
-    Q_INVOKABLE void importPluginFolder(QUrl url);
     Q_INVOKABLE void importPluginPackage(QUrl url);
     Q_INVOKABLE void resize(double width, double height);
     Q_INVOKABLE void action(QString action);
@@ -134,7 +133,7 @@ class Engine : public QObject {
     Q_INVOKABLE void toggleFullscreen();
     Q_INVOKABLE void minimizeWindow();
     // FG 路径呈现层是裸 QWindow（无 QQuickWindow），所以这里只要求 QWindow。
-    void setWindow(QWindow *window);
+    void setWindow(QWindow *window, QQuickWindow *renderWindow = nullptr);
     // 返回诊断帧间隔覆盖值，未指定时由呈现侧自适应限速。
     int frameIntervalMs() const;
     Q_INVOKABLE void query(QString query);
@@ -294,7 +293,6 @@ class Engine : public QObject {
     void clearCredentials();
     void performanceRequested();
     void localImportRequested(bool folder);
-    void pluginImportRequested();
     void pluginPackageRequested();
     void mvRequested();
 
@@ -371,6 +369,7 @@ class Engine : public QObject {
     bool m_archiveScene = false;
     bool m_archiveDirty = true;
     QTimer m_archiveSpineTimer;
+    qint64 m_archiveSpineDownloadAfter = 0;
     QJsonArray m_archiveSpineTracks;
     QStringList m_archiveSpineCovers;
     QSet<QString> m_archiveSpineCacheLoads;
@@ -573,6 +572,7 @@ class Engine : public QObject {
     qint64 m_detailEnterWallMs = -1;
     bool m_detailGrace = false;
     QPointer<QWindow> m_window;
+    QPointer<QQuickWindow> m_renderWindow;
 #ifdef Q_OS_DARWIN
     std::unique_ptr<AppleHudGlass> m_appleHudGlass;
 #endif
