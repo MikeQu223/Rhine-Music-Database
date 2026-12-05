@@ -5,7 +5,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkRequest>
+#if !defined(Q_OS_IOS)
 #include <QProcess>
+#endif
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
@@ -271,6 +273,10 @@ void DownloadManager::finishItem(const Item &item) {
     }
     QString encoded = m_stagePath;
     if (m_format != "source" && cleanExtension(extensionOf(m_source, m_source["url"].toString())) != extension) {
+#if defined(Q_OS_IOS)
+        failItem(item, QStringLiteral("移动端不支持格式转换"));
+        return;
+#else
         setJob(item.jobId, "encoding", 0.85);
         encoded = QDir(m_outputDirectory).filePath("." + item.jobId + ".encode." + extension);
         QProcess process;
@@ -280,6 +286,7 @@ void DownloadManager::finishItem(const Item &item) {
             failItem(item, QStringLiteral("未找到可用的 FFmpeg 编码器"));
             return;
         }
+#endif
     }
     if (QStringList{"mp3", "flac", "m4a"}.contains(extension)) {
         writeTags(encoded, item.track, {}, m_cover);
@@ -358,7 +365,7 @@ bool DownloadManager::writeTags(const QString &path, const QJsonObject &track, c
     file.file()->setProperties(properties);
     if (!cover.isEmpty()) {
         TagLib::VariantMap picture;
-        picture.insert("data", TagLib::ByteVector(cover.constData(), cover.size()));
+        picture.insert("data", TagLib::ByteVector(cover.constData(), static_cast<unsigned int>(cover.size())));
         picture.insert("mimeType", tagString(mimeOf(cover)));
         picture.insert("pictureType", TagLib::String("Front Cover"));
         TagLib::List<TagLib::VariantMap> pictures;
