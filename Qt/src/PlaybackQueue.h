@@ -47,7 +47,8 @@ class PlaybackQueue : public QObject {
     // 预选下一首，实际切换时由调用方提交；不提前改索引或播放历史。
     int nextIndex(const QString &mode) const;
     /// 按可见顺序切换，随机模式使用已经打乱的队列。-1 表示顺序播放已经结束。
-    int navigate(int direction, const QString &mode);
+    /// repeatCurrent 表示歌曲自然播完：单曲循环停在当前曲，其余情况按播放列表前进。
+    int navigate(int direction, const QString &mode, bool repeatCurrent = false);
 
     /// 按 ID 顺序补全缺失元数据后发布；ids 为空时直接使用 known。
     void load(const QJsonArray &ids, const QJsonArray &known);

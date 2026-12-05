@@ -164,7 +164,7 @@ std::unique_ptr<QObject> beginIOSPlaybackBackgroundTask() {
 }
 
 /** 注册锁屏媒体操作和音频中断；销毁 Host 时移除全部目标，避免悬空回调。 */
-void platformMediaCommands(std::function<void(QString)> callback) {
+void platformMediaCommands(std::function<void(QString, double)> callback) {
     auto center = [MPRemoteCommandCenter sharedCommandCenter];
     NSArray<MPRemoteCommand *> *commands = @[
         center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand,
@@ -185,7 +185,7 @@ void platformMediaCommands(std::function<void(QString)> callback) {
             const auto action = actions[index];
             id target =
                 [commands[index] addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *) {
-                  callback(action);
+                  callback(action, 0.0);
                   return MPRemoteCommandHandlerStatusSuccess;
                 }];
             [mediaTargets addObject:target];
@@ -208,7 +208,7 @@ void platformMediaCommands(std::function<void(QString)> callback) {
                   const auto type =
                       [notification.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
                   if (type == AVAudioSessionInterruptionTypeBegan) {
-                      callback("pause");
+                      callback("pause", 0.0);
                   }
                   // 中断结束后的恢复由用户控制，避免恢复手动暂停的歌曲。
                 }];
@@ -221,7 +221,7 @@ void platformMediaCommands(std::function<void(QString)> callback) {
                   const auto reason =
                       [notification.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
                   if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
-                      callback("pause");
+                      callback("pause", 0.0);
                   }
                 }];
     [audioObservers addObject:route];

@@ -1,4 +1,7 @@
 #include "Host.h"
+#if defined(Q_OS_LINUX)
+#include "LinuxMediaSession.h"
+#endif
 #include "AppStorage.h"
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -103,3 +106,18 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
         done(config["failureMessage"].toString(QStringLiteral("交付失败")));
     }
 }
+
+#if defined(Q_OS_LINUX)
+// Linux 的媒体集成走 MPRIS：会话总线上的两个接口由后台播放服务导出，桌面面板、
+// DMS/waybar 与 playerctl 都按同一份状态显示曲目并提供播放控制，和 macOS/Windows
+// 的系统媒体控件共用 Host 的同一条上报与回调通路。
+void platformMediaCommands(std::function<void(QString, double)> callback) {
+    LinuxMediaSession::instance()->setCommands(std::move(callback));
+}
+
+void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
+                       const QString &coverPath) {
+    LinuxMediaSession::instance()->update(title, artist, album, state, coverPath);
+}
+
+#endif

@@ -792,7 +792,11 @@ elseif(WIN32)
     target_compile_options(RhineCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
     # Linux 复用同一份原生场景实现；凭据、协议交付和媒体集成由本平台文件补齐。
-    target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformLinux.cpp)
+    # MPRIS 需要 QtDBus；播放服务自己持有状态并导出会话总线接口，界面进程不重复注册。
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    target_link_libraries(${RHINE_SYSTEM_CORE} PRIVATE Qt6::DBus)
+    target_sources(${RHINE_SYSTEM_CORE} PRIVATE Qt/src/PlatformLinux.cpp Qt/src/LinuxMediaSession.cpp
+                                                Qt/src/LinuxMediaSession.h)
     # 显卡选择：Windows 那条直路是 DXGI + QT_D3D_ADAPTER_INDEX，Linux 只能把序号翻译成 驱动认识的环境变量，且必须在 QGuiApplication
     # 之前完成，所以单独成文件、只挂主程序。
     target_sources(RhineMusicDatabase PRIVATE Qt/src/LinuxGraphics.cpp)
@@ -889,7 +893,13 @@ if(WIN32)
     target_compile_options(RhinePlatformRegression PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 elseif(UNIX)
     # 凭据文件的位置和权限随平台不同，回归测试直接使用真实实现而不是桩。
+    # Linux 的 MPRIS 钩子也在这个文件里，只有 Linux 目标需要 QtDBus：macOS 的
+    # 测试目标只需要凭据实现，而官方 macOS kit 不保证附带 QtDBus。
     target_sources(RhinePlatformRegression PRIVATE Qt/src/PlatformLinux.cpp)
+    if(NOT APPLE)
+        target_sources(RhinePlatformRegression PRIVATE Qt/src/LinuxMediaSession.cpp Qt/src/LinuxMediaSession.h)
+        target_link_libraries(RhinePlatformRegression PRIVATE Qt6::DBus)
+    endif()
 endif()
 add_test(NAME qt_platform_regression COMMAND RhinePlatformRegression
                                              "${CMAKE_CURRENT_BINARY_DIR}/platform-regression")
@@ -1181,6 +1191,15 @@ if(MSVC)
     target_compile_options(RhinePlaybackQueueRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_playback_queue_regression COMMAND RhinePlaybackQueueRegression)
+
+if(UNIX AND NOT APPLE)
+    # MPRIS 适配器的纯映射回归：不连真实总线，只构造适配器并喂快照。
+    qt_add_executable(RhineMprisRegression Qt/tests/MprisChecks.cpp Qt/src/LinuxMediaSession.cpp
+                      Qt/src/LinuxMediaSession.h)
+    target_include_directories(RhineMprisRegression PRIVATE Qt/src)
+    target_link_libraries(RhineMprisRegression PRIVATE Qt6::Core Qt6::DBus)
+    add_test(NAME qt_mpris_regression COMMAND RhineMprisRegression)
+endif()
 
 qt_add_executable(RhineMvRegression Qt/tests/MvChecks.cpp Qt/src/MvController.cpp Qt/src/MvController.h
                   Qt/src/DesktopWallpaper.cpp Qt/src/DesktopWallpaper.h)

@@ -65,6 +65,8 @@ class PlaybackService : public QObject {
     bool lyricsCommand(const QString &method, const QJsonObject &arguments);
     void send(QLocalSocket *socket, const QJsonObject &message);
     void publish();
+    /** 把播放模式与队列身份同步给 Host，系统媒体控件据此公布 LoopStatus/Shuffle 与 trackid。 */
+    void pushMediaContext();
     void restoreSession();
     void saveSession();
 };

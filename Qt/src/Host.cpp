@@ -710,9 +710,25 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
         interval = 0;
     }
     if (!offline && !remote) {
-        platformMediaCommands([this](QString action) {
+        platformMediaCommands([this](QString action, double value) {
             QMetaObject::invokeMethod(
-                this, [this, action] { emit mediaAction(action); }, Qt::QueuedConnection);
+                this,
+                [this, action, value] {
+                    if (action == QLatin1String("seek")) {
+                        emit mediaSeek(qlonglong(value));
+                        return;
+                    }
+                    if (action == QLatin1String("volume")) {
+                        emit mediaVolume(value);
+                        return;
+                    }
+                    if (action.startsWith(QLatin1String("mode:"))) {
+                        emit mediaMode(action.mid(5));
+                        return;
+                    }
+                    emit mediaAction(action);
+                },
+                Qt::QueuedConnection);
         });
     }
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
@@ -2100,9 +2116,23 @@ QVariantMap Host::mediaState() const {
     auto now = QDateTime::currentMSecsSinceEpoch();
     if (!offline && now - lastMediaUpdate >= 1000) {
         lastMediaUpdate = now;
-        platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, state, mediaCoverPath);
+        // 模式与曲目身份只给平台媒体控件（MPRIS 需要 LoopStatus/Shuffle 与稳定的 trackid），
+        // 不写回返回给界面和播放器的 state，避免改变既有状态协议。
+        auto report = state;
+        report.insert(QStringLiteral("mode"), mediaPlaybackMode);
+        report.insert(QStringLiteral("trackId"), mediaPlaybackTrackId);
+        report.insert(QStringLiteral("canNext"), mediaPlaybackCanNext);
+        report.insert(QStringLiteral("canPrev"), mediaPlaybackCanPrev);
+        platformMediaInfo(mediaTitle, mediaArtist, mediaAlbum, report, mediaCoverPath);
     }
     return state;
+}
+
+void Host::setMediaContext(QString mode, QString trackId, bool canNext, bool canPrev) {
+    mediaPlaybackMode = std::move(mode);
+    mediaPlaybackTrackId = std::move(trackId);
+    mediaPlaybackCanNext = canNext;
+    mediaPlaybackCanPrev = canPrev;
 }
 void Host::copy(QString text) {
     QGuiApplication::clipboard()->setText(text);

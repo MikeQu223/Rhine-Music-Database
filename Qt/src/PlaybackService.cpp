@@ -170,6 +170,10 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
             send(m_gui, {{"event", "plugin-runtime-failed"}, {"provider", provider}, {"reason", reason}});
         }
     });
+    connect(&m_host, &Host::mediaSeek, this, [this](qlonglong positionMs) {
+        // 面板拖动的绝对位置直接交给音频层，避免再按当前快照时长换算一次比例。
+        m_host.mediaControl(QStringLiteral("seek"), double(positionMs));
+    });
     connect(&m_host, &Host::mediaAction, this, [this](QString action) {
         if (action == "resume" || action == "pause") {
             m_player.setPaused(action == "pause");
@@ -183,6 +187,18 @@ PlaybackService::PlaybackService(QString root, QString guiExecutable, bool offli
 #endif
         publish();
     });
+    connect(&m_host, &Host::mediaVolume, this, [this](double volume) {
+        // MPRIS 的音量滑块直接作用于播放核心，和界面里的音量按钮同一条通路。
+        m_player.volume(volume);
+        publish();
+    });
+    connect(&m_host, &Host::mediaMode, this, [this](QString mode) {
+        m_player.setMode(mode);
+        pushMediaContext();
+        publish();
+    });
+    connect(&m_player, &MusicPlayer::changed, this, [this] { pushMediaContext(); });
+    pushMediaContext();
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (m_server.hasPendingConnections()) {
             auto socket = m_server.nextPendingConnection();
@@ -350,6 +366,27 @@ void PlaybackService::read(QLocalSocket *socket) {
         buffer.remove(0, end + 1);
         dispatch(socket, request);
     }
+}
+
+void PlaybackService::pushMediaContext() {
+    const auto track = m_player.queue.current();
+    const auto mode = m_player.mode;
+    const int count = m_player.queue.size();
+    const int index = m_player.queue.index();
+    // CanGoNext/CanGoPrevious 的定义是“调用后当前曲目真的会变”，所以顺序播放在队尾/队首为 false；
+    // 单曲循环与列表循环都会绕回两端，至少两首才可能换曲。
+    bool canNext = false;
+    bool canPrev = false;
+    if (count > 1 && index >= 0) {
+        if (mode == QLatin1String("off")) {
+            canNext = index + 1 < count;
+            canPrev = index > 0;
+        } else {
+            canNext = canPrev = true;
+        }
+    }
+    m_host.setMediaContext(mode, track.isEmpty() ? QString() : PlaybackQueue::identity(track), canNext,
+                           canPrev);
 }
 
 /** 每个客户端只收到变化字段；无人连接时不组装队列、歌词或诊断快照。 */

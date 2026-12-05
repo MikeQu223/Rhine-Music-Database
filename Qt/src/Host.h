@@ -90,6 +90,8 @@ class Host : public QObject {
     bool isStreamingAudioCacheActive() const;
     Q_INVOKABLE void mediaControl(QString action, double value = 0);
     Q_INVOKABLE QVariantMap mediaState() const;
+    /** 播放服务同步当前模式、曲目身份与队列边界，供系统媒体控件展示循环/随机与能力状态。 */
+    void setMediaContext(QString mode, QString trackId, bool canNext, bool canPrev);
     bool isMusicPlaybackRequested() const;
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void setAppleTransitionPreparation(AppleTransitionPreparation preparation);
@@ -157,6 +159,11 @@ class Host : public QObject {
   signals:
     void preferenceChanged(QString key, QString value);
     void mediaAction(QString action);
+    /** 系统媒体控件请求的绝对跳转，单位毫秒；单独成信号，避免改动既有 mediaAction 的签名。 */
+    void mediaSeek(qlonglong positionMs);
+    /** 系统媒体控件写入的音量与播放模式；MPRIS 这类双向接口需要，macOS/Windows 不会发出。 */
+    void mediaVolume(double volume);
+    void mediaMode(QString mode);
     void mediaChanged();
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS) || defined(Q_OS_WIN)
     void appleTransitionCommitted();
@@ -211,6 +218,9 @@ class Host : public QObject {
     std::unique_ptr<QTemporaryDir> temporary;
     QByteArray buffer;
     QString mediaTitle, mediaArtist, mediaAlbum;
+    /** 系统媒体控件需要的播放模式与队列身份；只随媒体快照上报，不进入界面状态。 */
+    QString mediaPlaybackMode = QStringLiteral("all"), mediaPlaybackTrackId;
+    bool mediaPlaybackCanNext = false, mediaPlaybackCanPrev = false;
     /** 系统媒体控件的封面：URL 是 QML 上报的原始地址，Path 是下载到私有缓存的落盘结果。 */
     QString mediaCoverUrl, mediaCoverPath;
     void refreshMediaCover();
@@ -304,7 +314,7 @@ void platformPlay(const QString &id, const QJsonObject &config, bool activate,
 bool platformActivates();
 void platformSetActivates(bool value);
 
-void platformMediaCommands(std::function<void(QString)> callback);
+void platformMediaCommands(std::function<void(QString, double)> callback);
 void platformMediaInfo(QString title, QString artist, QString album, QVariantMap state,
                        const QString &coverPath = {});
 #ifdef Q_OS_WIN
