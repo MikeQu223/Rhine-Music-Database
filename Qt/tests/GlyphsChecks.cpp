@@ -41,6 +41,20 @@ int main(int argc, char **argv) {
                               korean.normalized(QString::NormalizationForm_D),
                               QStringLiteral("Cafe\u0301 か\u3099 𠮷野家"),
                               QStringLiteral("مرحبا بالعالم")};
+    // 会话切换时，新批次替换尚未开始的预取任务，随后立即销毁场景字形缓存。
+    const auto fonts = glyphs.registeredFonts();
+    for (int batch = 0; batch < 4; ++batch) {
+        Glyphs prefetchGlyphs(fonts);
+        QVector<QPair<QString, QString>> pending;
+        for (int row = 0; row < 16; ++row) {
+            pending.append({samples[row % samples.size()] + QString::number(row), "regular"});
+        }
+        prefetchGlyphs.prefetch(pending);
+        prefetchGlyphs.prefetch({{baseline, "bold"}, {samples.back(), "demibold"}});
+    }
+    check(std::isfinite(glyphs.width(samples.back(), 32)),
+          "destroying a cache with pending prefetch leaves registered fonts usable");
+
     QImage preview(1100, 440, QImage::Format_ARGB32_Premultiplied);
     preview.fill(Qt::white);
     QPainter painter(&preview);

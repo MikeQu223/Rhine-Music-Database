@@ -13,6 +13,8 @@
 #include <QPainterPath>
 #include <QRawFont>
 #include <QStringList>
+#include <QThreadPool>
+#include <atomic>
 #include <QVariantMap>
 class Glyphs : public QObject {
     Q_OBJECT
@@ -110,8 +112,11 @@ class Glyphs : public QObject {
 
 #endif
     bool needsLayout(const QString &text, const QString &weight);
-    Glyph layoutText(const QString &text, const QString &weight, double spacing);
-    Glyph glyph(QString ch, QString weight);
+    Glyph layoutText(const QString &text, const QString &weight, double spacing,
+                     const QHash<QString, QRawFont> &rawFonts);
+    Glyph glyph(const QString &ch, const QString &weight, const QHash<QString, QRawFont> &rawFonts);
+    QThreadPool m_prefetchPool;
+    std::atomic_bool m_stoppingPrefetch{false};
 };
 
 void saveImageNative(const QImage &image, const QString &path);
