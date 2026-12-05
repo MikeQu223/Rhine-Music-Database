@@ -17,6 +17,12 @@ class Glyphs : public QObject {
     Q_OBJECT
   public:
     explicit Glyphs(const QString &root);
+    struct RegisteredFonts {
+        QString root;
+        QHash<QString, QString> families;
+    };
+    RegisteredFonts registeredFonts() const;
+    explicit Glyphs(const RegisteredFonts &registered);
     ~Glyphs() override;
     struct Glyph {
         double advance = 1;
@@ -47,11 +53,14 @@ class Glyphs : public QObject {
     quint64 rasterCacheHits();
 #endif
     QImage label(const QJsonObject &item);
+    static QStringList labelLines(const QJsonObject &item);
     void clearBlurCache();
     int scaledImageCacheBytes();
     quint64 scaledImageCacheHits();
 
   private:
+    Glyphs(const QString &root, const QHash<QString, QString> *registeredFamilies);
+    QString resourceRoot;
     // 界面线程测量时读取倍率，绘制线程直接消费命令中的实际字号。
     double m_textScale = 1.;
     QImage scaledImageForDraw(const QImage &source, const QRectF &targetRect,

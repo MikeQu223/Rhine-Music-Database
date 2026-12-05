@@ -72,6 +72,9 @@ class NativeScene {
         return m_archiveEnabled;
     }
     bool hasArchiveTracks() const { return m_archiveHasTracks; }
+    const QList<QJsonObject> &archiveLabelNeighbors() const {
+        return m_archiveLabelNeighbors;
+    }
     QPointF archiveColumnAxis() const;
     double archiveColumnPitch() const;
     std::optional<QPoint> archivePick(double x, double y);
@@ -180,6 +183,9 @@ class NativeScene {
     bool m_overviewLightInitialized = false;
     Cell m_archiveCell{2, 12};
     Cell m_archivePreviewCell{2, 12};
+    std::optional<Cell> m_archiveLabelCenter;
+    QList<QJsonObject> m_archiveLabelNeighbors;
+    void updateArchiveLabelNeighbors();
     int m_archiveFirstLane = 2;
     int m_archiveLanePeriod = 1;
     struct ArchiveIndexHit {

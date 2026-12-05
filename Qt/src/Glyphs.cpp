@@ -112,14 +112,28 @@ QRawFont Glyphs::loadFont(const QString &filename) {
     return QRawFont(filename, 1000, QFont::PreferNoHinting);
 }
 
-Glyphs::Glyphs(const QString &root) {
+Glyphs::RegisteredFonts Glyphs::registeredFonts() const {
+    return {resourceRoot, layoutFamilies};
+}
+
+Glyphs::Glyphs(const QString &root) : Glyphs(root, nullptr) {
+}
+
+Glyphs::Glyphs(const RegisteredFonts &registered) : Glyphs(registered.root, &registered.families) {
+}
+
+Glyphs::Glyphs(const QString &root, const QHash<QString, QString> *registeredFamilies) : resourceRoot(root) {
+    if (registeredFamilies) {
+        layoutFamilies = *registeredFamilies;
+    }
     for (auto weight : {"light", "regular", "demibold", "bold"}) {
         const auto file = root + "/RhineMiSans-" + weight + ".otf";
         fonts[weight] = QRawFont(file, 1000, QFont::PreferNoHinting);
-        const int id = QFontDatabase::addApplicationFont(file);
-        applicationFonts.append(id);
-        const auto families = QFontDatabase::applicationFontFamilies(id);
-        layoutFamilies[weight] = families.value(0);
+        if (!registeredFamilies) {
+            const int id = QFontDatabase::addApplicationFont(file);
+            applicationFonts.append(id);
+            layoutFamilies[weight] = QFontDatabase::applicationFontFamilies(id).value(0);
+        }
     }
     fonts["symbols"] = loadFont(root + "/NotoSansSymbols2-Regular.ttf");
     const auto data = load(root + "/misans-glyphs.json");
@@ -139,6 +153,9 @@ Glyphs::Glyphs(const QString &root) {
     }
 }
 Glyphs::~Glyphs() {
+    if (applicationFonts.isEmpty()) {
+        return;
+    }
     const auto removeFonts = [ids = applicationFonts] {
         for (int id : ids) {
             if (id >= 0) {
@@ -941,6 +958,12 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
         opMs.clear();
     }
 }
+QStringList Glyphs::labelLines(const QJsonObject &value) {
+    const auto artist = value["artist"].toString();
+    return {value["title"].toString("音乐资料库"), artist.isEmpty() ? QStringLiteral("暂无歌手") : artist,
+            value["kind"].toString("MUSIC").toUpper() + " ID " + value["id"].toString("—")};
+}
+
 QImage Glyphs::label(const QJsonObject &value) {
     QMutexLocker lock(&mutex);
     QImage img(1024, 440, QImage::Format_RGBA8888_Premultiplied);
@@ -964,10 +987,10 @@ QImage Glyphs::label(const QJsonObject &value) {
         }
         text(c, shown, 30, y, size, weight, 0, ink);
     };
-    fit(value["title"].toString("音乐资料库"), 40, 125, "bold");
-    auto artist = value["artist"].toString();
-    fit(artist.isEmpty() ? "暂无歌手" : artist, 210, 78, "demibold");
-    fit(value["kind"].toString("MUSIC").toUpper() + " ID " + value["id"].toString("—"), 340, 40, "regular");
+    const auto lines = labelLines(value);
+    fit(lines.at(0), 40, 125, "bold");
+    fit(lines.at(1), 210, 78, "demibold");
+    fit(lines.at(2), 340, 40, "regular");
     return img;
 }
 void saveImageNative(const QImage &image, const QString &path) {

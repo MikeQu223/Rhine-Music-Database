@@ -194,6 +194,9 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
             m_archivePreviewCell.lane = nearestArchiveLane(previewLane);
         }
         m_archivePreviewCell.row = int(std::round(previewRow));
+        if (!m_glassCase) {
+            updateArchiveLabelNeighbors();
+        }
         if (m_archiveOverviewTarget && !m_archiveLaneDirect &&
             m_archivePreviewCell.lane != previousPreviewLane) {
             pulse(m_archivePreviewCell);
@@ -391,7 +394,12 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
         actor.rotation.x =
             (field(actor.cell.row + 0.5, actor.cell.lane) - field(actor.cell.row - 0.5, actor.cell.lane)) *
             0.024 * (1 - m_detail) * (1 - actor.quality);
-        if (actor.lift.value < 0.0001 && std::abs(actor.rotation.y) < 0.0001) {
+        // A browsing card within 1 cm of its slot can rejoin the rack's instanced draw.
+        // Keep the tighter endpoint for a card returning from the detail view.
+        const double settledLift = archive && m_mode == "archive" && !actor.returningFromDetail
+                                       ? 0.01 : SceneLifetime::ConvergedLift;
+        if (!actor.returnY && std::abs(actor.lift.value) < settledLift &&
+            std::abs(actor.rotation.y) < SceneLifetime::ConvergedRotation) {
             m_returning.removeAt(index);
         }
     }
