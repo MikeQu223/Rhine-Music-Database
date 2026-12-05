@@ -465,6 +465,13 @@ void PlaybackService::dispatch(QLocalSocket *socket, const QJsonObject &request)
         }
         deliverPluginPackages();
     } else if (method == "interface.ready" && m_gui == socket) {
+#ifdef Q_OS_LINUX
+        // 未就绪时收到新启动只会请求重建界面；如果旧界面随后完成就绪，
+        // 重建理由已消失，应取消重建并把积压的打开请求交给它。
+        if (!m_interfaceSession.state().ready) {
+            m_restartingInterface = false;
+        }
+#endif
         m_interfaceSession.ready();
         deliverPluginPackages();
     } else if (method == "quit") {
