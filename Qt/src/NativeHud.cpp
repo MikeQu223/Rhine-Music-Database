@@ -3,6 +3,7 @@
 #include "SentryTelemetry.h"
 #endif
 #include "CollectionDetailCard.h"
+#include "GlassPlayerBar.h"
 #include "MusicData.h"
 #include "PlayerBar.h"
 #include "ProviderRegistry.h"
@@ -17,6 +18,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace {
 QJsonArray colorArray(const QColor &color) {
@@ -709,6 +711,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     frame = next;
     glassPlayerSurface = {};
     glassPageSurface = {};
+    glassQueueFeedbackSurface = {};
     m_glassBackend = !compactLayout && actualStageWidth > 1080. && frame["glassCase"].toBool()
                          ? glassBackend
                          : GlassBackend::None;
@@ -816,6 +819,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         }
         playerBar(0, 984, width);
         drawMobile(time, scope, actualStageWidth);
+        drawQueueFeedback(actualStageWidth);
         return;
     }
     if (frame["viewer"].toBool()) {
@@ -879,8 +883,81 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         !m_archiveOverviewSelection && !m_archiveGestureHint.isEmpty()) {
         archiveGestureHint(width);
     }
-    if (frame["mode"] == "boot") {
+    drawQueueFeedback(actualStageWidth);
+}
+
+void NativeHud::drawQueueFeedback(double stageWidth) {
+    if (m_queueFeedback.isEmpty() || frame["mode"] == "boot" || frame["viewer"].toBool()) {
         return;
+    }
+    // 使用实际命中区，桌面玻璃播放条和紧凑播放器各自决定队列入口的位置。
+    const auto first = std::make_reverse_iterator(hits.cend());
+    const auto end = std::make_reverse_iterator(hits.cbegin());
+    const auto target = std::find_if(
+        first, end, [](const auto &entry) { return entry.toObject().value("action") == "player:open"; });
+    if (target == end) {
+        return;
+    }
+    const auto queue = (*target).toObject();
+    const bool compact = m_responsive.compact();
+    const double unit = compact ? stageWidth / 393. : 1.;
+    const double fontSize = compact ? 14. : 19.;
+    const auto bounds = m_glyphs->bounds(m_queueFeedback, fontSize, "demibold");
+    const double height = std::max(compact ? 34. : 44., bounds["height"].toDouble() + 16.);
+    const double width = bounds["width"].toDouble() + 43.;
+    const double anchorX = (queue["x"].toDouble() + queue["width"].toDouble() / 2) / unit;
+    // 留出紧凑播放器的进度区，以及桌面播放条上方的页脚。
+    const double gap = compact ? 20. : 40.;
+    const double top = queue["y"].toDouble() / unit - height - gap;
+    const double maxLeft = stageWidth / unit - width - 12.;
+    if (top < 8. || maxLeft < 12.) {
+        return;
+    }
+    const double left = std::clamp(anchorX - (compact ? 24. : width / 2), 12., maxLeft);
+    const double tip = std::clamp(anchorX - left, 12., width - 12.);
+    const auto foreground = colorArray(QColor::fromRgb(dark ? 0xECEEE2 : 0x222A25));
+    const auto accent = colorArray(QColor::fromRgb(dark ? 0xD5A348 : 0x805600));
+    const bool appleGlass = m_glassBackend == GlassBackend::Apple;
+    const QRectF panel(left, top, width, height);
+    constexpr double glassRadius = 10.;
+    QJsonArray underlay;
+    if (appleGlass) {
+        // NSGlassEffectView / UIGlassEffect 裁切边缘，HUD 只交付标记和文字。
+        commands.swap(underlay);
+    } else if (m_glassBackend == GlassBackend::Frosted) {
+        paintFrostedPanel(panel, glassRadius, GlassPlayerBar::FrostedOpacity);
+    }
+
+    save();
+    translate(left * unit, top * unit);
+    scale(unit, unit);
+    if (m_glassBackend == GlassBackend::None) {
+        const auto surface = colorArray(QColor::fromRgb(dark ? 0x131C18 : 0xF1F0E7));
+        const auto edge = colorArray(QColor::fromRgb(dark ? 0x3B473D : 0xCCCEC0));
+        const auto outline = QStringLiteral("M 0 0 H %1 V %2 H %3 L %4 %5 L %6 %2 H 0 Z")
+                                 .arg(width)
+                                 .arg(height)
+                                 .arg(tip + 5.)
+                                 .arg(tip)
+                                 .arg(height + 6.)
+                                 .arg(tip - 5.);
+        op({"fill-path", outline, surface});
+        op({"path", outline, 1., edge});
+    }
+    fill(12., (height - 14.) / 2, 2., 14., accent);
+    text(m_queueFeedback, 23. - bounds["x"].toDouble(),
+         (height - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(), fontSize, "demibold", 0.,
+         foreground);
+    restore();
+    if (appleGlass) {
+        glassQueueFeedbackSurface = {panel, glassRadius, std::move(commands)};
+        commands.swap(underlay);
+    }
+    if (m_glassBackend != GlassBackend::None) {
+        save();
+        translate(left + tip, panel.bottom() + 3.);
+        op({"path", "M -4 0 L 0 4 L 4 0", 1.4, accent});
+        restore();
     }
 }
 /** 移动端只消费展示模型，不先生成再丢弃横屏 HUD。 */

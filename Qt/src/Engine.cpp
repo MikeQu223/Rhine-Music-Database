@@ -23,6 +23,7 @@
 #include "render/HudDirtyRect.h"
 #include "render/HudLayers.h"
 #endif
+#include <QAccessible>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -112,6 +113,14 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&host, &Host::pluginsReloaded, this, resetSpineCovers);
     connect(&app->hud, &NativeHud::localImportRequested, this, &Engine::localImportRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
+#if QT_CONFIG(accessibility)
+    connect(&app->hud, &NativeHud::queueFeedbackShown, this, [this](const QString &message) {
+        if (m_window && QAccessible::isActive()) {
+            QAccessibleAnnouncementEvent announcement(m_window.data(), message);
+            QAccessible::updateAccessibility(&announcement);
+        }
+    });
+#endif
     connect(&host, &Host::pluginInstallFinished, this, [this] {
         QTimer::singleShot(0, this, &Engine::startNextPluginImport);
     });
@@ -1369,9 +1378,9 @@ bool Engine::handleArchiveShortcut(QKeyCombination combination, bool autoRepeat)
         }
         music.playSelectedArchiveTrack();
     } else if (shortcut == "archive-append") {
-        music.appendSelectedArchiveTrack();
+        app->hud.showQueueFeedback(false, music.appendSelectedArchiveTrack());
     } else if (shortcut == "archive-next") {
-        music.queueSelectedArchiveTrackNext();
+        app->hud.showQueueFeedback(true, music.queueSelectedArchiveTrackNext());
     }
     wake();
     return true;
@@ -2317,7 +2326,8 @@ void Engine::step(double time) {
 #ifdef Q_OS_DARWIN
     if (app->hud.glassBackend == NativeHud::GlassBackend::Apple) {
         m_appleHudGlass->update(app->hud.glassPageSurface, app->hud.glassPlayerSurface,
-                               object["state"].toObject(), m_glyphs, host);
+                                app->hud.glassQueueFeedbackSurface, object["state"].toObject(), m_glyphs,
+                                host);
     }
 #endif
     const auto previousDiscAngle = m_frame.value("discAngle").toDouble();

@@ -75,6 +75,17 @@ QJsonObject getHit(const QJsonArray &hits, const QString &action) {
     return QJsonObject();
 }
 
+bool hasHudText(const QJsonArray &commands, const QString &label) {
+    return std::any_of(commands.cbegin(), commands.cend(), [&](const auto &entry) {
+        const auto command = entry.toArray();
+        return command.at(0) == "text" && command.at(1) == label;
+    });
+}
+
+bool hasHudText(const NativeHud &hud, const QString &label) {
+    return hasHudText(hud.commands, label);
+}
+
 QStringList settingsInSection(SettingsSchema::SectionId id) {
     QVector<const SettingsSchema::SettingDescriptor *> rows;
     for (const auto &descriptor : SettingsSchema::descriptors()) {
@@ -1337,6 +1348,53 @@ bool checkGlassPlayerBar(Host &host, Glyphs &glyphs, const QJsonObject &content)
 
     hud.draw(glass, 500, 23.);
     return hud.glassPlayerSurface.commands.isEmpty() && !hud.state()["glassPlayer"].toBool();
+}
+
+bool checkQueueFeedbackMaterials(Host &host, Glyphs &glyphs, const QJsonObject &content) {
+    MusicLibrary music(&host, content);
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.reduced = true;
+    music.player.state = {{"duration", 180000}, {"seekable", true}};
+    QJsonObject frame{{"mode", "archive"}, {"glassCase", true}};
+    const QString label = "已设为下一首";
+    for (const bool dark : {false, true}) {
+        hud.dark = dark;
+        frame["background"] = dark ? QJsonArray{.006, .012, .027} : QJsonArray{.76, .82, .92};
+        hud.glassBackend = NativeHud::GlassBackend::Apple;
+        hud.showQueueFeedback(true, true);
+        hud.draw(frame, 1920, 10.);
+        const auto native = hud.glassQueueFeedbackSurface;
+        if (native.bounds.isEmpty() || native.cornerRadius <= 0. || !hasHudText(native.commands, label) ||
+            hasHudText(hud, label) || !hud.playerSeekRect ||
+            native.bounds.bottom() + 8. >= hud.playerSeekRect->top()) {
+            return false;
+        }
+
+        hud.glassBackend = NativeHud::GlassBackend::Frosted;
+        hud.draw(frame, 1920, 11.);
+        QList<QJsonArray> panels;
+        for (const auto &value : hud.commands) {
+            const auto command = value.toArray();
+            if (command.at(0) == "frosted-panel") {
+                panels.append(command);
+            }
+        }
+        if (panels.size() != 2 || !hud.glassQueueFeedbackSurface.bounds.isEmpty() ||
+            !hasHudText(hud, label)) {
+            return false;
+        }
+        const auto &frosted = panels.back();
+        const QRectF bounds(frosted.at(2).toDouble(), frosted.at(3).toDouble(), frosted.at(4).toDouble(),
+                            frosted.at(5).toDouble());
+        if (bounds != native.bounds || frosted.at(1) != panels.front().at(1) ||
+            frosted.at(1).toArray().at(3).toDouble() >= 1.) {
+            return false;
+        }
+    }
+    hud.glassBackend = NativeHud::GlassBackend::Apple;
+    frame["glassCase"] = false;
+    hud.draw(frame, 1920, 12.);
+    return hud.glassQueueFeedbackSurface.bounds.isEmpty() && hasHudText(hud, label);
 }
 
 bool checkGlassPageMotion(Host &host, Glyphs &glyphs, const QJsonObject &content) {
@@ -3046,7 +3104,7 @@ bool checkDesktopArchivePlaybackActions(Host &host, Glyphs &glyphs, const QJsonO
     hud.draw(detailFrame, 1920, 11.6);
     const auto newRow = "player:queue:" + QString::number(size);
     if (music.player.queue.size() != size + 1 || music.player.queue.at(size)["id"] != browsing["id"] ||
-        !getHit(hud.hits, "music:enqueue")["label"].toString().contains("已加入队列")) {
+        !hasHudText(hud, "已加入播放队列")) {
         return false;
     }
     hud.action("player:open");
@@ -3922,6 +3980,24 @@ bool checkResponsiveHud(const QString &root, Glyphs &glyphs, const QJsonObject &
     hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100);
     capture("song");
     const auto queueSong = getHit(hud.hits, "player:open");
+    hud.action("mobile:song-options");
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100);
+    const auto enqueue = getHit(hud.hits, "music:enqueue");
+    if (enqueue.isEmpty()) {
+        return false;
+    }
+    const auto queueItems = music->player.queue.items();
+    const int queueIndex = music->player.queue.index();
+    hud.action(enqueue["action"].toString());
+    hud.draw({{"mode", "detail"}, {"detail", 1}}, width, 100);
+    if (!hasHudText(hud, "已加入播放队列") || getHit(hud.hits, "player:open") != queueSong ||
+        hasAction(hud.hits, "music:enqueue")) {
+        qCritical() << "Compact song options did not confirm the queue action at the unchanged queue entry";
+        return false;
+    }
+    capture("queue-feedback-mobile");
+    music->player.queue.replace(queueItems);
+    music->player.queue.select(queueIndex);
     const auto modeSong = getHit(hud.hits, "player:mode");
     const auto lyricsSong = getHit(hud.hits, "player:lyrics");
     const auto prevSong = getHit(hud.hits, "player:prev");
@@ -6317,6 +6393,8 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
     ok &= record("desktop archive song list direct play", checkArchiveTrackListPlayback(host, glyphs, content));
     ok &= record("cover controls", checkCoverControls(host, glyphs, content));
     ok &= record("glass player theme, layout and input", checkGlassPlayerBar(host, glyphs, content));
+    ok &= record("queue feedback material and progress clearance",
+                 checkQueueFeedbackMaterials(host, glyphs, content));
     ok &= record("glass page motion and solid fallback", checkGlassPageMotion(host, glyphs, content));
     ok &= record("Qt frosted panels, contrast and layout scope", checkFrostedHud(host, glyphs, content));
     ok &= record("glass discovery and search inset colors", checkGlassInsetColors(host, glyphs, content));
@@ -6861,19 +6939,35 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
             music->player.queue.select(1);
             music->current = song(4);
             const auto playbackState = music->player.state;
+            const auto enqueueHit = getHit(hud.hits, "music:enqueue");
+            const auto nextHit = getHit(hud.hits, "music:play-next");
+            const auto queueHit = getHit(hud.hits, "player:open");
             hud.action("music:enqueue");
             hud.draw(detailFrame, 1920, 50);
             if (music->player.queue.at(music->player.queue.size() - 1)["id"] != "4" ||
-                !getHit(hud.hits, "music:enqueue")["label"].toString().contains("已加入队列")) {
+                !hasHudText(hud, "已加入播放队列") || getHit(hud.hits, "music:enqueue") != enqueueHit ||
+                getHit(hud.hits, "player:open") != queueHit) {
                 qCritical() << "Queue append did not confirm the actual result";
                 ok = false;
             }
             hud.action("music:play-next");
             hud.draw(detailFrame, 1920, 50);
             if (music->player.queue.size() != 4 || music->player.queue.at(2)["id"] != "4" ||
-                !getHit(hud.hits, "music:play-next")["label"].toString().contains("已设为下一首")) {
+                !hasHudText(hud, "已设为下一首") || hasHudText(hud, "已加入播放队列") ||
+                getHit(hud.hits, "music:play-next") != nextHit) {
                 qCritical() << "Play-next did not move an existing item and confirm it";
                 ok = false;
+            }
+            const auto feedbackCapture = qEnvironmentVariable("RHINE_HUD_CAPTURE_DIR");
+            if (provider == providers.first() && !feedbackCapture.isEmpty()) {
+                QDir().mkpath(feedbackCapture);
+                QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
+                image.fill(dark ? QColor("#11181B") : QColor("#EAE5E1"));
+                QPainter painter(&image);
+                glyphs.commands(painter, hud.commands, [&host](QString key) { return host.image(key); });
+                painter.end();
+                image.save(feedbackCapture +
+                           (dark ? "/queue-feedback-dark.png" : "/queue-feedback-light.png"));
             }
             {
                 const auto waitFeedback = [](int milliseconds) {
@@ -6885,20 +6979,19 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                     }
                     QCoreApplication::processEvents();
                 };
-                // 第二次点击应从头计时；另一个按钮仍按自己的期限恢复。
+                // 最近一次操作替换上一条确认并重新计时。
                 waitFeedback(1200);
                 hud.action("music:enqueue");
                 waitFeedback(1100);
                 hud.draw(detailFrame, 1920, 50);
-                if (!getHit(hud.hits, "music:enqueue")["label"].toString().contains("已加入队列") ||
-                    getHit(hud.hits, "music:play-next")["label"].toString() != "▷ 下一首播放") {
-                    qCritical() << "Song action feedback timers interfere with repeated clicks";
+                if (!hasHudText(hud, "已加入播放队列") || hasHudText(hud, "已设为下一首")) {
+                    qCritical() << "Latest queue feedback did not restart its timer";
                     ok = false;
                 }
-                waitFeedback(1100);
+                waitFeedback(1300);
                 hud.draw(detailFrame, 1920, 50);
-                if (getHit(hud.hits, "music:enqueue")["label"].toString() != "＋ 加入队列") {
-                    qCritical() << "Queue action feedback did not restore its original icon and label";
+                if (hasHudText(hud, "已加入播放队列")) {
+                    qCritical() << "Queue action feedback stayed visible after its timer expired";
                     ok = false;
                 }
                 // 恢复下一个队列断言的前置顺序。
@@ -6912,6 +7005,15 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                 music->player.queue.at(1)["id"] != "1" || music->player.queue.at(2)["id"] != "5" ||
                 music->player.current["id"] != "2" || music->player.state != playbackState) {
                 qCritical() << "Play-next failed new insertion or preserved-current semantics";
+                ok = false;
+            }
+            music->current = song(1);
+            music->current.remove("id");
+            hud.action("music:enqueue");
+            hud.draw(detailFrame, 1920, 50);
+            if (!hasHudText(hud, "未能加入队列，请重试") || hasHudText(hud, "已设为下一首") ||
+                music->player.queue.size() != 5) {
+                qCritical() << "Rejected queue action did not replace the previous confirmation";
                 ok = false;
             }
             music->player.queue.replace(savedQueue);

@@ -64,11 +64,13 @@ class NativeHud : public QObject {
     GlassBackend glassBackend = GlassBackend::None;
     HudGlassSurface glassPlayerSurface;
     HudGlassSurface glassPageSurface;
+    HudGlassSurface glassQueueFeedbackSurface;
     QJsonObject state() const;
     bool compactLayout() const {
         return m_responsive.compact();
     }
     void action(QString action);
+    void showQueueFeedback(bool next, bool queued);
     bool archiveEnterOpensDetails() const;
     GlobalShortcuts *shortcuts = nullptr;
     void shortcutsPanel(double x, double y, double width);
@@ -285,6 +287,7 @@ class NativeHud : public QObject {
     void localImportRequested(bool folder);
     void pluginPackageRequested();
     void mvRequested();
+    void queueFeedbackShown(const QString &message);
 
   private:
     struct TrackRulerRow {
@@ -360,10 +363,9 @@ class NativeHud : public QObject {
     QString m_discoverScrollScope;
     std::optional<bool> m_discoverCompactLayout;
     QString m_pendingDiscoverSection;
-    QString m_songQueueFeedbackKey;
-    QHash<QString, QString> m_songQueueFeedback;
-    // 每个按钮独立计时，重复点击重启计时器；HUD 销毁时自动取消回调。
-    QHash<QString, QTimer *> m_songQueueFeedbackTimers;
+    QString m_queueFeedback;
+    QTimer m_queueFeedbackTimer;
+    void drawQueueFeedback(double stageWidth);
     struct PlaylistContext {
         QString id;
         bool contained = false;

@@ -39,6 +39,11 @@ QString decode(const QString &value) {
 NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene, QObject *parent)
     : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)),
       m_lyricDisplay(host) {
+    m_queueFeedbackTimer.setSingleShot(true);
+    connect(&m_queueFeedbackTimer, &QTimer::timeout, this, [this] {
+        m_queueFeedback.clear();
+        m_host->invalidate();
+    });
     connect(&m_lyricDisplay, &LyricPronunciation::Display::changed, this, [this] {
         m_lyricsWidth = 0;
         m_host->invalidate();

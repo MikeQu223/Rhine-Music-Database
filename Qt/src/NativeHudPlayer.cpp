@@ -74,7 +74,7 @@ void NativeHud::playerBar(double x, double y, double width) {
                              : PlayerBar::render(state, bounds, dark, *m_glyphs);
     m_playerAlbumMarqueeActive = drawing.albumScrolling;
     if (frosted) {
-        paintFrostedPanel(bounds, GlassPlayerBar::CornerRadius, .79);
+        paintFrostedPanel(bounds, GlassPlayerBar::CornerRadius, GlassPlayerBar::FrostedOpacity);
     }
     if (!appleGlass) {
         for (const auto &command : drawing.commands) {
