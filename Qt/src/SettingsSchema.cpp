@@ -45,6 +45,14 @@ QVector<SettingChoice> archiveTrackChoices() {
             {"details", QStringLiteral("展示详情")}};
 }
 
+QString archivePreviewDefault(const SettingsContext &) {
+    return PlatformFeatures::isIPad() ? QStringLiteral("preview") : QStringLiteral("play");
+}
+
+QString archiveEnterDefault(const SettingsContext &) {
+    return PlatformFeatures::isIPad() ? QStringLiteral("details") : QStringLiteral("play");
+}
+
 QVector<SettingChoice> appendReplaceChoices() {
     return {{"replace", QStringLiteral("替换为所在列表")}, {"append", QStringLiteral("仅添加当前单曲")}};
 }
@@ -78,12 +86,16 @@ bool desktopWindowVisible(const SettingsContext &) {
     return PlatformFeatures::DesktopWindowControls;
 }
 
+bool desktopHudVisible(const SettingsContext &) {
+    return PlatformFeatures::desktopHudAvailable();
+}
+
 bool desktopLyricsVisible(const SettingsContext &) {
     return PlatformFeatures::DesktopLyrics;
 }
 
 bool closeVisible(const SettingsContext &) {
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     return true;
 #else
     return false;
@@ -478,6 +490,19 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "窗口显示",
              .actionLabel = "切换全屏 / F11",
              .visible = desktopWindowVisible});
+        add({.id = "archive-tutorial",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "archive-tutorial",
+                         .actionPrefix = "setting:archive-tutorial:"},
+             .storage = StorageType::OnOff,
+             .order = 118,
+             .titleEn = "ARCHIVE TUTORIAL",
+             .titleZh = "新手教程",
+             .defaultValue = On,
+             .choices = {{On, "显示"}, {Off, "隐藏"}},
+             .visible = desktopHudVisible});
         add({.id = "close-behavior",
              .section = SectionId::Preferences,
              .kind = SettingKind::Choice,
@@ -489,7 +514,11 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 130,
              .titleEn = "CLOSE WINDOW",
              .titleZh = "点击关闭窗口",
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+             .defaultValue = "tray",
+#else
              .defaultValue = "quit",
+#endif
              .choices = trayQuitChoices(),
              .visible = closeVisible});
         add({.id = "theme",
@@ -734,7 +763,6 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "点击播放单曲",
              .defaultValue = "replace",
              .choices = appendReplaceChoices()});
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
         add({.id = "archive-disc-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -746,7 +774,9 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "DISC CLICK",
              .titleZh = "点唱片的操作",
              .defaultValue = "play",
-             .choices = archiveTrackChoices()});
+             .defaultTarget = archivePreviewDefault,
+             .choices = archiveTrackChoices(),
+             .visible = desktopHudVisible});
         add({.id = "archive-enter-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -758,7 +788,9 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "ENTER KEY ACTION",
              .titleZh = "Enter 键操作",
              .defaultValue = "play",
-             .choices = {{"details", "打开歌曲详情"}, {"play", "播放歌曲"}}});
+             .defaultTarget = archiveEnterDefault,
+             .choices = {{"details", "打开歌曲详情"}, {"play", "播放歌曲"}},
+             .visible = desktopHudVisible});
         add({.id = "archive-track-key-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -770,7 +802,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "TRACK ARROW KEYS",
              .titleZh = "上下方向键操作",
              .defaultValue = "preview",
-             .choices = archiveTrackChoices()});
+             .choices = archiveTrackChoices(),
+             .visible = desktopHudVisible});
         add({.id = "archive-column-key-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -782,7 +815,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "ALBUM ARROW KEYS",
              .titleZh = "左右方向键操作",
              .defaultValue = "preview",
-             .choices = {{"preview", QStringLiteral("预览专辑")}, {"play", QStringLiteral("直接切换播放")}}});
+             .choices = {{"preview", QStringLiteral("预览专辑")}, {"play", QStringLiteral("直接切换播放")}},
+             .visible = desktopHudVisible});
         add({.id = "archive-wheel-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -794,7 +828,9 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "MOUSE WHEEL",
              .titleZh = "鼠标滚轮操作",
              .defaultValue = "play",
-             .choices = archiveTrackChoices()});
+             .defaultTarget = archivePreviewDefault,
+             .choices = archiveTrackChoices(),
+             .visible = desktopHudVisible});
         add({.id = "archive-drag-action",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -806,7 +842,9 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleEn = "DISC DRAG",
              .titleZh = "拖动唱片的操作",
              .defaultValue = "play",
-             .choices = archiveTrackChoices()});
+             .defaultTarget = archivePreviewDefault,
+             .choices = archiveTrackChoices(),
+             .visible = desktopHudVisible});
         add({.id = "lyrics-font-scale",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -819,7 +857,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "主歌词字号",
              .description = "调整主歌词页正文与翻译的文字大小。",
              .defaultValue = "100",
-             .choices = {{"85", "85%"}, {"100", "100%"}, {"115", "115%"}, {"130", "130%"}}});
+             .choices = {{"85", "85%"}, {"100", "100%"}, {"115", "115%"}, {"130", "130%"}},
+             .visible = desktopHudVisible});
         add({.id = "lyrics-blur",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -832,8 +871,8 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "模糊后续歌词",
              .description = "跟随播放时弱化后续歌词，手动浏览时显示清晰文本。",
              .defaultValue = On,
-             .choices = onOffChoices()});
-#endif
+             .choices = onOffChoices(),
+             .visible = desktopHudVisible});
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         add({.id = "cantonese-spelling",
              .section = SectionId::Playback,
@@ -889,7 +928,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .description = "在资料库中播放选中歌曲、追加到播放队列或设为下一首。",
              .showDescription = true,
              .actionLabel = "设置快捷键",
-             .visible = [](const SettingsContext &) { return PlatformFeatures::DesktopWindowControls; }});
+             .visible = desktopHudVisible});
         add({.id = "debug-mode",
              .section = SectionId::Performance,
              .kind = SettingKind::Choice,

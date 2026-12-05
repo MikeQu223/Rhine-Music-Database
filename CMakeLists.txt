@@ -62,7 +62,7 @@ find_package(
                Concurrent
                ShaderTools
                Multimedia)
-if(WIN32 OR (APPLE AND NOT IOS))
+if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 endif()
 if(NOT TARGET Qt6::GuiPrivate)
@@ -298,6 +298,9 @@ set(RHINE_APP_SOURCES
     Qt/src/render/RhiPresentationBackend.cpp
     Qt/src/render/PresentationShell.cpp
     Qt/src/render/PresentationShell.h
+    Qt/src/ArchiveTextureWorker.cpp
+    Qt/src/ArchiveTextureWorker.h
+    Qt/src/render/ArchiveTextReveal.h
     Qt/src/DiscLabelCache.cpp
     Qt/src/DiscLabelCache.h
     Qt/src/Glyphs.cpp
@@ -624,7 +627,7 @@ target_link_libraries(
 if(NOT RHINE_MOBILE_PLATFORM)
     target_sources(RhineMusicDatabase PRIVATE Qt/tests/PlaybackServiceChecks.cpp
                                               Qt/tests/WindowTransitionChecks.cpp)
-    if(WIN32 OR (APPLE AND NOT IOS))
+    if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
         target_sources(RhineMusicDatabase PRIVATE Qt/src/DesktopTray.cpp Qt/src/DesktopTray.h)
         target_link_libraries(RhineMusicDatabase PRIVATE Qt6::Widgets)
@@ -1147,12 +1150,18 @@ endif()
 qt_add_executable(RhineNativeHudRegression Qt/tests/NativeHudChecks.cpp)
 target_compile_definitions(RhineNativeHudRegression PRIVATE RHINE_HUD_REGRESSION_TEST_MAIN)
 target_link_libraries(RhineNativeHudRegression PRIVATE RhineCore)
+qt_add_resources(RhineNativeHudRegression "rhine_hud_test_animation" PREFIX "/animation"
+                 BASE "Assets/animation" FILES Assets/animation/boot-tracks.json)
 if(MSVC)
     target_compile_options(RhineNativeHudRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_native_hud_regression COMMAND RhineNativeHudRegression
                                                "${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
 set_tests_properties(qt_native_hud_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_test(NAME qt_plugin_initialization_regression COMMAND RhineNativeHudRegression
+                                                         "${CMAKE_CURRENT_SOURCE_DIR}/output/resources"
+                                                         --plugin-initialization)
+set_tests_properties(qt_plugin_initialization_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(RhineUpdaterRegression Qt/tests/AppUpdaterChecks.cpp)
 target_link_libraries(RhineUpdaterRegression PRIVATE RhineCore)

@@ -4,6 +4,7 @@
 #include "PlaybackDiagnostics.h"
 #include "AppUpdater.h"
 #include <QCache>
+#include <QDeadlineTimer>
 #include <QImage>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -265,8 +266,10 @@ class Host : public QObject {
     bool writeDisabledPlugins(const QStringList &disabled);
     QString marketplaceUrl() const;
     void readMarketplaceJson(const QUrl &url,
-                             std::function<void(const QJsonDocument &, const QString &)> done);
-    void downloadPluginPackage(const QUrl &url, const QString &path, qint64 limit, TextReply done);
+                             std::function<void(const QJsonDocument &, const QString &)> done,
+                             std::function<bool(const QJsonDocument &)> prefersHistory = {});
+    void downloadPluginPackage(const QList<QUrl> &urls, const QString &path, qint64 size,
+                               const QByteArray &sha256, bool useMirrors, QDeadlineTimer deadline, TextReply done);
     mutable QCache<QString, QImage> images{32 * 1024};
     mutable QCache<QString, QImage> thumbnailImages{8 * 1024};
     qint64 lastStart = 0;

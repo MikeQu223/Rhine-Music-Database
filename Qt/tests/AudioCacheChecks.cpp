@@ -66,6 +66,11 @@ class MockRangeServer : public QObject {
         return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path));
     }
 
+    /** 最近一次完整请求头，用于校验插件声明的 User-Agent。 */
+    QByteArray lastRequest() const {
+        return m_lastRequest;
+    }
+
   private:
     void accept() {
         while (auto *socket = m_server.nextPendingConnection()) {
@@ -77,6 +82,7 @@ class MockRangeServer : public QObject {
                 }
                 const auto req = *buffer;
                 buffer->clear();
+                m_lastRequest = req;
                 qint64 start = 0;
                 qint64 end = m_payload.size() - 1;
                 bool ranged = false;
@@ -116,6 +122,7 @@ class MockRangeServer : public QObject {
     QByteArray m_payload;
     QByteArray m_contentType;
     qint64 m_reportedTotal;
+    QByteArray m_lastRequest;
 };
 
 QByteArray httpExchange(quint16 port, const QByteArray &rawRequest) {
@@ -403,6 +410,26 @@ void testLocalProxyRangeAndToken() {
            "proxy ranged body matches source slice");
     expect(waitUntil([&] { return committed.has_value(); }), "proxy download completes and commits");
 }
+
+/** 校验缓存会话按插件声明发送 User-Agent，避免回落到 Qt 默认值。 */
+void testUserAgentHeader() {
+    QTemporaryDir temp;
+    auto store = std::make_shared<AudioCacheStore>(temp.path() + QStringLiteral("/audio"), 64);
+    expect(store->open(), "store opens for user agent test");
+    MockRangeServer server(makeFakeFlacPayload(64 * 1024));
+    expect(server.start(), "mock server starts for user agent test");
+
+    AudioCacheSession::Options options;
+    options.sourceUrl = server.url();
+    options.store = store;
+    options.persistToCache = false;
+    options.userAgent = QStringLiteral("RhineTestAgent/1.0");
+    auto session = std::make_shared<AudioCacheSession>(options);
+    expect(session->start(), "session starts for user agent test");
+    expect(waitUntil([&] { return server.lastRequest().contains("RhineTestAgent/1.0"); }),
+           "declared user agent reaches the cache session request");
+    session->cancel();
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -412,6 +439,7 @@ int main(int argc, char **argv) {
     testCacheBypass();
     testSessionDeviceSeekAndGapFill();
     testLocalProxyRangeAndToken();
+    testUserAgentHeader();
     if (failures > 0) {
         std::cerr << failures << " audio cache check(s) failed\n";
         return 1;

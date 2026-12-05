@@ -281,6 +281,11 @@ bool runPlaybackServiceChecks(const QString &sourceResources, const QString &exe
     check(waitFor([&] { return packageReceiver.connectToService(endpoint, 50); }) &&
               secondLaunch.connectToService(endpoint, 1000),
           "plugin package launchers connect to the playback service");
+#ifdef Q_OS_LINUX
+    bool earlyRestart = false;
+    QObject::connect(&packageReceiver, &PlaybackConnection::restartRequested, &packageReceiver,
+                     [&] { earlyRestart = true; });
+#endif
     QStringList openedPackages;
     QObject::connect(&packageReceiver, &PlaybackConnection::pluginPackageOpened, &packageReceiver,
                      [&](const QString &path) { openedPackages.append(path); });
@@ -299,6 +304,10 @@ bool runPlaybackServiceChecks(const QString &sourceResources, const QString &exe
     packageReceiver.call("interface.ready");
     check(openedPackages == QStringList{coldPackage, beforeReady},
           "ready window receives both pending package paths in order");
+#ifdef Q_OS_LINUX
+    check(!earlyRestart && !early["restarted"].toBool(),
+          "second attach does not restart a GUI that becomes ready within the grace period");
+#endif
     secondLaunch.call("attach", {{"pid", 101}, {"pluginPackages", QJsonArray{"relative.rhineplugin"}}});
     check(!secondLaunch.error().isEmpty(), "file association rejects a relative IPC path");
 
@@ -324,6 +333,39 @@ bool runPlaybackServiceChecks(const QString &sourceResources, const QString &exe
         service.kill();
         service.waitForFinished();
     }
+#ifdef Q_OS_LINUX
+    service.start(executable, {"--resources", resources, "--gui", gui, "--offline-test", directory.path()});
+    check(service.waitForStarted(), "playback service starts for late interface readiness");
+    auto slowInterface = std::make_unique<PlaybackConnection>();
+    PlaybackConnection requester;
+    check(waitFor([&] { return requester.connectToService(endpoint, 50); }) &&
+              slowInterface->connectToService(endpoint, 1000),
+          "both interface clients can reach the service");
+    bool restartRequested = false;
+    QObject::connect(slowInterface.get(), &PlaybackConnection::restartRequested, slowInterface.get(),
+                     [&] { restartRequested = true; });
+    slowInterface->call("attach", {{"pid", 102}});
+    requester.call("attach", {{"pid", 103}});
+    check(waitFor([&] { return restartRequested; }), "startup deadline requests one interface restart");
+    slowInterface->call("interface.ready");
+    requester.call("hello");
+    check(!requester.snapshot()["interfaceReady"].toBool(),
+          "late ready must not revive a GUI that already received restart");
+    slowInterface.reset();
+    check(waitFor([&] {
+              requester.call("hello");
+              return requester.snapshot()["interfaceReady"].toBool() &&
+                     requester.snapshot()["interfacePid"].toInteger() != 102;
+          }),
+          "the service launches a replacement GUI after the old connection closes");
+    requester.call("quit");
+    check(service.waitForFinished(10000) && service.exitCode() == 0,
+          "explicit quit stops the service after interface replacement");
+    if (service.state() != QProcess::NotRunning) {
+        service.kill();
+        service.waitForFinished();
+    }
+#endif
     if (!ok) {
         qCritical().noquote() << service.readAll();
         qCritical().noquote() << panelLog;

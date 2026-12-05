@@ -274,6 +274,10 @@ class AudioCacheSession::Worker : public QObject {
         m_headersAccepted = false;
 
         QNetworkRequest networkRequest(m_owner->m_options.sourceUrl);
+        // 部分平台 CDN 会拒绝 Qt 默认的 Mozilla/5.0，必须发送插件声明的 User-Agent。
+        if (!m_owner->m_options.userAgent.isEmpty()) {
+            networkRequest.setRawHeader("User-Agent", m_owner->m_options.userAgent.toUtf8());
+        }
         if (endExclusive > offset) {
             networkRequest.setRawHeader("Range", "bytes=" + QByteArray::number(offset) + '-' +
                                                      QByteArray::number(endExclusive - 1));
@@ -344,6 +348,10 @@ class AudioCacheSession::Worker : public QObject {
         }
 
         QNetworkRequest networkRequest(m_owner->m_options.sourceUrl);
+        // 带外探测与主下载共用同一份插件声明的 User-Agent。
+        if (!m_owner->m_options.userAgent.isEmpty()) {
+            networkRequest.setRawHeader("User-Agent", m_owner->m_options.userAgent.toUtf8());
+        }
         networkRequest.setRawHeader("Range", "bytes=" + QByteArray::number(start) + '-' +
                                                  QByteArray::number(endInclusive));
         networkRequest.setRawHeader("Accept-Encoding", "identity");
@@ -1031,6 +1039,12 @@ void AudioCacheSession::requestRange(qint64 start, qint64 end) {
         if (m_state->cancelled || m_state->broken || m_state->complete) {
             return;
         }
+#ifdef Q_OS_LINUX
+        // 已知道总长度时，越过末尾的读取就是 EOF，不要向源站发 bytes=<total>-。
+        if (m_state->total >= 0 && start >= m_state->total) {
+            return;
+        }
+#endif
         if (m_state->available(start) > 0) {
             return;
         }

@@ -1,8 +1,10 @@
 #include <QtGlobal>
 #include "NativeApplication.h"
 #include "MobileTarget.h"
+#include "PlatformFeatures.h"
 #include "render/HotPathProbe.h"
 #include "AppStorage.h"
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -12,6 +14,16 @@
 
 HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
     return {[this](QString mode) {
+                if (m_protectedStartup != ProtectedStartup::None && m_scene->mode() == "boot") {
+                    if (mode == "archive" && m_startupReady) {
+                        traceProtectedStartup("skip-accepted");
+                        finishDesktopStartup();
+                        completeProtectedStartup();
+                    } else if (mode != "boot") {
+                        traceProtectedStartup("skip-blocked");
+                    }
+                    return;
+                }
                 if (mode == "archive" && music.desktopArchiveEnabled() && m_scene->mode() == "boot") {
                     finishDesktopStartup();
                 } else {
@@ -37,6 +49,77 @@ HudSceneActions NativeApplication::sceneActions(NativeScene *scene) {
                 playViewerTransition(wasVisible);
             },
             [scene](bool front) { scene->coverFront(front); }};
+}
+
+void NativeApplication::setStartupScenePrepared() {
+    if (!m_startupScenePrepared) {
+        m_startupScenePrepared = true;
+        if (m_protectedStartup != ProtectedStartup::None) {
+            m_host->invalidate();
+        }
+    }
+}
+
+void NativeApplication::beginProtectedStartup(ProtectedStartup reason) {
+    hud.action("replay");
+    m_protectedStartup = reason;
+    m_bootClockPending = true;
+    m_startupReady = false;
+    hud.setStartupProgress(0., QStringLiteral("准备三维场景…"));
+    traceProtectedStartup("begin");
+    m_host->invalidate();
+}
+
+void NativeApplication::updateProtectedStartupProgress(double time) {
+    if (m_protectedStartup == ProtectedStartup::None || m_startupReady) {
+        return;
+    }
+    const double elapsed = time - m_startupStartedAt;
+    // Other desktop backends may prepare their first scene when the boot camera starts.
+    constexpr double sceneWaitLimit = 26.;
+    constexpr double pluginWaitLimit = 12.;
+    if (!m_startupScenePrepared && elapsed < sceneWaitLimit) {
+        return;
+    }
+
+    bool deferred = !m_startupScenePrepared;
+    if (m_protectedStartup == ProtectedStartup::PluginLogin) {
+        const auto stage = music.pluginArchivePreloadStage();
+        if (elapsed < pluginWaitLimit && stage == MusicLibrary::PluginArchivePreload::Catalog) {
+            hud.setStartupProgress(0.4, QStringLiteral("读取插件歌单目录…"));
+            return;
+        }
+        if (elapsed < pluginWaitLimit && stage == MusicLibrary::PluginArchivePreload::Tracks) {
+            hud.setStartupProgress(0.7, QStringLiteral("预载首批歌单曲目…"));
+            return;
+        }
+        deferred |= stage != MusicLibrary::PluginArchivePreload::Ready;
+        music.finishPluginArchivePreload();
+    }
+    hud.setStartupProgress(1., deferred ? QStringLiteral("部分资料稍后加载") : QStringLiteral("准备完成"));
+    m_startupReady = true;
+    traceProtectedStartup("ready");
+}
+
+void NativeApplication::completeProtectedStartup() {
+    if (m_protectedStartup == ProtectedStartup::None) {
+        return;
+    }
+    if (m_protectedStartup == ProtectedStartup::FirstRun) {
+        m_host->setPreference("startup-animation", "off");
+    } else {
+        music.finishPluginArchivePreload();
+    }
+    traceProtectedStartup("complete");
+    m_protectedStartup = ProtectedStartup::None;
+    hud.setStartupProgress(0., {});
+}
+
+void NativeApplication::traceProtectedStartup(const char *event) const {
+    if (qEnvironmentVariableIntValue("RHINE_STARTUP_TRACE") > 0) {
+        qInfo("startup_animation event=%s reason=%s", event,
+              m_protectedStartup == ProtectedStartup::FirstRun ? "first-run" : "plugin-login");
+    }
 }
 
 void NativeApplication::finishDesktopStartup() {
@@ -94,6 +177,20 @@ NativeApplication::NativeApplication(Host *host, Glyphs *glyphs, NativeScene *sc
         m_host->invalidate();
     });
     connect(&music, &MusicLibrary::invalidated, host, &Host::invalidate);
+    connect(&music, &MusicLibrary::pluginLoginSucceeded, this, [this] {
+        if (!music.desktopArchiveEnabled() || m_protectedStartup != ProtectedStartup::None) {
+            return;
+        }
+        const auto account = music.accountGeneration();
+        hud.confirmPluginInitialization(music.providerName(), [this, account] {
+            if (music.accountGeneration() != account || music.accountExpired || music.uid.isEmpty() ||
+                m_protectedStartup != ProtectedStartup::None) {
+                return;
+            }
+            beginProtectedStartup(ProtectedStartup::PluginLogin);
+            music.preloadPluginArchive();
+        });
+    });
     connect(&music, &MusicLibrary::selectionRequested, this,
             [this, scene](int index, QJsonObject navigation) {
                 if (!music.desktopArchiveViewing() || scene->mode() != "archive") {
@@ -125,10 +222,14 @@ void NativeApplication::initialize() {
     // 播放服务先于界面启动，并会写入默认音量，不能用音量判断是否首次启动。
     const bool firstLaunch = startupPreference.isEmpty() && m_host->preference("theme").isEmpty() &&
                              m_host->preference("provider").isEmpty();
+    // 持久化未完成状态，异常退出后仍须重新播放首次启动动画。
+    const bool protectedFirstLaunch = !RHINE_MOBILE && !m_host->offline &&
+                                      (firstLaunch || startupPreference == "first-run-pending");
     if (startupPreference.isEmpty()) {
-        m_host->setPreference("startup-animation", "off");
+        m_host->setPreference("startup-animation", protectedFirstLaunch ? "first-run-pending" : "off");
     }
-    if (!firstLaunch && !hud.startupAnimation) {
+    const bool playStartup = protectedFirstLaunch || firstLaunch || hud.startupAnimation;
+    if (!playStartup) {
         m_scene->setMode("archive");
     }
     const auto saved = m_host->preference("volume");
@@ -143,20 +244,22 @@ void NativeApplication::initialize() {
             restoreSessionState(QJsonDocument::fromJson(file.readAll()).object());
         }
     }
-#if !RHINE_MOBILE
-    music.setDesktopArchiveEnabled(true);
-    music.restoreArchivePlaybackSelection();
-    hud.trackListMode = false;
-    hud.lyricsMode = false;
-    if (!hud.modal.isEmpty()) {
-        hud.action("close-modal");
+    if (PlatformFeatures::desktopHudAvailable()) {
+        music.setDesktopArchiveEnabled(true);
+        music.restoreArchivePlaybackSelection();
+        hud.trackListMode = false;
+        hud.lyricsMode = false;
+        if (!hud.modal.isEmpty()) {
+            hud.action("close-modal");
+        }
+        if (!playStartup) {
+            finishDesktopStartup();
+        }
     }
-    if (!firstLaunch && !hud.startupAnimation) {
-        finishDesktopStartup();
-    }
-#endif
     // 会话先恢复浏览与播放状态，再决定是否展示初始化页，避免旧场景模式覆盖开关。
-    if (firstLaunch || hud.startupAnimation) {
+    if (protectedFirstLaunch) {
+        beginProtectedStartup(ProtectedStartup::FirstRun);
+    } else if (playStartup) {
         hud.action("replay");
     }
     music.restoreAccount();
@@ -202,8 +305,17 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
         }
         m_startupDetailKey.clear();
     }
+    if (m_bootClockPending) {
+        // The last scene frame may predate a long wait at the login confirmation.
+        m_scene->syncBootClock(time);
+        m_startupStartedAt = time;
+        m_bootClockPending = false;
+        reuseScene = false;
+    }
+    updateProtectedStartupProgress(time);
     if (music.desktopArchiveEnabled() && m_scene->bootFinishedAt(time)) {
         finishDesktopStartup();
+        completeProtectedStartup();
         reuseScene = false;
     }
     const auto frame = reuseScene ? music.frame : m_scene->sample(time, true, music.current.value("kind") == "song");
@@ -226,12 +338,22 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
     }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
     const double nacObserveEnd = double(nacTimer.nsecsElapsed()) / 1e6;
-    QElapsedTimer nacDrawClock;
-    nacDrawClock.start();
+#endif
+    QElapsedTimer drawClock;
+    if (m_scene->isProfiling()) {
+        drawClock.start();
+    }
+#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+    if (nacProbe && !drawClock.isValid()) {
+        drawClock.start();
+    }
 #endif
     hud.draw(frame, width, time, windowWidth);
+    const double drawMs = drawClock.isValid() ? drawClock.nsecsElapsed() / 1e6 : 0;
+    if (m_scene->isProfiling()) {
+        m_scene->timings.hudDrawMs = drawMs;
+    }
 #if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-    const double nacDrawMs = double(nacDrawClock.nsecsElapsed()) / 1e6;
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
     RhineRender::hotPathWindow().frames.fetch_add(1);
 
@@ -246,11 +368,11 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
         const double nacObserveMs = nacObserveEnd - nacSampleMs;
         nacSampleSum += nacSampleMs;
         nacObserveSum += nacObserveMs;
-        nacDrawSum += nacDrawMs;
+        nacDrawSum += drawMs;
         nacRestSum += nacTotal - nacDrawEnd;
         nacSampleMax = std::max(nacSampleMax, nacSampleMs);
         nacObserveMax = std::max(nacObserveMax, nacObserveMs);
-        nacDrawMax = std::max(nacDrawMax, nacDrawMs);
+        nacDrawMax = std::max(nacDrawMax, drawMs);
         nacRestMax = std::max(nacRestMax, nacTotal - nacDrawEnd);
         if (++nacFrames >= 60) {
             const double n = nacFrames;

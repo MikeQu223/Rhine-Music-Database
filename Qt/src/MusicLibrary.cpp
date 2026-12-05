@@ -163,9 +163,22 @@ MusicApi::Valid MusicLibrary::valid(quint64 token, const quint64 *counter) {
 }
 
 void MusicLibrary::changed() {
-    invalidateSongLikedCache();
-    refreshPlaybackLike();
+    changed(Change::General);
+}
+
+void MusicLibrary::changed(Change change) {
+    if (change == Change::General) {
+        invalidateSongLikedCache();
+        refreshPlaybackLike();
+    }
     scheduleArchiveRefresh();
+    publishChange(change);
+}
+
+void MusicLibrary::publishChange(Change change) {
+    if (change == Change::General) {
+        ++m_archiveContentRevision;
+    }
     ++revision;
     emit invalidated();
 }
@@ -636,6 +649,10 @@ void MusicLibrary::observe(int selected) {
 
 /** 先发布当前选择，再延迟补齐详情；任何旧详情、封面或百科都由选择代数隔离。 */
 void MusicLibrary::choose(QJsonObject input, bool containerDetails, std::optional<bool> showDetails) {
+    choose(std::move(input), containerDetails, showDetails, Change::General);
+}
+
+void MusicLibrary::choose(QJsonObject input, bool containerDetails, std::optional<bool> showDetails, Change change) {
     const auto token = ++m_selectionGeneration;
     ++m_wikiGeneration;
     wantsSongDetails = showDetails.value_or(frame["mode"] == "detail");
@@ -651,7 +668,7 @@ void MusicLibrary::choose(QJsonObject input, bool containerDetails, std::optiona
         coverKey.clear();
     }
     detailLoading = !input.isEmpty();
-    changed();
+    changed(change);
     if (input.isEmpty()) {
         return;
     }
@@ -660,14 +677,14 @@ void MusicLibrary::choose(QJsonObject input, bool containerDetails, std::optiona
     if (isLocal()) {
         detailLoading = false;
         details[input.value("key").toString()] = current;
-        changed();
+        changed(change);
         return;
     }
     loadSubscriptionStatus(current);
     detailLoading = true;
     if (input.value("kind") != "song" && !containerDetails) {
         detailLoading = false;
-        changed();
+        changed(change);
         return;
     }
     if (input.value("kind") == "song" && current.value("duration").toDouble() > 0 &&
@@ -678,7 +695,7 @@ void MusicLibrary::choose(QJsonObject input, bool containerDetails, std::optiona
         if (wantsSongDetails) {
             loadSongWiki();
         }
-        changed();
+        changed(change);
         return;
     }
     const auto alive = valid(token, &m_selectionGeneration);
@@ -1419,6 +1436,7 @@ void MusicLibrary::completePersonal(int lane, QString error) {
     personalLoading = false;
     m_sourceErrors[lane] = error;
     if (lane == 2 || lane == 3) {
+        m_loginPlaylistCatalogReady = error.isEmpty();
         m_sourceErrors[2] = error;
         m_sourceErrors[3] = error;
     }

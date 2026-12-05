@@ -42,6 +42,8 @@ class PlaybackService : public QObject {
     /// 当前界面进程启动时解析出的图形后端；与本次启动的解析结果不同即需要重建界面。
     QString m_guiBackend;
     bool m_restartingInterface = false;
+    QTimer m_interfaceReadyDeadline;
+    void restartInterface();
 #endif
     InterfaceSession m_interfaceSession;
     QTimer m_poll;

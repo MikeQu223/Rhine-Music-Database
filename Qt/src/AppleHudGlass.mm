@@ -224,6 +224,15 @@ void updatePanel(Panel &panel, const HudGlassSurface &surface, bool dark, Native
     if (!panel.container) {
         createPanel(panel, target);
     }
+#ifdef Q_OS_MACOS
+    if (panel.container.alphaValue != surface.opacity) {
+        panel.container.alphaValue = surface.opacity;
+    }
+#else
+    if (panel.container.alpha != surface.opacity) {
+        panel.container.alpha = surface.opacity;
+    }
+#endif
 
     const QRectF bounds(surface.bounds.topLeft() * scale, surface.bounds.size() * scale);
     const double radius = surface.cornerRadius * scale;
@@ -283,6 +292,7 @@ struct AppleHudGlass::State {
     __weak NativeView *target = nil;
     Panel page;
     Panel player;
+    Panel feedback;
     double dpr = 1;
 #endif
 };
@@ -333,14 +343,17 @@ void AppleHudGlass::clear() {
 #if RHINE_NATIVE_GLASS
     [m_state->page.container removeFromSuperview];
     [m_state->player.container removeFromSuperview];
+    [m_state->feedback.container removeFromSuperview];
     m_state->page = {};
     m_state->player = {};
+    m_state->feedback = {};
     m_state->target = nil;
 #endif
 }
 
 void AppleHudGlass::update(const HudGlassSurface &page, const HudGlassSurface &player,
-                           const QJsonObject &state, Glyphs &glyphs, Host &host) {
+                           const HudGlassSurface &feedback, const QJsonObject &state, Glyphs &glyphs,
+                           Host &host) {
 #if RHINE_NATIVE_GLASS
     NativeView *target = m_state->target;
     const double scale = CGRectGetHeight(target.bounds) / 1080.;
@@ -350,10 +363,12 @@ void AppleHudGlass::update(const HudGlassSurface &page, const HudGlassSurface &p
     updatePanel(m_state->page, page, dark, target, scale, m_state->dpr, glyphs, host,
                 page.bounds.isEmpty() ? QList<QRectF>{} : pageInputRegions(state, page.bounds));
     updatePanel(m_state->player, player, dark, target, scale, m_state->dpr, glyphs, host);
+    updatePanel(m_state->feedback, feedback, dark, target, scale, m_state->dpr, glyphs, host);
     [CATransaction commit];
 #else
     Q_UNUSED(page);
     Q_UNUSED(player);
+    Q_UNUSED(feedback);
     Q_UNUSED(state);
     Q_UNUSED(glyphs);
     Q_UNUSED(host);

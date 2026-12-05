@@ -1,6 +1,7 @@
 #pragma once
 #include <QCache>
 #include <QHash>
+#include <QPair>
 #include <QFile>
 #include <memory>
 #include <vector>
@@ -12,6 +13,8 @@
 #include <QPainterPath>
 #include <QRawFont>
 #include <QStringList>
+#include <QThreadPool>
+#include <atomic>
 #include <QVariantMap>
 class Glyphs : public QObject {
     Q_OBJECT
@@ -34,6 +37,8 @@ class Glyphs : public QObject {
     Q_INVOKABLE QVariantMap bounds(QString text, double size, QString weight = "regular");
     Q_INVOKABLE double inset(QString text, double size, QString weight = "regular");
     Q_INVOKABLE QStringList wrap(QString text, double width, double size, QString weight = "regular");
+    /// 在后台提前完成复杂文本的排版/字形轮廓准备，避免歌词滚到该行时才在主线程卡一下。
+    void prefetch(const QVector<QPair<QString, QString>> &items);
     double widthAtSize(const QString &text, double size, const QString &weight, double tracking = 0);
     QVariantMap boundsAtSize(const QString &text, double size, const QString &weight);
     QStringList wrapAtSize(const QString &text, double width, double size, const QString &weight);
@@ -107,8 +112,11 @@ class Glyphs : public QObject {
 
 #endif
     bool needsLayout(const QString &text, const QString &weight);
-    Glyph layoutText(const QString &text, const QString &weight, double spacing);
-    Glyph glyph(QString ch, QString weight);
+    Glyph layoutText(const QString &text, const QString &weight, double spacing,
+                     const QHash<QString, QRawFont> &rawFonts);
+    Glyph glyph(const QString &ch, const QString &weight, const QHash<QString, QRawFont> &rawFonts);
+    QThreadPool m_prefetchPool;
+    std::atomic_bool m_stoppingPrefetch{false};
 };
 
 void saveImageNative(const QImage &image, const QString &path);

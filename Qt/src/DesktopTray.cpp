@@ -11,16 +11,20 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
+#ifdef Q_OS_LINUX
+#include <QDebug>
+#endif
 #include <QSignalBlocker>
 #include <QWindow>
 
 namespace {
-// 未保存过关闭行为时按退出播放器处理；只有显式选择托盘才隐藏窗口。
+// 未保存过关闭行为时默认驻留托盘；只有显式选择“退出播放器”才结束进程。
 bool closesToTray() {
     // 设置由后台服务写入同一个配置文件；读取前同步，避免用本进程缓存的旧值决定关闭方式。
     auto settings = AppStorage::settings();
     settings.sync();
-    return settings.value("panel/close-behavior").toString() == QLatin1String("tray");
+    return settings.value("panel/close-behavior", QStringLiteral("tray")).toString() ==
+           QLatin1String("tray");
 }
 } // namespace
 
@@ -29,10 +33,16 @@ bool closesToTray() {
  */
 DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
     : QObject(parent), m_window(window) {
+#ifdef Q_OS_LINUX
+    // 部分托盘只响应右键菜单；显式给一个恢复入口，不依赖左键单击行为。
+    auto show = m_menu.addAction(QStringLiteral("显示主窗口"));
+    connect(show, &QAction::triggered, this, &DesktopTray::restoreWindow);
+    m_menu.addSeparator();
+#endif
     auto quit = m_menu.addAction(QStringLiteral("退出"));
     m_quit = quit;
     connect(quit, &QAction::triggered, this, &DesktopTray::quitApplication);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     m_icon.setObjectName("desktopTrayIcon");
     m_icon.setParent(this);
     m_icon.setIcon(rhineTrayIcon());
@@ -43,7 +53,15 @@ DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
             restoreWindow();
         }
     });
+    // Qt 会在托盘服务稍后出现时重新添加已经标记为可见的图标。
     m_icon.show();
+#ifdef Q_OS_LINUX
+    if (!residentAvailable() && closesToTray()) {
+        // 配置要求驻留但当前桌面没有托盘（例如未装 AppIndicator 的 GNOME）：
+        // 明确退化为关闭即退出，避免用户以为窗口被隐藏到某个看不见的地方。
+        qWarning().noquote() << "系统托盘不可用，close-behavior=tray 将按退出处理";
+    }
+#endif
 #endif
 #ifdef Q_OS_MACOS
     m_menuBar = new MacMenuBarController(
@@ -59,6 +77,8 @@ DesktopTray::DesktopTray(QWindow *window, Engine *engine, QObject *parent)
 bool DesktopTray::residentAvailable() const {
 #ifdef Q_OS_MACOS
     return m_menuBar && m_menuBar->available();
+#elif defined(Q_OS_LINUX)
+    return m_icon.isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
 #else
     return QSystemTrayIcon::isSystemTrayAvailable();
 #endif

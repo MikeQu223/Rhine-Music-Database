@@ -29,11 +29,8 @@ struct Scope {
     QRectF clip;
     QTransform transform;
     double opacity = 1.0;
-    bool sameGeometry(const Scope &other) const {
-        return clip == other.clip && transform == other.transform;
-    }
     bool operator==(const Scope &other) const {
-        return sameGeometry(other) && opacity == other.opacity;
+        return clip == other.clip && transform == other.transform && opacity == other.opacity;
     }
 };
 
@@ -245,6 +242,10 @@ inline bool bounds(const QJsonArray &command, const Scope &scope, QRectF *out) {
                    .intersected(scope.clip);
         return true;
     }
+    if (op == QLatin1String("rolling-text")) {
+        *out = mapToStage(scope, QRectF(n(2), n(3), n(4), n(5)));
+        return true;
+    }
     if (op == QLatin1String("blur-text")) {
         const double size = n(4);
         const double radius = command.size() > 8 ? n(8) : 1.6;
@@ -423,7 +424,7 @@ inline bool collectRange(const QJsonArray &commands, qsizetype begin, qsizetype 
  * 前缀/后缀夹出"中间段"后，中间段整体当脏，两端各自的变换与裁剪栈都由前缀重放得到。
  *
  * 安全优先：中间段里出现 rotate、未登记命令、save/restore 不平衡，或前后两份流的
- * 变换或裁剪栈在后缀入口处不一致时退回整块重画。仅不透明度不同时，继续归入受影响的后缀命令。
+ * 变换栈在后缀入口处不一致时退回整块重画。裁剪或不透明度不同时，继续收集两边的后缀绘制区域。
  */
 inline HudDirtyResult hudDirtyRect(const QJsonArray &before, const QJsonArray &after, const QSizeF &stage) {
     using namespace hud_dirty;
@@ -460,19 +461,19 @@ inline HudDirtyResult hudDirtyRect(const QJsonArray &before, const QJsonArray &a
         return result;
     }
     if (suffix > 0 && beforeStack != afterStack) {
-        // 共同后缀的几何没变时只需收集一侧的绘制区域，直到 restore 等命令令两边状态重新一致。
+        // 滚动标签的公共后缀常从 text 或 restore 开始。保留前后两个裁剪区，
+        // 直到 restore 等命令让状态重新一致，避免重画后面无关的播放器和页面元素。
         if (beforeStack.size() != afterStack.size() ||
             !std::equal(beforeStack.cbegin(), beforeStack.cend(), afterStack.cbegin(),
-                        [](const Scope &a, const Scope &b) { return a.sameGeometry(b); })) {
+                        [](const Scope &a, const Scope &b) { return a.transform == b.transform; })) {
             result.full = true;
             return result;
         }
         for (qsizetype offset = 0; offset < suffix && beforeStack != afterStack; ++offset) {
             const qsizetype oldIndex = oldSize - suffix + offset;
             const qsizetype newIndex = newSize - suffix + offset;
-            QRectF unused;
             if (!collectRange(before, oldIndex, oldIndex + 1, &beforeStack, &rect) ||
-                !collectRange(after, newIndex, newIndex + 1, &afterStack, &unused)) {
+                !collectRange(after, newIndex, newIndex + 1, &afterStack, &rect)) {
                 result.full = true;
                 return result;
             }

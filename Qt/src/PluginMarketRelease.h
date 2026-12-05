@@ -27,16 +27,26 @@ inline QVersionNumber minimumClient(const QJsonObject &release, const QString &t
     return {};
 }
 
+inline QString latestTag(const QJsonObject &release) {
+    return release["tag_name"].toString(release["tag"].toString());
+}
+
+inline QJsonValue latestAssets(const QJsonObject &release) {
+    const auto assets = release["assets"];
+    return assets.isArray() ? assets : release["files"];
+}
+
 inline bool canUseLatest(const QJsonObject &release, const QVersionNumber &client, bool isOfficialMarket) {
     if (client.isNull()) {
         return true;
     }
-    const auto minimum = minimumClient(release, release["tag"].toString(), isOfficialMarket);
+    const auto minimum = minimumClient(release, latestTag(release), isOfficialMarket);
     return !minimum.isNull() && client >= minimum;
 }
 
-inline QJsonObject newestCompatible(const QJsonArray &releases, const QVersionNumber &client,
-                                    const QVersionNumber &latest, bool isOfficialMarket) {
+template <typename HasPackages>
+QJsonObject newestCompatible(const QJsonArray &releases, const QVersionNumber &client,
+                             const QVersionNumber &latest, bool isOfficialMarket, HasPackages hasPackages) {
     QJsonObject selected;
     QVersionNumber selectedVersion;
     for (const auto &entry : releases) {
@@ -46,7 +56,8 @@ inline QJsonObject newestCompatible(const QJsonArray &releases, const QVersionNu
         const auto minimum = minimumClient(release, tag, isOfficialMarket);
         if (release["draft"].toBool() || release["prerelease"].toBool() || !release["assets"].isArray() ||
             releaseVersion.isNull() || minimum.isNull() || client < minimum ||
-            (!latest.isNull() && releaseVersion > latest) || releaseVersion <= selectedVersion) {
+            (!latest.isNull() && releaseVersion > latest) || releaseVersion <= selectedVersion ||
+            !hasPackages(release)) {
             continue;
         }
         selected = release;

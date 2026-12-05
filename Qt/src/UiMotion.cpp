@@ -139,10 +139,10 @@ bool RollingLabel::active(double time) const {
 QJsonArray RollingLabel::render(const QString &next, double x, double y, double size, const QString &weight,
                                 double tracking, double time, bool animated, bool numeric,
                                 const QJsonArray &ink, const Measure &measure) {
-    const auto characters = next.toUcs4();
-    const auto oldNumber = leadingInteger(m_value);
-    const auto newNumber = leadingInteger(next);
     if (next != m_value || !m_initialized) {
+        const auto characters = next.toUcs4();
+        const auto oldNumber = numeric ? leadingInteger(m_value) : 0.;
+        const auto newNumber = numeric ? leadingInteger(next) : 0.;
         auto previous = std::move(m_slots);
         QVector<Slot> fresh;
         fresh.reserve(characters.size());
@@ -234,15 +234,14 @@ QJsonArray RollingLabel::render(const QString &next, double x, double y, double 
         if (alpha <= 0.001) {
             return;
         }
-        commands.append(QJsonArray{"save"});
-        commands.append(QJsonArray{"alpha", alpha});
-        commands.append(QJsonArray{"clip", x + xx - size * 0.15, y, width + size * 0.3, line});
         const auto lower = int(std::floor(p));
         const auto upper = std::max(lower, int(std::ceil(p)));
+        QJsonArray rows;
         for (int index = lower; index <= upper; ++index) {
-            text(slot.wheel[wrapIndex(index, slot.wheel.size())], x + xx, y + (index - p) * line);
+            rows.append(QJsonArray{slot.wheel[wrapIndex(index, slot.wheel.size())], y + (index - p) * line});
         }
-        commands.append(QJsonArray{"restore"});
+        commands.append(QJsonArray{"rolling-text", alpha, x + xx - size * 0.15, y, width + size * 0.3,
+                                   line, x + xx, size, weight, tracking, ink, rows});
     };
     for (const auto &slot : m_slots) {
         draw(slot);

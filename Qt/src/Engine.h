@@ -151,6 +151,11 @@ class Engine : public QObject {
     Q_INVOKABLE void snapshot(QString path);
     void step(double time);
     QVariantMap performance() const;
+    bool profilingFrames() const { return scene.isProfiling(); }
+    bool idle() const { return m_sleeping; }
+    quint64 steps() const { return m_steps; }
+    quint64 sceneUpdates() const { return m_sceneUpdates; }
+    quint64 hudUpdates() const { return m_hudUpdates; }
     SceneDrawBuffers drawBuffers() const {
         return scene.drawBuffers;
     }
@@ -225,7 +230,7 @@ class Engine : public QObject {
                                      bool available, bool wanted, bool active, bool depthReady,
                                      bool motionReady, QSize renderSize, QSize displaySize);
 #endif
-    enum class WakeSource { Input, HudInput, ArchiveDrag, Host, Media, Other };
+    enum class WakeSource { Input, HudInput, ArchiveMotion, Host, Media, Other };
     void wake(bool input = true);
     void wake(WakeSource source);
     void start();
@@ -242,6 +247,8 @@ class Engine : public QObject {
     /// 回到主线程调用这里。这类变化在场景帧字段里看不出来，notifySceneRenderers 的
     /// 自然触发点（帧签名比较）捕捉不到，只能由发现者自己上报一次。
     Q_INVOKABLE void requestSceneContent();
+    /// The scene window submitted its first frame containing the static scene resources.
+    void startupScenePrepared();
     /// C01：渲染线程在 synchronize() 里量到的"自定义快照同步"耗时。它不是 Qt Quick 的
     /// sync 总时长，只是我们自己那一段，单独记才能分清钱花在哪。
     void recordSceneSync(double ms) {
@@ -359,6 +366,7 @@ class Engine : public QObject {
     };
     std::optional<ArchivePress> m_archivePress;
     std::optional<ArchiveOverview> m_archiveOverview;
+    qint64 m_archiveColumnKeyAt = -1;
     struct ArchiveSwipePlayback {
         std::weak_ptr<MusicDirectory> folder;
         int origin;
@@ -370,6 +378,7 @@ class Engine : public QObject {
     bool m_archivePointerSequence = false;
     bool m_archiveScene = false;
     bool m_archiveDirty = true;
+    quint64 m_archiveContentRevision = 0;
     QTimer m_archiveSpineTimer;
     qint64 m_archiveSpineDownloadAfter = 0;
     QJsonArray m_archiveSpineTracks;
@@ -402,7 +411,7 @@ class Engine : public QObject {
     void updateDetailGrace(qint64 nowMs);
     /// 发布一份新的 HUD 命令流：置位「待呈现」并通知 Hud 标脏。
     void publishHudFrame();
-    void notifySceneRenderers(bool visualChanged);
+    void notifySceneRenderers(bool visualChanged, bool publishedSnapshot = true);
     void gamepadPressed(const QString &button);
     Gamepad m_gamepad;
     quint64 m_geometryRevision = 0;
@@ -513,7 +522,7 @@ class Engine : public QObject {
     double m_wheelDistance = 0;
     // 鼠标滚轮一格的距离，按帧衰减送入，触控板不经过这里。
     double m_wheelRemainingDistance = 0;
-    qint64 m_lastTick = 0, m_lastInput = 0;
+    qint64 m_lastTickNs = 0, m_lastInput = 0;
     // 节拍诊断（RHINE_PACE_DIAG=1）：tick 间隔与 step 耗时的累计量。
     qint64 m_paceEnterNs = 0, m_paceGapSum = 0, m_paceGapMax = 0;
     qint64 m_paceStepSum = 0, m_paceStepMax = 0;

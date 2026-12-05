@@ -1,4 +1,6 @@
 #pragma once
+
+#include <QString>
 #include <QtTypes>
 #include <memory>
 
@@ -12,7 +14,8 @@ class AppleAudioPlayer {
     enum class Status { Loading, Ready, Ended, Failed };
     enum class TransitionOutput { Unsupported, BuiltIn, Bluetooth, Wired };
     static std::unique_ptr<AppleAudioPlayer>
-    open(const QUrl &url, std::shared_ptr<const AppleTransitionAudio> transitionAudio = {});
+    open(const QUrl &url, std::shared_ptr<const AppleTransitionAudio> transitionAudio = {},
+         const QString &userAgent = {});
     ~AppleAudioPlayer();
     Status status() const;
     bool isPlaying() const;

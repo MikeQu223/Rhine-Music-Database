@@ -292,7 +292,9 @@ void DownloadManager::finishItem(const Item &item) {
         writeTags(encoded, item.track, {}, m_cover);
     }
     if (m_includeLyrics && !m_lyrics.isEmpty()) {
-        QFile lrc(destination + ".lrc");
+        const QFileInfo audio(destination);
+        const auto lrcPath = QDir(audio.absolutePath()).filePath(audio.completeBaseName() + ".lrc");
+        QFile lrc(lrcPath);
         if (lrc.open(QIODevice::WriteOnly)) lrc.write(m_lyrics.toUtf8());
     }
     if (encoded != destination && !QFile::rename(encoded, destination)) {

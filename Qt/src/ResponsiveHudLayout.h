@@ -181,6 +181,7 @@ class ResponsiveHudLayout {
     double m_lyricFontScale = 1.;
     bool m_lyricTranslationVisible = true;
     int m_lyricLastIndex = -1;
+    int m_lyricPrefetchIndex = -1;
     int m_lyricLineUpdates = 0;
     QVector<LyricPronunciation::Row> m_lyricRows;
     double m_lyricContentHeight = 0;

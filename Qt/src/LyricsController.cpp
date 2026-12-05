@@ -890,8 +890,11 @@ void LyricsController::loadLocal(const QJsonObject &track, const Pending &pendin
     const auto content = track["localLyrics"].toString();
     QByteArray sidecarBytes;
     const auto basename = audio.absolutePath() + '/' + audio.completeBaseName();
-    for (const auto &suffix : {".lrc", ".LRC"}) {
-        QFile file(basename + suffix);
+    // 新下载使用“歌曲.lrc”；同时兼容旧版本已经生成的“歌曲.mp3.lrc”。
+    const QStringList sidecars{basename + ".lrc", basename + ".LRC", audio.absoluteFilePath() + ".lrc",
+                               audio.absoluteFilePath() + ".LRC"};
+    for (const auto &path : sidecars) {
+        QFile file(path);
         if (file.open(QIODevice::ReadOnly) && file.size() <= 1000000) {
             const auto sidecar = file.readAll();
             if (!sidecar.trimmed().isEmpty()) {

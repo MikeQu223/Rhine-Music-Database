@@ -3,10 +3,11 @@
 #include "SentryTelemetry.h"
 #endif
 #include "CollectionDetailCard.h"
+#include "GlassPlayerBar.h"
 #include "MusicData.h"
+#include "PlatformFeatures.h"
 #include "PlayerBar.h"
 #include "ProviderRegistry.h"
-#include <QDateTime>
 #include <QDebug>
 #include <QColor>
 #include <QImage>
@@ -17,6 +18,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace {
 QJsonArray colorArray(const QColor &color) {
@@ -576,6 +578,7 @@ QJsonObject NativeHud::sourceState() const {
          categorizedSettingsOpen() && !closing && m_settingsFocus == "settings:search"},
         {"archiveMaskStrength", archiveMaskStrength},
         {"trackListMode", trackListMode},
+        {"archiveTrackList", trackListMode && m_music->desktopArchiveViewing() && supportsTrackList()},
         {"detailSort", detailSort},
         {"detailQuery", detailQuery},
         {"searchStatus", m_music->sourceMessage(0)},
@@ -629,6 +632,133 @@ void NativeHud::updateLyricsColors(double time) {
             m_lyricsColors = m_lyricsColorTarget;
             m_lyricsColorStart = -1;
         }
+    }
+}
+
+NativeHud::LandscapePage NativeHud::landscapePage() const {
+    if (m_responsive.compact() || !modal.isEmpty() || frame["mode"] == "boot") {
+        return LandscapePage::None;
+    }
+    if (frame["viewer"].toBool()) {
+        return LandscapePage::Viewer;
+    }
+    if (lyricsMode && !m_music->player.current.isEmpty()) {
+        return LandscapePage::Lyrics;
+    }
+    if (frame["mode"] == "detail" && !m_music->current.isEmpty()) {
+        if (m_music->current["kind"] != "song") {
+            return LandscapePage::Collection;
+        }
+        if (commentsMode && m_music->commentsAvailable() &&
+            CommentsController::trackKey(m_music->current) == commentsTrackKey) {
+            return LandscapePage::Comments;
+        }
+        return LandscapePage::Song;
+    }
+    if (trackListMode && m_music->current["kind"] == "song") {
+        return LandscapePage::TrackList;
+    }
+    return LandscapePage::Archive;
+}
+
+void NativeHud::prepareLandscapePage(LandscapePage page, double time) {
+    using Page = LandscapePage;
+    const auto isArchive = [](Page value) { return value == Page::Archive || value == Page::TrackList; };
+    const auto isSong = [](Page value) { return value == Page::Song || value == Page::Comments; };
+    const auto previous = m_landscapePage;
+    const auto collectionKey = page == Page::Collection ? m_music->current["key"].toString() : QString{};
+    const bool pageChanged = page != previous.page || collectionKey != previous.collectionKey;
+    // 评论页与歌曲详情共用同一层，切换时保持原详情页稳定，不做整页交叉淡入淡出。
+    const bool commentsToggle =
+        (previous.page == Page::Song && page == Page::Comments) ||
+        (previous.page == Page::Comments && page == Page::Song);
+    if (reduced || commentsToggle || page == Page::None || previous.page == Page::None ||
+        (isArchive(previous.page) && isSong(page))) {
+        m_landscapeFadeStart = -1.;
+        m_landscapeReturningDisc = false;
+    } else if (pageChanged) {
+        // 只在换页时保留上一帧的共享命令数组，归位过程中复用其中的页面范围。
+        m_outgoingLandscapePage = previous;
+        m_outgoingLandscapeCommands = commands;
+        m_outgoingLandscapeGlass = m_landscapePageGlass;
+        m_landscapeReturningDisc = isSong(previous.page) && isArchive(page);
+        m_landscapeFadeStart = m_landscapeReturningDisc ? -1. : time;
+    }
+    if (m_landscapeFadeStart >= 0. && time - m_landscapeFadeStart >= LandscapeFadeDuration) {
+        m_landscapeFadeStart = -1.;
+    }
+    const auto discOpacity = (isSong(page) || m_landscapeReturningDisc)
+                                 ? frame.value("songDetailOpacity").toDouble(frame["detail"].toDouble())
+                                 : 1.;
+    if ((m_landscapeReturningDisc && discOpacity <= 0.) ||
+        (!m_landscapeReturningDisc && m_landscapeFadeStart < 0.)) {
+        m_outgoingLandscapePage = {};
+        m_outgoingLandscapeCommands = {};
+        m_outgoingLandscapeGlass = {};
+        m_landscapeReturningDisc = false;
+    }
+    m_landscapePage = {page, collectionKey};
+    if (!reduced && isSong(page)) {
+        m_landscapePage.opacity = discOpacity;
+    } else if (m_landscapeReturningDisc) {
+        m_landscapePage.opacity = 1. - discOpacity;
+    }
+    m_landscapePageGlass = {};
+}
+
+void NativeHud::drawLandscapePage(double width) {
+    const auto &outgoing = m_outgoingLandscapePage;
+    const bool timed = m_landscapeFadeStart >= 0.;
+    const double t = timed ? std::clamp((lastTime - m_landscapeFadeStart) / LandscapeFadeDuration, 0., 1.) : 1.;
+    const double progress = t * t * (3. - 2. * t);
+    const double outgoingOpacity = m_landscapeReturningDisc
+                                       ? std::min(outgoing.opacity, 1. - m_landscapePage.opacity)
+                                       : outgoing.opacity * (1. - progress);
+    if (outgoingOpacity > 0. && outgoing.first < outgoing.end) {
+        save();
+        alpha(outgoingOpacity);
+        for (auto index = outgoing.first; index < outgoing.end; ++index) {
+            commands.append(m_outgoingLandscapeCommands.at(index));
+        }
+        restore();
+    }
+
+    auto &page = m_landscapePage;
+    page.opacity *= progress;
+    const bool fading = page.opacity != 1.;
+    if (fading) {
+        save();
+        alpha(page.opacity);
+    }
+    page.first = commands.size();
+    if (frame["viewer"].toBool()) {
+        viewer(width);
+    } else if (frame["mode"] == "detail" || (lyricsMode && !m_music->player.current.isEmpty())) {
+        detail(width, 1.);
+    } else {
+        archive(width);
+    }
+    page.end = commands.size();
+    if (fading) {
+        restore();
+    }
+
+    if (!glassPageSurface.bounds.isEmpty()) {
+        glassPageSurface.opacity = page.opacity;
+        m_landscapePageGlass = glassPageSurface;
+        if (timed && !m_outgoingLandscapeGlass.bounds.isEmpty()) {
+            // 原生玻璃容器在两张页面间交接，透明度变化直接在合成时应用。
+            if (progress < .5) {
+                glassPageSurface = m_outgoingLandscapeGlass;
+                glassPageSurface.opacity = outgoing.opacity * (1. - 2. * progress);
+            } else {
+                glassPageSurface.opacity = page.opacity * (2. * progress - 1.) / progress;
+            }
+        }
+    } else if (outgoingOpacity > 0. && m_glassBackend == GlassBackend::Apple &&
+               !m_outgoingLandscapeGlass.bounds.isEmpty()) {
+        glassPageSurface = m_outgoingLandscapeGlass;
+        glassPageSurface.opacity = outgoingOpacity;
     }
 }
 
@@ -708,7 +838,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     stageWidth = m_responsive.sourceWidth(stageWidth);
     frame = next;
     glassPlayerSurface = {};
-    glassPageSurface = {};
+    glassQueueFeedbackSurface = {};
     m_glassBackend = !compactLayout && actualStageWidth > 1080. && frame["glassCase"].toBool()
                          ? glassBackend
                          : GlassBackend::None;
@@ -731,16 +861,16 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
     if (lyricsMode) {
         m_lyricDisplay.sync(m_music->player.lyrics.document(), m_music->player.current);
     }
-    // 真实墙钟记录进入详情的时刻。frame["detail"] 来自 m_detail，而 m_detail 挂在
-    // m_animationTime 这个「每帧最多 +50ms、引擎休眠即停」的伪时钟上；一旦引擎在
-    // 淡入中途休眠，alpha(opacity) 就永久停在半透明（按钮命中区照常注册，于是
-    // 「能点但看不见、点一下才出现」）。这里独立计时，不依赖场景推进。
-    const bool inDetail = frame["mode"] == "detail";
-    if (inDetail && m_detailEnterWallMs < 0) {
-        m_detailEnterWallMs = QDateTime::currentMSecsSinceEpoch();
-    } else if (!inDetail) {
-        m_detailEnterWallMs = -1;
+    motion.sample(time);
+    if (closing && motion.finished()) {
+        modal.clear();
+        closing = false;
+        clearPlaylistSearchScope();
     }
+    if (!compactLayout || m_landscapePage.page != LandscapePage::None) {
+        prepareLandscapePage(landscapePage(), time);
+    }
+    glassPageSurface = {};
     if (!m_detailIdDrawn) {
         m_detailIdRaw.clear();
     }
@@ -759,14 +889,8 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         m_trackListCurve.reset();
         m_trackListScope.clear();
     }
-    motion.sample(time);
     m_playerModeMotion.sample(time);
     m_lyricsControlsMotion.sample(time);
-    if (closing && motion.finished()) {
-        modal.clear();
-        closing = false;
-        clearPlaylistSearchScope();
-    }
     if (closing || frame["viewer"].toBool() || frame["mode"] == "boot") {
         stopCompactFlick();
     }
@@ -816,10 +940,11 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         }
         playerBar(0, 984, width);
         drawMobile(time, scope, actualStageWidth);
+        drawQueueFeedback(actualStageWidth);
         return;
     }
     if (frame["viewer"].toBool()) {
-        viewer(width);
+        drawLandscapePage(width);
     } else if (frame["mode"] == "boot") {
         if (m_responsive.compact()) {
             // 启动 HUD 沿用原动画，只将 1920 × 1080 画布完整缩放到实际窄舞台中央。
@@ -831,6 +956,9 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
             restore();
         } else {
             boot(width);
+        }
+        if (!m_startupStatus.isEmpty()) {
+            drawStartupProgress(actualStageWidth);
         }
     } else {
         if (frame["mode"] == "archive" && !(lyricsMode && !m_music->player.current.isEmpty())) {
@@ -847,21 +975,7 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         m_staticCommands = int(commands.size());
 #endif
         if (modal != "search") {
-            if (frame["mode"] == "detail" || (lyricsMode && !m_music->player.current.isEmpty())) {
-                double opacity = lyricsMode ? 1 : frame["detail"].toDouble();
-                if (!lyricsMode && m_detailEnterWallMs >= 0) {
-                    // 500 ms 淡入，与场景曲线同形（smoothstep）。取两者较大值：
-                    // 正常路径完全由 frame["detail"] 主导，只有伪时钟被截断时
-                    // 墙钟才会接管，保证详情内容一定收敛到 alpha=1。
-                    const double wall = std::clamp(
-                        (QDateTime::currentMSecsSinceEpoch() - m_detailEnterWallMs) / 500.0, 0.0, 1.0);
-                    const double eased = wall * wall * (3 - 2 * wall);
-                    opacity = std::max(opacity, eased);
-                }
-                detail(width, opacity);
-            } else {
-                archive(width);
-            }
+            drawLandscapePage(width);
         }
     }
     if (!modal.isEmpty()) {
@@ -879,8 +993,81 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         !m_archiveOverviewSelection && !m_archiveGestureHint.isEmpty()) {
         archiveGestureHint(width);
     }
-    if (frame["mode"] == "boot") {
+    drawQueueFeedback(actualStageWidth);
+}
+
+void NativeHud::drawQueueFeedback(double stageWidth) {
+    if (m_queueFeedback.isEmpty() || frame["mode"] == "boot" || frame["viewer"].toBool()) {
         return;
+    }
+    // 使用实际命中区，桌面玻璃播放条和紧凑播放器各自决定队列入口的位置。
+    const auto first = std::make_reverse_iterator(hits.cend());
+    const auto end = std::make_reverse_iterator(hits.cbegin());
+    const auto target = std::find_if(
+        first, end, [](const auto &entry) { return entry.toObject().value("action") == "player:open"; });
+    if (target == end) {
+        return;
+    }
+    const auto queue = (*target).toObject();
+    const bool compact = m_responsive.compact();
+    const double unit = compact ? stageWidth / 393. : 1.;
+    const double fontSize = compact ? 14. : 19.;
+    const auto bounds = m_glyphs->bounds(m_queueFeedback, fontSize, "demibold");
+    const double height = std::max(compact ? 34. : 44., bounds["height"].toDouble() + 16.);
+    const double width = bounds["width"].toDouble() + 43.;
+    const double anchorX = (queue["x"].toDouble() + queue["width"].toDouble() / 2) / unit;
+    // 留出紧凑播放器的进度区，以及桌面播放条上方的页脚。
+    const double gap = compact ? 20. : 40.;
+    const double top = queue["y"].toDouble() / unit - height - gap;
+    const double maxLeft = stageWidth / unit - width - 12.;
+    if (top < 8. || maxLeft < 12.) {
+        return;
+    }
+    const double left = std::clamp(anchorX - (compact ? 24. : width / 2), 12., maxLeft);
+    const double tip = std::clamp(anchorX - left, 12., width - 12.);
+    const auto foreground = colorArray(QColor::fromRgb(dark ? 0xECEEE2 : 0x222A25));
+    const auto accent = colorArray(QColor::fromRgb(dark ? 0xD5A348 : 0x805600));
+    const bool appleGlass = m_glassBackend == GlassBackend::Apple;
+    const QRectF panel(left, top, width, height);
+    constexpr double glassRadius = 10.;
+    QJsonArray underlay;
+    if (appleGlass) {
+        // NSGlassEffectView / UIGlassEffect 裁切边缘，HUD 只交付标记和文字。
+        commands.swap(underlay);
+    } else if (m_glassBackend == GlassBackend::Frosted) {
+        paintFrostedPanel(panel, glassRadius, GlassPlayerBar::FrostedOpacity);
+    }
+
+    save();
+    translate(left * unit, top * unit);
+    scale(unit, unit);
+    if (m_glassBackend == GlassBackend::None) {
+        const auto surface = colorArray(QColor::fromRgb(dark ? 0x131C18 : 0xF1F0E7));
+        const auto edge = colorArray(QColor::fromRgb(dark ? 0x3B473D : 0xCCCEC0));
+        const auto outline = QStringLiteral("M 0 0 H %1 V %2 H %3 L %4 %5 L %6 %2 H 0 Z")
+                                 .arg(width)
+                                 .arg(height)
+                                 .arg(tip + 5.)
+                                 .arg(tip)
+                                 .arg(height + 6.)
+                                 .arg(tip - 5.);
+        op({"fill-path", outline, surface});
+        op({"path", outline, 1., edge});
+    }
+    fill(12., (height - 14.) / 2, 2., 14., accent);
+    text(m_queueFeedback, 23. - bounds["x"].toDouble(),
+         (height - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(), fontSize, "demibold", 0.,
+         foreground);
+    restore();
+    if (appleGlass) {
+        glassQueueFeedbackSurface = {panel, glassRadius, std::move(commands)};
+        commands.swap(underlay);
+    }
+    if (m_glassBackend != GlassBackend::None) {
+        save();
+        translate(left + tip, panel.bottom() + 3.);
+        op({"path", "M -4 0 L 0 4 L 4 0", 1.4, accent});
+        restore();
     }
 }
 /** 移动端只消费展示模型，不先生成再丢弃横屏 HUD。 */
@@ -1364,9 +1551,13 @@ void NativeHud::archive(double width) {
             }
         });
         archiveChrome(-42, 64, [&] {
-            if (desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
+            if (m_showArchiveTutorial && desktop && music.desktopArchiveViewing() && item["kind"] == "song" &&
                 !trackListMode && modal.isEmpty()) {
-                archiveShortcutGuide(canReturnToPlaying);
+                if (PlatformFeatures::isIPad()) {
+                    archiveTouchGuide();
+                } else {
+                    archiveShortcutGuide(canReturnToPlaying);
+                }
             }
             text("TRACK / SELECT", 60, 865, 11);
             const auto number = MusicData::pad(music.libraryIndex() + 1);
@@ -1440,8 +1631,16 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
             {"archive-append", "添加到播放队列"},
             {"archive-next", "下一首立刻播放"},
         };
+#ifdef Q_OS_MACOS
+        constexpr auto bindingFormat = QKeySequence::PortableText;
+#else
+        constexpr auto bindingFormat = QKeySequence::NativeText;
+#endif
         for (const auto &[action, label] : playActions) {
-            const auto binding = shortcuts->binding(action);
+            auto binding = shortcuts->binding(action, bindingFormat);
+#ifdef Q_OS_MACOS
+            binding.replace(QStringLiteral("Alt+"), QStringLiteral("Option+"));
+#endif
             if (!binding.isEmpty()) {
                 const bool opensDetails = action == "archive-play" && archiveEnterOpensDetails();
                 const auto displayLabel = opensDetails ? QStringLiteral("打开歌曲详情") : label;
@@ -1452,8 +1651,11 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     }
     const double keyX = 60. + labelWidth + 18.;
     const int lastRow = 4 + int(playBindings.size()) + (canReturnToPlaying ? 1 : 0);
+    const double firstRowY = 827. - lastRow * rowHeight;
+    double guideRight = keyX;
     const auto row = [&](int index, const QString &label, const QStringList &keys, bool longPress = false) {
-        shortcutGuideRow(827. - (lastRow - index) * rowHeight, keyX, label, keys, longPress);
+        const double right = shortcutGuideRow(firstRowY + index * rowHeight, keyX, label, keys, longPress);
+        guideRight = std::max(guideRight, right);
     };
     row(0, "上下选曲", {"↑", "↓"});
     row(1, "切换歌单 / 专辑", {"←", "→"});
@@ -1471,20 +1673,77 @@ void NativeHud::archiveShortcutGuide(bool canReturnToPlaying) {
     if (canReturnToPlaying) {
         row(playRow, returnLabel, {"Esc"});
     }
+    archiveTutorialClose(guideRight + 8. * guideScale, firstRowY);
 }
 
-void NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
-                                 bool longPress) {
+void NativeHud::archiveTouchGuide() {
+    struct Row {
+        QString label;
+        QString gesture;
+        QString icon;
+    };
+    static const Row rows[]{
+        {"选择歌曲", "上下左右滑动",
+         "M 12 2 V 22 M 2 12 H 22 M 9 5 L 12 2 L 15 5 M 9 19 L 12 22 L 15 19 "
+         "M 5 9 L 2 12 L 5 15 M 19 9 L 22 12 L 19 15"},
+        {"点选唱片", "点击",
+         "M 16 12 Q 16 8 12 8 Q 8 8 8 12 Q 8 16 12 16 Q 16 16 16 12 Z "
+         "M 12 2 V 5 M 12 19 V 22 M 2 12 H 5 M 19 12 H 22"},
+        {"长按切换专辑", "长按",
+         "M 21 13 Q 21 4 12 4 Q 3 4 3 13 Q 3 22 12 22 Q 21 22 21 13 Z "
+         "M 12 13 V 8 M 9 1 H 15"},
+    };
+    const double unit = textScale();
+    const double rowHeight = 32. * unit;
+    const double firstRowY = 827. - 2. * rowHeight;
+    const double keyX = 60. + m_glyphs->width(rows[2].label, 15., "demibold") + 18.;
+    double guideRight = keyX;
+    double centerY = firstRowY;
+    for (const auto &row : rows) {
+        const double right = shortcutGuideRow(centerY, keyX, row.label, {row.gesture}, false, row.icon);
+        guideRight = std::max(guideRight, right);
+        centerY += rowHeight;
+    }
+    archiveTutorialClose(guideRight + 8. * unit, firstRowY);
+}
+
+void NativeHud::archiveTutorialClose(double x, double centerY) {
+    const double closeSize = 28. * textScale();
+    const double top = centerY - closeSize / 2.;
+    fill(x, top, closeSize, closeSize,
+         dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85});
+    centeredText("×", x + closeSize / 2., centerY, 18., "demibold", true);
+    hit(x, top, closeSize, closeSize, "setting:archive-tutorial:off", "关闭新手教程");
+}
+
+double NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, const QStringList &keys,
+                                   bool longPress, const QString &gestureIcon) {
     const double guideScale = textScale();
     const double keyHeight = 23. * guideScale;
     const auto color = ink();
     const auto backing = dark ? QJsonArray{.04, .06, .06, .72} : QJsonArray{.98, .97, .94, .85};
     const double top = cy - keyHeight / 2.;
     double x = keyX;
+    const auto keyFrame = [&](double width) {
+        fill(x, top, width, keyHeight, backing);
+        const auto outline = QString("M %1 %2 H %3 V %4 H %1 Z")
+                                 .arg(x).arg(top).arg(x + width).arg(top + keyHeight);
+        op({"path", outline, 1., color});
+    };
+    if (!gestureIcon.isEmpty()) {
+        keyFrame(keyHeight);
+        const double inset = 3.5 * guideScale;
+        const double iconScale = (keyHeight - 2. * inset) / 24.;
+        save();
+        translate(x + inset, top + inset);
+        scale(iconScale, iconScale);
+        op({"path", gestureIcon, 1.7, color});
+        restore();
+        x += keyHeight + 4.;
+    }
     for (const auto &key : keys) {
         const double width = std::max(keyHeight, m_glyphs->width(key, 14., "demibold") + 12.);
-        fill(x, top, width, keyHeight, backing);
-        op({"path", QString("M %1 %2 H %3 V %4 H %1 Z").arg(x).arg(top).arg(x + width).arg(top + keyHeight), 1., color});
+        keyFrame(width);
         centeredText(key, x + width / 2., cy, 14., "demibold", true);
         x += width + 4.;
     }
@@ -1503,6 +1762,7 @@ void NativeHud::shortcutGuideRow(double cy, double keyX, const QString &label, c
     }
     fill(55., top, keyX - 62., keyHeight, backing);
     centeredText(label, 60., cy, 15., "demibold");
+    return keys.isEmpty() ? keyX + (longPress ? 54. : 19.) * guideScale : x - 4.;
 }
 
 /** Tab 按钮 */

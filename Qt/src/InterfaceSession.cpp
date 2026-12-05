@@ -16,6 +16,13 @@ InterfaceSession::InterfaceSession(InterfaceLaunch launch, QObject *parent)
     };
     connect(&m_process, &QProcess::errorOccurred, this, cancelFailedLaunch);
     connect(&m_process, &QProcess::finished, this, cancelFailedLaunch);
+#ifdef Q_OS_LINUX
+    connect(&m_process, &QProcess::finished, this, [this] {
+        if (std::exchange(m_restartAfterExit, false) && !m_state.connected) {
+            show();
+        }
+    });
+#endif
 }
 
 /** 只清理本模块启动的 GUI；用户从外部启动的窗口通过连接协议正常退出。 */
@@ -38,6 +45,9 @@ void InterfaceSession::attach(qint64 processId) {
     m_state.processId = processId;
     m_state.wanted = true;
     m_awaitingAttach = false;
+#ifdef Q_OS_LINUX
+    m_restartAfterExit = false;
+#endif
     emit stateChanged();
 }
 
@@ -91,6 +101,13 @@ void InterfaceSession::overrideBackend(const QString &backend) {
     m_launch.environment.insert(QStringLiteral("RHINE_GRAPHICS"), backend);
 }
 
+void InterfaceSession::restart() {
+    if (m_process.state() != QProcess::NotRunning) {
+        m_restartAfterExit = true;
+    } else {
+        show();
+    }
+}
 #endif
 const InterfaceState &InterfaceSession::state() const {
     return m_state;

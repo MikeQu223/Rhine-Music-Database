@@ -248,6 +248,7 @@ flags（材质类型/side/subdued/floor）, darkColor, emission
 | 策略                                       | 默认               | 作用                                                     |
 | ------------------------------------------ | ------------------ | -------------------------------------------------------- |
 | 实例池 `RHINE_VK_INSTANCE_ARENA`           | 开                 | Vulkan/Metal 共用一张 Dynamic VertexBuffer，按偏移切片 |
+| 实例池直写 `RHINE_VK_INSTANCE_DIRECT_WRITE` | Windows Vulkan 开   | 每次绘制重写当前帧槽引用的实例切片，避免空闲帧槽积压动态更新 |
 | 材质 UBO arena `RHINE_VK_UNIFORM_ARENA`    | 关                 | 材质槽 + 动态偏移，复用 SRB（Vulkan 实验）               |
 | 直接写 arena `RHINE_VK_DIRECT_WRITE`       | 关                 | `beginFullDynamicBufferUpdateForCurrentFrame()` 整块直写 |
 | 布局复用 `RHINE_VK_LAYOUT_ONLY_PIPELINES`  | 关                 | arena 换 buffer 不重建 pipeline                          |
@@ -580,8 +581,9 @@ D3D12 上不会因为该变量创建 `FgBackend`。
   `defaultWindow=true` 标记，性能面板据此显示“默认窗口”区块并且不覆盖 Qt 的帧间隔。
 - `presentMs` 字段仅保留兼容，当前呈现层不再写入；“整帧” `frameMs` 覆盖
   `beginFrame → endFrame` 全程，旧的独立“上屏耗时”不作为有效指标。
-- `--frame-profile` CSV 末尾包含 `gpu_time_ms,fg_presented,fg_interpolated,fg_rendered`，
-  便于 A/B 与核对 60/60。
+- `--frame-profile` CSV 包含 `gpu_time_ms,fg_presented,fg_interpolated,fg_rendered`，
+  便于 A/B 与核对 60/60。引擎另外记录资料库同步与 HUD 绘制耗时。Windows 自管窗口用
+  `fg_frame_id` 和 `fg_present_epoch_ms` 标记最近一次呈现，并分别记录 3D 和 HUD 的离屏耗时。
 
 ## 9. 调度、缓存与诊断
 

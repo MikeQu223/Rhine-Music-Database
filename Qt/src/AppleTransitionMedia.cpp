@@ -34,11 +34,15 @@ struct Budget {
 
 /** 读取原始播放地址或媒体分片，所有跳转经过同一份平台媒体策略。 */
 Fetch fetch(QNetworkAccessManager &network, const QUrl &url, const AppleTransitionMedia::AllowsUrl &allowsUrl,
-            QIODevice &destination, qint64 maximumBytes, const Budget &budget) {
+            QIODevice &destination, qint64 maximumBytes, const Budget &budget, const QString &userAgent) {
     if (!allowsUrl(url) || budget.remaining() <= 0 || maximumBytes <= 0) {
         return {};
     }
     QNetworkRequest request(url);
+    // 部分平台 CDN 会拒绝 Qt 默认的 Mozilla/5.0，必须发送插件声明的 User-Agent。
+    if (!userAgent.isEmpty()) {
+        request.setRawHeader("User-Agent", userAgent.toUtf8());
+    }
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::UserVerifiedRedirectPolicy);
     request.setTransferTimeout(budget.remaining());
@@ -151,7 +155,7 @@ std::shared_ptr<const QString> retain(QTemporaryFile &file) {
 /** 只组合普通完整点播分片，保留容器的原始时间戳；加密和不连续流交回 AVPlayer。 */
 std::shared_ptr<const QString> copyPlaylist(QNetworkAccessManager &network, QByteArray playlist, QUrl base,
                                             const AppleTransitionMedia::AllowsUrl &allowsUrl,
-                                            const Budget &budget) {
+                                            const Budget &budget, const QString &userAgent) {
     QStringList lines;
     for (int depth = 0; depth < 3; ++depth) {
         if (playlist.size() > maximumPlaylistBytes || !playlist.trimmed().startsWith("#EXTM3U")) {
@@ -168,7 +172,8 @@ std::shared_ptr<const QString> copyPlaylist(QNetworkAccessManager &network, QByt
         playlist.clear();
         QBuffer buffer(&playlist);
         buffer.open(QIODevice::WriteOnly);
-        const auto result = fetch(network, variant, allowsUrl, buffer, maximumPlaylistBytes, budget);
+        const auto result =
+            fetch(network, variant, allowsUrl, buffer, maximumPlaylistBytes, budget, userAgent);
         if (result.url.isEmpty()) {
             return {};
         }
@@ -207,8 +212,8 @@ std::shared_ptr<const QString> copyPlaylist(QNetworkAccessManager &network, QByt
         return {};
     }
     for (const auto &segment : segments) {
-        const auto result =
-            fetch(network, segment, allowsUrl, audio, maximumMediaBytes - audio.size(), budget);
+        const auto result = fetch(network, segment, allowsUrl, audio, maximumMediaBytes - audio.size(),
+                                  budget, userAgent);
         if (result.url.isEmpty()) {
             return {};
         }
@@ -219,7 +224,8 @@ std::shared_ptr<const QString> copyPlaylist(QNetworkAccessManager &network, QByt
 
 std::shared_ptr<const QString> AppleTransitionMedia::copy(QNetworkAccessManager &network, const QUrl &url,
                                                           const AllowsUrl &allowsUrl, int timeoutMs,
-                                                          const std::atomic_bool &cancelled) {
+                                                          const std::atomic_bool &cancelled,
+                                                          const QString &userAgent) {
     Budget budget{{}, timeoutMs, cancelled};
     budget.elapsed.start();
     const auto extension = QFileInfo(url.path()).suffix().toLower();
@@ -230,7 +236,7 @@ std::shared_ptr<const QString> AppleTransitionMedia::copy(QNetworkAccessManager 
         return {};
     }
     const auto maximumBytes = extension == "m3u8" ? maximumPlaylistBytes : maximumMediaBytes;
-    const auto result = fetch(network, url, allowsUrl, file, maximumBytes, budget);
+    const auto result = fetch(network, url, allowsUrl, file, maximumBytes, budget, userAgent);
     if (result.url.isEmpty() || !file.seek(0)) {
         return {};
     }
@@ -239,7 +245,7 @@ std::shared_ptr<const QString> AppleTransitionMedia::copy(QNetworkAccessManager 
         if (file.size() > maximumPlaylistBytes) {
             return {};
         }
-        return copyPlaylist(network, file.readAll(), result.url, allowsUrl, budget);
+        return copyPlaylist(network, file.readAll(), result.url, allowsUrl, budget, userAgent);
     }
     return retain(file);
 }

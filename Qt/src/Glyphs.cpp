@@ -12,6 +12,7 @@
 #include <QLinearGradient>
 #include <QElapsedTimer>
 #include <QStringList>
+#include <QSet>
 #include <algorithm>
 #include <QRadialGradient>
 #include <QRegularExpression>
@@ -123,6 +124,7 @@ Glyphs::Glyphs(const RegisteredFonts &registered) : Glyphs(registered.root, &reg
 }
 
 Glyphs::Glyphs(const QString &root, const QHash<QString, QString> *registeredFamilies) : resourceRoot(root) {
+    m_prefetchPool.setMaxThreadCount(1);
     if (registeredFamilies) {
         layoutFamilies = *registeredFamilies;
     }
@@ -153,6 +155,10 @@ Glyphs::Glyphs(const QString &root, const QHash<QString, QString> *registeredFam
     }
 }
 Glyphs::~Glyphs() {
+    // 先丢弃排队任务，并等运行中的任务归还缓存。此时不持有 mutex。
+    m_stoppingPrefetch.store(true);
+    m_prefetchPool.clear();
+    m_prefetchPool.waitForDone();
     if (applicationFonts.isEmpty()) {
         return;
     }
@@ -206,12 +212,13 @@ bool Glyphs::needsLayout(const QString &text, const QString &weight) {
 }
 
 /** 缓存不依赖线程的轮廓，不跨线程保存 QGlyphRun 或其回退 QRawFont。 */
-Glyphs::Glyph Glyphs::layoutText(const QString &text, const QString &weight, double spacing) {
+Glyphs::Glyph Glyphs::layoutText(const QString &text, const QString &weight, double spacing,
+                                const QHash<QString, QRawFont> &rawFonts) {
     const auto key = weight + ':' + QString::number(spacing, 'g', 17) + ':' + text;
     if (const auto cached = shapedText.object(key)) {
         return *cached;
     }
-    const auto raw = fonts.value(weight, fonts["regular"]);
+    const auto raw = rawFonts.value(weight, rawFonts.value(QStringLiteral("regular")));
     // 部分平台能直接读取裁剪字库，却不能注册为应用字体，此时使用有效的系统字体族。
     QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     const auto family = layoutFamilies.value(weight, layoutFamilies["regular"]);
@@ -330,16 +337,17 @@ QPainterPath Glyphs::path(const QString &svg) {
     paths.insert(svg, new QPainterPath(path));
     return path;
 }
-Glyphs::Glyph Glyphs::glyph(QString ch, QString weight) {
+Glyphs::Glyph Glyphs::glyph(const QString &ch, const QString &weight,
+                           const QHash<QString, QRawFont> &rawFonts) {
     QMutexLocker lock(&mutex);
     const auto key = weight + ":" + ch;
     if (glyphs.contains(key)) {
         return glyphs[key];
     }
-    auto font = fonts.value(weight, fonts["regular"]);
+    auto font = rawFonts.value(weight, rawFonts.value(QStringLiteral("regular")));
     auto ids = font.glyphIndexesForString(ch);
     if (ids.isEmpty() || !ids.first()) {
-        font = fonts["symbols"];
+        font = rawFonts.value(QStringLiteral("symbols"));
         ids = font.glyphIndexesForString(ch);
     }
     if (ids.isEmpty() || !ids.first()) {
@@ -373,13 +381,13 @@ double Glyphs::widthAtSize(const QString &text, double size, const QString &weig
         return *cached;
     }
     if (needsLayout(text, weight)) {
-        const auto result = layoutText(text, weight, size > 0 ? tracking * 1000 / size : 0).advance * size;
+        const auto result = layoutText(text, weight, size > 0 ? tracking * 1000 / size : 0, fonts).advance * size;
         widths.insert(key, new double(result));
         return result;
     }
     double result = 0;
     for (auto ch : text) {
-        auto g = glyph(QString(ch), weight);
+        auto g = glyph(QString(ch), weight, fonts);
         result += g.advance * size + tracking;
     }
     result = qMax(0., result - tracking);
@@ -388,6 +396,66 @@ double Glyphs::widthAtSize(const QString &text, double size, const QString &weig
     }
     return result;
 }
+void Glyphs::prefetch(const QVector<QPair<QString, QString>> &items) {
+    struct Item {
+        QString text;
+        QString weight;
+        bool needsLayout;
+    };
+    QVector<Item> pending;
+    {
+        QMutexLocker lock(&mutex);
+        QSet<QString> seen;
+        pending.reserve(items.size());
+        for (const auto &item : items) {
+            if (item.first.isEmpty() || item.first.size() > 4096) {
+                continue;
+            }
+            const bool layout = needsLayout(item.first, item.second);
+            const auto key = item.second + ':' + QString::number(0., 'g', 17) + ':' + item.first;
+            if (layout && shapedText.contains(key)) {
+                continue;
+            }
+            const auto dedupe = item.second + QChar(0x1f) + item.first;
+            if (seen.contains(dedupe)) {
+                continue;
+            }
+            seen.insert(dedupe);
+            pending.append({item.first, item.second, layout});
+        }
+    }
+    if (pending.isEmpty()) {
+        return;
+    }
+    // 跳词或切歌时只保留最新的待处理批次，避免预取落在播放进度之后。
+    m_prefetchPool.clear();
+    m_prefetchPool.start([this, pending = std::move(pending)] {
+        // QRawFont 只能在创建它的线程中使用，后台仅与绘制线程共享缓存的轮廓。
+        thread_local QHash<QString, QRawFont> workerFonts;
+        if (workerFonts.isEmpty() && !m_stoppingPrefetch.load()) {
+            for (auto weight : {"light", "regular", "demibold", "bold"}) {
+                const auto file = resourceRoot + "/RhineMiSans-" + weight + ".otf";
+                workerFonts.insert(weight, QRawFont(file, 1000, QFont::PreferNoHinting));
+            }
+            const auto symbols = resourceRoot + "/NotoSansSymbols2-Regular.ttf";
+            workerFonts.insert("symbols", QRawFont(symbols, 1000, QFont::PreferNoHinting));
+        }
+        for (const auto &item : pending) {
+            if (m_stoppingPrefetch.load()) {
+                return;
+            }
+            QMutexLocker lock(&mutex);
+            if (item.needsLayout) {
+                layoutText(item.text, item.weight, 0, workerFonts);
+            } else {
+                for (const auto ch : item.text) {
+                    glyph(QString(ch), item.weight, workerFonts);
+                }
+            }
+        }
+    });
+}
+
 QVariantMap Glyphs::bounds(QString value, double size, QString weight) {
     return boundsAtSize(value, size * m_textScale, weight);
 }
@@ -398,7 +466,7 @@ QVariantMap Glyphs::boundsAtSize(const QString &value, double size, const QStrin
         QTransform transform;
         transform.translate(0, size * 1.044);
         transform.scale(size / 1000, -size / 1000);
-        const auto bounds = transform.map(layoutText(value, weight, 0).path).boundingRect();
+        const auto bounds = transform.map(layoutText(value, weight, 0, fonts).path).boundingRect();
         return {{"x", bounds.x()}, {"y", bounds.y()}, {"width", bounds.width()}, {"height", bounds.height()}};
     }
     QRectF bounds;
@@ -406,7 +474,7 @@ QVariantMap Glyphs::boundsAtSize(const QString &value, double size, const QStrin
     double x = 0;
     // 使用和实际绘制完全相同的轮廓变换，避免中英文字体基线造成视觉错位。
     for (auto ch : value) {
-        const auto g = glyph(QString(ch), weight);
+        const auto g = glyph(QString(ch), weight, fonts);
         if (!g.path.isEmpty()) {
             QTransform transform;
             transform.translate(x, size * 1.044);
@@ -426,9 +494,9 @@ double Glyphs::inset(QString text, double size, QString weight) {
         return 0;
     }
     if (needsLayout(text, weight)) {
-        return layoutText(text, weight, 0).path.boundingRect().x() * size / 1000;
+        return layoutText(text, weight, 0, fonts).path.boundingRect().x() * size / 1000;
     }
-    auto g = glyph(text.first(1), weight);
+    auto g = glyph(text.first(1), weight, fonts);
     return !g.path.isEmpty() ? g.path.boundingRect().x() * size / 1000 : 0;
 }
 QStringList Glyphs::wrap(QString value, double limit, double size, QString weight) {
@@ -504,7 +572,7 @@ void Glyphs::text(QPainter &c, QString value, double x, double y, double size, Q
                   double tracking, QColor ink) {
     QMutexLocker lock(&mutex);
     if (needsLayout(value, weight)) {
-        const auto shaped = layoutText(value, weight, size > 0 ? tracking * 1000 / size : 0);
+        const auto shaped = layoutText(value, weight, size > 0 ? tracking * 1000 / size : 0, fonts);
         c.save();
         c.translate(x, y + size * 1.044);
         c.scale(size / 1000, -size / 1000);
@@ -513,7 +581,7 @@ void Glyphs::text(QPainter &c, QString value, double x, double y, double size, Q
         return;
     }
     for (auto ch : value) {
-        auto g = glyph(QString(ch), weight);
+        auto g = glyph(QString(ch), weight, fonts);
         c.save();
         c.translate(x, y + size * 1.044);
         c.scale(size / 1000, -size / 1000);
@@ -765,6 +833,33 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
             if (!rasterized) {
                 text(c, a[1].toString(), n(2), n(3), n(4), a[5].toString(), n(6), color(a[7]));
             }
+        } else if (op == "rolling-text") {
+            const QRectF clip(n(2), n(3), n(4), n(5));
+            if (outside(clip)) {
+                ++culled;
+                continue;
+            }
+            const double left = n(6);
+            const double size = n(7);
+            const auto weight = a[8].toString();
+            const double tracking = n(9);
+            const auto ink = color(a[10]);
+            c.save();
+            c.setOpacity(c.opacity() * n(1));
+            c.setClipRect(clip, Qt::IntersectClip);
+            const auto rows = a[11].toArray();
+            for (const auto &entry : rows) {
+                const auto row = entry.toArray();
+                const auto label = row.at(0).toString();
+                const double top = row.at(1).toDouble();
+#ifdef Q_OS_DARWIN
+                if (cacheText && drawRasterCommand(c, {"text", label, left, top, size, weight, tracking, a[10]})) {
+                    continue;
+                }
+#endif
+                text(c, label, left, top, size, weight, tracking, ink);
+            }
+            c.restore();
         } else if (op == "blur-text") {
             const double radius = a.size() > 8 ? n(8) : 1.6;
             const double cullMargin = radius * 3. + 2.;
@@ -1019,10 +1114,10 @@ QRect Glyphs::rasterCommandBounds(const QJsonArray &command, const QTransform &t
         bounds = bounds.united(glyphTransform.mapRect(glyph.path.controlPointRect()));
     };
     if (needsLayout(value, weight)) {
-        addBounds(layoutText(value, weight, size > 0 ? tracking * 1000 / size : 0), x);
+        addBounds(layoutText(value, weight, size > 0 ? tracking * 1000 / size : 0, fonts), x);
     } else {
         for (auto character : value) {
-            const auto outline = glyph(QString(character), weight);
+            const auto outline = glyph(QString(character), weight, fonts);
             addBounds(outline, x);
             x += outline.advance * size + tracking;
         }

@@ -5,6 +5,14 @@
 
 namespace RhineFg {
 
+struct OffscreenTiming {
+    double totalMs = 0;
+    double beginMs = 0;
+    double syncMs = 0;
+    double recordMs = 0;
+    double submitMs = 0;
+};
+
 /**
  * 呈现层每帧写一次、性能面板读的运行时统计。
  *
@@ -48,6 +56,9 @@ struct Stats {
     /// 每成功上屏一帧 +1。只靠帧率无法把一次卡顿/重建对上具体帧，这个 id 是 CSV 里
     /// 把 fg_frame_ms 与 fg_swapchain_recreates 关联起来的锚点。
     quint64 frameId = 0;
+    qint64 lastProfiledPresentMs = 0;
+    OffscreenTiming sceneLayerTiming;
+    OffscreenTiming overlayLayerTiming;
     /// 交换链真正重建 / 重建时等待设备空闲 / 尺寸没变被跳过的次数。
     /// 三个数一起看才能证明"resize 去重"生效：跳过数应该远多于重建数。
     quint64 swapchainRecreates = 0;

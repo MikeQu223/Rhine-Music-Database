@@ -1,4 +1,5 @@
 #include "Glyphs.h"
+#include "UiMotion.h"
 #include "render/HudDirtyRect.h"
 #include "render/HudPaintStats.h"
 #include <QGuiApplication>
@@ -41,6 +42,20 @@ int main(int argc, char **argv) {
                               korean.normalized(QString::NormalizationForm_D),
                               QStringLiteral("Cafe\u0301 か\u3099 𠮷野家"),
                               QStringLiteral("مرحبا بالعالم")};
+    // 会话切换时，新批次替换尚未开始的预取任务，随后立即销毁场景字形缓存。
+    const auto fonts = glyphs.registeredFonts();
+    for (int batch = 0; batch < 4; ++batch) {
+        Glyphs prefetchGlyphs(fonts);
+        QVector<QPair<QString, QString>> pending;
+        for (int row = 0; row < 16; ++row) {
+            pending.append({samples[row % samples.size()] + QString::number(row), "regular"});
+        }
+        prefetchGlyphs.prefetch(pending);
+        prefetchGlyphs.prefetch({{baseline, "bold"}, {samples.back(), "demibold"}});
+    }
+    check(std::isfinite(glyphs.width(samples.back(), 32)),
+          "destroying a cache with pending prefetch leaves registered fonts usable");
+
     QImage preview(1100, 440, QImage::Format_ARGB32_Premultiplied);
     preview.fill(Qt::white);
     QPainter painter(&preview);
@@ -90,6 +105,55 @@ int main(int argc, char **argv) {
         check(!line.isEmpty() && !line.front().isLowSurrogate() && !line.back().isHighSurrogate() &&
                   !line.front().isMark(),
               "wrapping never splits surrogate pairs or combining sequences");
+    }
+
+    const auto measure = [&glyphs](const QString &text, double size, const QString &weight, double tracking) {
+        return glyphs.widthAtSize(text, size, weight, tracking);
+    };
+    UiMotion::RollingLabel rolling;
+    const QJsonArray rollingInk{.12, .18, .33, .88};
+    rolling.render(samples[0], 16.25, 28.75, 24., QStringLiteral("bold"), .12, 1., true, false,
+                   rollingInk, measure);
+    rolling.render(samples[4] + samples[5], 16.25, 28.75, 24., QStringLiteral("bold"), .12, 1.1, true, false,
+                   rollingInk, measure);
+    const auto rollingCommands = rolling.render(samples[4] + samples[5], 16.25, 28.75, 24., QStringLiteral("bold"),
+                                                .12, 1.26, true, false, rollingInk, measure);
+    QJsonArray expandedRolling;
+    bool hasRollingCell = false;
+    for (const auto &value : rollingCommands) {
+        const auto command = value.toArray();
+        if (command.at(0) != "rolling-text") {
+            expandedRolling.append(command);
+            continue;
+        }
+        hasRollingCell = true;
+        expandedRolling.append(QJsonArray{"save"});
+        expandedRolling.append(QJsonArray{"alpha", command.at(1)});
+        expandedRolling.append(QJsonArray{"clip", command.at(2), command.at(3), command.at(4), command.at(5)});
+        const auto rows = command.at(11).toArray();
+        for (const auto &value : rows) {
+            const auto row = value.toArray();
+            expandedRolling.append(QJsonArray{"text", row.at(0), command.at(6), row.at(1), command.at(7),
+                                               command.at(8), command.at(9), command.at(10)});
+        }
+        expandedRolling.append(QJsonArray{"restore"});
+    }
+    check(hasRollingCell, "animated labels emit bounded drawing commands");
+    for (const auto dpr : {1., 1.25, 1.5}) {
+        const auto render = [&](const QJsonArray &commands) {
+            QImage image(QSize(int(740 * dpr), int(128 * dpr)), QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);
+            image.fill(QColor(208, 188, 172));
+            QPainter canvas(&image);
+            canvas.setClipRect(QRectF(7., 14., 575., 81.));
+            canvas.translate(1.25, 2.75);
+            canvas.setOpacity(.83);
+            glyphs.commands(canvas, commands, {});
+            canvas.end();
+            return image;
+        };
+        check(render(rollingCommands) == render(expandedRolling),
+              "rolling label pixels match expanded clip and opacity commands");
     }
 #ifdef Q_OS_DARWIN
     // 只验证缓存是否命中、何时失效；两条栅格路径的像素结果存在环境差异，不做逐像素比较。
@@ -279,6 +343,37 @@ int main(int argc, char **argv) {
         const auto fadeDirty = RhineRender::hudDirtyRect(fadeBefore, fadeAfter, QSizeF(1920., 1080.));
         check(!fadeDirty.full && fadeDirty.rect == QRectF(40., 30., 80., 20.),
               "HUD opacity animates only the draws inside its saved scope");
+
+        const QJsonArray clipBefore{QJsonArray{"save"}, QJsonArray{"clip", 20., 30., 60., 20.},
+                                    QJsonArray{"fill", QJsonArray{1., 0., 0., 1.}, 0., 0., 320., 100.},
+                                    QJsonArray{"restore"},
+                                    QJsonArray{"fill", QJsonArray{0., 0., 0., 1.}, 0., 720., 1920., 60.}};
+        auto clipAfter = clipBefore;
+        clipAfter.replace(1, QJsonArray{"clip", 60., 35., 60., 20.});
+        const QSize clipCanvasSize(1920, 1080);
+        const auto clipDirty = RhineRender::hudDirtyRect(clipBefore, clipAfter, clipCanvasSize);
+        check(!clipDirty.full && clipDirty.rect == QRectF(20., 30., 100., 25.),
+              "moving a rolling-label clip redraws both positions without dirtying the player");
+        if (!clipDirty.full) {
+            QImage partial(clipCanvasSize, QImage::Format_ARGB32_Premultiplied);
+            QImage expected(clipCanvasSize, QImage::Format_ARGB32_Premultiplied);
+            partial.fill(Qt::transparent);
+            expected.fill(Qt::transparent);
+            {
+                QPainter painter(&partial);
+                glyphs.commands(painter, clipBefore, {});
+                painter.setCompositionMode(QPainter::CompositionMode_Source);
+                painter.fillRect(clipDirty.rect, Qt::transparent);
+                painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                painter.setClipRect(clipDirty.rect);
+                glyphs.commands(painter, clipAfter, {});
+            }
+            {
+                QPainter painter(&expected);
+                glyphs.commands(painter, clipAfter, {});
+            }
+            check(partial == expected, "moving a rolling-label clip matches a full repaint pixel for pixel");
+        }
 
         // 视口预筛（含根节点 scale 与图标 translate+scale）与未裁剪渲染像素一致，且不触发裁剪外图片加载。
         QImage cover1024(1024, 1024, QImage::Format_RGBA8888_Premultiplied);

@@ -166,6 +166,11 @@ void NativeHud::downloadPanel(double x, double y, double width) {
 NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneActions scene, QObject *parent)
     : QObject(parent), m_host(host), m_glyphs(glyphs), m_music(music), m_scene(std::move(scene)),
       m_lyricDisplay(host) {
+    m_queueFeedbackTimer.setSingleShot(true);
+    connect(&m_queueFeedbackTimer, &QTimer::timeout, this, [this] {
+        m_queueFeedback.clear();
+        m_host->invalidate();
+    });
     connect(&m_lyricDisplay, &LyricPronunciation::Display::changed, this, [this] {
         m_lyricsWidth = 0;
         m_host->invalidate();
@@ -240,7 +245,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         PlatformFeatures::textScaleAvailable()
             ? SettingsSchema::read(*textScaleSetting, settingsContext()).canonical.toInt() / 100.
             : 1.;
-    if constexpr (PlatformFeatures::DesktopWindowControls) {
+    if (PlatformFeatures::desktopHudAvailable()) {
         const auto bindTrackAction = [this, host](const QString &key, MusicLibrary::TrackAction &target) {
             const auto *setting = SettingsSchema::find(key);
             const auto apply = [this, setting, &target](const QString &value) {
@@ -262,9 +267,13 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
         bindTrackAction("archive-wheel-action", m_wheelAction);
         bindTrackAction("archive-drag-action", m_dragAction);
         m_columnKeyPlays = host->preference("archive-column-key-action") == "play";
+        m_showArchiveTutorial = host->preference("archive-tutorial") != "off";
         connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
             if (key == "archive-column-key-action") {
                 m_columnKeyPlays = value == "play";
+            } else if (key == "archive-tutorial") {
+                m_showArchiveTutorial = value != "off";
+                m_host->invalidate();
             }
         });
     }
@@ -282,7 +291,8 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             });
     skipDetailOnSwitch = host->preference("skip-detail-on-switch") == "on";
     music->skipDetailOnSwitch = skipDetailOnSwitch;
-    if (PlatformFeatures::DesktopWindowControls && host->preference("archive-track-key-action").isEmpty()) {
+    if (PlatformFeatures::desktopHudAvailable() && !PlatformFeatures::isIPad() &&
+        host->preference("archive-track-key-action").isEmpty()) {
         host->setPreference("archive-track-key-action", skipDetailOnSwitch ? "play" : "preview");
     }
     bool hasMaskStrength = false;
@@ -351,6 +361,15 @@ void NativeHud::playStartupSound() {
     }
 }
 
+void NativeHud::confirmPluginInitialization(const QString &providerName, std::function<void()> confirmed) {
+    confirmTitle = QStringLiteral("已登录 %1").arg(providerName);
+    confirmMessage = QStringLiteral("确认后重新初始化并预载资料库信息。");
+    confirmLabel = QStringLiteral("开始初始化");
+    m_confirm = std::move(confirmed);
+    openModal("confirm");
+    m_host->invalidate();
+}
+
 void NativeHud::openModal(QString kind, bool returning) {
     if (modal == "plugin-install" && kind != modal && !pluginInstall.isEmpty()) {
         pluginInstall = {};
@@ -371,6 +390,9 @@ void NativeHud::openModal(QString kind, bool returning) {
     }
     if (kind == "discover" && m_music->isSiren()) {
         return;
+    }
+    if (modal == "confirm" && kind != modal) {
+        m_confirm = {};
     }
     if (kind == "search") {
         clearPlaylistSearchScope();
@@ -480,6 +502,9 @@ void NativeHud::closeModal() {
     ++m_searchGeneration;
     if (modal == "login") {
         m_music->cancelLogin();
+    }
+    if (modal == "confirm") {
+        m_confirm = {};
     }
     if (modal == "saved") {
         m_music->cancelPersonalRefresh();
@@ -944,6 +969,11 @@ void NativeHud::playerAction(const QStringList &parts) {
                 suspendLyricsControls();
             }
             m_lyricsBrowse.reset();
+#ifdef Q_OS_LINUX
+            // 歌词与详情入口都应打开当前播放歌曲；歌词额外标记跟随，
+            // 让 followPlayback 在唱片架总览下也愿意落到歌曲详情。
+            music.followPlaybackForLyrics = lyricsMode;
+#endif
             music.followPlayback(player.current);
             m_scene.mode("detail");
             if (lyricsMode != previousLyrics) {
@@ -1692,6 +1722,9 @@ void NativeHud::action(QString value) {
         return;
     }
     if (value == "confirm:yes") {
+        if (modal != "confirm" || closing) {
+            return;
+        }
         const auto run = std::exchange(m_confirm, {});
         closeModal();
         if (run) {
@@ -1973,8 +2006,13 @@ void NativeHud::action(QString value) {
         const bool enabled = m_host->preference("skip-detail-on-switch") == "on";
         applySettingValue("skip-detail-on-switch", enabled ? "off" : "on");
     } else if (value == "close-behavior") {
-        // 关闭行为在点击窗口关闭按钮时读取
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+        // 桌面未保存关闭行为时默认驻留托盘。
+        const auto current = m_host->preference("close-behavior");
+        const bool toTray = current.isEmpty() || current == "tray";
+#else
         const bool toTray = m_host->preference("close-behavior") == "tray";
+#endif
         m_host->setPreference("close-behavior", toTray ? "quit" : "tray");
     } else if (value == "debug-mode") {
 #if RHINE_SENTRY
@@ -2373,7 +2411,7 @@ void NativeHud::clickArchiveDisc(int index) {
 
 void NativeHud::scrollArchiveTracks(int step) {
     if (step != 0) {
-        const auto action = !PlatformFeatures::DesktopWindowControls && trackListMode
+        const auto action = !PlatformFeatures::desktopHudAvailable() && trackListMode
                                 ? MusicLibrary::TrackAction::Preview : m_wheelAction;
         m_music->selectArchiveTrack(qint64(m_music->archiveTrackIndex()) + step, action, true);
     }
@@ -2395,6 +2433,9 @@ bool NativeHud::animating(double time) const {
         return true;
     }
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {
+        return true;
+    }
+    if (m_landscapeFadeStart >= 0.) {
         return true;
     }
     const bool lyrics = lyricsMode && modal.isEmpty() && m_lyricsCurve &&

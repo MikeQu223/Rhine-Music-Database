@@ -175,9 +175,8 @@ void GlobalShortcuts::apply() {
         }
     }
 }
-QString GlobalShortcuts::binding(const QString &id) const {
-    return QKeySequence::fromString(m_bindings.value(id), QKeySequence::PortableText)
-        .toString(QKeySequence::NativeText);
+QString GlobalShortcuts::binding(const QString &id, QKeySequence::SequenceFormat format) const {
+    return QKeySequence::fromString(m_bindings.value(id), QKeySequence::PortableText).toString(format);
 }
 bool GlobalShortcuts::archivePlayUsesEnter() const {
     return m_bindings.value("archive-play") == "Enter";

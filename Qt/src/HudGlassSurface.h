@@ -9,4 +9,5 @@ struct HudGlassSurface {
     QJsonArray commands;
     QRectF progressBounds;
     QJsonArray progressCommands;
+    double opacity = 1.;
 };
